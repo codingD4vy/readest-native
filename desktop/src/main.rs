@@ -9,6 +9,7 @@ mod account;
 mod assets;
 mod bookshelves;
 mod dialogs;
+mod drawing;
 mod field;
 mod page;
 mod reader;

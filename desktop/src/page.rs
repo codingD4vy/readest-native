@@ -180,6 +180,7 @@ impl Readest {
             t,
             negatives: r.negatives.clone(),
         };
+        let lines = r.drawing.as_ref().map(|d| d.over(&self.settings, r.style.width).0).unwrap_or_default();
         canvas(|_, _, _| (), move |bounds, _, window, _| {
             area.set(bounds);
             let Some(page) = &page else { return };
@@ -211,6 +212,7 @@ impl Readest {
                     let place = quad(rect, origin);
                     let _ = window.paint_image(place, place, Corners::default(), ink.clone(), 0, false);
                 }
+                lines.iter().for_each(|line| line.paint(origin, window));
             });
             crate::times::shown();
         })

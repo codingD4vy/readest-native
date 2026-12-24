@@ -27,12 +27,12 @@ icons! {
     "MdOutlineArrowOutward" "MdOutlineCancel" "MdOutlineCloudDownload" "MdOutlineCloudUpload" "MdOutlineDelete"
     "MdOutlineMenu" "MdOutlinePushPin" "MdPodcasts" "MdPushPin" "MdRefresh" "MdSync" "MdSyncProblem" "MdTaskAlt"
     "MdZoomIn" "MdZoomOut" "PiBooks" "PiDotsThreeCircle" "PiDotsThreeVerticalBold" "PiGear" "PiHighlighterFill"
-    "PiMoon" "PiNotePencil" "PiPlus" "PiSelectionAll" "PiSelectionAllFill" "PiSun" "PiUserCircle" "PiUserCircleCheck"
-    "RiArrowGoBackLine" "RiArrowGoForwardLine" "RiArrowLeftDoubleLine" "RiArrowLeftSLine" "RiArrowRightDoubleLine"
-    "RiArrowRightSLine" "RiBookmark3Line" "RiBookmarkFill" "RiBookmarkLine" "RiDashboardLine" "RiDeleteBinLine"
-    "RiFontSize" "TbArrowAutofitWidth" "TbCarouselVertical" "TbColumns1" "TbColumns2" "TbLayoutSidebar"
-    "TbLayoutSidebarFilled" "TbSunMoon" "Triangle" "VscLibrary" "VscSymbolColor" "WinClose" "WinMax" "WinMin"
-    "WinRestore"
+    "PiMoon" "PiNotePencil" "PiPlus" "PiScribbleLoop" "PiSelectionAll" "PiSelectionAllFill" "PiSun" "PiUserCircle"
+    "PiUserCircleCheck" "RiArrowGoBackLine" "RiArrowGoForwardLine" "RiArrowLeftDoubleLine" "RiArrowLeftSLine"
+    "RiArrowRightDoubleLine" "RiArrowRightSLine" "RiBookmark3Line" "RiBookmarkFill" "RiBookmarkLine" "RiCloseLine"
+    "RiDashboardLine" "RiDeleteBinLine" "RiEraserLine" "RiFontSize" "RiMarkPenLine" "RiPencilLine" "RiSave3Line"
+    "TbArrowAutofitWidth" "TbCarouselVertical" "TbColumns1" "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled"
+    "TbSunMoon" "Triangle" "VscLibrary" "VscSymbolColor" "WinClose" "WinMax" "WinMin" "WinRestore"
 }
 
 impl AssetSource for Assets {

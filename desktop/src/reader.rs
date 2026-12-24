@@ -32,7 +32,7 @@ use std::{
 };
 
 const HEADER: f32 = 44.;
-const FOOTER: f32 = 52.;
+pub const FOOTER: f32 = 52.;
 
 pub type Shot = Page<Arc<RenderImage>>;
 
@@ -76,13 +76,15 @@ pub struct Reader {
     glide: (f32, Instant),
     /// The bars show while the pointer is where they are, or after a click in the middle.
     near: bool,
-    bars: bool,
+    pub bars: bool,
     hint: Option<(SharedString, Task<()>)>,
     /// The way back from a jump, and then on again, offered for a while.
     way: Option<Way>,
     slide: Option<f32>,
     number: Option<Entity<Field>>,
     pub side: Side,
+    /// While the reader draws.
+    pub drawing: Option<crate::drawing::Drawing>,
     pub negatives: crate::page::Negatives,
     _news: Task<()>,
 }
@@ -123,7 +125,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), fixed: false, notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, wheel: (0., None), glide: (0., Instant::now()), near: false,
-            bars: false, hint: None, way: None, slide: None, number: None, side: Side::new(window, cx), negatives: Default::default(), _news: news,
+            bars: false, hint: None, way: None, slide: None, number: None, side: Side::new(window, cx), drawing: None, negatives: Default::default(), _news: news,
         })
     }
 
@@ -171,16 +173,22 @@ impl Readest {
     pub fn page_style(&self, window: &Window) -> PageStyle {
         let room = Self::room(window);
         let t = Theme::of(&self.settings, window);
+        let mut settings = Settings { replicas: Default::default(), synced_at: 0, last_synced_at_books: 0, ..self.settings.clone() };
+        if self.reader.as_ref().is_some_and(|r| r.drawing.is_some()) {
+            // The text makes room for the tools.
+            settings.margin_bottom_px = settings.margin_bottom_px.max(FOOTER + 8.);
+        }
         PageStyle {
             width: (f32::from(room.width) - self.beside()).max(120.),
-            height: f32::from(room.height).max(120.),
+            // A PDF's page is whole above the tools.
+            height: (f32::from(room.height) - if self.reader.as_ref().is_some_and(|r| r.drawing.is_some() && r.fixed) { FOOTER } else { 0. }).max(120.),
             scale: window.scale_factor(),
             paper: bytes(t.paper),
             ink: bytes(t.ink),
             link: bytes(t.link),
             dark: t.dark,
             // What is of the library is not the page's to be laid out anew for.
-            settings: Settings { replicas: Default::default(), synced_at: 0, last_synced_at_books: 0, ..self.settings.clone() },
+            settings,
         }
     }
 
@@ -211,6 +219,9 @@ impl Readest {
                             cx.notify();
                         });
                     }));
+                }
+                if let Some(d) = &mut r.drawing {
+                    d.arrived(page.drawn);
                 }
                 let kept = |id: &gpui::ImageId| page.tiles.iter().chain(page.note.iter().flat_map(|n| &n.tiles)).any(|t| t.image.id == *id);
                 r.negatives.borrow_mut().retain(|id, _| kept(id));
@@ -284,6 +295,9 @@ impl Readest {
             return;
         }
         crate::times::asked();
+        if self.reader.as_ref().is_some_and(|r| r.drawing.is_some()) && self.drawing_key(event, cx) {
+            return;
+        }
         let (key, m) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let (command, shift, alt) = (m.secondary(cx), m.shift, m.alt);
         let Some(r) = &mut self.reader else { return };
@@ -337,6 +351,19 @@ impl Readest {
         }
     }
 
+    /// Keys while drawing. The others are as ever.
+    fn drawing_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let (key, m) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        match key {
+            "z" if m.secondary(cx) => self.ask(if m.shift { Ask::RedoInk } else { Ask::UndoInk }),
+            "y" if m.secondary(cx) => self.ask(Ask::RedoInk),
+            "escape" => self.toggle_drawing(cx),
+            "delete" | "backspace" => self.ask(Ask::RemoveInk),
+            _ => return false,
+        }
+        true
+    }
+
     /// Larger letters, or a larger PDF; smaller; or, at 0, as they were.
     pub fn larger(&mut self, by: i32) {
         let Some(r) = &self.reader else { return };
@@ -364,6 +391,9 @@ impl Readest {
         self.focus.focus(window, cx);
         let Some(r) = &mut self.reader else { return };
         let at = r.at(e.position);
+        if r.drawing.is_some() {
+            return self.draw_from(at, cx);
+        }
         if r.note().is_some_and(|n| !n.frame.contains(at.0, at.1)) {
             // Beside a note is where to press to be done with it.
             r.press = None;
@@ -381,6 +411,11 @@ impl Readest {
     fn moved(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
         let to = r.at(e.position);
+        if r.drawing.is_some() {
+            r.near = false;
+            // Let go of outside of the window.
+            return if e.pressed_button == Some(MouseButton::Left) { self.draw_to(to, cx) } else { self.draw_done(cx) };
+        }
         let near = r.press.is_none() && (to.1 < HEADER || to.1 > r.style.height - FOOTER);
         if near != r.near {
             r.near = near;
@@ -413,6 +448,9 @@ impl Readest {
 
     fn release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
+        if r.drawing.is_some() {
+            return self.draw_done(cx);
+        }
         if let Some((at, false)) = r.press.take() {
             if r.selection.is_some() || r.chosen.is_some() {
                 r.close_popups();
@@ -489,7 +527,8 @@ impl Readest {
         }
         let r = self.reader.as_ref().expect("an open book");
         let menu = matches!(self.menu, Some(Menu::Page));
-        let bars = r.near || r.bars || menu || r.slide.is_some() || r.number.is_some();
+        let drawing = r.drawing.is_some();
+        let bars = !drawing && (r.near || r.bars || menu || r.slide.is_some() || r.number.is_some());
         let selecting = r.press.is_some_and(|p| p.1);
         let s = &self.settings;
         let beside = self.beside();
@@ -500,11 +539,11 @@ impl Readest {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .cursor(match r.under {
+            .cursor(if drawing { CursorStyle::Crosshair } else { match r.under {
                 Under::Nothing => CursorStyle::Arrow,
                 Under::Text => CursorStyle::IBeam,
                 Under::Link => CursorStyle::PointingHand,
-            })
+            } })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_move(cx.listener(Self::moved))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
@@ -516,7 +555,8 @@ impl Readest {
             .children(self.render_bubbles(cx))
             .children(self.render_footnote(cx))
             .when(!selecting, |el| el.children(self.render_popup(cx)))
-            .children(self.render_way_back(cx))
+            .when(!drawing, |el| el.children(self.render_way_back(cx)))
+            .children(self.render_dock(cx))
             .when(bars, |el| el.child(self.render_header(window, cx)).child(self.render_footer(window, cx)));
         let side = s.is_side_bar_visible.then(|| self.render_side(window, cx).into_any_element());
         div().size_full().relative().flex().bg(t.base100).map(|el| {
@@ -563,7 +603,7 @@ impl Readest {
         if let Some((hint, _)) = &r.hint {
             lines.push(line(true, s.margin_top_px.max(18.)).justify_end().child(div().px_2().rounded_md().bg(t.base100).child(hint.clone())));
         }
-        if s.show_footer {
+        if s.show_footer && r.drawing.is_none() {
             // Over the text of a strip, on some paper of its own.
             let place = div().child(place).when(page.strip.is_some(), |el| el.px(px(6.)).rounded_md().bg(t.base100.opacity(0.85)));
             lines.push(line(false, s.margin_bottom_px.max(18.)).justify_end().child(place));
@@ -619,7 +659,8 @@ impl Readest {
                     .child(
                         act(if marked { "RiBookmarkFill" } else { "RiBookmarkLine" }, 18., if marked { "Remove Bookmark" } else { "Add Bookmark" })
                             .on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark))),
-                    ),
+                    )
+                    .child(act("PiScribbleLoop", 18., "Draw").on_click(cx.listener(|this, _, _, cx| this.toggle_drawing(cx)))),
             )
             .child(div().flex_1())
             .child(

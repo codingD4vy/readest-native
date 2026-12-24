@@ -130,7 +130,7 @@ impl Side {
         let kind = if self.tab == Tab::Notes { "annotation" } else { "bookmark" };
         let mut last = None;
         let notes = self.in_order(r);
-        let notes: Vec<_> = notes.into_iter().filter(|n| n.kind == kind).collect();
+        let notes: Vec<_> = notes.into_iter().filter(|n| n.kind == kind || kind == "annotation" && n.kind == "ink").collect();
         for note in &notes {
             let of = self.contents_of(r, note).unwrap_or(usize::MAX);
             if last != Some(of) {
@@ -537,8 +537,8 @@ impl Readest {
     fn render_note(&self, note: &Note, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let (style, color) = (note.style.as_deref().unwrap_or("highlight"), theme::highlight(note.color.as_deref().unwrap_or("yellow")));
-        let marked = note.kind == "annotation";
-        let text = note.text.clone().unwrap_or_default();
+        let (marked, drawn) = (note.kind == "annotation", note.kind == "ink");
+        let text = note.text.clone().filter(|t| !drawn || !t.is_empty()).unwrap_or_else(|| if drawn { "Drawing".into() } else { String::new() });
         let whole = 0..text.len();
         let look = match style {
             "highlight" => HighlightStyle { background_color: Some(color.opacity(self.settings.highlight_opacity)), ..Default::default() },
@@ -555,7 +555,7 @@ impl Readest {
             .flex()
             .gap_2()
             .child(div().size_5().flex_none().flex().items_center().justify_center().rounded_full().bg(t.text.opacity(0.1)).child(icon(
-                if !marked { "MdBookmarkBorder" } else if note.note.is_empty() { "PiHighlighterFill" } else { "PiNotePencil" },
+                if drawn { "PiScribbleLoop" } else if !marked { "MdBookmarkBorder" } else if note.note.is_empty() { "PiHighlighterFill" } else { "PiNotePencil" },
                 12.,
                 t.faint(0.6),
             )))

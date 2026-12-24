@@ -415,6 +415,13 @@ settings! {
     highlight_styles: HashMap<String, String> = [("highlight", "yellow"), ("underline", "green"), ("squiggly", "blue")]
         .map(|(style, color)| (style.into(), color.into()))
         .into(),
+    // Drawing
+    /// `pen` or `marker`, and each one's color, and its width as a part of the page's.
+    handwriting_tool: String = "pen".into(),
+    handwriting_color: String = "#1a1a1a".into(),
+    handwriting_width: f64 = 0.006,
+    handwriting_marker_color: String = "#facc15".into(),
+    handwriting_marker_width: f64 = 0.03,
     // Behavior
     /// A book is a strip to scroll through, not pages.
     scrolled: bool = false,
