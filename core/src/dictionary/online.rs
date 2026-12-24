@@ -1,10 +1,9 @@
 //! Wiktionary and Wikipedia, in the language of the book.
 
 use super::{Dictionary, Entry, no_files};
-use crate::{Result, dom::Dom, sheet::escape};
+use crate::{Result, dom::Dom, sheet::escape, web::encoded};
 use blitz_dom::DocumentConfig;
 use blitz_html::HtmlDocument;
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use std::{sync::{Arc, LazyLock}, time::Duration};
 
@@ -16,13 +15,6 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .build()
         .into()
 });
-
-const PLAIN: AsciiSet = NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
-
-/// As it goes into an address.
-pub fn encoded(word: &str) -> String {
-    utf8_percent_encode(word, &PLAIN).to_string()
-}
 
 fn get(url: &str) -> Result<Option<Vec<u8>>> {
     let mut answer = AGENT.get(url).call().map_err(|e| e.to_string())?;

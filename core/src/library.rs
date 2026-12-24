@@ -619,6 +619,8 @@ settings! {
     reading_ruler_style: String = "band".into(),
     reading_ruler_line_color: String = "#808080".into(),
     reading_ruler_line_thickness: f32 = 2.0,
+    kosync: crate::kosync::Kosync = Default::default(),
+    readwise: crate::readwise::Readwise = Default::default(),
     dictionary_settings: Dictionaries = Dictionaries::default(),
     custom_dictionaries: Vec<Imported> = Vec::new(),
     /// When the system is told what is read: `sentence`, `paragraph` or `chapter`.

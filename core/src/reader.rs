@@ -40,6 +40,10 @@ pub enum Ask {
     Style(Box<PageStyle>),
     /// Screens on (1) or back (-1).
     Turn(isize),
+    /// Where it is, for KOReader's sync server; where another app was; and to go there.
+    KoWhere,
+    KoRemote(crate::kosync::Progress),
+    KoGo(crate::kosync::Progress),
     /// The end of what is selected goes on by a letter or a word, or back.
     Extend { back: bool, word: bool },
     /// To the start of the next chapter, or of this one or the one before.
@@ -129,6 +133,11 @@ pub enum Tell<P> {
     Page(Box<Page<P>>),
     /// The strip is to be moved this far, in a while: a turn, where those are animated.
     Glide(f32),
+    /// A place as KOReader has it, and how far through the book.
+    KoWhere(String, f64),
+    /// Where another app was: whether the place was found, its page and the one shown, of so many; whether that is newer than
+    /// the place here, and nothing was read here yet.
+    KoRemote { remote: Box<crate::kosync::Progress>, found: bool, there: u64, own: u64, all: u64, newer: bool, fresh: bool },
     /// The page's first sentences and their language, for a voice to be tried with.
     Sample { voice: String, text: String, lang: String },
     Selection(Option<Selection>),
@@ -523,6 +532,37 @@ impl<'a, P: Clone> Reader<'a, P> {
                     self.remember();
                 }
                 self.go_to_fraction(fraction)?;
+                self.moved()
+            }
+            Ask::KoWhere => {
+                let all = self.numbers().max(1);
+                let progress = match &self.doc {
+                    Doc::Pdf { .. } => (self.at.0 + 1).to_string(),
+                    Doc::Epub(_) => {
+                        let (section, place) = self.first_text()?;
+                        place.and_then(|p| self.section(section).ok()?.pointer(p)).unwrap_or_else(|| format!("/body/DocFragment[{}]/body", section + 1))
+                    }
+                };
+                (self.tell)(Tell::KoWhere(progress, self.number()? as f64 / all as f64));
+                Ok(())
+            }
+            Ask::KoRemote(remote) => {
+                let (here, over, all) = (self.at, self.over, self.numbers().max(1));
+                let own = self.number()?;
+                let found = self.go_to_ko(&remote)?;
+                let there = self.number()?;
+                (self.at, self.over) = (here, over);
+                let (newer, fresh) = {
+                    let config = self.open.config();
+                    (remote.timestamp.is_none_or(|t| t * 1000 > config.updated_at), config.location.is_none())
+                };
+                (self.tell)(Tell::KoRemote { remote: Box::new(remote), found, there, own, all, newer, fresh });
+                Ok(())
+            }
+            Ask::KoGo(remote) => {
+                self.jumps += 1;
+                self.remember();
+                self.go_to_ko(&remote)?;
                 self.moved()
             }
             Ask::Number(n) => {
@@ -1146,6 +1186,28 @@ impl<'a, P: Clone> Reader<'a, P> {
             Doc::Pdf { .. } => None,
         };
         self.go_to_place(section, place)
+    }
+
+    /// Goes to where another app was. False when only about there.
+    fn go_to_ko(&mut self, remote: &crate::kosync::Progress) -> Result<bool> {
+        let progress = remote.progress.clone().unwrap_or_default();
+        if let (Doc::Pdf { pdf, .. }, Ok(page)) = (&self.doc, progress.parse::<usize>()) {
+            let page = page.clamp(1, pdf.pages()) - 1;
+            self.go_to_place(page, None)?;
+            return Ok(true);
+        }
+        if progress.starts_with("epubcfi(") {
+            self.go_to_cfi(&progress)?;
+            return Ok(true);
+        }
+        if let Some(section) = crate::xpointer::section(&progress).filter(|&s| matches!(self.doc, Doc::Epub(_)) && s < self.sections_of_book())
+            && let Some(place) = self.section(section)?.of_pointer(&progress)
+        {
+            self.go_to_place(section, Some(place))?;
+            return Ok(true);
+        }
+        self.go_to_fraction(remote.percentage.unwrap_or(0.0).clamp(0.0, 1.0))?;
+        Ok(false)
     }
 
     fn go(&mut self, spot: &Spot) -> Result<()> {

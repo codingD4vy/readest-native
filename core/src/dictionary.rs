@@ -89,7 +89,7 @@ pub struct Imported {
 
 /// The address to look a word up at.
 pub fn address(template: &str, word: &str) -> String {
-    let word = online::encoded(word);
+    let word = crate::web::encoded(word);
     template.replace("%25WORD%25", &word).replace("%25word%25", &word).replace("%WORD%", &word).replace("%word%", &word)
 }
 

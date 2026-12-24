@@ -453,6 +453,15 @@ impl Section {
         })
     }
 
+    /// A place as KOReader writes it, and one of KOReader's.
+    pub fn pointer(&self, place: Place) -> Option<String> {
+        crate::xpointer::write(Dom(&self.doc), self.index, place)
+    }
+
+    pub fn of_pointer(&self, pointer: &str) -> Option<Place> {
+        crate::xpointer::find(Dom(&self.doc), pointer)
+    }
+
     /// The CFI of a place.
     pub fn cfi_of(&self, place: Place) -> Option<String> {
         cfi::point(&self.doc, &self.base_cfi, place)

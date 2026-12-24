@@ -3,11 +3,13 @@
 mod behavior;
 mod colors;
 mod font;
+mod integrations;
 mod language;
 mod layout;
 mod voice;
 pub use behavior::QUICK;
 pub use font::FontList;
+pub use integrations::Joining;
 pub use language::Naming;
 
 use crate::{
@@ -25,6 +27,7 @@ pub enum Tab {
     Theme,
     Behavior,
     Language,
+    Integrations,
     Voice,
     Custom,
 }
@@ -38,6 +41,8 @@ pub enum Sub {
     Dictionaries(crate::lookup::Editing),
     Shortcuts,
     Toolbar,
+    Kosync,
+    Readwise,
 }
 
 /// The lines of a list to choose from.
@@ -47,12 +52,13 @@ pub fn options<const N: usize>(all: [(&'static str, &'static str); N]) -> Option
     all.map(|(value, label)| (value.into(), label.into())).to_vec()
 }
 
-const TABS: [(Tab, &str, &str); 7] = [
+const TABS: [(Tab, &str, &str); 8] = [
     (Tab::Font, "RiFontSize", "Font"),
     (Tab::Layout, "RiDashboardLine", "Layout"),
     (Tab::Theme, "VscSymbolColor", "Theme"),
     (Tab::Behavior, "LiaHandPointerSolid", "Behavior"),
     (Tab::Language, "RiTranslate2", "Language"),
+    (Tab::Integrations, "RiShareLine", "Integrations"),
     (Tab::Voice, "PiSpeakerHigh", "TTS"),
     (Tab::Custom, "IoAccessibilityOutline", "Custom"),
 ];
@@ -82,7 +88,7 @@ impl Tab {
             Tab::Behavior => back!(scrolled no_continuous_scroll scrolling_overlap hide_scrollbar disable_click fullscreen_click_area swap_click_area
                 disable_double_click show_pagination_buttons stable_page_numbers enable_annotation_quick_actions show_instant_draw_button copy_with_citation
                 is_eink),
-            Tab::Language => {}
+            Tab::Language | Tab::Integrations => {}
             Tab::Voice => back!(tts_player_style tts_media_metadata tts_hide_text_ahead tts_highlight_granularity tts_highlight_style tts_highlight_color),
             Tab::Custom => back!(user_stylesheet),
         }
@@ -364,6 +370,9 @@ impl Readest {
             Tab::Behavior => self.behavior_tab(cx),
             Tab::Language if let Some(Sub::Dictionaries(editing)) = self.sub => self.dictionaries_page(editing, cx),
             Tab::Language => self.language_tab(cx),
+            Tab::Integrations if self.sub == Some(Sub::Kosync) => self.kosync_page(cx),
+            Tab::Integrations if self.sub == Some(Sub::Readwise) => self.readwise_page(cx),
+            Tab::Integrations => self.integrations_tab(cx),
             Tab::Voice => self.voice_tab(cx),
             Tab::Custom => self.custom_tab(cx),
         };
@@ -380,7 +389,7 @@ impl Readest {
                     .bg(t.base200)
                     .h(px(533.))
                     .child(bar)
-                    .child(ui::scrolls(div().flex_1(), div().id(("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 } else { 0 })).px(px(59.)).pb_6().child(page)).pages())
+                    .child(ui::scrolls(div().flex_1(), div().id(("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + self.joining.as_ref().map_or(0, Joining::long) * 10 } else { 0 })).px(px(59.)).pb_6().child(page)).pages())
                     .children(self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx))),
             )
             .into_any_element()

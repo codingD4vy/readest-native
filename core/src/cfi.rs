@@ -46,7 +46,7 @@ fn is_skipped(doc: &BaseDocument, id: NodeId) -> bool {
 }
 
 /// What is in an element, as if there were no such elements.
-fn children(doc: &BaseDocument, id: NodeId) -> Vec<NodeId> {
+pub fn children(doc: &BaseDocument, id: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
     for &c in doc.get_node(id).map_or(&[][..], |n| &n.children) {
         if is_skipped(doc, c) { out.extend(children(doc, c)) } else { out.push(c) }

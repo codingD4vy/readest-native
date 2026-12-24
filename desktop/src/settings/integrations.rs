@@ -1,0 +1,305 @@
+//! Settings: Integrations, the services outside of Readest that a reader connects.
+
+use super::{Sub, options};
+use crate::{
+    Readest,
+    field::{Field, Typed},
+    integrations::apart,
+    theme,
+    ui::{self, card, icon},
+};
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, Role, SharedString, Subscription, div, prelude::*, px};
+use readest_core::{
+    kosync::{self, Kosync},
+    readwise::{self, Readwise},
+    web,
+};
+
+/// What is typed to connect a service, and how that goes.
+pub struct Joining {
+    fields: Vec<Entity<Field>>,
+    self_signed: bool,
+    busy: bool,
+    error: Option<SharedString>,
+    /// What is typed when it is connected is kept as it is typed.
+    _typed: Vec<Subscription>,
+}
+
+impl Joining {
+    /// Tells its pages apart: each begins at its top.
+    pub fn long(&self) -> usize {
+        self.fields.len()
+    }
+}
+
+fn typed(form: &Joining, i: usize, cx: &gpui::App) -> String {
+    form.fields.get(i).map(|f| f.read(cx).text().trim().to_owned()).unwrap_or_default()
+}
+
+impl Readest {
+    fn service(&self, picture: &'static str, title: &'static str, status: String, to: Sub, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        div().id(title).group(title).role(Role::Button).aria_label(title).w_full().ml(px(-1.)).py_3().flex().items_center().gap_3().cursor_pointer()
+            .child(div().size_9().flex_none().rounded_full().flex().items_center().justify_center().bg(t.base200).group_hover(title, move |s| s.bg(t.base300.opacity(0.7))).child(icon(picture, 20., t.faint(0.7))))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).child(div().truncate().text_size(px(11.9)).line_height(px(17.)).text_color(t.faint(0.65)).child(status)))
+            .child(icon("MdChevronRight", 20., t.faint(0.5)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.join(to, cx);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    pub fn integrations_tab(&self, cx: &mut Context<Self>) -> Div {
+        let (t, s) = (self.theme, &self.settings);
+        let status = |on: bool, name: &str| match (on, name) {
+            (false, _) => "Not connected".to_owned(),
+            (true, "") => "Connected".to_owned(),
+            (true, name) => format!("Connected as {name}"),
+        };
+        div()
+            .child(
+                div().mt_4().mb_6().px_4().child(div().mb(px(6.)).text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("Integrations"))
+                    .child(div().text_sm().line_height(px(22.)).text_color(t.faint(0.7)).child("Connect Readest to external services for sync, highlights, and catalogs.")),
+            )
+            .child(ui::heading("Reading Sync", &t))
+            .child(card([
+                self.service("RiBookOpenLine", "KOReader", status(s.kosync.enabled, &s.kosync.username), Sub::Kosync, cx),
+                self.service("RiBookReadLine", "Readwise", status(s.readwise.enabled, ""), Sub::Readwise, cx),
+            ], &t))
+    }
+
+    /// Opens the page of a service, with what is typed there.
+    pub fn join(&mut self, to: Sub, cx: &mut Context<Self>) {
+        let mut field = |hint: &'static str, text: String, secret: bool, lines: bool| {
+            cx.new(|cx| {
+                let mut field = Field::new(hint, cx);
+                field.set(text, cx);
+                field = if secret { field.secret() } else { field };
+                if lines { field.lines() } else { field }
+            })
+        };
+        let k = &self.settings.kosync;
+        let headers = "CF-Access-Client-Id: your-client-id\nCF-Access-Client-Secret: your-client-secret";
+        let fields = match to {
+            Sub::Kosync if !k.userkey.is_empty() => vec![field("Readest", if k.device_name.is_empty() { kosync::default_name() } else { k.device_name.clone() }, false, false), field(headers, web::typed(&k.custom_headers), false, true)],
+            Sub::Kosync => vec![
+                field("https://koreader.sync.server", k.server_url.clone(), false, false),
+                field("Your Username", k.username.clone(), false, false),
+                field("Your Password", String::new(), true, false),
+                field(headers, web::typed(&k.custom_headers), false, true),
+            ],
+            Sub::Readwise => vec![field("Paste your Readwise access token", String::new(), true, false), field(readwise::SERVER, self.settings.readwise.base_url.clone().unwrap_or_default(), false, false)],
+            _ => Vec::new(),
+        };
+        let connected = to == Sub::Kosync && !k.userkey.is_empty();
+        let _typed = if connected { fields.iter().map(|f| cx.subscribe(f, |this, _, _: &Typed, cx| this.keep_typed(cx))).collect() } else { Vec::new() };
+        self.joining = Some(Joining { fields, self_signed: k.allow_self_signed_cert, busy: false, error: None, _typed });
+        self.sub = Some(to);
+    }
+
+    fn keep_typed(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.joining else { return };
+        let (name, headers) = (typed(form, 0, cx), web::headers(form.fields[1].read(cx).text()));
+        form.error = headers.as_ref().err().map(|e| e.clone().into());
+        self.set(|s| {
+            s.kosync.device_name = name;
+            if let Ok(headers) = headers {
+                s.kosync.custom_headers = headers;
+            }
+        });
+        cx.notify();
+    }
+
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.joining.as_mut().filter(|f| !f.busy) else { return };
+        let (a, b, c) = (typed(form, 0, cx), typed(form, 1, cx), form.fields.get(2).map(|f| f.read(cx).text().to_owned()).unwrap_or_default());
+        type Done = Box<dyn FnOnce(&mut readest_core::library::Settings) + Send>;
+        let work: Box<dyn FnOnce() -> Result<Done, String> + Send> = match self.sub {
+            Some(Sub::Kosync) if !a.is_empty() && !b.is_empty() && !c.is_empty() => {
+                let headers = match web::headers(form.fields[3].read(cx).text()) {
+                    Ok(headers) => headers,
+                    Err(e) => {
+                        form.error = Some(e.into());
+                        return cx.notify();
+                    }
+                };
+                let k = Kosync { server_url: a, username: b, custom_headers: headers, allow_self_signed_cert: form.self_signed, ..self.settings.kosync.clone() };
+                Box::new(move || {
+                    let k = k.connect(&c).map_err(|e| format!("Failed to connect: {e}"))?;
+                    Ok(Box::new(move |s| s.kosync = k))
+                })
+            }
+            Some(Sub::Readwise) if !a.is_empty() => {
+                let r = Readwise { access_token: a, base_url: Some(b).filter(|b| !b.is_empty()), enabled: true, ..self.settings.readwise.clone() };
+                Box::new(move || match r.check() {
+                    Ok(true) => Ok(Box::new(move |s| s.readwise = r)),
+                    Ok(false) => Err("Invalid Readwise access token".into()),
+                    Err(_) => Err("Unable to connect to Readwise. Please check your network connection.".into()),
+                })
+            }
+            _ => return,
+        };
+        (form.busy, form.error) = (true, None);
+        let (to, done) = (self.sub, apart(work));
+        cx.spawn(async move |this, cx| {
+            let done = done.await.unwrap_or_else(|_| Err("Connection error".into()));
+            let _ = this.update(cx, |this, cx| {
+                match done {
+                    Ok(keep) => {
+                        this.set(|s| keep(s));
+                        if let Some(to) = to.filter(|_| this.sub == to) {
+                            this.join(to, cx);
+                        }
+                        this.pull_place(cx);
+                        this.notes_changed(cx);
+                    }
+                    Err(e) => {
+                        if let Some(form) = &mut this.joining {
+                            (form.busy, form.error) = (false, Some(e.into()));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A field under its name.
+    pub fn labeled(&self, label: &'static str, field: &Entity<Field>, tall: bool) -> Div {
+        let t = &self.theme;
+        div().flex().flex_col().gap(px(6.))
+            .child(div().pl_4().text_size(px(11.2)).line_height(px(16.8)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label))
+            .child(ui::input(field, t).when(tall, |el| el.h(px(96.))))
+    }
+
+    fn wrong(&self) -> Option<Div> {
+        self.joining.as_ref()?.error.clone().map(|e| div().px_4().text_sm().text_color(theme::hsla(0xef4444)).child(e))
+    }
+
+    fn connects(&self, ready: bool, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let busy = self.joining.as_ref().is_some_and(|f| f.busy);
+        div().flex().justify_end().child(ui::plate(if busy { "Connecting…" } else { "Connect" }, t.primary, t.base100, &t).px_5().when(busy || !ready, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| this.connect(cx))))
+    }
+
+    fn disconnects(&self, cx: &mut Context<Self>, does: fn(&mut Self)) -> Div {
+        let red = theme::hsla(0xef4444);
+        div().flex().justify_end().child(
+            div().id("disconnect").role(Role::Button).aria_label("Disconnect").h_10().px_4().flex().items_center().rounded_lg().text_sm().font_weight(FontWeight::MEDIUM).text_color(red).cursor_pointer().hover(move |s| s.bg(red.opacity(0.1))).child("Disconnect")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    does(this);
+                    if let Some(to) = this.sub {
+                        this.join(to, cx);
+                    }
+                    cx.notify();
+                })),
+        )
+    }
+
+    fn self_signed(&self, on: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let knob = ui::switch("Allow Self-Signed Certificate", on, &t).on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(form) = &mut this.joining {
+                form.self_signed = !on;
+            }
+            if !this.settings.kosync.userkey.is_empty() {
+                this.set(|s| s.kosync.allow_self_signed_cert = !on);
+            }
+            cx.notify();
+        }));
+        div().child(div().px_4().mb_2().text_xs().line_height(px(17.)).text_color(t.faint(0.65)).child("Skips certificate checks for this server. Turn it off if the server has a valid certificate"))
+            .child(card([ui::row("Allow Self-Signed Certificate", knob)], &t)).into_any_element()
+    }
+
+    fn about(&self, says: String) -> Div {
+        div().mt(px(-10.)).mb_5().px_4().text_sm().line_height(px(22.)).text_color(self.theme.faint(0.7)).child(says)
+    }
+
+    pub fn kosync_page(&self, cx: &mut Context<Self>) -> Div {
+        let (t, k) = (self.theme, &self.settings.kosync);
+        let page = self.trail("Integrations", "KOReader Sync", cx);
+        let Some(form) = &self.joining else { return page };
+        let headers = |field| {
+            div().flex().flex_col().gap(px(6.)).child(self.labeled("Custom Headers (optional)", field, true)).child(div().px_4().text_xs().text_color(t.faint(0.6)).child("Add one header per line using \"Header-Name: value\"."))
+        };
+        if k.userkey.is_empty() {
+            let ready = (0..3).all(|i| !typed(form, i, cx).is_empty());
+            return div().child(page).child(self.about("Connect to your KOReader Sync server.".into())).child(
+                div().flex().flex_col().gap_4()
+                    .child(self.labeled("Server URL", &form.fields[0], false))
+                    .child(self.self_signed(form.self_signed, cx))
+                    .child(self.labeled("Username", &form.fields[1], false))
+                    .child(self.labeled("Password", &form.fields[2], false))
+                    .child(headers(&form.fields[3]))
+                    .children(self.wrong())
+                    .child(self.connects(ready, cx)),
+            );
+        }
+        let by_name = k.checksum_method == "filename";
+        let format = k.filename_format.clone().unwrap_or_else(|| "original".into());
+        let mut rows = vec![
+            self.toggle("Sync Server Connected", k.enabled, cx, |s, on| s.kosync.enabled = on),
+            self.choice("Sync Strategy", &k.strategy, options([("prompt", "Ask on conflict"), ("silent", "Always use latest"), ("send", "Send only"), ("receive", "Receive only")]), cx, |s, v| s.kosync.strategy = v),
+            self.choice("Checksum Method", &k.checksum_method, options([("binary", "File Content"), ("filename", "File Name")]), cx, |s, v| s.kosync.checksum_method = v),
+        ];
+        if by_name {
+            rows.push(self.choice("File Name Format", &format, options([("original", "Original"), ("author-title", "Author - Title"), ("title-author", "Title - Author")]), cx, |s, v| s.kosync.filename_format = Some(v)));
+        }
+        rows.push(self.toggle("Send Document Metadata", k.send_metadata, cx, |s, on| s.kosync.send_metadata = on));
+        rows.push(ui::row("Device Name", div().w(px(220.)).h_5().child(form.fields[0].clone())));
+        div().child(page).child(self.about(format!("Sync as {}", k.username))).child(
+            div().flex().flex_col().gap_5()
+                .child(card(rows, &t))
+                .when(by_name, |el| {
+                    el.child(self.tips(&[if format == "original" {
+                        "File Name uses the original filename, including its extension."
+                    } else {
+                        "File Name Format builds the name from the title and authors, like KOReader names OPDS downloads."
+                    }]))
+                })
+                .child(self.self_signed(k.allow_self_signed_cert, cx))
+                .child(headers(&form.fields[1]))
+                .children(self.wrong())
+                .child(self.disconnects(cx, |this| {
+                    this.set(|s| (s.kosync.userkey, s.kosync.enabled, s.kosync.username) = (String::new(), false, String::new()));
+                })),
+        )
+    }
+
+    pub fn readwise_page(&self, cx: &mut Context<Self>) -> Div {
+        let (t, r) = (self.theme, &self.settings.readwise);
+        let page = self.trail("Integrations", "Readwise", cx);
+        let Some(form) = &self.joining else { return page };
+        if r.access_token.is_empty() {
+            let link = div().id("token-page").text_color(t.primary).cursor_pointer().child("readwise.io/access_token").on_click(cx.listener(|_, _, _, cx| cx.open_url("https://readwise.io/access_token")));
+            let about = div().mt(px(-10.)).mb_5().px_4().text_sm().line_height(px(22.)).text_color(t.faint(0.7)).child("Connect your Readwise account to sync highlights. Get your access token at").child(link);
+            return div().child(page).child(about).child(
+                div().flex().flex_col().gap_4()
+                    .child(self.labeled("Access Token", &form.fields[0], false))
+                    .child(div().flex().child(self.fold("Advanced", "", 4., cx).gap_2()))
+                    .when(self.unfolded.contains("Advanced"), |el| {
+                        el.child(self.labeled("Custom URL", &form.fields[1], false))
+                            .child(self.tips(&["Leave blank to use the official Readwise API. Set a custom URL only to target a self-hosted, Readwise-compatible service."]))
+                    })
+                    .children(self.wrong())
+                    .child(self.connects(!typed(form, 0, cx).is_empty(), cx)),
+            );
+        }
+        let last = if r.last_synced_at == 0 { "Never".to_owned() } else { crate::dialogs::when(r.last_synced_at) };
+        let mut rows = vec![
+            self.toggle("Sync Enabled", r.enabled, cx, |s, on| s.readwise.enabled = on),
+            self.toggle("Include Book Cover", r.include_cover_image, cx, |s, on| s.readwise.include_cover_image = on),
+        ];
+        if let Some(url) = &r.base_url {
+            rows.push(ui::row("Custom URL", div().max_w(px(260.)).truncate().text_color(t.faint(0.7)).child(url.clone())));
+        }
+        div().child(page).child(self.about(format!("Connected to Readwise. Last synced {last}."))).child(
+            div().flex().flex_col().gap_5().child(card(rows, &t)).child(self.disconnects(cx, |this| {
+                this.set(|s| s.readwise = Readwise { base_url: s.readwise.base_url.take(), ..Default::default() });
+            })),
+        )
+    }
+}

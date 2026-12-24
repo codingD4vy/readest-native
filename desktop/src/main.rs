@@ -13,6 +13,7 @@ mod color;
 mod dialogs;
 mod drawing;
 mod field;
+mod integrations;
 mod keep;
 mod keys;
 mod lookup;
@@ -147,6 +148,7 @@ pub struct Readest {
     pub voices: voices::Shelf,
     pub dictionaries: lookup::Opened,
     pub naming: Option<settings::Naming>,
+    pub joining: Option<settings::Joining>,
     pub learning: Option<keys::Learning>,
     /// The books' metadata is read again: how far that is.
     refreshing: Option<SharedString>,
@@ -172,10 +174,12 @@ impl Readest {
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         // What was typed in is gone: keys are for the app again.
         cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)).detach();
-        cx.observe_window_activation(window, |this, window, _| {
-            if window.is_window_active() {
+        cx.observe_window_activation(window, |this, window, cx| {
+            let active = window.is_window_active();
+            if active {
                 this.sync.ask(this.reader.as_ref().map_or(Do::Library, |r| Do::Book(r.book.hash.clone())));
             }
+            this.links_active(active, cx);
         })
         .detach();
         let mut shelf = shelf::Shelf::new(window, cx);
@@ -187,7 +191,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None,
+            naming: None, joining: None,
             learning: None,
             alone: book.is_some(),
             changed: false,
@@ -492,8 +496,10 @@ impl Readest {
             return;
         }
         if let Some(dialog) = self.dialog.take() {
-            if let Dialog::SignIn(_) = dialog {
-                self.sync.ask(Do::CancelSignIn);
+            match dialog {
+                Dialog::SignIn(_) => self.sync.ask(Do::CancelSignIn),
+                Dialog::Conflict => self.end_conflict(),
+                _ => {}
             }
             self.going = Some((dialog, std::time::Instant::now()));
         }

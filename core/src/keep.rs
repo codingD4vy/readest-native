@@ -32,9 +32,10 @@ const READ: &[&str] = &[
 const VIEW_TOO: &[&str] = &["ttsRate", "ttsSentenceGap", "ttsParagraphGap", "ttsPauseAfterSentence"];
 /// Only this app has these where it has them.
 const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryThemeColor", "ttsPreferredVoices", "ttsFavoriteVoices", "syncBooks"];
-/// This device's: neither saved nor taken from a backup. Fonts and pictures have files, which a backup hasn't.
+/// This device's: neither saved nor taken from a backup. Fonts and pictures have files, which a backup hasn't; services have keys, which
+/// are not to lie about in one.
 const DEVICE: &[&str] = &[
-    "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible",
+    "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "kosync", "readwise",
 ];
 
 fn fields(settings: &Settings) -> Map<String, Value> {

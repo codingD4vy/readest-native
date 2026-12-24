@@ -132,6 +132,7 @@ pub struct Reader {
     pub drawing: Option<crate::drawing::Drawing>,
     pub negatives: crate::page::Negatives,
     pub ruler: crate::ruler::Ruler,
+    pub links: crate::integrations::Links,
     _news: Task<()>,
 }
 
@@ -191,7 +192,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), _news: news,
+            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), _news: news,
         })
     }
 
@@ -324,6 +325,23 @@ impl Readest {
         }
     }
 
+    /// Words that show for a moment at the page's top.
+    pub fn hint(&mut self, says: &'static str, cx: &mut Context<Self>) {
+        let gone = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(r) = &mut this.reader {
+                    r.hint = None;
+                }
+                cx.notify();
+            });
+        });
+        if let Some(r) = &mut self.reader {
+            r.hint = Some((says.into(), gone));
+        }
+        cx.notify();
+    }
+
     fn told(&mut self, tell: Tell<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
         let turns = self.turns_pages();
         let Some(r) = &mut self.reader else { return };
@@ -337,6 +355,7 @@ impl Readest {
             Tell::Sample { voice, text, lang } => self.play_sample(voice, text, lang, cx),
             Tell::Page(page) => {
                 crate::times::arrived();
+                let first = r.page.is_none();
                 if turns && page.turned != 0 && let Some(from) = r.page.clone() {
                     r.turning = Some(Turning::new(from, page.turned > 0));
                 }
@@ -369,6 +388,9 @@ impl Readest {
                     (r.chosen, r.reading, r.writing) = (None, false, None);
                 }
                 self.ruler_on_page();
+                if first {
+                    self.pull_place(cx);
+                }
             }
             Tell::Selection(selection) => {
                 if selection.is_some() {
@@ -396,6 +418,7 @@ impl Readest {
             Tell::Notes(notes) => {
                 r.notes = Arc::new(notes);
                 r.side.noted();
+                self.notes_changed(cx);
             }
             Tell::Moved(at, of) => {
                 let hash = r.book.hash.clone();
@@ -403,19 +426,10 @@ impl Readest {
                 lock(&self.library).read(&hash, (at, of));
                 self.shelf.stale = true;
                 self.sync.ask(Do::Changed);
+                self.place_moved();
             }
-            Tell::Synced => {
-                let gone = cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(2)).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(r) = &mut this.reader {
-                            r.hint = None;
-                        }
-                        cx.notify();
-                    });
-                });
-                r.hint = Some(("Reading Progress Synced".into(), gone));
-            }
+            Tell::Synced => self.hint("Reading Progress Synced", cx),
+            tell @ (Tell::KoWhere(..) | Tell::KoRemote { .. }) => self.linked(tell, cx),
             Tell::Failed(e) => {
                 // One that never showed a page didn't open: back to the shelf.
                 if r.page.is_none() {

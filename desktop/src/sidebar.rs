@@ -256,6 +256,7 @@ impl Readest {
                             .min_w(px(220.))
                             .child(self.pick("Show Book Details", "", cx, move |this, _, cx| this.show_details(&hash, cx)))
                             .child(export)
+                            .children(self.link_items(cx))
                             .child(ui::rule(&t))
                             .child(self.pick("About Readest", "", cx, |this, _, _| this.show_about())),
                     ))

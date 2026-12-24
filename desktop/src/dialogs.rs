@@ -37,6 +37,8 @@ pub enum Dialog {
     Shortcuts,
     /// A dictionary's name, or a page to look words up on.
     Naming,
+    /// Which of two places a book is at.
+    Conflict,
 }
 
 pub struct Groups {
@@ -79,6 +81,12 @@ pub fn goodreads(book: &Book) -> String {
 fn date(ms: u64) -> String {
     let time = jiff::Timestamp::from_millisecond(ms as i64).map(|t| t.to_zoned(jiff::tz::TimeZone::system()));
     time.map(|t| t.strftime("%B %-d, %Y").to_string()).unwrap_or_default()
+}
+
+/// A day and its time.
+pub fn when(ms: u64) -> String {
+    let time = jiff::Timestamp::from_millisecond(ms as i64).map(|t| t.to_zoned(jiff::tz::TimeZone::system()));
+    time.map(|t| t.strftime("%x, %X").to_string()).unwrap_or_default()
 }
 
 /// A date from a book's metadata, or what is there of it.
@@ -185,6 +193,7 @@ impl Readest {
             Dialog::Bookshelves(m) => self.render_bookshelves(m, window, cx),
             Dialog::Keep(k) => self.render_keep(k, window, cx),
             Dialog::Naming => self.render_naming(cx)?,
+            Dialog::Conflict => self.render_conflict(cx)?,
             Dialog::Shortcuts => self.render_shortcuts(cx),
         })
     }
