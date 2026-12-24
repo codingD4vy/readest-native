@@ -336,6 +336,37 @@ impl Section {
             .collect()
     }
 
+    /// What is on `tile` from a place on, or of all: a box for each line of text, and one for each picture.
+    pub fn after(&mut self, tile: usize, from: Option<Place>) -> Vec<(Rect, bool)> {
+        self.scroll_to(tile);
+        let (width, height) = (self.width, self.height);
+        let rect = |r: blitz_dom::BoundingRect| Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 };
+        let (mut out, mut stack, mut begun, mut beyond) = (Vec::new(), vec![self.doc.root_element().id], from.is_none(), 0);
+        // ponytail: some texts in a row that are on later tiles end it; one placed back by the book's CSS after those would be missed.
+        while let Some(id) = stack.pop().filter(|_| beyond < 16) {
+            let Some(n) = self.doc.get_node(id) else { continue };
+            let here = from.filter(|p| p.node == id);
+            begun |= here.is_some();
+            let picture = Dom(&self.doc).is(id, &["img", "svg", "image", "video", "canvas", "math"]);
+            if !picture {
+                stack.extend(n.children.iter().rev());
+            }
+            let found: Vec<Rect> = match self.text(id) {
+                Some(text) if begun => self.doc.text_rects(id, here.map_or(0, |p| p.offset), text.len()).into_iter().map(rect).collect(),
+                None if begun && picture && here.is_none() => self.doc.get_client_bounding_rect(id).map(rect).into_iter().collect(),
+                _ => continue,
+            };
+            let found: Vec<Rect> = found.into_iter().filter(|r| r.width > 0.0).collect();
+            match found.first() {
+                Some(r) if r.x >= width || r.y >= height => beyond += 1,
+                Some(_) => beyond = 0,
+                None => {}
+            }
+            out.extend(found.into_iter().filter(|r| r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height).map(|r| (r, picture)));
+        }
+        out
+    }
+
     /// The text of a range, a line for each paragraph.
     pub fn text_of(&self, start: Place, end: Place) -> String {
         let mut paragraphs: Vec<(NodeId, String)> = Vec::new();

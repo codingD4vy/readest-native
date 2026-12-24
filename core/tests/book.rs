@@ -792,7 +792,7 @@ fn voicing(asked: Arc<std::sync::Mutex<Vec<(String, String)>>>) -> Voicing {
     };
     Voicing {
         say: Arc::new(say), device: Box::new(device), pace: Pace { rate: 1.0, sentence_gap: 0.15, paragraph_gap: 0.3 },
-        voices: [("en".to_owned(), "en-GB-OliverNeural".to_owned())].into(), pause_after: false, by_word: true, selection: false,
+        voices: [("en".to_owned(), "en-GB-OliverNeural".to_owned())].into(), pause_after: false, by_word: true, hides: true, selection: false,
     }
 }
 
@@ -814,21 +814,26 @@ fn a_book_is_read_aloud() {
     let asked = Arc::default();
     ui.0.send(Ask::Aloud(Aloud::Start(Box::new(voicing(Arc::clone(&asked)))))).unwrap();
     // The page is turned after the voice, and what is heard is on it.
-    let (mut spoken, mut pages) = (0, vec![chapter.number]);
+    let (mut spoken, mut hides, mut pages) = (0, 0, vec![chapter.number]);
     while pages.len() < 4 {
         ui.until(|t| match t {
             Tell::Page(p) => {
                 assert!(!p.spoken.is_empty(), "page {} shows what is heard", p.number);
                 (p.number != *pages.last().unwrap()).then(|| pages.push(p.number))
             }
-            Tell::Spoken(r) => {
+            Tell::Spoken(r, ahead) => {
                 spoken += (r.len() == 1) as usize;
+                // A word that is heard isn't hidden; before its first, all of a sentence is.
+                let hidden = |r: &readest_core::section::Rect| ahead.iter().any(|(a, _)| a.contains(r.x + r.width / 2.0, r.y + r.height / 2.0));
+                let n = r.iter().filter(|r| hidden(r)).count();
+                assert!(n == 0 || n == r.len(), "{r:?} {ahead:?}");
+                hides += (!ahead.is_empty()) as usize;
                 Some(())
             }
             _ => None,
         });
     }
-    assert!(pages.windows(2).all(|w| w[1] > w[0]) && spoken > 50, "{pages:?} {spoken}");
+    assert!(pages.windows(2).all(|w| w[1] > w[0]) && spoken > 50 && hides > 50, "{pages:?} {spoken} {hides}");
     let first = asked.lock().unwrap()[..3].to_vec();
     assert!(first.iter().all(|a| a.1 == "en-GB-OliverNeural") && !first[1].0.contains("  "), "{first:?}");
     let heard = ui.heard(|h| h.playing && h.at > 0.0);
@@ -852,7 +857,7 @@ fn a_book_is_read_aloud() {
     let mut large = style();
     large.settings.default_font_size *= 1.4;
     ui.0.send(Ask::Style(Box::new(large))).unwrap();
-    ui.until(|t| match t { Tell::Page(p) if !p.spoken.is_empty() => Some(()), Tell::Spoken(r) if !r.is_empty() => Some(()), _ => None });
+    ui.until(|t| match t { Tell::Page(p) if !p.spoken.is_empty() => Some(()), Tell::Spoken(r, _) if !r.is_empty() => Some(()), _ => None });
     // On to the next chapter, unless the timer ends it with this one.
     ui.0.send(Ask::Aloud(Aloud::Timer(Timer::ChapterEnd))).unwrap();
     ui.0.send(Ask::Aloud(Aloud::Seek(still.all - 4.0))).unwrap();

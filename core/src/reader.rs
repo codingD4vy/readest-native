@@ -139,8 +139,8 @@ pub enum Tell<P> {
     Web(String),
     /// All there are, for the lists of them.
     Notes(Vec<Note>),
-    /// What is heard now is here on the page.
-    Spoken(Vec<Rect>),
+    /// What is heard now is here on the page; and what is hidden until then, whether as a picture.
+    Spoken(Vec<Rect>, Vec<(Rect, bool)>),
     /// How the reading aloud goes; none when it is over.
     Aloud(Option<Box<Heard>>),
     /// The reader moved to this page of so many, or changed a note: there is something to sync.
@@ -171,6 +171,8 @@ pub struct Page<P> {
     pub reached: Vec<Rect>,
     /// What is read aloud.
     pub spoken: Vec<Rect>,
+    /// What isn't read aloud yet, where that is to be hidden: text, and pictures (`true`).
+    pub ahead: Vec<(Rect, bool)>,
     /// The note over the page.
     pub note: Option<Popup<P>>,
     /// What is drawn on the page, and where that picture goes; and what is picked of it.
@@ -384,6 +386,8 @@ struct Reader<'a, P> {
     found: Option<Part>,
     reached: Option<Part>,
     spoken: Option<Part>,
+    /// Up to where it has been read aloud, where the rest is hidden.
+    heard_to: Option<(usize, crate::speech::text::At)>,
     aloud: Option<aloud::Reading>,
     over_page: Option<note::Over<P>>,
     under: Under,
@@ -411,7 +415,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, aloud: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
+            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, heard_to: None, aloud: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -661,7 +665,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.screens = Default::default();
         self.numbered = false;
         self.sections.clear();
-        self.spoken = None;
+        (self.spoken, self.heard_to) = (None, None);
         if let Some(r) = &mut self.aloud {
             r.stale = true;
         }
@@ -1435,6 +1439,28 @@ impl<'a, P: Clone> Reader<'a, P> {
         Ok(out)
     }
 
+    /// Where on the screen is what wasn't read aloud yet.
+    fn ahead(&mut self) -> Result<Vec<(Rect, bool)>> {
+        use crate::speech::text::At;
+        let Some((section, to)) = self.heard_to else { return Ok(Vec::new()) };
+        let screen = self.screen(self.at)?;
+        let places = self.places(&screen);
+        let mut out = Vec::new();
+        for (&(i, tile), &(place, scale)) in screen.iter().zip(&places).filter(|(s, _)| s.0 >= section) {
+            let to = Some(to).filter(|_| i == section);
+            let found = match (&self.doc, to) {
+                (Doc::Epub(_), Some(At::Epub(from))) => self.section(i)?.after(tile, Some(from)),
+                (Doc::Epub(_), _) => self.section(i)?.after(tile, None),
+                (Doc::Pdf { .. }, to) => {
+                    let from = if let Some(At::Pdf(from)) = to { from } else { 0 };
+                    self.text(i).rects(&(from..usize::MAX)).into_iter().map(|r| (r, false)).collect()
+                }
+            };
+            out.extend(found.into_iter().map(|(r, picture)| (r.placed(scale, place.x, place.y), picture)));
+        }
+        Ok(out)
+    }
+
     fn select(&mut self, part: Option<Part>) -> Result<()> {
         self.selected = part;
         let Some(part) = self.selected.clone() else {
@@ -1786,7 +1812,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.shown = self.highlights()?;
         let marked = [self.found.clone(), self.reached.clone(), self.spoken.clone()].map(|part| part.map_or(Ok(Vec::new()), |part| self.rects(&part)));
         let [found, reached, spoken] = marked;
-        let (found, reached, spoken) = (found?, reached?, spoken?);
+        let (found, reached, spoken, ahead) = (found?, reached?, spoken?, self.ahead()?);
         let ((number, numbers), printed, contents) = (self.told_number()?, self.printed()?, self.contents_entry());
         let left = self.left(contents)?;
         let (i, part) = self.progress()?;
@@ -1800,7 +1826,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         });
         let (ink, picked) = self.inked()?;
         let page = Page {
-            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, printed, left, progress, found, reached, spoken, back,
+            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, printed, left, progress, found, reached, spoken, ahead, back,
             note: self.popup(),
             contents,
             highlights: self.shown.clone(),

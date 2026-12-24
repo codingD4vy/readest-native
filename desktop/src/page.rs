@@ -93,6 +93,7 @@ struct Marks {
     found: Vec<Rect>,
     reached: Vec<Rect>,
     spoken: (Vec<Rect>, String, Hsla),
+    ahead: Vec<(Rect, bool)>,
     opacity: f32,
     t: Theme,
     negatives: Negatives,
@@ -132,6 +133,14 @@ impl Marks {
             let red = theme::hsla(0xff0000);
             window.paint_quad(fill(quad(r, origin), red.opacity(0.)).corner_radii(px(3.)).border_widths(px(2.)).border_color(red));
         }
+        for (r, picture) in self.ahead.iter().filter(|(r, _)| over && within_it(&r)) {
+            let color = behind(tile, r).filter(|_| !picture);
+            let color = color.unwrap_or_else(|| tile.paper.map_or(self.t.paper, |[r, g, b]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)));
+            // Letters reach over their boxes, a hyphen beyond them.
+            let (below, beside) = if *picture { (1., 1.) } else { ((r.height * 0.3).min(8.), (r.height * 0.5).min(12.)) };
+            let grown = Rect { x: r.x - 1., y: r.y - 1., width: r.width + 1. + beside, height: r.height + 1. + below };
+            window.paint_quad(fill(quad(&grown, origin), theme::hsla(color)));
+        }
         // On ink a tint is a grey smear: what is marked shows as the page's negative there.
         let mut turned: Vec<&Rect> = self.highlights.iter().filter(|h| self.is_negative(h)).flat_map(|h| &h.rects).filter(within_it).collect();
         if self.t.eink {
@@ -155,6 +164,24 @@ impl Marks {
     fn is_negative(&self, h: &Shown) -> bool {
         self.t.negative && !["underline", "squiggly"].contains(&&*h.style)
     }
+}
+
+/// The color a line of text is on, where that isn't the page's: the one most of its place has.
+fn behind(tile: &Tile<Arc<RenderImage>>, r: &Rect) -> Option<u32> {
+    let size = tile.image.size(0);
+    let (width, height) = (i32::from(size.width) as usize, i32::from(size.height) as usize);
+    let (pixels, scale) = (tile.image.as_bytes(0)?, width as f32 / tile.rect.width);
+    let at = |v: f32, most: usize| ((v * scale).max(0.) as usize).min(most);
+    let (x, y) = (r.x - tile.rect.x, r.y - tile.rect.y);
+    let mut found: HashMap<[u8; 4], usize> = HashMap::new();
+    for y in (at(y, height)..at(y + r.height, height)).step_by(3) {
+        for x in (at(x, width)..at(x + r.width, width)).step_by(5) {
+            let i = (y * width + x) * 4;
+            *found.entry([pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]).or_default() += 1;
+        }
+    }
+    let [b, g, r, a] = *found.iter().max_by_key(|f| f.1)?.0;
+    (a == 255).then_some(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))
 }
 
 fn quad(r: &Rect, origin: Point<Pixels>) -> Bounds<Pixels> {
@@ -220,6 +247,7 @@ impl Readest {
             found: page.map(|p| p.found.clone()).unwrap_or_default(),
             reached: page.filter(|_| r.reached.is_some()).map(|p| p.reached.clone()).unwrap_or_default(),
             spoken: (r.listening.spoken.clone(), self.settings.tts_highlight_style.clone(), crate::aloud::color_of(&self.settings.tts_highlight_color)),
+            ahead: r.listening.ahead.clone(),
             opacity: self.settings.highlight_opacity,
             t,
             negatives: r.negatives.clone(),
@@ -286,6 +314,7 @@ impl Readest {
             found: Vec::new(),
             reached: Vec::new(),
             spoken: Default::default(),
+            ahead: Vec::new(),
             opacity: self.settings.highlight_opacity,
             t,
             negatives: r.negatives.clone(),

@@ -360,7 +360,7 @@ impl Readest {
                 }
                 let kept = |id: &gpui::ImageId| page.tiles.iter().chain(page.note.iter().flat_map(|n| &n.tiles)).any(|t| t.image.id == *id);
                 r.negatives.borrow_mut().retain(|id, _| kept(id));
-                r.listening.spoken = page.spoken.clone();
+                (r.listening.spoken, r.listening.ahead) = (page.spoken.clone(), page.ahead.clone());
                 r.page = Some(Arc::from(page));
                 if r.chosen.is_some() && r.shown().is_none() {
                     (r.chosen, r.reading, r.writing) = (None, false, None);
@@ -375,7 +375,7 @@ impl Readest {
                     self.quick_action(window, cx);
                 }
             }
-            Tell::Spoken(rects) => r.listening.spoken = rects,
+            Tell::Spoken(rects, ahead) => (r.listening.spoken, r.listening.ahead) = (rects, ahead),
             Tell::Aloud(heard) => {
                 let over = heard.is_none();
                 r.listening.hears(heard);
@@ -752,12 +752,15 @@ impl Readest {
     }
 
     pub fn render_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let style = self.page_style(window);
+        let (style, shows) = (self.page_style(window), self.shows());
         let t = self.theme;
         let r = self.reader.as_mut().expect("an open book");
         if style != r.style {
             r.style = style.clone();
             r.ask(Ask::Style(Box::new(style)));
+        }
+        if std::mem::replace(&mut r.listening.shows, shows) != shows {
+            r.ask(Ask::Aloud(readest_core::reader::Aloud::Shows(shows.0, shows.1)));
         }
         if r.glide.rolls() {
             let step = r.glide.step();

@@ -62,6 +62,7 @@ impl Readest {
                 self.choice("Style", &s.tts_highlight_style, styles, cx, |s, v| s.tts_highlight_style = v),
                 row("Color", color),
                 row("Quick Colors", div().my_4().max_w(gpui::relative(0.65)).flex().flex_wrap().justify_end().gap_2().children(dots)),
+                self.toggle_noted(true, "Hide Text Ahead of Highlight", "Gradually reveal text as Read Aloud reaches it", s.tts_hide_text_ahead, cx, |s, v| s.tts_hide_text_ahead = v),
             ], &t))
             .child(heading("Media Info", &t))
             .child(card([

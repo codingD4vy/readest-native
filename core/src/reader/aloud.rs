@@ -18,6 +18,8 @@ pub struct Voicing {
     pub pause_after: bool,
     /// Marks each word, or only the sentence.
     pub by_word: bool,
+    /// What wasn't read yet is hidden.
+    pub hides: bool,
     /// From what is selected, not from the page's first sentence.
     pub selection: bool,
 }
@@ -40,7 +42,8 @@ pub enum Aloud {
     /// For a language.
     Voice(String, String),
     PauseAfter(bool),
-    ByWord(bool),
+    /// `by_word` and `hides`, as when it began.
+    Shows(bool, bool),
     /// The start of what is to be repeated, its end, and no more of it.
     Repeat,
     Timer(Timer),
@@ -83,6 +86,7 @@ pub(super) struct Reading {
     /// The section to come after them.
     next: usize,
     by_word: bool,
+    hides: bool,
     follows: bool,
     /// The sentence and word marked, and where the page was then.
     seen: Option<(usize, Option<Range<usize>>)>,
@@ -193,7 +197,7 @@ impl<P: Clone> Reader<'_, P> {
             Aloud::Pace(pace) => r.player.set(Some(pace), None),
             Aloud::Voice(lang, id) => r.player.set(None, Some((&lang, &id))),
             Aloud::PauseAfter(on) => r.player.pause_after(on),
-            Aloud::ByWord(on) => (r.by_word, r.seen) = (on, None),
+            Aloud::Shows(by_word, hides) => (r.by_word, r.hides, r.seen) = (by_word, hides, None),
             Aloud::Repeat => {
                 r.repeat = match r.repeat {
                     None => Some((line, None)),
@@ -313,7 +317,7 @@ impl<P: Clone> Reader<'_, P> {
             self.select(None)?;
         }
         self.aloud = Some(Reading {
-            player, lines, next, by_word: v.by_word, follows: true, seen: None, place: (self.at, self.over), heard: None, sheet: None, told: false, began: false,
+            player, lines, next, by_word: v.by_word, hides: v.hides, follows: true, seen: None, place: (self.at, self.over), heard: None, sheet: None, told: false, began: false,
             timer: Timer::Off, until: None, chapter: None, repeat: None, stale: false,
         });
         self.hear()
@@ -322,8 +326,9 @@ impl<P: Clone> Reader<'_, P> {
     fn end_reading(&mut self) -> Result<()> {
         self.aloud = None;
         (self.tell)(Tell::Aloud(None));
+        self.heard_to = None;
         if self.spoken.take().is_some() {
-            (self.tell)(Tell::Spoken(Vec::new()));
+            (self.tell)(Tell::Spoken(Vec::new(), Vec::new()));
         }
         Ok(())
     }
@@ -369,11 +374,19 @@ impl<P: Clone> Reader<'_, P> {
                 r.follows = !rects.is_empty();
             }
             r.seen = Some(seen);
+            // Before its first word is heard, all of a sentence is still to come.
+            let begins = r.by_word && word.is_none() && now.at < 0.5;
+            self.heard_to = r.part(now.line, word).filter(|_| r.hides).and_then(|part| Some(match part {
+                Part::Epub(section, a, b) => (section, In::Epub(if begins { a } else { b })),
+                Part::Pdf(page, range) => (page, In::Pdf(if begins { range.start } else { range.end })),
+                Part::Note(..) => return None,
+            }));
             self.spoken = part;
             if rects.is_empty() && r.follows && self.over_page.is_none() {
                 self.go_after_voice()?;
             } else {
-                (self.tell)(Tell::Spoken(rects));
+                let ahead = self.ahead()?;
+                (self.tell)(Tell::Spoken(rects, ahead));
             }
             r.place = (self.at, self.over);
         }

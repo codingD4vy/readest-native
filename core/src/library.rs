@@ -590,6 +590,7 @@ settings! {
     custom_tts_highlight_colors: Vec<String> = Vec::new(),
     /// `full` or `minimal`.
     tts_player_style: String = "full".into(),
+    tts_hide_text_ahead: bool = false,
     /// When the system is told what is read: `sentence`, `paragraph` or `chapter`.
     tts_media_metadata: String = "sentence".into(),
     /// What was said is kept for the next time, up to so many megabytes.
@@ -627,7 +628,7 @@ const VIEW: &[&str] = &[
     "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "fullscreenClickArea",
     "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
     "showInstantDrawButton", "copyWithCitation", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
-    "ttsPlayerStyle", "ttsMediaMetadata", "webtoonMode", "autoScrollSpeed",
+    "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "webtoonMode", "autoScrollSpeed",
 ];
 
 /// Those that are only ever the book's.
