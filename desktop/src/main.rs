@@ -152,6 +152,8 @@ pub struct Readest {
     pub dictionaries: lookup::Opened,
     pub naming: Option<settings::Naming>,
     pub joining: Option<settings::Joining>,
+    /// The reader's own instructions for the AI that explains words.
+    pub prompt: Entity<field::Field>,
     /// A catalog on the web that is looked through, where the shelf is; and one that is written.
     pub browser: Option<catalogs::Browser>,
     pub form: Option<catalogs::Form>,
@@ -192,12 +194,24 @@ impl Readest {
         if book.is_none() {
             shelf.changed(&library, cx);
         }
+        let prompt = cx.new(|cx| {
+            let mut f = field::Field::new("Explain the selected text in {{targetLang}}. Focus on historical context and word origins. Skip examples and synonyms.", cx).lines();
+            f.set(settings.dictionary_settings.context_system_prompt.clone().unwrap_or_default(), cx);
+            f
+        });
+        cx.subscribe(&prompt, |this, field, typed: &field::Typed, cx| {
+            if let field::Typed::Changed = typed {
+                let text = field.read(cx).text().to_owned();
+                this.set(|s| s.dictionary_settings.context_system_prompt = Some(text));
+            }
+        })
+        .detach();
         let mut this = Self {
             lock: locked.then(|| keep::Pin::new(keep::PinFor::Unlock)),
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, joining: None, browser: None, form: None,
+            naming: None, joining: None, prompt, browser: None, form: None,
             learning: None,
             alone: book.is_some(),
             changed: false,

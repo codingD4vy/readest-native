@@ -485,6 +485,35 @@ impl Section {
         rest.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(letters).collect()
     }
 
+    /// What is before and after a part, in its paragraph and the ones beside that: a thousand letters at most each.
+    pub fn around(&self, a: Place, b: Place) -> (String, String) {
+        const BLOCKS: [&str; 18] = ["p", "li", "blockquote", "dd", "dt", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "figcaption", "div", "section", "body"];
+        let dom = Dom(&self.doc);
+        let block = |n: NodeId| dom.up(n).find(|&n| BLOCKS.contains(&dom.tag(n))).unwrap_or(n);
+        let beside = |n: NodeId, after: bool| {
+            let all: Vec<NodeId> = dom.parent(n).map(|p| crate::cfi::children(dom.0, p)).unwrap_or_default().into_iter().filter(|&c| !dom.tag(c).is_empty()).collect();
+            let i = all.iter().position(|&c| c == n)?;
+            all.get(if after { i + 1 } else { i.checked_sub(1)? }).map(|&n| dom.text(n))
+        };
+        let (first, last) = (block(a.node), block(b.node));
+        let (mut head, mut tail) = (String::new(), String::new());
+        for (n, t) in dom.texts(first) {
+            if n == a.node {
+                head += t.get(..a.offset).unwrap_or_default();
+                break;
+            }
+            head += t;
+        }
+        for (_, t) in dom.texts(last).into_iter().skip_while(|t| t.0 != b.node) {
+            tail += if tail.is_empty() { t.get(b.offset..).unwrap_or_default() } else { t };
+        }
+        let plain = |t: String| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let before = plain(format!("{} {head}", beside(first, false).unwrap_or_default()));
+        let after = plain(format!("{tail} {}", beside(last, true).unwrap_or_default()));
+        let long = before.chars().count();
+        (before.chars().skip(long.saturating_sub(1000)).collect(), after.chars().take(1000).collect())
+    }
+
     /// The link at a point, or within a finger's width of it: a note's is a small thing to hit.
     pub fn link_at(&mut self, tile: usize, x: f32, y: f32) -> Option<NodeId> {
         let (x, y) = self.in_chapter(tile, x, y);

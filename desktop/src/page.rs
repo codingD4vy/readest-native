@@ -92,15 +92,24 @@ pub struct Tool {
     pub icon: &'static str,
 }
 
+/// So many rows and columns the tools have, 32 px each.
+fn grid(count: usize) -> (usize, usize) {
+    let rows = count.div_ceil((WIDE as usize - 16) / 32).max(1);
+    (rows, count.div_ceil(rows).max(1))
+}
+
 /// What can be done with what is selected, in Readest's order.
-pub const TOOLS: [Tool; 7] = [
+pub const TOOLS: [Tool; 10] = [
     Tool { id: "copy", label: "Copy", icon: "FiCopy" },
+    Tool { id: "copylink", label: "Copy Link", icon: "FiLink" },
     Tool { id: "highlight", label: "Highlight", icon: "PiHighlighterFill" },
     Tool { id: "annotate", label: "Annotate", icon: "BsPencilSquare" },
     Tool { id: "search", label: "Search", icon: "FiSearch" },
     Tool { id: "dictionary", label: "Dictionary", icon: "LuBookA" },
+    Tool { id: "contextdictionary", label: "Context Dictionary", icon: "LuSparkles" },
     Tool { id: "translate", label: "Translate", icon: "BsTranslate" },
     Tool { id: "tts", label: "Speak", icon: "FaHeadphones" },
+    Tool { id: "shareqr", label: "Share as QR Code", icon: "MdQrCode2" },
 ];
 
 /// What is marked on the page, or in a note over it.
@@ -515,7 +524,11 @@ impl Readest {
             }
             "annotate" => self.write_note(window, cx),
             "search" => self.search_selection(window, cx),
-            "dictionary" => self.look_up_selection(window, cx),
+            "dictionary" => self.look_up_selection(None, window, cx),
+            "contextdictionary" if self.account.is_none() => self.say("Sign in to use it.", true, cx),
+            "contextdictionary" => self.look_up_selection(Some(readest_core::dictionary::CONTEXT), window, cx),
+            "copylink" => self.ask(Ask::Link),
+            "shareqr" => self.show_code(cx),
             "translate" => self.translate_selection(cx),
             "tts" => self.speak(true, cx),
             _ => {}
@@ -546,7 +559,11 @@ impl Readest {
         let tools = self.tools(shown.is_some());
         let lines = tools.iter().filter(|t| t.1).count() as f32;
         let small = r.writing.is_none() && !shown.is_some_and(|h| r.reading && !h.note.is_empty());
-        let wide = if small { (tools.len() as f32 * 44. + lines * 12.).clamp(242., WIDE) } else { WIDE };
+        // Those that don't fit in one row go on in more.
+        let rows = if small { grid(tools.len()).0 } else { 1 };
+        let columns = grid(tools.len()).1;
+        let wide = if small { (columns as f32 * 44. + if rows > 1 { 0. } else { lines * 12. }).clamp(242., WIDE) } else { WIDE };
+        let high = HIGH * rows as f32;
         let left = (middle - wide / 2.).clamp(10., (width - wide - 10.).max(10.));
         let back = popup_color(&t);
         let line = t.faint(0.2);
@@ -584,7 +601,7 @@ impl Readest {
             let marked = shown.is_some();
             let mut buttons = Vec::new();
             for (tool, starts) in &tools {
-                if *starts {
+                if *starts && rows == 1 {
                     buttons.push(div().flex_none().h_5().w(px(1.)).bg(t.faint(0.25)).into_any_element());
                 }
                 let id = tool.id;
@@ -602,7 +619,16 @@ impl Readest {
                 };
                 buttons.push(button.into_any_element());
             }
-            card(back, line, &t).h(px(HIGH)).px_2().flex().items_center().justify_between().children(buttons)
+            if rows == 1 {
+                card(back, line, &t).h(px(HIGH)).px_2().flex().items_center().justify_between().children(buttons)
+            } else {
+                let cell = ((wide - 18.) / columns as f32).floor();
+                let cells = buttons.into_iter().zip(&tools).enumerate().map(|(i, (b, tool))| {
+                    let line = (tool.1 && i % columns > 0).then(|| div().absolute().left_0().top_1_2().mt(px(-10.)).h_5().w(px(1.)).bg(t.faint(0.25)));
+                    div().relative().w(px(cell)).h(px((high - 18.) / rows as f32)).flex().items_center().justify_center().child(b).children(line)
+                });
+                card(back, line, &t).h(px(high)).p_2().flex().flex_wrap().children(cells)
+            }
         };
         let options = (r.writing.is_none() && reading.is_none()).then(|| {
             // For a new highlight, what was picked last.
@@ -615,7 +641,7 @@ impl Readest {
         Some(if up {
             popup.bottom(px(height - above)).children(options).child(inside).child(triangle.bottom(px(-6.))).into_any_element()
         } else {
-            popup.top(px((below + 6.).min((height - HIGH - 10.).max(0.)))).child(inside).children(options).child(triangle.top(px(-6.))).into_any_element()
+            popup.top(px((below + 6.).min((height - high - 10.).max(0.)))).child(inside).children(options).child(triangle.top(px(-6.))).into_any_element()
         })
     }
 

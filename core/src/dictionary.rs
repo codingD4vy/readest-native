@@ -2,6 +2,7 @@
 //! own. What is found is HTML, for a `Sheet`.
 
 mod body;
+pub mod context;
 mod dict;
 mod lemma;
 mod mdict;
@@ -15,6 +16,8 @@ use unicode_normalization::UnicodeNormalization;
 
 pub const WIKTIONARY: &str = "builtin:wiktionary";
 pub const WIKIPEDIA: &str = "builtin:wikipedia";
+/// Readest's AI, on what is meant in the passage. Only for who has an account.
+pub const CONTEXT: &str = "builtin:context";
 
 /// Pages on the web to look a word up on: id, name, address.
 pub const WEB: [(&str, &str, &str); 4] = [
@@ -42,24 +45,31 @@ pub struct Dictionaries {
     pub provider_enabled: BTreeMap<String, bool>,
     pub web_searches: Vec<WebSearch>,
     pub font_scale: f32,
+    /// `custom`, for the reader's own instructions.
+    pub context_prompt_id: Option<String>,
+    pub context_system_prompt: Option<String>,
+    pub context_max_output_tokens: Option<u64>,
 }
 
 impl Default for Dictionaries {
     fn default() -> Self {
-        let own = [WIKTIONARY, WIKIPEDIA].map(|id| (id.to_owned(), true));
+        let own = [(WIKTIONARY, true), (WIKIPEDIA, true), (CONTEXT, false)].map(|p| (p.0.to_owned(), p.1));
         let web = WEB.map(|w| (w.0.to_owned(), false));
         Self {
             provider_order: own.iter().chain(&web).map(|p| p.0.clone()).collect(),
             provider_enabled: own.into_iter().chain(web).collect(),
             web_searches: Vec::new(),
             font_scale: 1.0,
+            context_prompt_id: None,
+            context_system_prompt: None,
+            context_max_output_tokens: None,
         }
     }
 }
 
 impl Dictionaries {
     pub fn is_on(&self, id: &str) -> bool {
-        self.provider_enabled.get(id) != Some(&false)
+        self.provider_enabled.get(id).copied().unwrap_or(id != CONTEXT)
     }
 
     /// A page to look words up on: its name and address.
@@ -113,6 +123,13 @@ pub struct Entry {
     /// Whose it is, to be written under it.
     pub source: String,
     pub files: Files,
+}
+
+impl Entry {
+    /// Something that went wrong.
+    pub fn says(why: &str) -> Self {
+        Self { html: format!("<p class=\"text-sm\" style=\"color:#ef4444\">{}</p>", crate::sheet::escape(why)), source: "Readest Cloud".into(), files: no_files() }
+    }
 }
 
 /// How an entry is to look.

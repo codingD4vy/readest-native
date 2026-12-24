@@ -99,8 +99,17 @@ impl Readwise {
 
 /// The page of a note at Readest's own site, which opens it in the app.
 pub fn link(hash: &str, note: &Note) -> String {
+    format!("https://web.readest.com/o/book/{}", part(hash, note))
+}
+
+/// The same, for the app itself.
+pub fn app_link(hash: &str, note: &Note) -> String {
+    format!("readest://book/{}", part(hash, note))
+}
+
+fn part(hash: &str, note: &Note) -> String {
     let at = if note.cfi.is_empty() { String::new() } else { format!("?cfi={}", crate::web::encoded(&note.cfi)) };
-    format!("https://web.readest.com/o/book/{hash}/annotation/{}{at}", note.id)
+    format!("{hash}/annotation/{}{at}", note.id)
 }
 
 #[cfg(test)]

@@ -430,6 +430,11 @@ impl Readest {
                 self.sync.ask(Do::Changed);
                 self.place_moved();
             }
+            Tell::Link(note) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(readest_core::readwise::app_link(&r.book.hash, &note)));
+                r.close_popups();
+                self.say("Copied to clipboard", false, cx);
+            }
             Tell::Synced => self.hint("Reading Progress Synced", cx),
             tell @ (Tell::KoWhere(..) | Tell::KoRemote { .. }) => self.linked(tell, cx),
             Tell::Failed(e) => {
@@ -533,7 +538,7 @@ impl Readest {
             "onSearchSelection" if some => self.search_selection(window, cx),
             "onCopySelection" if any => self.copy(cx),
             "onTranslateSelection" if any => self.translate_selection(cx),
-            "onDictionarySelection" if any => self.look_up_selection(window, cx),
+            "onDictionarySelection" if any => self.look_up_selection(None, window, cx),
             "onReadAloudSelection" if some => self.speak(true, cx),
             "onAdjustTextSelection" if some => r.ask(Ask::Extend { back: pressed.ends_with("Left"), word: pressed.contains("ctrl") || pressed.contains("alt") }),
             "onCloseWindow" => {
@@ -625,7 +630,7 @@ impl Readest {
             }
             "search" => self.search_selection(window, cx),
             "tts" => self.speak(true, cx),
-            "dictionary" => self.look_up_selection(window, cx),
+            "dictionary" => self.look_up_selection(None, window, cx),
             "translate" => self.translate_selection(cx),
             // Another device's, which this app can't do yet: the tools are there.
             _ => {}

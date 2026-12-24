@@ -11,7 +11,7 @@ use crate::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AnyElement, Bounds, Context, Div, FontWeight, MouseButton, Pixels, Point, RenderImage, Role, ScrollHandle, Task, Window, div, img, point, prelude::*, px};
 use readest_core::{
-    dictionary::{self, Dictionary, Look},
+    dictionary::{self, CONTEXT, Dictionary, Look, context::{self, Passage}},
     fonts,
     section::Rect,
     speech::{self, player},
@@ -53,6 +53,7 @@ pub struct Lookup {
     words: Vec<String>,
     lang: String,
     at: Vec<Rect>,
+    asked_of: (Option<&'static str>, Passage),
     cards: Vec<(String, Card)>,
     /// Which of them the reader opened or folded.
     toggled: HashMap<String, bool>,
@@ -93,13 +94,38 @@ impl Readest {
         (!text.trim().is_empty()).then_some((text, at))
     }
 
-    pub fn look_up_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// In all dictionaries that are on, or in this one alone.
+    pub fn look_up_selection(&mut self, only: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((text, at)) = self.chosen_text() else { return };
-        let lang = self.reader.as_ref().and_then(|r| r.languages.first().cloned()).unwrap_or_default();
-        self.look_up(vec![text.trim().to_owned()], lang, at, window, cx);
+        let Some(r) = &self.reader else { return };
+        let lang = r.languages.first().cloned().unwrap_or_default();
+        let (before, after) = r.selection.as_ref().map(|s| s.around.clone()).unwrap_or_default();
+        let into = Some(self.settings.translate_target_lang.clone()).filter(|l| !l.is_empty()).unwrap_or_else(own_lang);
+        let passage = Passage { text: text.trim().into(), before, after, lang: lang.clone(), into, title: r.book.title.clone(), author: r.book.author.clone() };
+        self.look_up(vec![text.trim().to_owned()], lang, at, (only, passage), window, cx);
     }
 
-    fn look_up(&mut self, words: Vec<String>, lang: String, at: Vec<Rect>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows what is selected as a code to be photographed.
+    pub fn show_code(&mut self, cx: &mut Context<Self>) {
+        let Some((text, _)) = self.chosen_text() else { return };
+        let Ok(code) = qrcodegen::QrCode::encode_text(&text, qrcodegen::QrCodeEcc::Low) else {
+            return self.say("Select a shorter passage to share as a QR code.", true, cx);
+        };
+        // With the quiet edge that it needs, and as large as it is shown.
+        let all = code.size() + 8;
+        let step = (800 / all).max(1);
+        let picture = image::RgbaImage::from_fn((all * step) as u32, (all * step) as u32, |x, y| {
+            let dark = code.get_module(x as i32 / step - 4, y as i32 / step - 4);
+            image::Rgba(if dark { [0, 0, 0, 255] } else { [255; 4] })
+        });
+        if let Some(r) = &mut self.reader {
+            r.close_popups();
+        }
+        self.dialog = Some(Dialog::Code(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(picture)]))));
+        cx.notify();
+    }
+
+    fn look_up(&mut self, words: Vec<String>, lang: String, at: Vec<Rect>, (only, passage): (Option<&'static str>, Passage), window: &mut Window, cx: &mut Context<Self>) {
         let docks = self.docks();
         if docks && let Some(r) = &mut self.reader {
             r.close_popups();
@@ -107,8 +133,13 @@ impl Readest {
         let (t, all) = (self.theme, &self.settings.dictionary_settings);
         let own = self.settings.custom_dictionaries.clone();
         let there = |id: &String| all.is_on(id) && !id.starts_with("web:") && (id.starts_with("builtin:") || own.iter().any(|d| d.id == *id && d.deleted_at.is_none() && !d.unsupported));
-        let known = |id: &String| !id.starts_with("builtin:") || [dictionary::WIKTIONARY, dictionary::WIKIPEDIA].contains(&&**id);
-        let asked: Vec<String> = all.provider_order.iter().filter(|id| there(id) && known(id)).cloned().collect();
+        let known = |id: &String| !id.starts_with("builtin:") || [dictionary::WIKTIONARY, dictionary::WIKIPEDIA].contains(&&**id) || **id == *CONTEXT && self.account.is_some();
+        let asked: Vec<String> = match only {
+            Some(only) => vec![only.to_owned()],
+            None => all.provider_order.iter().filter(|id| there(id) && known(id)).cloned().collect(),
+        };
+        let prompt = all.context_system_prompt.clone().filter(|_| all.context_prompt_id.as_deref() == Some("custom"));
+        let most = all.context_max_output_tokens;
         let (place, wide) = match self.over() {
             _ if docks => (None, self.notebook_width(window)),
             Some(Over::Words(l)) => (l.place, l.place.map_or(WORDS.0, |p| p.width)),
@@ -120,8 +151,18 @@ impl Readest {
         for id in asked.clone() {
             let (own, root, opened, look, sender) = (own.clone(), root.clone(), self.dictionaries.clone(), look.clone(), sender.clone());
             let (word, lang) = (words.last().cloned().unwrap_or_default(), lang.clone());
+            let (cloud, passage, prompt) = (self.sync.cloud.clone(), passage.clone(), prompt.clone());
             std::thread::spawn(move || {
+                let shown = |entry: dictionary::Entry| {
+                    let sheet = entry.sheet(&look, &fonts::of(&readest_core::library::Settings::default()));
+                    Shown { height: sheet.height, fold: sheet.fold, links: sheet.links, parts: sheet.parts.into_iter().map(picture).collect(), source: entry.source }
+                };
                 let find = || -> Result<Option<Shown>, String> {
+                    if id == CONTEXT {
+                        // What goes wrong is said there: it is asked for, and has its price.
+                        let entry = context::explain(&cloud, &passage, prompt.as_deref(), most).unwrap_or_else(|e| dictionary::Entry::says(&format!("Context Dictionary failed: {e}")));
+                        return Ok(Some(shown(entry)));
+                    }
                     let known = opened.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
                     let it = match known {
                         Some(it) => it,
@@ -133,8 +174,7 @@ impl Readest {
                     };
                     for form in dictionary::candidates(&word, &lang) {
                         if let Some(entry) = it.look_up(&form, &lang)? {
-                            let sheet = entry.sheet(&look, &fonts::of(&readest_core::library::Settings::default()));
-                            return Ok(Some(Shown { height: sheet.height, fold: sheet.fold, links: sheet.links, parts: sheet.parts.into_iter().map(picture).collect(), source: entry.source }));
+                            return Ok(Some(shown(entry)));
                         }
                     }
                     Ok(None)
@@ -167,7 +207,7 @@ impl Readest {
         });
         let cards = asked.into_iter().map(|id| (id, Card::Loading)).collect();
         if let Some(r) = &mut self.reader {
-            let it = Some(Over::Words(Lookup { words, lang, at, cards, toggled: HashMap::new(), scroll: ScrollHandle::new(), place, is: Rc::default(), speaks: None, _task: task }));
+            let it = Some(Over::Words(Lookup { words, lang, at, asked_of: (only, passage), cards, toggled: HashMap::new(), scroll: ScrollHandle::new(), place, is: Rc::default(), speaks: None, _task: task }));
             if docks { r.notebook.looked_up = it } else { r.over = it }
         }
         cx.notify();
@@ -187,13 +227,15 @@ impl Readest {
     /// Goes on to a word an entry links to, or back to the one before.
     fn next_word(&mut self, to: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Over::Words(l)) = self.over() else { return };
-        let (mut words, lang, at) = (l.words.clone(), l.lang.clone(), l.at.clone());
+        let (mut words, lang, at, of) = (l.words.clone(), l.lang.clone(), l.at.clone(), l.asked_of.clone());
         match to.map(|w| w.trim().to_owned()) {
             Some(word) if word.is_empty() || words.last() == Some(&word) => return,
             Some(word) => words.push(word),
             None => drop(words.pop()),
         }
-        self.look_up(words, lang, at, window, cx);
+        // One that is come to by a link is in no passage.
+        let passage = if words.len() == 1 { of.1 } else { Passage { text: words.last().cloned().unwrap_or_default(), before: String::new(), after: String::new(), ..of.1 } };
+        self.look_up(words, lang, at, (of.0, passage), window, cx);
     }
 
     fn follow(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -291,8 +333,8 @@ impl Readest {
     pub fn popup_pulled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Over::Words(l)) = self.over() else { return };
         if l.place.is_some_and(|p| f32::from(l.is.get().size.width) != p.width || p.width != WORDS.0) {
-            let (words, lang, at) = (l.words.clone(), l.lang.clone(), l.at.clone());
-            self.look_up(words, lang, at, window, cx);
+            let (words, lang, at, of) = (l.words.clone(), l.lang.clone(), l.at.clone(), l.asked_of.clone());
+            self.look_up(words, lang, at, of, window, cx);
         }
     }
 

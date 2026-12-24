@@ -57,6 +57,7 @@ impl Readest {
             let (name, badge, dead) = match id.as_str() {
                 dictionary::WIKTIONARY => ("Wiktionary".to_owned(), "Built-in", false),
                 dictionary::WIKIPEDIA => ("Wikipedia".to_owned(), "Built-in", false),
+                dictionary::CONTEXT => ("Context Dictionary".to_owned(), "Built-in", self.account.is_none()),
                 web if web.starts_with("web:") => (s.dictionary_settings.web(web)?.0, "Web", false),
                 id => {
                     let it = s.custom_dictionaries.iter().find(|d| d.id == id && d.deleted_at.is_none())?;
@@ -102,12 +103,33 @@ impl Readest {
                     .child(add("Import Dictionary").on_click(cx.listener(|this, _, _, cx| this.choose_dictionaries(cx))))
                     .child(add("Add Web Search").on_click(cx.listener(|this, _, window, cx| this.name_dictionary(None, window, cx)))),
             )
+            .children(self.account.is_some().then(|| self.context_card(cx)))
             .child(self.tips(&[
                 "StarDict bundles need .ifo, .idx, and .dict.dz files (.syn optional).",
                 "MDict bundles use .mdx files; companion .mdd and .css files are optional.",
                 "DICT bundles need a .index file and a .dict.dz file.",
                 "Select all the bundle files together when importing.",
             ]))
+    }
+
+    /// How Readest's AI is to explain words.
+    fn context_card(&self, cx: &mut Context<Self>) -> Div {
+        let (t, d) = (self.theme, &self.settings.dictionary_settings);
+        let own = d.context_prompt_id.as_deref() == Some("custom");
+        let words = |text: &'static str| div().px_4().text_size(px(11.2)).line_height(px(15.4)).text_color(t.faint(0.65)).child(text);
+        let field = own.then(|| {
+            div().mt_3().flex().flex_col().gap_2().child(self.labeled("Dictionary Instructions", &self.prompt, true))
+                .child(words("The selected text, surrounding passage, book title, and author are included automatically. Leave blank to use the default prompt."))
+                .child(words("Variables: {{sourceLang}}, {{targetLang}}, {{bookTitle}}, {{bookAuthor}}"))
+        });
+        let most = d.context_max_output_tokens.unwrap_or(0).to_string();
+        div().child(heading("Context Dictionary", &t))
+            .child(words("Explains the selected text as it is used in the passage, in your translation target language, using Readest Cloud AI. Turn it on above to ask with every lookup, or add the Context Dictionary tool to the selection toolbar to ask only when you tap it.").mb_2())
+            .child(card([
+                self.choice("Prompt", if own { "custom" } else { "default" }, options([("default", "Default"), ("custom", "Custom Instructions")]), cx, |s, v| s.dictionary_settings.context_prompt_id = Some(v)),
+                self.choice("Maximum Output Tokens", &most, options([("0", "Provider Default"), ("256", "256"), ("512", "512"), ("1024", "1024")]), cx, |s, v| s.dictionary_settings.context_max_output_tokens = v.parse().ok().filter(|n| *n > 0)),
+            ], &t))
+            .children(field)
     }
 
     fn dictionary_row(&self, l: Line, editing: Editing, cx: &mut Context<Self>) -> AnyElement {

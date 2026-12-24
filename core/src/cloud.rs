@@ -435,6 +435,23 @@ impl Cloud {
         Ok(texts.iter().enumerate().map(|(i, text)| all.get(i).and_then(|t| t["text"].as_str()).filter(|_| !text.trim().is_empty()).map_or_else(|| text.clone(), plain)).collect())
     }
 
+    /// What Readest's AI answers. It counts against the credits of the reader's week.
+    pub fn ask_ai(&self, feature: &str, system: &str, user: &str, most: Option<u64>) -> Answer<String> {
+        let token = self.token()?;
+        let mut body = json!({ "model": feature, "messages": [{ "role": "system", "content": system }, { "role": "user", "content": user }], "stream": false });
+        if let Some(most) = most.filter(|m| *m > 0) {
+            body["max_tokens"] = most.into();
+        }
+        let mut answer = self.agent.post(format!("{}/ai/chat/completions", self.server.api)).header("Authorization", format!("Bearer {token}")).send_json(body)?;
+        let status = answer.status().as_u16();
+        let said: Value = answer.body_mut().read_json().unwrap_or_default();
+        match status {
+            200..300 => said["choices"][0]["message"]["content"].as_str().map(str::to_owned).ok_or_else(|| Error::Other("The AI provider returned an invalid reply.".into())),
+            402 => Err(Error::Other("You have used this week's AI credits.".into())),
+            _ => Err(Error::Other(said["error"].as_str().map_or_else(|| format!("status {status}"), str::to_owned))),
+        }
+    }
+
     /// A page of books changed since; where to go on from; and whether there is more.
     pub fn books(&self, since: u64) -> Answer<(Vec<Book>, u64, bool)> {
         let (books, latest, count) = self.pull("books", since, None, Some(PAGE))?;

@@ -42,6 +42,8 @@ pub enum Dialog {
     Catalog,
     /// Which of two places a book is at.
     Conflict,
+    /// A text as a code to be photographed.
+    Code(std::sync::Arc<gpui::RenderImage>),
 }
 
 pub struct Groups {
@@ -197,6 +199,7 @@ impl Readest {
             Dialog::Keep(k) => self.render_keep(k, window, cx),
             Dialog::Naming => self.render_naming(cx)?,
             Dialog::Conflict => self.render_conflict(cx)?,
+            Dialog::Code(code) => self.panel("Share as QR Code", 448., div().p_4().flex().justify_center().child(gpui::img(code.clone()).size(px(400.))), cx),
             Dialog::Catalogs => self.render_catalogs(cx),
             Dialog::Catalog => self.render_catalog_form(cx)?,
             Dialog::Shortcuts => self.render_shortcuts(cx),
