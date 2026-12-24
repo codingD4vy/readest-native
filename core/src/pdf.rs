@@ -6,7 +6,7 @@ use crate::{
     section::{Image, Link, Rect},
 };
 use hayro::{
-    PixmapSettings, RenderCache, RenderSettings,
+    RenderCache, RenderSettings,
     hayro_interpret::{
         BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image as PdfImage, ImageDrawProps, InterpreterCache,
         InterpreterSettings, SoftMask, font::{Glyph, GlyphRun}, hayro_cmap::BfString, interpret_page, util::{RectExt, TransformExt},
@@ -17,11 +17,23 @@ use hayro::{
         page::Page,
     },
     kurbo::{self, Affine, BezPath, Point},
-    render,
-    vello_cpu::color::AlphaColor,
+    render_into,
+    vello_cpu::{self, Pixmap, RenderContext, color::AlphaColor},
 };
 use std::{cmp::Ordering, collections::HashMap, fs::File, io::Read, ops::Range, path::Path, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
+
+/// A part of a page on white.
+fn drawn<'a>(page: &'a Page<'a>, cache: &RenderCache<'a>, scale: f32, part: Part) -> Pixmap {
+    let mut context = RenderContext::new(part.width.max(1), part.height.max(1));
+    let place = Affine::translate((-f64::from(part.x), -f64::from(part.y))) * Affine::scale(scale.into()) * page.initial_transform(true).to_kurbo();
+    render_into(page, cache, &InterpreterSettings::default(), &RenderSettings { hinting: false, ..RenderSettings::default() }, &mut context, place);
+    context.flush();
+    let mut pixels = Pixmap::new(context.width(), context.height());
+    let settings = vello_cpu::RasterizerSettings { target_init: vello_cpu::TargetInit::Clear(AlphaColor::WHITE), ..Default::default() };
+    context.render_with(&mut pixels, &mut vello_cpu::Resources::default(), settings);
+    pixels
+}
 
 /// Contents deeper or longer than any real ones are a loop.
 const MAX_DEPTH: usize = 32;
@@ -52,7 +64,7 @@ pub fn info(path: &Path) -> Result<Info> {
     let text = |t: &Option<Box<[u8]>>| t.as_deref().map(text_string).unwrap_or_default().trim().to_owned();
     let about = pdf.file.metadata();
     let (width, height) = pdf.size(0);
-    let page = Painter::new(&pdf).paint(0, (400.0 / width).min(600.0 / height), None, false, 100.0);
+    let page = Painter::new(&pdf).paint(0, (400.0 / width).min(600.0 / height), None, &Look::default());
     let mut cover = std::io::Cursor::new(Vec::new());
     let encoder = image::codecs::png::PngEncoder::new(&mut cover);
     let encoded = image::ImageEncoder::write_image(encoder, &page.pixels, page.width, page.height, image::ExtendedColorType::Rgba8);
@@ -90,6 +102,25 @@ impl Pdf {
     pub fn size(&self, page: usize) -> (f32, f32) {
         let (width, height) = self.file.pages()[page].render_dimensions();
         (width.max(1.0), height.max(1.0))
+    }
+
+    /// What of a page is not empty margin, in points. All of an empty page.
+    pub fn content(&self, page: usize) -> Rect {
+        let (width, height) = self.size(page);
+        let whole = Rect { x: 0.0, y: 0.0, width, height };
+        let scale = LONG_EDGE / width.max(height);
+        let part = Part { x: 0, y: 0, width: (width * scale) as u16, height: (height * scale) as u16 };
+        let small = drawn(&self.file.pages()[page], &RenderCache::new(), scale, part);
+        let Some([left, top, right, bottom]) = margins(small.data_as_u8_slice(), part.width.into(), part.height.into()) else { return whole };
+        // A pixel of margin stays, and at least a quarter of the page.
+        let inset = |pixels: usize| pixels.saturating_sub(2) as f32 / scale;
+        let cut = |size: f32, before: usize, after: usize| {
+            let (before, after) = (inset(before), inset(after));
+            let ratio = if before + after > size * 0.75 { size * 0.75 / (before + after) } else { 1.0 };
+            (before * ratio, size - (before + after) * ratio)
+        };
+        let ((x, width), (y, height)) = (cut(width, left, right), cut(height, top, bottom));
+        Rect { x, y, width, height }
     }
 
     pub fn text(&self, page: usize) -> Text {
@@ -136,6 +167,68 @@ impl Pdf {
     }
 }
 
+/// What a page's pixels are made of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    /// The theme's background and text colors, in place of white and black.
+    pub colors: Option<([u8; 3], [u8; 3])>,
+    /// Light on dark; with `colors`, its pictures are part of that.
+    pub invert: bool,
+    /// In percent; 0 for as it is.
+    pub contrast: f32,
+}
+
+/// A part of a page, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Part {
+    pub x: i32,
+    pub y: i32,
+    pub width: u16,
+    pub height: u16,
+}
+
+const LONG_EDGE: f32 = 1536.0;
+
+/// How many rows and columns at the left, top, right and bottom have nothing on them: Readest's
+/// imageMargins.ts, for a page that was painted small. Specks of a scan are nothing, too.
+fn margins(pixels: &[u8], width: usize, height: usize) -> Option<[usize; 4]> {
+    let at = |x: usize, y: usize| &pixels[(y * width + x) * 4..][..3];
+    let sum = |x: usize, y: usize| at(x, y).iter().map(|v| u32::from(*v)).sum::<u32>();
+    let around = |x: usize, y: usize| (y.saturating_sub(1)..=(y + 1).min(height - 1)).flat_map(move |v| (x.saturating_sub(1)..=(x + 1).min(width - 1)).map(move |u| (u, v)));
+    let toned = |x: usize, y: usize| match sum(x, y) {
+        0..720 => true,
+        765 => false,
+        // Pale, but beside pure white: the edge of a line, not of a scan's gray paper.
+        _ => around(x, y).filter(|&(u, v)| sum(u, v) == 765).count() >= 3,
+    };
+    let dark = |x: usize, y: usize| at(x, y).iter().copied().min().unwrap_or(255);
+    // Dark, or a few pixels large.
+    let stroke = |x: usize, y: usize| {
+        let mut group = vec![(x, y)];
+        let (mut darkest, mut from, mut to, mut i) = (255, (x, y), (x, y), 0);
+        while let Some(&(x, y)) = group.get(i) {
+            i += 1;
+            darkest = darkest.min(dark(x, y));
+            (from, to) = ((from.0.min(x), from.1.min(y)), (to.0.max(x), to.1.max(y)));
+            if darkest < 208 || to.0 - from.0 >= 3 || to.1 - from.1 >= 3 {
+                return true;
+            }
+            for next in around(x, y) {
+                if !group.contains(&next) && toned(next.0, next.1) {
+                    group.push(next);
+                }
+            }
+        }
+        darkest <= 224 && group.iter().filter(|(x, y)| dark(*x, *y) - darkest < 16).count() >= 3
+    };
+    let marked = |x: usize, y: usize| sum(x, y) != 765 && toned(x, y) && stroke(x, y);
+    let top = (0..height).find(|&y| (0..width).any(|x| marked(x, y)))?;
+    let bottom = (0..height).find(|&y| (0..width).any(|x| marked(x, height - 1 - y)))?;
+    let left = (0..width).find(|&x| (top..height - bottom).any(|y| marked(x, y)))?;
+    let right = (0..width).find(|&x| (top..height - bottom).any(|y| marked(width - 1 - x, y)))?;
+    Some([left, top, right, bottom])
+}
+
 /// Paints pages, and keeps what they share: fonts, letters, images.
 pub struct Painter<'a> {
     pdf: &'a Pdf,
@@ -148,24 +241,22 @@ impl<'a> Painter<'a> {
         Self { pdf, cache: RenderCache::new(), painted: 0 }
     }
 
-    /// A page at `scale` pixels a point: as it is, or in the theme's background and text colors.
-    /// With `invert` its pictures are part of that; on their own, everything is light on dark.
-    pub fn paint(&mut self, page: usize, scale: f32, colors: Option<([u8; 3], [u8; 3])>, invert: bool, contrast: f32) -> Image {
+    /// A page at `scale` pixels a point, or a part of it.
+    pub fn paint(&mut self, page: usize, scale: f32, part: Option<Part>, look: &Look) -> Image {
         // The cache only grows.
         self.painted += 1;
         if self.painted % 100 == 0 {
             self.cache = RenderCache::new();
         }
         let (width, height) = self.pdf.size(page);
-        let scale = scale.min(8192.0 / width.max(height));
-        let settings = PixmapSettings { x_scale: scale, y_scale: scale, bg_color: AlphaColor::WHITE };
-        let render_settings = RenderSettings { hinting: false, ..RenderSettings::default() };
-        let painted = render(&self.pdf.file.pages()[page], &self.cache, &InterpreterSettings::default(), &render_settings, &settings);
+        let scale = if part.is_some() { scale } else { scale.min(8192.0 / width.max(height)) };
+        let part = part.unwrap_or(Part { x: 0, y: 0, width: (width * scale) as u16, height: (height * scale) as u16 });
+        let painted = drawn(&self.pdf.file.pages()[page], &self.cache, scale, part);
         let mut pixels = painted.data_as_u8_slice().to_vec();
-        if let Some((paper, ink)) = colors {
-            let (width, height) = (usize::from(painted.width()), usize::from(painted.height()));
+        if let Some((paper, ink)) = look.colors {
+            let width = usize::from(painted.width());
             // Photos stay as they are; a picture as large as half the page is a scan of it.
-            let keep = if invert { Vec::new() } else { kept(&self.pdf.pictures(page), scale, width, height) };
+            let keep = if look.invert { Vec::new() } else { kept(&self.pdf.pictures(page), scale, self.pdf.size(page), part) };
             let rows = |r: &[usize; 4]| { let [x0, y0, x1, y1] = *r; (y0..y1).map(move |y| (y * width + x0) * 4..(y * width + x1) * 4) };
             let photos: Vec<Vec<u8>> = keep.iter().map(|r| rows(r).flat_map(|row| pixels[row].to_vec()).collect()).collect();
             recolor(&mut pixels, paper, ink);
@@ -174,12 +265,12 @@ impl<'a> Painter<'a> {
                     pixels[row].copy_from_slice(was);
                 }
             }
-        } else if invert {
+        } else if look.invert {
             crate::tint::invert_page(&mut pixels);
         }
-        if contrast != 100.0 {
+        if look.contrast > 0.0 && look.contrast != 100.0 {
             // As CSS has it: away from the middle gray.
-            let table: Vec<u8> = (0..256).map(|v| ((v as f32 - 127.5) * contrast / 100.0 + 127.5).clamp(0.0, 255.0) as u8).collect();
+            let table: Vec<u8> = (0..256).map(|v| ((v as f32 - 127.5) * look.contrast / 100.0 + 127.5).clamp(0.0, 255.0) as u8).collect();
             pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| (0..3).for_each(|i| p[i] = table[usize::from(p[i])]));
         }
         Image { width: painted.width().into(), height: painted.height().into(), opaque: true, pixels }
@@ -416,9 +507,10 @@ impl<'a> Device<'a> for Pictures {
 
 /// The pictures that keep their colors, in whole pixels: left, top, right, bottom. Those that meet
 /// edge to edge are one, or a line of paper would show between them (Readest's pdf.js).
-fn kept(pictures: &[kurbo::Rect], scale: f32, width: usize, height: usize) -> Vec<[usize; 4]> {
+fn kept(pictures: &[kurbo::Rect], scale: f32, (width, height): (f32, f32), part: Part) -> Vec<[usize; 4]> {
+    let page = f64::from(width * height * scale * scale);
     let mut all: Vec<[f64; 4]> = pictures.iter().map(|r| [r.x0, r.y0, r.x1, r.y1].map(|v| v * f64::from(scale)))
-        .filter(|r| (r[2] - r[0]) * (r[3] - r[1]) < 0.5 * (width * height) as f64)
+        .filter(|r| (r[2] - r[0]) * (r[3] - r[1]) < 0.5 * page)
         .collect();
     let near = |a: f64, b: f64| (a - b).abs() < 0.5;
     'again: loop {
@@ -435,6 +527,12 @@ fn kept(pictures: &[kurbo::Rect], scale: f32, width: usize, height: usize) -> Ve
             }
         }
         break;
+    }
+    let (width, height) = (usize::from(part.width), usize::from(part.height));
+    for r in &mut all {
+        for (v, by) in r.iter_mut().zip([part.x, part.y, part.x, part.y]) {
+            *v -= f64::from(by);
+        }
     }
     // Inward: a pixel on the edge is part paper.
     let whole = |v: f64, most: usize| v.clamp(0.0, most as f64) as usize;

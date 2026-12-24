@@ -105,6 +105,11 @@ impl Settings {
         self.show_remaining_time || self.show_remaining_pages || self.show_progress_info || self.show_current_time || self.show_current_battery_status
     }
 
+    /// Fit Page in a strip that goes down: each page of a PDF is seen whole, by itself.
+    pub fn whole_pages(&self) -> bool {
+        self.scrolled && self.scrolled_zoom_mode == "fit-page" && self.scrolled_direction != "horizontal" && !self.webtoon_mode
+    }
+
     /// Whether that line has room of its own, and isn't over the text of a strip.
     pub fn footer_band(&self) -> bool {
         self.show_footer && (self.show_sticky_progress_bar || (!self.scrolled || self.solid_scrolled_footer) && self.footer_says())

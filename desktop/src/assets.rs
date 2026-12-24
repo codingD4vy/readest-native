@@ -36,9 +36,9 @@ icons! {
     "RiArrowGoBackLine" "RiArrowGoForwardLine" "RiArrowLeftDoubleLine" "RiArrowLeftSLine" "RiArrowRightDoubleLine"
     "RiArrowRightSLine" "RiBookmark3Line" "RiBookmarkFill" "RiBookmarkLine" "RiCloseLine" "RiDashboardLine"
     "RiDeleteBinLine" "RiEraserLine" "RiFontSize" "RiMarkPenLine" "RiPencilLine" "RiSave3Line" "RiVoiceAiFill"
-    "TbArrowAutofitHeight" "TbArrowAutofitWidth" "TbArrowBarToRight" "TbCarouselVertical" "TbColumns1" "TbColumns2"
-    "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "Triangle" "VscLibrary" "VscSymbolColor" "WinClose" "WinMax"
-    "WinMin" "WinRestore"
+    "TbArrowAutofitHeight" "TbArrowAutofitWidth" "TbArrowBarToRight" "TbCarouselHorizontal" "TbCarouselVertical"
+    "TbColumns1" "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "Triangle" "VscLibrary"
+    "VscSymbolColor" "WinClose" "WinMax" "WinMin" "WinRestore"
 }
 
 impl AssetSource for Assets {

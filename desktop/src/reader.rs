@@ -189,11 +189,14 @@ impl Reader {
     /// Whether there is more of the page than the window shows, for a hand to drag into view.
     fn roams(&self) -> bool {
         let Some(page) = self.page.as_ref().filter(|_| self.note().is_none()) else { return false };
-        let out = |t: &readest_core::reader::Tile<_>| {
-            let r = &t.rect;
-            r.x < -1. || r.y < -1. || r.x + r.width > self.style.width + 1. || r.y + r.height > self.style.height + 1.
-        };
-        page.strip.is_some() || self.fixed && page.tiles.iter().any(out)
+        page.strip.is_some() || page.beyond.0 > 1. || page.beyond.1 > 1.
+    }
+
+    /// The hand goes from one point to another.
+    fn drag(&self, from: (f32, f32), to: (f32, f32)) {
+        // Unlike a wheel it doesn't move a strip that goes sideways by going up or down.
+        let down = self.page.as_ref().is_none_or(|p| !p.sideways || p.beyond.1 > 1.);
+        self.ask(Ask::Scroll(from.0 - to.0, if down { from.1 - to.1 } else { 0. }));
     }
 
     pub fn hide_bars(&mut self) {
@@ -422,7 +425,7 @@ impl Readest {
         let (some, any) = (r.selection.is_some(), r.selection.is_some() || r.chosen.is_some());
         // A PDF larger than the window is moved over first.
         let strip = r.style.settings.scrolled;
-        let tall = r.fixed && !strip && r.page.as_ref().is_some_and(|p| p.tiles.iter().any(|t| t.rect.height > r.style.height + 1.));
+        let tall = r.fixed && !strip && r.page.as_ref().is_some_and(|p| p.beyond.1 > 1.);
         match key {
             "left" | "up" if alt => r.ask(Ask::Section(-1)),
             "right" | "down" if alt => r.ask(Ask::Section(1)),
@@ -598,7 +601,7 @@ impl Readest {
             // Let go of outside of the window.
             r.hand = e.pressed_button.is_some().then_some(to);
             if r.hand.is_some() {
-                r.ask(Ask::Scroll(from.0 - to.0, from.1 - to.1));
+                r.drag(from, to);
             }
             return cx.notify();
         }
@@ -626,7 +629,7 @@ impl Readest {
             if r.fixed && r.selection.is_none() && r.under == Under::Nothing && r.roams() {
                 // Not on text: this drags the page.
                 (r.hand, r.press) = (Some(to), None);
-                r.ask(Ask::Scroll(from.0 - to.0, from.1 - to.1));
+                r.drag(from, to);
                 return cx.notify();
             }
             r.ask(Ask::Select { from, to });
@@ -681,7 +684,9 @@ impl Readest {
         if on_note == Some(false) {
             return;
         }
-        if on_note == Some(true) || r.style.settings.scrolled && !command {
+        // Pages that are to be seen whole come one at a time.
+        let whole = r.fixed && r.style.settings.whole_pages() && r.page.as_ref().is_some_and(|p| p.zoom <= 1.);
+        if on_note == Some(true) || r.style.settings.scrolled && !command && !whole {
             r.close_popups();
             if e.delta.precise() {
                 r.ask(if on_note.is_some() { Ask::ScrollNote(-y) } else { Ask::Scroll(-x, -y) });
@@ -693,16 +698,13 @@ impl Readest {
         }
         // Over a PDF larger than the window it moves that, until its end.
         let page = r.page.clone();
-        let edge = |back: bool| {
-            let tiles = || page.iter().flat_map(|p| &p.tiles);
-            if back { tiles().all(|t| t.rect.y >= -1.) } else { tiles().all(|t| t.rect.y + t.rect.height <= r.style.height + 1.) }
-        };
-        if r.fixed && !command && !edge(y > 0.) {
+        let edge = |back: bool| page.as_ref().is_none_or(|p| if back { p.above <= 1. } else { p.above >= p.beyond.1 - 1. });
+        if r.fixed && !whole && !command && !edge(y > 0.) {
             r.wheel = (0., Some(Instant::now()));
             return r.ask(Ask::Scroll(-x, -y));
         }
         // A touchpad sends a stream: one page per 40 px, and no more than eight pages a second.
-        let by = if r.style.settings.reverse_wheel_paging && !command { -(x + y) } else { x + y };
+        let by = if r.style.settings.reverse_wheel_paging && !command && !whole { -(x + y) } else { x + y };
         let (sum, last) = &mut r.wheel;
         *sum = if sum.signum() == by.signum() { *sum + by } else { by };
         if sum.abs() >= 40. && last.is_none_or(|l| l.elapsed() > Duration::from_millis(120)) {
@@ -923,7 +925,8 @@ impl Readest {
         if step > 0. {
             // The part of a pixel left over counts for the next.
             auto.last += Duration::from_secs_f32(step / speed);
-            r.ask(Ask::Scroll(0., step.min(120.)));
+            let sideways = r.page.as_ref().is_some_and(|p| p.sideways);
+            r.ask(if sideways { Ask::Scroll(step.min(120.), 0.) } else { Ask::Scroll(0., step.min(120.)) });
         }
         window.request_animation_frame();
     }
@@ -1154,12 +1157,17 @@ impl Readest {
             }))
         };
         let (cover, themed, strip) = (s.keep_cover_spread, s.apply_theme_to_p_d_f, s.scrolled);
+        let (across, trim) = (strip && s.scrolled_direction == "horizontal", s.trim_p_d_f_margins);
         let two = s.spread_mode != "none" && !strip;
-        let fits = if strip { &s.scrolled_zoom_mode } else { &s.zoom_mode }.clone();
+        // A strip that goes down has a fit of its own.
+        fn own_fit(s: &readest_core::library::Settings) -> bool {
+            s.scrolled && s.scrolled_direction != "horizontal" && !s.webtoon_mode
+        }
+        let fits = if own_fit(s) { &s.scrolled_zoom_mode } else { &s.zoom_mode }.clone();
         let (contrast, webtoon, locked, auto) = (s.contrast, s.webtoon_mode, s.lock_horizontal_pan, r.auto.is_some());
         let toggled = |label: &'static str, on: bool| (label, ui::check(on));
         fn zoom_mode(s: &mut readest_core::library::Settings, to: &str) {
-            if s.scrolled { s.scrolled_zoom_mode = to.into() } else { s.zoom_mode = to.into() }
+            if own_fit(s) { s.scrolled_zoom_mode = to.into() } else { s.zoom_mode = to.into() }
         }
         ui::menu(&t)
             .bg(t.base200)
@@ -1201,10 +1209,11 @@ impl Readest {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(set("TbColumns1", "Single Page", !two && !strip, cx, |s| (s.spread_mode, s.scrolled) = ("none".into(), false)))
-                        .child(set("TbColumns2", "Auto Spread", two, cx, |s| (s.spread_mode, s.scrolled) = ("auto".into(), false)))
-                        .child(set("TbCarouselVertical", "Vertical Scrolling", strip, cx, |s| s.scrolled = true))
-                        .child(div().w(px(1.)).h_6().bg(t.base300))
+                        .child(set("TbColumns1", "Single Page", !two && !strip, cx, |s| (s.spread_mode, s.scrolled, s.webtoon_mode) = ("none".into(), false, false)))
+                        .child(set("TbColumns2", "Auto Spread", two, cx, |s| (s.spread_mode, s.scrolled, s.webtoon_mode) = ("auto".into(), false, false)))
+                        .child(set("TbCarouselVertical", "Vertical Scrolling", strip && !across, cx, |s| (s.scrolled, s.scrolled_direction) = (true, "vertical".into())))
+                        .child(set("TbCarouselHorizontal", "Horizontal Scrolling", across, cx, |s| (s.scrolled, s.scrolled_direction) = (true, "horizontal".into())))
+                        .child(div().mx_2().w(px(1.)).h_6().bg(t.base300))
                         .child(set("IoMdExpand", "Fit Page", fits == "fit-page", cx, |s| zoom_mode(s, "fit-page")))
                         .child(set("TbArrowAutofitWidth", "Fit Width", fits == "fit-width", cx, |s| zoom_mode(s, "fit-width")))
                         .when(!strip, |el| el.child(set("TbArrowAutofitHeight", "Fit Height", fits == "fit-height", cx, |s| zoom_mode(s, "fit-height")))),
@@ -1216,7 +1225,12 @@ impl Readest {
                 })
                 .child({
                     let (label, mark) = toggled("Lock Horizontal Panning", locked);
-                    self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.lock_horizontal_pan = !locked))
+                    // It would leave the reader of a strip that goes sideways on one page.
+                    if across {
+                        item(label, mark, &t).opacity(0.4).cursor_default()
+                    } else {
+                        self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.lock_horizontal_pan = !locked))
+                    }
                 })
                 .child(rule(&t).bg(t.base300))
             })
@@ -1237,11 +1251,20 @@ impl Readest {
             .when(r.fixed, |el| {
                 let (label, mark) = toggled("Webtoon Mode", webtoon);
                 el.child(self.pick(label, mark, cx, move |this, _, _| {
-                    this.set(|s| (s.webtoon_mode, s.scrolled) = (!webtoon, s.scrolled || !webtoon));
+                    this.set(|s| {
+                        if !webtoon && !s.scrolled {
+                            (s.scrolled, s.scrolled_direction) = (true, "vertical".into());
+                        }
+                        s.webtoon_mode = !webtoon;
+                    });
                     if !webtoon {
                         this.larger(0);
                     }
                 }))
+                .child({
+                    let (label, mark) = toggled("Trim White Margins", trim);
+                    self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.trim_p_d_f_margins = !trim)).min_h_11()
+                })
                 .child(rule(&t).bg(t.base300))
             })
             .child(if self.account.is_some() {

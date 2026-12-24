@@ -542,6 +542,9 @@ settings! {
     last_contrast: Option<f32> = None,
     /// The pages of a strip lie on each other with nothing between.
     webtoon_mode: bool = false,
+    /// Which way that strip goes: `vertical` or `horizontal`.
+    scrolled_direction: String = "vertical".into(),
+    trim_p_d_f_margins: bool = false,
     lock_horizontal_pan: bool = false,
     /// In percent of 20 px a second.
     auto_scroll_speed: f32 = 100.0,
@@ -615,7 +618,7 @@ const VIEW: &[&str] = &[
 ];
 
 /// Those that are only ever the book's.
-const BOOK: &[&str] = &["isGlobal", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan"];
+const BOOK: &[&str] = &["isGlobal", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins"];
 
 const OWN: &str = "viewSettings";
 

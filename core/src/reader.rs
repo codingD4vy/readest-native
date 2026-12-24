@@ -13,12 +13,13 @@ use crate::{
     epub::{Book, TocItem},
     ink::Dot,
     library::{Config, Note, Open, now},
-    pdf::{Painter, Pdf, Text, take_out_paper},
+    pdf::{self, Painter, Pdf, Text, take_out_paper},
     section::{Image, Link, Noted, Rect, Section},
     style::{self, Geometry, PageStyle},
 };
 use blitz_dom::FontContext;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     path::PathBuf,
@@ -182,6 +183,11 @@ pub struct Page<P> {
     pub strip: Option<f32>,
     /// The end of the book is seen.
     pub end: bool,
+    /// How much of a PDF's page is out of the window across and down, and how much of that above it.
+    pub beyond: (f32, f32),
+    pub above: f32,
+    /// That strip goes from left to right.
+    pub sideways: bool,
 }
 
 #[derive(Clone)]
@@ -300,7 +306,9 @@ pub fn open<P: Clone + 'static>(
 type At = (usize, usize);
 
 /// Between two pages of a PDF in a strip, CSS px.
-const BETWEEN_PAGES: f32 = 4.0;
+const BETWEEN_PAGES: f32 = 8.0;
+/// How large the parts are that a page zoomed far in is painted in, CSS px.
+const PART: f32 = 640.0;
 /// From the last scroll to noting the place.
 const SETTLED: Duration = Duration::from_millis(250);
 
@@ -345,6 +353,8 @@ struct Reader<'a, P> {
     look: String,
     sections: HashMap<usize, Section>,
     pictures: HashMap<At, Painted<P>>,
+    /// What of a PDF's pages is not margin, where those are trimmed.
+    crops: RefCell<HashMap<usize, Rect>>,
     /// Notes found in the sections looked at so far.
     marks: HashMap<usize, Vec<Mark>>,
     at: At,
@@ -387,7 +397,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let look = Self::look(&doc, &style);
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
-            doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(),
+            doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0,
             run: None, moving: false, selected: None, found: None, reached: None, spoken: None, aloud: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
@@ -506,7 +516,16 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Scroll(x, y) => {
                 let before = (self.at, self.over);
                 self.over.0 += if self.style.settings.lock_horizontal_pan { 0.0 } else { x };
-                if self.flows() { self.scroll(y)? } else { self.over.1 += y }
+                if self.sideways() {
+                    // The wheel goes along the strip, unless its pages are higher than the window.
+                    let higher = self.beyond(true)? > 1.0;
+                    self.over.0 = before.1.0 + if higher { y } else { 0.0 };
+                    self.scroll(if higher || x.abs() >= y.abs() { x } else { y })?;
+                } else if self.flows() {
+                    self.scroll(y)?;
+                } else {
+                    self.over.1 += y;
+                }
                 self.keep_over()?;
                 if (self.at, self.over) == before {
                     // At the end of a chapter scrolled by itself: wheeling on, after letting go of it there, turns to the next.
@@ -609,8 +628,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 format!("{g:?} {} {} {} {} {} {colors:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
             }
             Doc::Pdf { .. } => format!(
-                "{} {} {} {} {} {} {} {} {} {} {:?}",
-                s.contrast, s.webtoon_mode, style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
+                "{} {} {} {} {} {} {} {} {} {} {} {} {:?}",
+                s.scrolled_direction, s.trim_p_d_f_margins, s.contrast, s.webtoon_mode, style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
                 (s.apply_theme_to_p_d_f.then_some((style.paper, style.ink)), style.dark && s.invert_img_color_in_dark),
             ),
         }
@@ -769,14 +788,45 @@ impl<'a, P: Clone> Reader<'a, P> {
         Ok(Some(at))
     }
 
+    fn fixed(&self) -> bool {
+        matches!(self.doc, Doc::Pdf { .. })
+    }
+
     /// Whether the book is a strip to scroll through. `at` is then the first tile to be seen, and
     /// `over` how much of it is gone past.
     fn flows(&self) -> bool {
         self.style.settings.scrolled
     }
 
-    /// Where the window on the strip starts in the page area, and how high it is.
+    /// Whether a PDF's strip goes from left to right.
+    fn sideways(&self) -> bool {
+        self.flows() && matches!(self.doc, Doc::Pdf { .. }) && self.style.settings.scrolled_direction == "horizontal"
+    }
+
+    /// Whether each page of a strip has the window to itself.
+    fn whole_pages(&self) -> bool {
+        self.fixed() && self.style.settings.whole_pages()
+    }
+
+    /// Where a place starts and how long it is, along the strip.
+    fn along(&self, r: &Rect) -> (f32, f32) {
+        if self.sideways() { (r.x, r.width) } else { (r.y, r.height) }
+    }
+
+    /// How much of the pages is out of the window, down or across.
+    fn beyond(&mut self, down: bool) -> Result<f32> {
+        let screen = self.screen(self.at)?;
+        let places = self.places(&screen);
+        let seen = screen.iter().zip(&places).map(|(at, p)| self.cropped(*at, p));
+        let size = if self.flows() || down { seen.map(|r| if down { r.height } else { r.width }).fold(0.0, f32::max) } else { seen.map(|r| r.width).sum() };
+        Ok(size - if down { self.style.height } else { self.style.width })
+    }
+
+    /// Where the window on the strip starts in the page area, and how high it is; or how wide, where the strip goes sideways.
     fn window(&self) -> (f32, f32) {
+        if self.sideways() {
+            return (0.0, self.style.width);
+        }
         let s = &self.style.settings;
         let top = if matches!(self.doc, Doc::Pdf { .. }) { 0.0 } else { Geometry::band(s) };
         (top, self.style.height - top - Geometry::band_below(s))
@@ -806,21 +856,50 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// Between two pages of a strip.
     fn between(&self) -> f32 {
-        if self.style.settings.webtoon_mode { 0.0 } else { BETWEEN_PAGES }
+        if self.style.settings.webtoon_mode { 0.0 } else { BETWEEN_PAGES * self.zoom }
     }
 
     /// How large a page of a PDF is in a strip.
-    fn strip_scale(&self, pdf: &Pdf, page: usize) -> f32 {
-        let ((width, height), s) = (pdf.size(page), &self.style);
+    fn strip_scale(&self, page: usize) -> f32 {
+        let (crop, s) = (self.crop(page), &self.style);
+        let (width, height) = (crop.width, crop.height);
         let wide = s.width / width;
-        self.zoom * if s.settings.scrolled_zoom_mode == "fit-page" { wide.min(s.height / height) } else { wide }
+        if self.sideways() {
+            return self.zoom * s.height / height;
+        }
+        self.zoom * if s.settings.whole_pages() { wide.min(self.window().1 / height) } else { wide }
+    }
+
+    /// What of a PDF's page is shown, in points: all of it, or what isn't margin.
+    fn crop(&self, page: usize) -> Rect {
+        let Doc::Pdf { pdf, .. } = &self.doc else { return Rect::default() };
+        if !self.style.settings.trim_p_d_f_margins {
+            let (width, height) = pdf.size(page);
+            return Rect { x: 0.0, y: 0.0, width, height };
+        }
+        *self.crops.borrow_mut().entry(page).or_insert_with(|| pdf.content(page))
+    }
+
+    /// The part shown of a page that is in this place.
+    fn cropped(&self, at: At, (place, scale): &(Rect, f32)) -> Rect {
+        if matches!(self.doc, Doc::Epub(_)) || !self.style.settings.trim_p_d_f_margins {
+            return *place;
+        }
+        let crop = self.crop(at.0);
+        let snap = |v: f32| (v * self.style.scale).round() / self.style.scale;
+        Rect { x: snap(place.x + crop.x * scale), y: snap(place.y + crop.y * scale), width: crop.width * scale, height: crop.height * scale }
     }
 
     /// How much of the strip a tile takes.
     fn height_of(&mut self, at: At) -> Result<f32> {
         match &self.doc {
             Doc::Epub(_) => Ok(self.section(at.0)?.tile_height(at.1)),
-            Doc::Pdf { pdf, .. } => Ok(pdf.size(at.0).1 * self.strip_scale(pdf, at.0) + self.between()),
+            Doc::Pdf { .. } => {
+                let crop = self.crop(at.0);
+                let long = if self.sideways() { crop.width } else { crop.height } * self.strip_scale(at.0);
+                // One that is to be seen whole has the window to itself.
+                Ok(if self.whole_pages() { long.max(self.window().1) } else { long } + self.between())
+            }
         }
     }
 
@@ -883,10 +962,11 @@ impl<'a, P: Clone> Reader<'a, P> {
         let (top, room) = self.window();
         let screen = self.screen(self.at)?;
         let places = self.places(&screen);
-        let k = places.iter().rposition(|p| p.0.y <= top + room / 2.0).unwrap_or(0);
+        let starts: Vec<f32> = screen.iter().zip(&places).map(|(at, p)| self.along(&self.cropped(*at, p)).0).collect();
+        let k = starts.iter().rposition(|s| *s <= top + room / 2.0).unwrap_or(0);
         let (i, tile) = screen[k];
         let above = if matches!(self.doc, Doc::Epub(_)) { self.section(i)?.strip().1 * tile as f32 } else { 0.0 };
-        Ok((i, (above + top - places[k].0.y).max(0.0)))
+        Ok((i, (above + top - starts[k]).max(0.0)))
     }
 
     /// The chapter or page the reader is at, and how much of it is before what is seen, 0 to 1.
@@ -906,7 +986,8 @@ impl<'a, P: Clone> Reader<'a, P> {
         if self.after(*screen.last().unwrap(), 1)?.is_some() {
             return Ok(false);
         }
-        let end = self.places(&screen).last().map_or(0.0, |p| p.0.y + p.0.height);
+        let last = *screen.last().unwrap();
+        let end = self.places(&screen).last().map_or(0.0, |p| { let (from, size) = self.along(&self.cropped(last, p)); from + size });
         Ok(if self.flows() { end <= self.window().0 + self.window().1 + 2.0 } else { matches!(self.doc, Doc::Epub(_)) })
     }
 
@@ -960,6 +1041,12 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn turn(&mut self, by: isize) -> Result<()> {
+        if self.whole_pages() && self.zoom <= 1.0 {
+            if let Some(to) = self.after(self.at, by)? {
+                (self.at, self.over.1) = (to, 0.0);
+            }
+            return self.moved();
+        }
         if self.flows() {
             let before = (self.at, self.over);
             let kept = if matches!(self.doc, Doc::Pdf { .. }) { self.style.settings.scrolling_overlap } else { 0.0 };
@@ -1055,9 +1142,9 @@ impl<'a, P: Clone> Reader<'a, P> {
     /// To a page of a PDF, and in a strip to where some of its text is.
     fn go_to_letters(&mut self, page: usize, letters: &Range<usize>) -> Result<()> {
         self.go_to_place(page, None)?;
-        let first = if self.flows() { self.text(page).rects(letters).first().map(|r| r.y) } else { None };
-        let (Some(y), Doc::Pdf { pdf, .. }) = (first, &self.doc) else { return Ok(()) };
-        let y = y * self.strip_scale(pdf, page) - self.above();
+        let first = if self.flows() && !self.sideways() { self.text(page).rects(letters).first().map(|r| r.y) } else { None };
+        let Some(y) = first else { return Ok(()) };
+        let y = (y - self.crop(page).y) * self.strip_scale(page) - self.above();
         self.scroll(y.max(0.0))
     }
 
@@ -1167,18 +1254,18 @@ impl<'a, P: Clone> Reader<'a, P> {
         if self.flows() {
             return self.places_in_strip(screen);
         }
-        let Doc::Pdf { pdf, .. } = &self.doc else {
+        if matches!(self.doc, Doc::Epub(_)) {
             let g = Geometry::new(&self.style);
             let rect = |k: usize| Rect { x: g.left + g.tile * k as f32, y: 0.0, width: g.tile, height: self.style.height };
             return (0..screen.len()).map(|k| (rect(k), 1.0)).collect();
-        };
+        }
         let s = &self.style;
         // As high as the window, as in Readest.
         let room = s.height;
-        let sizes: Vec<_> = screen.iter().map(|&(i, _)| pdf.size(i)).collect();
+        let sizes: Vec<_> = screen.iter().map(|&(i, _)| self.crop(i)).collect();
         // Pages of a pair are as high as each other.
-        let highest = sizes.iter().map(|s| s.1).fold(1.0, f32::max);
-        let even: Vec<_> = sizes.iter().map(|s| (s.0 * highest / s.1, highest / s.1)).collect();
+        let highest = sizes.iter().map(|s| s.height).fold(1.0, f32::max);
+        let even: Vec<_> = sizes.iter().map(|s| (s.width * highest / s.height, highest / s.height)).collect();
         let width: f32 = even.iter().map(|e| e.0).sum();
         let fit = match s.settings.zoom_mode.as_str() {
             "fit-width" => s.width / width,
@@ -1189,15 +1276,24 @@ impl<'a, P: Clone> Reader<'a, P> {
         let (all_width, all_height) = (width * scale, highest * scale);
         let x = if all_width <= s.width { (s.width - all_width) / 2.0 } else { -self.over.0 };
         let y = if all_height <= room + 1.0 { (room - all_height) / 2.0 } else { -self.over.1 };
-        let snap = |v: f32| (v * s.scale).round() / s.scale;
         let mut left = x;
-        even.iter().map(|&(width, stretch)| {
-            let rect = Rect { x: snap(left), y: snap(y), width: width * scale, height: all_height };
+        even.iter().zip(screen).map(|(&(width, stretch), &(i, _))| {
+            let place = self.whole_page(i, left, y, scale * stretch);
             left += width * scale;
-            (rect, scale * stretch)
+            (place, scale * stretch)
         }).collect()
     }
 
+    /// Where all of a page is whose shown part starts here.
+    fn whole_page(&self, page: usize, x: f32, y: f32, scale: f32) -> Rect {
+        let Doc::Pdf { pdf, .. } = &self.doc else { return Rect::default() };
+        let ((width, height), crop) = (pdf.size(page), self.crop(page));
+        let snap = |v: f32| (v * self.style.scale).round() / self.style.scale;
+        // On whole pixels, as the part is.
+        Rect { x: snap(x) - snap(crop.x * scale), y: snap(y) - snap(crop.y * scale), width: width * scale, height: height * scale }
+    }
+
+    /// Those of a strip, one under the other, or beside the other.
     fn places_in_strip(&self, screen: &[At]) -> Vec<(Rect, f32)> {
         let s = &self.style;
         let snap = |v: f32| (v * s.scale).round() / s.scale;
@@ -1206,9 +1302,20 @@ impl<'a, P: Clone> Reader<'a, P> {
             let (width, height, scale, between) = match &self.doc {
                 // `screen` laid it out.
                 Doc::Epub(_) => (s.width, self.sections.get(&i).map_or(0.0, |section| section.tile_height(tile)), 1.0, 0.0),
-                Doc::Pdf { pdf, .. } => {
-                    let ((width, height), scale) = (pdf.size(i), self.strip_scale(pdf, i));
-                    (width * scale, height * scale, scale, self.between())
+                Doc::Pdf { .. } => {
+                    let (crop, scale) = (self.crop(i), self.strip_scale(i));
+                    let (width, height) = (crop.width * scale, crop.height * scale);
+                    if self.sideways() {
+                        let y = if height <= s.height + 1.0 { (s.height - height) / 2.0 } else { -self.over.0 };
+                        let place = self.whole_page(i, top, y, scale);
+                        top += width + self.between();
+                        return (place, scale);
+                    }
+                    let x = if width <= s.width { (s.width - width) / 2.0 } else { -self.over.0 };
+                    let room = if self.whole_pages() { height.max(self.window().1) } else { height };
+                    let place = self.whole_page(i, x, top + (room - height) / 2.0, scale);
+                    top += room + self.between();
+                    return (place, scale);
                 }
             };
             let x = if width <= s.width { (s.width - width) / 2.0 } else { -self.over.0 };
@@ -1218,29 +1325,19 @@ impl<'a, P: Clone> Reader<'a, P> {
         }).collect()
     }
 
-    /// Keeps a page larger than the window from being moved out of it.
+    /// Moves back to where there is something to see.
     fn keep_over(&mut self) -> Result<()> {
         if self.flows() {
-            let widest = match &self.doc {
-                Doc::Epub(_) => 0.0,
-                Doc::Pdf { pdf, .. } => pdf.size(self.at.0).0 * self.strip_scale(pdf, self.at.0),
-            };
-            self.over.0 = self.over.0.clamp(0.0, (widest - self.style.width).max(0.0));
+            let most = if matches!(self.doc, Doc::Epub(_)) { 0.0 } else { self.beyond(self.sideways())? };
+            self.over.0 = self.over.0.clamp(0.0, most.max(0.0));
             return self.scroll(0.0);
         }
         if !matches!(self.doc, Doc::Pdf { .. }) {
             self.over = (0.0, 0.0);
             return Ok(());
         }
-        let screen = self.screen(self.at)?;
-        let over = std::mem::take(&mut self.over);
-        let places = self.places(&screen);
-        let width: f32 = places.iter().map(|p| p.0.width).sum();
-        let height = places.iter().map(|p| p.0.height).fold(0.0, f32::max);
-        self.over = (
-            over.0.clamp(0.0, (width - self.style.width).max(0.0)),
-            over.1.clamp(0.0, (height - self.style.height).max(0.0)),
-        );
+        let (wide, high) = (self.beyond(false)?, self.beyond(true)?);
+        self.over = (self.over.0.clamp(0.0, wide.max(0.0)), self.over.1.clamp(0.0, high.max(0.0)));
         Ok(())
     }
 
@@ -1249,7 +1346,8 @@ impl<'a, P: Clone> Reader<'a, P> {
         let screen = self.screen(self.at)?;
         let places = self.places(&screen);
         let near = |r: &Rect| (r.x - x).max(x - r.x - r.width).max(0.0) + if self.flows() { (r.y - y).max(y - r.y - r.height).max(0.0) } else { 0.0 };
-        let nearest = (0..screen.len()).min_by(|&a, &b| near(&places[a].0).total_cmp(&near(&places[b].0)));
+        let seen: Vec<Rect> = screen.iter().zip(&places).map(|(at, p)| self.cropped(*at, p)).collect();
+        let nearest = (0..screen.len()).min_by(|&a, &b| near(&seen[a]).total_cmp(&near(&seen[b])));
         Ok(nearest.map(|k| {
             let (rect, scale) = places[k];
             (screen[k], (x - rect.x) / scale, (y - rect.y) / scale)
@@ -1594,30 +1692,57 @@ impl<'a, P: Clone> Reader<'a, P> {
         Ok(())
     }
 
-    fn painted(&mut self, at: At) -> Result<Painted<P>> {
-        if let Some(p) = self.pictures.get(&at) {
+    /// The pictures a tile is shown by, and where each goes: one, or, of a page zoomed far in, those of
+    /// its parts within `near` px of the window. A page's parts are numbered from 1.
+    fn parts(&self, at: At, place: &(Rect, f32), near: f32) -> Vec<(At, Rect)> {
+        let (seen, s) = (self.cropped(at, place), &self.style);
+        if matches!(self.doc, Doc::Epub(_)) || seen.width * seen.height <= 2.5 * (s.width * s.height).max(500_000.0) {
+            return vec![(at, seen)];
+        }
+        let cells = |from: f32, size: f32, room: f32| {
+            let first = ((-near - from) / PART).floor().max(0.0) as usize;
+            let end = ((room + near - from).min(size) / PART).ceil().max(0.0) as usize;
+            first..end
+        };
+        let columns = (seen.width / PART).ceil() as usize;
+        let across = cells(seen.x, seen.width, s.width);
+        cells(seen.y, seen.height, s.height).flat_map(|row| across.clone().map(move |column| (row, column))).map(|(row, column)| {
+            let (x, y) = (column as f32 * PART, row as f32 * PART);
+            ((at.0, 1 + row * columns + column), Rect { x: seen.x + x, y: seen.y + y, width: PART.min(seen.width - x), height: PART.min(seen.height - y) })
+        }).collect()
+    }
+
+    /// One of those, where `place` is all of the page.
+    fn painted(&mut self, key: At, rect: &Rect, place: &(Rect, f32)) -> Result<Painted<P>> {
+        if let Some(p) = self.pictures.get(&key) {
             return Ok(p.clone());
         }
-        let screen = self.screen(at)?;
-        let scale = self.places(&screen).get(screen.iter().position(|a| *a == at).unwrap_or(0)).map_or(1.0, |p| p.1) * self.style.scale;
-        let colors = self.style.settings.apply_theme_to_p_d_f.then_some((self.style.paper, self.style.ink));
-        let invert = self.style.dark && self.style.settings.invert_img_color_in_dark;
+        let s = &self.style.settings;
+        let invert = self.style.dark && s.invert_img_color_in_dark;
+        let look = pdf::Look { colors: s.apply_theme_to_p_d_f.then_some((self.style.paper, self.style.ink)), invert, contrast: s.contrast };
         let (image, paper) = match &mut self.doc {
             Doc::Epub(_) => {
-                let image = self.section(at.0)?.paint(at.1);
+                let image = self.section(key.0)?.paint(key.1);
                 let paper = image.opaque.then(|| [image.pixels[0], image.pixels[1], image.pixels[2]]);
                 (image, paper)
             }
             Doc::Pdf { painter, .. } => {
-                let mut image = painter.paint(at.0, scale, colors, invert, self.style.settings.contrast);
-                let paper = colors.map_or([if invert { 0 } else { 255 }; 3], |c| c.0);
+                let pixels = |v: f32| (v * self.style.scale).round();
+                let part = pdf::Part {
+                    x: pixels(rect.x - place.0.x) as i32,
+                    y: pixels(rect.y - place.0.y) as i32,
+                    width: pixels(rect.width).min(8192.0) as u16,
+                    height: pixels(rect.height).min(8192.0) as u16,
+                };
+                let mut image = painter.paint(key.0, place.1 * self.style.scale, Some(part), &look);
+                let paper = look.colors.map_or([if invert { 0 } else { 255 }; 3], |c| c.0);
                 take_out_paper(&mut image, paper);
                 (image, Some(paper))
             }
         };
         let covered = Arc::new(Covered::of(&image, image.width as f32 / self.style.scale));
         let picture = ((self.picture)(image), covered, paper);
-        self.pictures.insert(at, picture.clone());
+        self.pictures.insert(key, picture.clone());
         Ok(picture)
     }
 
@@ -1627,10 +1752,13 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.at = screen[0];
         let places = self.places(&screen);
         let mut tiles = Vec::new();
-        for (&at, (rect, _)) in screen.iter().zip(places) {
-            let (image, covered, paper) = self.painted(at)?;
-            tiles.push(Tile { image, covered, paper, rect });
+        for (&at, place) in screen.iter().zip(&places) {
+            for (key, rect) in self.parts(at, place, 0.0) {
+                let (image, covered, paper) = self.painted(key, &rect, place)?;
+                tiles.push(Tile { image, covered, paper, rect });
+            }
         }
+        let beyond = if self.fixed() { (self.beyond(false)?, self.beyond(true)?) } else { (0.0, 0.0) };
         self.shown = self.highlights()?;
         let marked = [self.found.clone(), self.reached.clone(), self.spoken.clone()].map(|part| part.map_or(Ok(Vec::new()), |part| self.rects(&part)));
         let [found, reached, spoken] = marked;
@@ -1658,6 +1786,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             zoom: self.zoom,
             strip: self.flows().then(|| self.window().0),
             end: self.at_end()?,
+            beyond: (beyond.0.max(0.0), beyond.1.max(0.0)),
+            above: if self.flows() { 0.0 } else { self.over.1 },
+            sideways: self.sideways(),
         };
         (self.tell)(Tell::Page(Box::new(page)));
         Ok(())
@@ -1672,11 +1803,9 @@ impl<'a, P: Clone> Reader<'a, P> {
     /// Paints a tile of one of the screens around this one that isn't yet. False when they all are.
     fn paint_ahead(&mut self) -> bool {
         // A chapter that fails to load says so when the reader gets to it.
-        let mut around: Vec<At> = self.screen(self.at).unwrap_or_default();
-        // Pages zoomed far in take a hundred MB and more each: only those seen are kept then.
-        let window = self.style.width * self.style.height;
-        if self.places(&around).iter().any(|(r, _)| self.zoom > 1.0 && r.width * r.height > 4.0 * window) {
-        } else if self.flows() {
+        let here = self.screen(self.at).unwrap_or_default();
+        let mut around = here.clone();
+        if self.flows() {
             // Tiles of a strip are about as high as the window.
             for (from, by) in [(around.last(), 1), (around.first(), -1), (around.last(), 2)].map(|(at, by)| (at.copied(), by)) {
                 around.extend(from.and_then(|at| self.after(at, by).ok().flatten()));
@@ -1688,12 +1817,28 @@ impl<'a, P: Clone> Reader<'a, P> {
                 }
             }
         }
-        self.pictures.retain(|at, _| around.contains(at));
+        // Of a page zoomed far in, what is about the window; and nothing of the others, whose place
+        // isn't known yet.
+        let mut parts: Vec<(At, Rect, (Rect, f32))> = Vec::new();
+        for (k, &at) in around.iter().enumerate() {
+            let screen = if k < here.len() || self.flows() { here.clone() } else { self.screen(at).unwrap_or_default() };
+            let places = self.places(&screen);
+            let place = match screen.iter().position(|a| *a == at) {
+                Some(k) => places[k],
+                // Next on the strip: only its size counts.
+                None => self.places(&[at])[0],
+            };
+            let there = self.parts(at, &place, if k < here.len() { 400.0 } else { 0.0 });
+            if k < here.len() || there.first().is_some_and(|p| p.0 == at) {
+                parts.extend(there.into_iter().map(|(key, rect)| (key, rect, place)));
+            }
+        }
+        self.pictures.retain(|key, _| parts.iter().any(|p| p.0 == *key));
         let i = self.at.0;
         self.sections.retain(|&k, _| k.abs_diff(i) <= 1 || around.iter().any(|a| a.0 == k));
         self.marks.retain(|&k, _| k.abs_diff(i) <= 1 || around.iter().any(|a| a.0 == k));
-        match around.into_iter().find(|at| !self.pictures.contains_key(at)) {
-            Some(at) => self.painted(at).is_ok(),
+        match parts.into_iter().find(|p| !self.pictures.contains_key(&p.0)) {
+            Some((key, rect, place)) => self.painted(key, &rect, &place).is_ok(),
             None => false,
         }
     }

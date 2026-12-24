@@ -556,7 +556,7 @@ fn a_book_scrolls_as_one_strip() {
         assert!(page.tiles[0].rect.y <= page.strip.unwrap() + 0.5, "{:?}", page.tiles[0].rect);
         for two in page.tiles.windows(2) {
             let (end, start) = (two[0].rect.y + two[0].rect.height, two[1].rect.y);
-            assert!((end - start).abs() < 5.0, "{end} {start}");
+            assert!((end - start).abs() < 9.0, "{end} {start}");
         }
         page.tiles[0].rect.y
     };
@@ -1131,4 +1131,65 @@ fn base64(bytes: &[u8]) -> String {
         (0..4).map(|i| if i > c.len() { '=' } else { LETTERS[(n >> (18 - 6 * i)) as usize & 63] as char }).collect::<String>()
     };
     bytes.chunks(3).map(group).collect()
+}
+
+#[test]
+fn a_pdf_loses_its_margins_and_goes_sideways_and_is_painted_in_parts() {
+    let paper = Pdf::open(Path::new(PAPER)).unwrap();
+    let ((width, height), crop, text) = (paper.size(0), paper.content(0), paper.text(0));
+    assert!(crop.x > 30.0 && crop.y > 30.0 && crop.x + crop.width < width - 30.0 && crop.y + crop.height < height - 20.0, "{crop:?}");
+    for r in text.rects(&text.find("TITLE OF THE PAPER").unwrap()).iter().chain(&text.rects(&text.find("INTRODUCTION").unwrap())) {
+        assert!(r.x >= crop.x - 1.0 && r.x + r.width <= crop.x + crop.width + 1.0 && r.y >= crop.y - 4.0, "{r:?} in {crop:?}");
+    }
+    // A part is that part of the whole.
+    let mut painter = pdf::Painter::new(&paper);
+    let whole = painter.paint(0, 2.0, None, &pdf::Look::default());
+    let part = painter.paint(0, 2.0, Some(pdf::Part { x: 200, y: 300, width: 400, height: 250 }), &pdf::Look::default());
+    let same = (0..250).all(|y| (0..400 * 4).all(|k| part.pixels[y * 1600 + k].abs_diff(whole.pixels[(y + 300) * whole.width as usize * 4 + 800 + k]) < 24));
+    assert!(same, "a part of a page is painted differently");
+
+    let of = |change: fn(&mut Settings)| {
+        let mut style = style();
+        change(&mut style.settings);
+        Ask::Style(Box::new(style))
+    };
+    let (ui, dir) = opened(PAPER, style());
+    ui.page();
+    let trimmed = ui.ask(of(|s| s.trim_p_d_f_margins = true));
+    let seen = trimmed.tiles[0].rect;
+    assert!((seen.width / seen.height - crop.width / crop.height).abs() < 0.01 && seen.width > 599.0, "{seen:?}");
+    let word = text.rects(&text.find("INTRODUCTION").unwrap())[0].placed(seen.width / crop.width, 0.0, 0.0);
+    let (x, y) = (word.x - crop.x * seen.width / crop.width + seen.x, word.y - crop.y * seen.width / crop.width + seen.y + 4.0);
+    assert_eq!(ui.select((x + 1.0, y), (x + word.width - 1.0, y)), "INTRODUCTION");
+
+    // Zoomed far in: parts that touch, over all of the window, and more about it once there is time.
+    ui.ask(of(|_| ()));
+    let mut near = ui.ask(Ask::Zoom(4.0));
+    near = if near.tiles.len() > 1 { near } else { ui.ask(Ask::Scroll(900.0, 700.0)) };
+    let covered: f32 = near.tiles.iter().map(|t| {
+        let r = t.rect;
+        assert!(t.image.width <= 1300, "a part of {} px", t.image.width);
+        ((r.x + r.width).min(600.0) - r.x.max(0.0)).max(0.0) * ((r.y + r.height).min(800.0) - r.y.max(0.0)).max(0.0)
+    }).sum();
+    assert!((covered - 480_000.0).abs() < 600.0 && near.beyond.0 > 1700.0, "{covered} {:?}", near.beyond);
+
+    ui.ask(Ask::Zoom(1.0));
+    let across = ui.ask(of(|s| (s.scrolled, s.scrolled_direction) = (true, "horizontal".into())));
+    let first = across.tiles[0].rect;
+    assert!((first.height - 800.0).abs() < 1.0 && across.sideways, "{first:?}");
+    // The wheel goes along it, and stops at its end.
+    let on = ui.ask(Ask::Scroll(0.0, 100.0));
+    let [a, b] = [on.tiles[0].rect, on.tiles[1].rect];
+    assert!((a.x - first.x.min(0.0) + 100.0).abs() < 1.0 && (b.x - a.x - a.width - 8.0).abs() < 1.0 && a.y == b.y, "{a:?} {b:?}");
+    let end = ui.ask(Ask::Scroll(9000.0, 0.0));
+    assert!(end.end && (end.tiles.last().unwrap().rect.x + a.width + 8.0 - 600.0).abs() < 1.0, "{:?} {}", end.tiles.iter().map(|t| t.rect).collect::<Vec<_>>(), end.end);
+
+    // Each page by itself, with the window's height for each.
+    let one = ui.ask(of(|s| (s.scrolled, s.scrolled_zoom_mode) = (true, "fit-page".into())));
+    let at = one.number;
+    let other = ui.ask(Ask::Turn(if at == 1 { 1 } else { -1 }));
+    let r = other.tiles[0].rect;
+    assert!(other.number != at && r.y >= 0.0 && r.y + r.height <= 801.0 && other.tiles.len() == 1, "{r:?}");
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
 }
