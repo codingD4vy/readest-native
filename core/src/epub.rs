@@ -1,10 +1,10 @@
 //! The EPUB container: package document, spine, table of contents, cover and files.
 
-use crate::Result;
+use crate::{Result, formats};
 use percent_encoding::percent_decode_str;
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, fs::File, io::BufReader, io::Read, path::Path, sync::Mutex};
+use std::{collections::HashMap, fs::File, io::{BufReader, Read}, path::Path, sync::Mutex};
 use zip::ZipArchive;
 
 /// No file in a book unpacks to more than this (a zip bomb would).
@@ -22,7 +22,51 @@ pub struct Book {
     /// Where the pages of the printed book are, if it says so.
     pub pages: Vec<TocItem>,
     pub cover: Option<String>,
-    zip: Mutex<ZipArchive<BufReader<File>>>,
+    pub kind: Kind,
+    files: Files,
+}
+
+/// What KOReader takes a book for: it names places in some by what is in the file itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Kind {
+    #[default]
+    Epub,
+    Fiction,
+    Mobi,
+}
+
+enum Files {
+    Zip(Box<Mutex<ZipArchive<BufReader<File>>>>),
+    /// Those of a book of another kind, as if it were an EPUB.
+    Made(MadeFiles),
+}
+
+type MadeFiles = Box<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+
+/// A book of another kind, taken apart into what an EPUB has.
+pub struct Made {
+    pub metadata: Metadata,
+    pub spine: Vec<MadeItem>,
+    pub toc: Vec<TocItem>,
+    /// The file that is its cover.
+    pub cover: Option<String>,
+    pub kind: Kind,
+    pub read: MadeFiles,
+}
+
+pub struct MadeItem {
+    pub path: String,
+    pub xhtml: bool,
+    pub size: u64,
+}
+
+impl From<Made> for Book {
+    fn from(made: Made) -> Self {
+        // foliate-js numbers sections without a CFI of their own.
+        let spine = made.spine.into_iter().enumerate().map(|(i, s)| SpineItem { path: s.path, xhtml: s.xhtml, cfi: format!("/6/{}", (i + 1) * 2), size: s.size }).collect();
+        let author = list_names(&made.metadata.authors, made.metadata.languages.first().map_or("en", |l| l));
+        Self { title: made.metadata.title.clone(), author, metadata: made.metadata, spine, toc: made.toc, pages: Vec::new(), cover: made.cover, kind: made.kind, files: Files::Made(made.read) }
+    }
 }
 
 pub struct SpineItem {
@@ -118,6 +162,10 @@ struct ManifestItem {
 
 impl Book {
     pub fn open(path: &Path) -> Result<Self> {
+        let format = formats::format(path)?;
+        if let Some(made) = formats::open(path, format, None)? {
+            return Ok(made.into());
+        }
         let file = File::open(path).map_err(|e| format!("Can't open {}: {e}", path.display()))?;
         let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|e| format!("It isn't a whole EPUB file ({e})."))?;
         let container = read(&mut zip, "META-INF/container.xml")?;
@@ -157,11 +205,14 @@ impl Book {
         let (spine, metadata, cover) = book;
         let title = metadata.title.clone();
         let author = list_names(&metadata.authors, metadata.languages.first().map_or("en", |l| l));
-        Ok(Self { title, author, metadata, spine, toc, pages, cover, zip: Mutex::new(zip) })
+        Ok(Self { title, author, metadata, spine, toc, pages, cover, kind: Kind::Epub, files: Files::Zip(Box::new(Mutex::new(zip))) })
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
-        read(&mut self.zip.lock().unwrap(), path)
+        match &self.files {
+            Files::Zip(zip) => read(&mut zip.lock().unwrap(), path),
+            Files::Made(read) => read(path).ok_or_else(|| format!("{path} is missing from the book")),
+        }
     }
 
     /// How far through the book `fraction` of section `i` is, 0 to 1, by unpacked size.
@@ -175,6 +226,10 @@ impl Book {
     pub fn fragment_at(&self, section: usize, id: &str) -> f64 {
         let Some(source) = self.spine.get(section).and_then(|s| self.read(&s.path).ok()) else { return 0.0 };
         let source = String::from_utf8_lossy(&source);
+        // One that a book of another kind names by something else.
+        if let Some(attribute) = id.strip_prefix('[').and_then(|i| i.strip_suffix(']')).and_then(|i| i.split_once('=')) {
+            return source.find(&format!("{}=\"{}\"", attribute.0, attribute.1)).unwrap_or(0) as f64 / source.len().max(1) as f64;
+        }
         let at = ["id", "name"].iter().flat_map(|a| ['"', '\''].map(|q| format!("{a}={q}{id}{q}"))).find_map(|a| source.find(&a));
         at.unwrap_or(0) as f64 / source.len().max(1) as f64
     }

@@ -443,7 +443,7 @@ impl Readest {
         while let Some((folder, depth)) = folders.pop() {
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
                 let (path, kind) = (entry.path(), entry.file_type());
-                let known = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("epub") || e.eq_ignore_ascii_case("pdf"));
+                let known = readest_core::formats::can_open(&path);
                 if kind.as_ref().is_ok_and(|k| k.is_file()) && known {
                     files.push(path);
                 } else if kind.is_ok_and(|k| k.is_dir()) && depth < 8 {
@@ -452,7 +452,7 @@ impl Readest {
             }
         }
         if files.is_empty() {
-            return self.say("No EPUB or PDF files there.", true, cx);
+            return self.say("No books there that can be opened.", true, cx);
         }
         files.sort();
         self.add(files, open, window, cx);
@@ -463,7 +463,7 @@ impl Readest {
         times::asked();
         let Some(book) = lock(&self.library).book(hash).cloned() else { return };
         if !book.can_open() {
-            return self.say(format!("This version opens EPUB and PDF books, not {} yet.", book.format), true, cx);
+            return self.say(format!("{} books can't be opened here yet.", book.format), true, cx);
         }
         if book.downloaded_at.is_none() {
             if self.account.is_none() {

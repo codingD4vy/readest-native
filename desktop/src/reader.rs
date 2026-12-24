@@ -1360,7 +1360,8 @@ impl Readest {
             }))
         };
         let (cover, themed, strip) = (s.keep_cover_spread, s.apply_theme_to_p_d_f, s.scrolled);
-        let (across, trim) = (strip && s.scrolled_direction == "horizontal", s.trim_p_d_f_margins);
+        let comic = r.book.format == "CBZ";
+        let (across, trim) = (strip && s.scrolled_direction == "horizontal", if comic { s.trim_comic_margins } else { s.trim_p_d_f_margins });
         let two = s.spread_mode != "none" && !strip;
         // A strip that goes down has a fit of its own.
         fn own_fit(s: &readest_core::library::Settings) -> bool {
@@ -1447,7 +1448,7 @@ impl Readest {
             } else {
                 item("Auto Scroll", "", &t).opacity(0.4).cursor_default().child(ui::keys("Shift+A", &t))
             })
-            .when(r.fixed, |el| {
+            .when(r.fixed && !comic, |el| {
                 el.child(self.pick("Apply Theme Colors", ui::check(themed), cx, move |this, _, _| this.set(|s| s.apply_theme_to_p_d_f = !themed)))
             })
             .child(rule(&t).bg(t.base300))
@@ -1471,9 +1472,9 @@ impl Readest {
                 }))
                 .child({
                     let (label, mark) = toggled("Trim White Margins", trim);
-                    self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.trim_p_d_f_margins = !trim)).min_h_11()
+                    self.pick(label, mark, cx, move |this, _, _| this.set(|s| if comic { s.trim_comic_margins = !trim } else { s.trim_p_d_f_margins = !trim })).min_h_11()
                 })
-                .child(self.pick("Speed Reading Mode", "", cx, |this, _, cx| this.speed_read(cx)).child(ui::keys("Shift+V", &t)))
+                .when(!comic, |el| el.child(self.pick("Speed Reading Mode", "", cx, |this, _, cx| this.speed_read(cx)).child(ui::keys("Shift+V", &t))))
                 .child(rule(&t).bg(t.base300))
             })
             .child(if self.account.is_some() {

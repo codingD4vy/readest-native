@@ -3,6 +3,7 @@
 use crate::{
     Result,
     epub::TocItem,
+    formats::{self, comic::Comic},
     section::{Image, Link, Rect},
 };
 use hayro::{
@@ -20,7 +21,7 @@ use hayro::{
     render_into,
     vello_cpu::{self, Pixmap, RenderContext, color::AlphaColor},
 };
-use std::{cmp::Ordering, collections::HashMap, fs::File, io::Read, ops::Range, path::Path, sync::Arc};
+use std::{cmp::Ordering, collections::HashMap, fs::File, ops::Range, path::Path, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// A part of a page on white.
@@ -39,9 +40,15 @@ fn drawn<'a>(page: &'a Page<'a>, cache: &RenderCache<'a>, scale: f32, part: Part
 const MAX_DEPTH: usize = 32;
 const MAX_ENTRIES: usize = 20_000;
 
+/// A book of pages of a fixed size: a PDF, or a comic.
 pub struct Pdf {
-    file: hayro_syntax::Pdf,
+    file: Pages,
     pub toc: Vec<TocItem>,
+}
+
+enum Pages {
+    Pdf(Box<hayro_syntax::Pdf>),
+    Comic(Comic),
 }
 
 pub struct Info {
@@ -52,17 +59,11 @@ pub struct Info {
     pub cover: Option<Vec<u8>>,
 }
 
-/// By what is in it, whatever it is called.
-pub fn is_pdf(path: &Path) -> bool {
-    let mut start = Vec::new();
-    let read = File::open(path).and_then(|f| f.take(1024).read_to_end(&mut start));
-    read.is_ok() && start.windows(5).any(|w| w == b"%PDF-")
-}
-
 pub fn info(path: &Path) -> Result<Info> {
     let pdf = Pdf::open(path)?;
     let text = |t: &Option<Box<[u8]>>| t.as_deref().map(text_string).unwrap_or_default().trim().to_owned();
-    let about = pdf.file.metadata();
+    let Pages::Pdf(file) = &pdf.file else { return Err("This isn't a PDF".into()) };
+    let about = file.metadata();
     let (width, height) = pdf.size(0);
     let page = Painter::new(&pdf).paint(0, (400.0 / width).min(600.0 / height), None, &Look::default());
     let mut cover = std::io::Cursor::new(Vec::new());
@@ -78,6 +79,10 @@ pub fn info(path: &Path) -> Result<Info> {
 
 impl Pdf {
     pub fn open(path: &Path) -> Result<Self> {
+        if formats::format(path)? == "CBZ" {
+            let mut comic = Comic::open(path)?;
+            return Ok(Self { toc: std::mem::take(&mut comic.toc), file: Pages::Comic(comic) });
+        }
         let cant = |e: std::io::Error| format!("Can't open {}: {e}", path.display());
         let file = File::open(path).map_err(cant)?;
         // SAFETY: the library's own copy, which nothing changes in place: it is replaced or deleted.
@@ -89,19 +94,47 @@ impl Pdf {
         if file.pages().is_empty() {
             return Err("This PDF has no pages".into());
         }
-        let mut pdf = Self { file, toc: Vec::new() };
-        pdf.toc = Contents::new(&pdf.file).read();
-        Ok(pdf)
+        let toc = Contents::new(&file).read();
+        Ok(Self { file: Pages::Pdf(Box::new(file)), toc })
     }
 
     pub fn pages(&self) -> usize {
-        self.file.pages().len()
+        match &self.file {
+            Pages::Pdf(file) => file.pages().len(),
+            Pages::Comic(comic) => comic.pages(),
+        }
     }
 
     /// Of a page, in points.
     pub fn size(&self, page: usize) -> (f32, f32) {
-        let (width, height) = self.file.pages()[page].render_dimensions();
+        let (width, height) = match &self.file {
+            Pages::Pdf(file) => file.pages()[page].render_dimensions(),
+            Pages::Comic(comic) => comic.size(page),
+        };
         (width.max(1.0), height.max(1.0))
+    }
+
+    pub fn is_comic(&self) -> bool {
+        matches!(self.file, Pages::Comic(_))
+    }
+
+    /// A PDF's own page.
+    fn page(&self, page: usize) -> Option<(&hayro_syntax::Pdf, &Page<'_>)> {
+        match &self.file {
+            Pages::Pdf(file) => Some((file, &file.pages()[page])),
+            Pages::Comic(_) => None,
+        }
+    }
+
+    /// A part of a page on white: its width and height, and its pixels.
+    fn pixels<'a>(&'a self, page: usize, cache: &RenderCache<'a>, scale: f32, part: Part) -> (u16, u16, Vec<u8>) {
+        match &self.file {
+            Pages::Pdf(file) => {
+                let painted = drawn(&file.pages()[page], cache, scale, part);
+                (painted.width(), painted.height(), painted.data_as_u8_slice().to_vec())
+            }
+            Pages::Comic(comic) => (part.width.max(1), part.height.max(1), comic.paint(page, scale, part)),
+        }
     }
 
     /// What of a page is not empty margin, in points. All of an empty page.
@@ -110,8 +143,8 @@ impl Pdf {
         let whole = Rect { x: 0.0, y: 0.0, width, height };
         let scale = LONG_EDGE / width.max(height);
         let part = Part { x: 0, y: 0, width: (width * scale) as u16, height: (height * scale) as u16 };
-        let small = drawn(&self.file.pages()[page], &RenderCache::new(), scale, part);
-        let Some([left, top, right, bottom]) = margins(small.data_as_u8_slice(), part.width.into(), part.height.into()) else { return whole };
+        let small = self.pixels(page, &RenderCache::new(), scale, part).2;
+        let Some([left, top, right, bottom]) = margins(&small, part.width.into(), part.height.into()) else { return whole };
         // A pixel of margin stays, and at least a quarter of the page.
         let inset = |pixels: usize| pixels.saturating_sub(2) as f32 / scale;
         let cut = |size: f32, before: usize, after: usize| {
@@ -124,7 +157,7 @@ impl Pdf {
     }
 
     pub fn text(&self, page: usize) -> Text {
-        let page = &self.file.pages()[page];
+        let Some((_, page)) = self.page(page) else { return Text::default() };
         let (width, height) = page.render_dimensions();
         let mut reader = TextReader::default();
         let area = kurbo::Rect::new(0.0, 0.0, width.into(), height.into());
@@ -136,7 +169,7 @@ impl Pdf {
 
     /// Where a page's pictures are, in points.
     fn pictures(&self, page: usize) -> Vec<kurbo::Rect> {
-        let page = &self.file.pages()[page];
+        let Some((_, page)) = self.page(page) else { return Vec::new() };
         let (width, height) = page.render_dimensions();
         let area = kurbo::Rect::new(0.0, 0.0, width.into(), height.into());
         let (cache, mut found) = (InterpreterCache::new(), Pictures::default());
@@ -147,9 +180,9 @@ impl Pdf {
 
     /// The link at a point of a page, in points. One inside the book leads to a page's number.
     pub fn link_at(&self, page: usize, x: f32, y: f32) -> Option<Link> {
-        let at = &self.file.pages()[page];
+        let (file, at) = self.page(page)?;
         let transform = at.initial_transform(true).to_kurbo();
-        let contents = Contents::new(&self.file);
+        let contents = Contents::new(file);
         at.raw().get::<Array>("Annots")?.iter::<Dict>().take(MAX_ENTRIES).find_map(|a| {
             if a.get::<Name>("Subtype")?.as_ref() != b"Link" {
                 return None;
@@ -251,10 +284,9 @@ impl<'a> Painter<'a> {
         let (width, height) = self.pdf.size(page);
         let scale = if part.is_some() { scale } else { scale.min(8192.0 / width.max(height)) };
         let part = part.unwrap_or(Part { x: 0, y: 0, width: (width * scale) as u16, height: (height * scale) as u16 });
-        let painted = drawn(&self.pdf.file.pages()[page], &self.cache, scale, part);
-        let mut pixels = painted.data_as_u8_slice().to_vec();
+        let (across, down, mut pixels) = self.pdf.pixels(page, &self.cache, scale, part);
         if let Some((paper, ink)) = look.colors {
-            let width = usize::from(painted.width());
+            let width = usize::from(across);
             // Photos stay as they are; a picture as large as half the page is a scan of it.
             let keep = if look.invert { Vec::new() } else { kept(&self.pdf.pictures(page), scale, self.pdf.size(page), part) };
             let rows = |r: &[usize; 4]| { let [x0, y0, x1, y1] = *r; (y0..y1).map(move |y| (y * width + x0) * 4..(y * width + x1) * 4) };
@@ -273,7 +305,7 @@ impl<'a> Painter<'a> {
             let table: Vec<u8> = (0..256).map(|v| ((v as f32 - 127.5) * look.contrast / 100.0 + 127.5).clamp(0.0, 255.0) as u8).collect();
             pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| (0..3).for_each(|i| p[i] = table[usize::from(p[i])]));
         }
-        Image { width: painted.width().into(), height: painted.height().into(), opaque: true, pixels }
+        Image { width: across.into(), height: down.into(), opaque: true, pixels }
     }
 }
 

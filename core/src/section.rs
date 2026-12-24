@@ -5,6 +5,7 @@ use crate::{
     Result,
     cfi::{self, Place},
     dom::Dom,
+    xpointer::Layout,
     epub::{self, Book},
     footnote::{self, Reference},
     style::{self, Geometry, PageStyle},
@@ -209,6 +210,14 @@ pub struct Section {
     /// Its links, and where their lines are.
     links: Option<Vec<(NodeId, Vec<Rect>)>>,
     base_cfi: String,
+}
+
+/// The element that a link's fragment is about. Books of other kinds have some that are named by another attribute than an id:
+/// `[aid=1]`.
+pub fn target(doc: &BaseDocument, fragment: &str) -> Option<NodeId> {
+    let Some((name, value)) = fragment.strip_prefix('[').and_then(|f| f.strip_suffix(']')).and_then(|f| f.split_once('=')) else { return doc.get_fragment_target(fragment) };
+    let dom = Dom(doc);
+    dom.inside(doc.root_element().id).into_iter().find(|&n| dom.attr(n, name) == Some(value))
 }
 
 /// The document alone, for looking through its text: nothing is loaded or laid out.
@@ -469,7 +478,7 @@ impl Section {
         if let Some(point) = self.fragments.get(fragment) {
             return *point;
         }
-        let node = self.doc.get_fragment_target(fragment);
+        let node = target(&self.doc, fragment);
         let point = node.and_then(|node| self.point_of_place(Place { node, offset: 0 }));
         self.fragments.insert(fragment.to_owned(), point);
         point
@@ -520,12 +529,12 @@ impl Section {
     }
 
     /// A place as KOReader writes it, and one of KOReader's.
-    pub fn pointer(&self, place: Place) -> Option<String> {
-        crate::xpointer::write(Dom(&self.doc), self.index, place)
+    pub fn pointer(&self, layout: &Layout, place: Place) -> Option<String> {
+        crate::xpointer::write(Dom(&self.doc), layout, self.index, place)
     }
 
-    pub fn of_pointer(&self, pointer: &str) -> Option<Place> {
-        crate::xpointer::find(Dom(&self.doc), pointer)
+    pub fn of_pointer(&self, layout: &Layout, pointer: &str) -> Option<Place> {
+        crate::xpointer::find(Dom(&self.doc), layout, self.index, pointer)
     }
 
     /// The CFI of a place.
@@ -723,7 +732,7 @@ impl Section {
 
     /// Whether something in the chapter can be seen, or is hidden for the reader to ask for.
     pub fn shows(&self, fragment: &str) -> bool {
-        let mut node = self.doc.get_fragment_target(fragment).and_then(|n| self.doc.get_node(n));
+        let mut node = target(&self.doc, fragment).and_then(|n| self.doc.get_node(n));
         while let Some(n) = node.filter(|n| n.is_element()) {
             if self.doc.resolved_style_value(n.id, "display") == "none" || self.doc.resolved_style_value(n.id, "visibility") == "hidden" {
                 return false;
@@ -735,7 +744,7 @@ impl Section {
 
     /// The paragraph a fragment stands for.
     pub fn block_of(&self, fragment: &str) -> Option<(Place, Place)> {
-        footnote::block_at(&self.doc, self.doc.get_fragment_target(fragment)?)
+        footnote::block_at(&self.doc, target(&self.doc, fragment)?)
     }
 
     /// Whether there is text at a point.

@@ -1,10 +1,11 @@
 //! Looks for words through a whole book, away from the thread that shows it.
 
 use crate::{
+    formats,
     Result,
     cfi::{self, Place},
     epub::Book,
-    pdf::{self, Pdf},
+    pdf::Pdf,
     reader::Spot,
     section,
 };
@@ -31,7 +32,7 @@ pub fn search(path: &Path, query: &str, mut found: impl FnMut(usize, Vec<Found>)
         return Ok(());
     }
     let mut count = 0;
-    if pdf::is_pdf(path) {
+    if formats::is_fixed(path) {
         let pdf = Pdf::open(path)?;
         for page in 0..pdf.pages() {
             let text = pdf.text(page).content;

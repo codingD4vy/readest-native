@@ -46,3 +46,6 @@ flate2 = { version = "1.1.11", default-features = false, features = ["rust_backe
 lzokay = "2.0.1"
 ripemd = "0.2.0"
 encoding_rs = "0.8.44"
+dom_smoothie = { version = "0.20", default-features = false }
+whatlang = { version = "0.18", default-features = false }
+fast_image_resize = { version = "6", default-features = false, features = ["std"] }

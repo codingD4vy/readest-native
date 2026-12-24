@@ -114,7 +114,7 @@ impl Kosync {
         if let Some(own) = own {
             return own.into();
         }
-        let kind = book.format.to_lowercase();
+        let kind = crate::formats::ending(&book.format);
         let title = &book.title;
         let name = match self.filename_format.as_deref() {
             Some("author-title") if !book.author.is_empty() => format!("{} - {title}", book.author),
@@ -142,7 +142,7 @@ impl Kosync {
         let name = if self.device_name.is_empty() { default_name() } else { self.device_name.clone() };
         let mut body = json!({ "document": self.document(book), "progress": progress, "percentage": percentage, "device": name, "device_id": self.device_id });
         if self.send_metadata {
-            let file = format!("{}.{}", crate::cloud::safe_name(book.source_title.as_ref().unwrap_or(&book.title)), book.format.to_lowercase());
+            let file = format!("{}.{}", crate::cloud::safe_name(book.source_title.as_ref().unwrap_or(&book.title)), crate::formats::ending(&book.format));
             body["metadata"] = json!({ "filename": file, "title": book.title, "authors": book.author });
         }
         match self.ask("PUT", "/syncs/progress", Some(body), true)?.0 {

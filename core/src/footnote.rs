@@ -196,7 +196,7 @@ pub fn find(doc: &BaseDocument, fragment: Option<&str>, reference: &Reference) -
     let body = dom.children(doc.root_element().id).find(|&n| dom.tag(n) == "body")?;
     let contents = |n: NodeId| Extract { inside: n, from: 0, to: dom.nodes(n).len() };
     let through = |first: NodeId, last: NodeId| Some(Extract { inside: dom.parent(first)?, from: dom.place(first)?.1, to: dom.place(last)?.1 + 1 });
-    let Some(target) = fragment.and_then(|f| doc.get_fragment_target(f)) else {
+    let Some(target) = fragment.and_then(|f| crate::section::target(doc, f)) else {
         return reference.declared.then(|| contents(body));
     };
     // Out of what is within a line, to the paragraph.

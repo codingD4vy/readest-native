@@ -128,7 +128,7 @@ pub fn sentences(text: &str) -> Vec<Range<usize>> {
 }
 
 /// The language a sentence is in: what the book says of it, unless its letters say otherwise.
-fn language_of(text: &str, said: &str) -> String {
+pub(crate) fn language_of(text: &str, said: &str) -> String {
     let base = said.split('-').next().unwrap_or("en");
     let count = |of: fn(char) -> bool| text.chars().filter(|&c| of(c)).count();
     let kana = count(|c| matches!(c, '\u{3040}'..='\u{30ff}'));

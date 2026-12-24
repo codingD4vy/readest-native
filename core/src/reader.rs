@@ -16,6 +16,7 @@ use crate::{
     pdf::{self, Painter, Pdf, Text, take_out_paper},
     section::{Image, Link, Noted, Rect, Section},
     style::{self, Geometry, PageStyle},
+    xpointer::Layout,
 };
 use blitz_dom::FontContext;
 use std::{
@@ -23,6 +24,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
@@ -344,7 +346,7 @@ pub fn open<P: Clone + 'static>(
     let run = move || {
         let run = || -> Result<()> {
             let pdf;
-            let doc = if crate::pdf::is_pdf(&path) {
+            let doc = if crate::formats::is_fixed(&path) {
                 pdf = Pdf::open(&path)?;
                 Doc::Pdf { pdf: &pdf, painter: Painter::new(&pdf), texts: HashMap::new() }
             } else {
@@ -447,6 +449,7 @@ struct Reader<'a, P> {
     timed: timed::Timed,
     /// The picture that is seen by itself: of which chapter, and which.
     looked_at: Option<(usize, blitz_dom::NodeId)>,
+    ko_layout: std::cell::OnceCell<Rc<Layout>>,
     /// The sentence where flashing words was ended.
     ended: Option<Part>,
     over_page: Option<note::Over<P>>,
@@ -475,7 +478,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
+            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -588,7 +591,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                     Doc::Pdf { .. } => (self.at.0 + 1).to_string(),
                     Doc::Epub(_) => {
                         let (section, place) = self.first_text()?;
-                        place.and_then(|p| self.section(section).ok()?.pointer(p)).unwrap_or_else(|| format!("/body/DocFragment[{}]/body", section + 1))
+                        let layout = self.layout();
+                        place.and_then(|p| self.section(section).ok()?.pointer(&layout, p)).unwrap_or_else(|| format!("/body/DocFragment[{}]/body", section + 1))
                     }
                 };
                 (self.tell)(Tell::KoWhere(progress, self.number()? as f64 / all as f64));
@@ -767,8 +771,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 format!("{g:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
             }
             Doc::Pdf { .. } => format!(
-                "{} {} {} {} {} {} {} {} {} {} {} {} {:?}",
-                s.scrolled_direction, s.trim_p_d_f_margins, s.contrast, s.webtoon_mode, style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
+                "{} {} {} {} {} {} {} {} {} {} {} {} {} {:?}",
+                s.scrolled_direction, s.trim_p_d_f_margins, s.trim_comic_margins, s.contrast, s.webtoon_mode, style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
                 (s.apply_theme_to_p_d_f.then_some((style.paper, style.ink)), style.dark && s.invert_img_color_in_dark),
             ),
         }
@@ -1013,7 +1017,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     /// What of a PDF's page is shown, in points: all of it, or what isn't margin.
     fn crop(&self, page: usize) -> Rect {
         let Doc::Pdf { pdf, .. } = &self.doc else { return Rect::default() };
-        if !self.style.settings.trim_p_d_f_margins {
+        if !self.trims() {
             let (width, height) = pdf.size(page);
             return Rect { x: 0.0, y: 0.0, width, height };
         }
@@ -1022,7 +1026,7 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// The part shown of a page that is in this place.
     fn cropped(&self, at: At, (place, scale): &(Rect, f32)) -> Rect {
-        if matches!(self.doc, Doc::Epub(_)) || !self.style.settings.trim_p_d_f_margins {
+        if !self.trims() {
             return *place;
         }
         let crop = self.crop(at.0);
@@ -1259,9 +1263,17 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.go_to_place(section, place)
     }
 
+    /// How KOReader names the book's places; it is found out once.
+    fn layout(&self) -> Rc<Layout> {
+        self.ko_layout.get_or_init(|| Rc::new(match &self.doc {
+            Doc::Epub(book) => Layout::of(book),
+            Doc::Pdf { .. } => Layout::Epub,
+        })).clone()
+    }
+
     /// Goes to where another app was. False when only about there.
     fn go_to_ko(&mut self, remote: &crate::kosync::Progress) -> Result<bool> {
-        let progress = remote.progress.clone().unwrap_or_default();
+        let progress = crate::xpointer::plain(&remote.progress.clone().unwrap_or_default());
         if let (Doc::Pdf { pdf, .. }, Ok(page)) = (&self.doc, progress.parse::<usize>()) {
             let page = page.clamp(1, pdf.pages()) - 1;
             self.go_to_place(page, None)?;
@@ -1271,8 +1283,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             self.go_to_cfi(&progress)?;
             return Ok(true);
         }
-        if let Some(section) = crate::xpointer::section(&progress).filter(|&s| matches!(self.doc, Doc::Epub(_)) && s < self.sections_of_book())
-            && let Some(place) = self.section(section)?.of_pointer(&progress)
+        let layout = self.layout();
+        if let Some(section) = layout.section(&progress).filter(|&s| matches!(self.doc, Doc::Epub(_)) && s < self.sections_of_book())
+            && let Some(place) = self.section(section)?.of_pointer(&layout, &progress)
         {
             self.go_to_place(section, Some(place))?;
             return Ok(true);
@@ -1994,6 +2007,18 @@ impl<'a, P: Clone> Reader<'a, P> {
         }).collect()
     }
 
+    fn is_comic(&self) -> bool {
+        matches!(&self.doc, Doc::Pdf { pdf, .. } if pdf.is_comic())
+    }
+
+    /// Whether the empty margins of pages are cut off.
+    fn trims(&self) -> bool {
+        match &self.doc {
+            Doc::Epub(_) => false,
+            Doc::Pdf { pdf, .. } => if pdf.is_comic() { self.style.settings.trim_comic_margins } else { self.style.settings.trim_p_d_f_margins },
+        }
+    }
+
     /// One of those, where `place` is all of the page.
     fn painted(&mut self, key: At, rect: &Rect, place: &(Rect, f32)) -> Result<Painted<P>> {
         if let Some(p) = self.pictures.get(&key) {
@@ -2001,7 +2026,8 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
         let s = &self.style.settings;
         let invert = self.style.dark && s.invert_img_color_in_dark;
-        let look = pdf::Look { colors: s.apply_theme_to_p_d_f.then_some((self.style.paper, self.style.ink)), invert, contrast: s.contrast };
+        let comic = self.is_comic();
+        let look = pdf::Look { colors: (s.apply_theme_to_p_d_f && !comic).then_some((self.style.paper, self.style.ink)), invert, contrast: s.contrast };
         let (image, paper) = match &mut self.doc {
             Doc::Epub(_) => {
                 let image = self.section(key.0)?.paint(key.1);
@@ -2018,7 +2044,9 @@ impl<'a, P: Clone> Reader<'a, P> {
                 };
                 let mut image = painter.paint(key.0, place.1 * self.style.scale, Some(part), &look);
                 let paper = look.colors.map_or([if invert { 0 } else { 255 }; 3], |c| c.0);
-                take_out_paper(&mut image, paper);
+                if !comic {
+                    take_out_paper(&mut image, paper);
+                }
                 (image, Some(paper))
             }
         };

@@ -2,6 +2,7 @@
 //! again, and the PIN before it. A backup is Readest's (its services/backupService.ts), and goes both ways.
 
 use crate::{
+    formats,
     Result,
     cloud::safe_name,
     library::{Book, Config, Library, Note, Settings, Shared, VIEW_KEYS, about, load, lock, now, save_cover, store},
@@ -129,7 +130,7 @@ fn write_backup(library: &Shared, to: &Path, books: bool, settings: bool, told: 
         let live: Vec<&Book> = rows.iter().filter(|b| b.deleted_at.is_none()).collect();
         let files: Vec<(PathBuf, String)> = live.iter().flat_map(|b| {
             let library = lock(library);
-            let name = format!("{}.{}", safe_name(b.source_title.as_deref().unwrap_or(&b.title)), b.format.to_lowercase());
+            let name = format!("{}.{}", safe_name(b.source_title.as_deref().unwrap_or(&b.title)), formats::ending(&b.format));
             let dir = library.book_dir(&b.hash);
             [(library.book_path(b), name), (dir.join("cover.png"), "cover.png".into()), (dir.join("config.json"), "config.json".into())].map(|(p, n)| (p, format!("{}/{n}", b.hash)))
         }).filter(|(path, name)| path.is_file() || name.strip_suffix("/config.json").is_some_and(|hash| open.contains_key(hash))).collect();
@@ -239,7 +240,7 @@ fn restore_books(library: &Shared, zip: &mut ZipArchive<File>, backup: Vec<Book>
                     file.read_to_end(&mut bytes).map_err(text)?;
                     if name == "cover.png" { drop(save_cover(&dir, &bytes)) } else { config = serde_json::from_slice::<Config>(&bytes).ok() }
                 }
-                _ if backup.as_ref().map_or(["epub", "pdf"].contains(&&*kind), |b| b.format.eq_ignore_ascii_case(&kind)) => {
+                _ if backup.as_ref().map_or(formats::NAMES.iter().any(|f| formats::ending(f) == kind), |b| formats::ending(&b.format) == kind) => {
                     let part = dir.join("restored.part");
                     File::create(&part).and_then(|mut f| std::io::copy(&mut file, &mut f)).map_err(text)?;
                     fs::rename(&part, dir.join(format!("book.{kind}"))).map_err(text)?;
@@ -252,8 +253,10 @@ fn restore_books(library: &Shared, zip: &mut ZipArchive<File>, backup: Vec<Book>
             Some(book) => book,
             None => {
                 let Some(kind) = &has_file else { continue };
-                let mut book = Book { hash: hash.clone(), format: kind.to_uppercase(), created_at: now(), updated_at: now(), ..Book::default() };
-                if about(&mut book, &dir.join(format!("book.{kind}")), &hash).is_err() {
+                let path = dir.join(format!("book.{kind}"));
+                let Ok(format) = formats::format(&path) else { continue };
+                let mut book = Book { hash: hash.clone(), format: format.into(), created_at: now(), updated_at: now(), ..Book::default() };
+                if about(&mut book, &path, &hash).is_err() {
                     continue;
                 }
                 book
@@ -362,9 +365,8 @@ pub fn refresh(library: &Shared, told: Told) -> usize {
         if !book.can_open() || !path.is_file() {
             continue;
         }
-        let stem = book.original_filename.as_deref().map_or("", |n| n.rsplit_once('.').map_or(n, |s| s.0));
-        let mut fresh = Book { format: book.format.clone(), ..Book::default() };
-        if about(&mut fresh, path, stem).is_err() {
+        let mut fresh = Book { format: book.format.clone(), original_filename: book.original_filename.clone(), ..Book::default() };
+        if about(&mut fresh, path, book.original_filename.as_deref().unwrap_or_default()).is_err() {
             continue;
         }
         read += 1;
@@ -382,7 +384,7 @@ pub fn refresh(library: &Shared, told: Told) -> usize {
             b.metadata = Some(all.into());
             b.page_count = fresh.page_count.or(b.page_count);
             // That of a PDF is made of its first name, too, which only Readest may know.
-            if b.format == "EPUB" || b.meta_hash.is_none() {
+            if !["PDF", "HTML"].contains(&&*b.format) || b.meta_hash.is_none() {
                 b.meta_hash = fresh.meta_hash.clone();
             }
         });

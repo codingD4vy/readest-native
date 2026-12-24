@@ -5,7 +5,7 @@
 //!   settings.json
 //!   Books/HASH/    book.epub or .pdf, cover.png as the cloud has it, cover.jpg small, config.json
 
-use crate::{Result, cfi, dictionary::{Dictionaries, Imported}, epub, fonts::CustomFont, pdf};
+use crate::{Result, cfi, dictionary::{Dictionaries, Imported}, epub, fonts::CustomFont, formats, pdf};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use crate::replica::Replicas;
@@ -99,11 +99,11 @@ impl Book {
     }
 
     pub fn file_name(&self) -> String {
-        format!("book.{}", self.format.to_lowercase())
+        format!("book.{}", formats::ending(&self.format))
     }
 
     pub fn can_open(&self) -> bool {
-        matches!(self.format.as_str(), "EPUB" | "PDF")
+        formats::NAMES.contains(&&*self.format)
     }
 
     /// 0 to 1.
@@ -547,6 +547,7 @@ settings! {
     /// Which way that strip goes: `vertical` or `horizontal`.
     scrolled_direction: String = "vertical".into(),
     trim_p_d_f_margins: bool = false,
+    trim_comic_margins: bool = false,
     lock_horizontal_pan: bool = false,
     /// In percent of 20 px a second.
     auto_scroll_speed: f32 = 100.0,
@@ -686,7 +687,7 @@ const VIEW: &[&str] = &[
 ];
 
 /// Those that are only ever the book's.
-const BOOK: &[&str] = &["isGlobal", "imageViewerGesture", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins"];
+const BOOK: &[&str] = &["isGlobal", "imageViewerGesture", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins", "trimComicMargins"];
 
 pub(crate) const VIEW_KEYS: [&[&str]; 2] = [VIEW, BOOK];
 
@@ -1164,7 +1165,8 @@ fn upgrade(dir: &Path, old: &Value, settings_path: &Path) -> Result<Vec<Book>> {
         })).unwrap_or_default();
         let dir = book_dir(dir, &book.hash);
         if let Ok(epub) = epub::Book::open(&dir.join("book.epub")) {
-            describe(&mut book, &epub);
+            describe(&mut book, &epub.metadata, None);
+            book.page_count = Some(epub.locations() as f64);
             let pages = epub.locations() as f64;
             book.progress = row["progress"].as_f64().filter(|p| *p > 0.0).map(|p| ((p * pages).ceil().max(1.0), pages));
         }
@@ -1192,18 +1194,37 @@ fn upgrade(dir: &Path, old: &Value, settings_path: &Path) -> Result<Vec<Book>> {
 }
 
 /// Fills in what the file itself says about a book.
-fn describe(book: &mut Book, epub: &epub::Book) {
-    let m = &epub.metadata;
-    book.meta_hash = Some(meta_hash(&m.title, &m.authors, &m.identifiers, None));
+fn describe(book: &mut Book, m: &epub::Metadata, salt: Option<&str>) {
+    book.meta_hash = Some(meta_hash(&m.title, &m.authors, &m.identifiers, salt));
     book.source_title = Some(book.title.clone());
-    book.page_count = Some(epub.locations() as f64);
-    book.metadata = Some(m.to_json());
+    let mut metadata = m.to_json();
+    let series = match metadata["belongsTo"]["series"].clone() {
+        Value::Null if book.format == "CBZ" => book.original_filename.as_deref().and_then(formats::comic::series_in),
+        Value::Null => None,
+        series => Some(series),
+    };
+    if let Some(series) = series {
+        metadata["series"] = series["name"].clone();
+        if let Some(n) = series["position"].as_str().and_then(leading_number) {
+            metadata["seriesIndex"] = n.into();
+        }
+        metadata["belongsTo"]["series"] = series;
+    }
+    book.metadata = Some(metadata);
 }
 
-/// Fills in what a book's file says about it, and its name, without its ending, where that says nothing.
+/// As JavaScript's parseFloat: "012a" is 12.
+fn leading_number(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let end = s.char_indices().find(|(i, c)| !(c.is_ascii_digit() || *c == '.' || *i == 0 && *c == '-')).map_or(s.len(), |(i, _)| i);
+    s[..end].trim_end_matches('.').parse().ok()
+}
+
+/// Fills in what a book's file says about it. `name` is what the file is called, which is what the book is where it says nothing.
 /// Returns the cover.
-pub(crate) fn about(book: &mut Book, path: &Path, stem: &str) -> Result<Option<Vec<u8>>> {
-    Ok(if book.format == "PDF" {
+pub(crate) fn about(book: &mut Book, path: &Path, name: &str) -> Result<Option<Vec<u8>>> {
+    let stem = name.rsplit_once('.').map_or(name, |n| n.0);
+    if book.format == "PDF" {
         let info = pdf::info(path)?;
         book.title = stem.to_owned();
         book.author = info.authors.join(", ");
@@ -1213,25 +1234,50 @@ pub(crate) fn about(book: &mut Book, path: &Path, stem: &str) -> Result<Option<V
         book.source_title = Some(title.clone());
         book.page_count = Some(info.pages as f64);
         book.metadata = Some(json!({ "title": title, "author": info.authors.join(", ") }));
-        info.cover
-    } else {
-        let epub = epub::Book::open(path)?;
-        book.title = if epub.title.is_empty() { stem.to_owned() } else { epub.title.clone() };
-        book.author = epub.author.clone();
-        describe(book, &epub);
-        epub.cover.as_ref().and_then(|c| epub.read(c).ok())
-    })
+        return Ok(info.cover);
+    }
+    let named = |m: &mut epub::Metadata, of: &str| {
+        if m.title.trim().is_empty() || m.title == name || m.title == of {
+            m.title = stem.to_owned();
+        }
+    };
+    if book.format == "CBZ" {
+        let mut comic = formats::comic::Comic::open(path)?;
+        named(&mut comic.metadata, &formats::name_of(path));
+        (book.title, book.author) = (comic.metadata.title.clone(), comic.metadata.authors.join(", "));
+        describe(book, &comic.metadata, None);
+        book.page_count = Some(comic.pages() as f64);
+        return Ok(comic.cover());
+    }
+    let mut epub = match formats::open(path, &book.format, Some(name))? {
+        Some(made) => made.into(),
+        None => epub::Book::open(path)?,
+    };
+    named(&mut epub.metadata, name);
+    (book.title, book.author) = (epub.metadata.title.clone(), epub.author.clone());
+    describe(book, &epub.metadata, (book.format == "HTML").then_some(stem));
+    book.page_count = Some(epub.locations() as f64);
+    Ok(epub.cover.as_ref().and_then(|c| epub.read(c).ok()))
 }
 
 /// Copies a book into a library's folder, unless it is there. Slow: not for a UI's thread.
 pub fn copy_in(library: &Path, path: &Path) -> Result<Book> {
     let io = |e: std::io::Error| format!("Can't add {}: {e}", path.display());
     let file_name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let format = formats::format(path)?;
+    if format == "TXT" {
+        // It is an EPUB from here on.
+        let name = formats::name_of(path);
+        let made = library.join(format!("text-{}.part", uuid::Uuid::new_v4()));
+        let id = hash(path).map_err(io)?;
+        let book = formats::plain::to_epub(path, &name, &id).and_then(|bytes| fs::write(&made, bytes).map_err(io)).and_then(|()| copy_in(library, &made));
+        let _ = fs::remove_file(&made);
+        return book.map(|b| Book { original_filename: Some(file_name), ..b });
+    }
     let mut book = Book { created_at: now(), original_filename: Some(file_name), ..Book::default() };
     (book.updated_at, book.downloaded_at) = (book.created_at, Some(book.created_at));
-    book.format = if pdf::is_pdf(path) { "PDF" } else { "EPUB" }.into();
-    let cover = about(&mut book, path, &stem)?;
+    book.format = format.into();
+    let cover = about(&mut book, path, &formats::name_of(path))?;
     book.hash = hash(path).map_err(io)?;
     let dir = book_dir(library, &book.hash);
     fs::create_dir_all(&dir).map_err(io)?;

@@ -43,7 +43,7 @@ impl Device {
     }
 
     /// As when the app is closed and opened again.
-    fn restart(mut self) -> Self {
+    fn restart(self) -> Self {
         self.sync.stop();
         let dir = self.dir.clone();
         drop(self);

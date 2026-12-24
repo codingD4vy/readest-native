@@ -8,6 +8,7 @@ mod dom;
 pub mod epub;
 pub mod flash;
 pub mod fonts;
+pub mod formats;
 pub mod footnote;
 pub mod ink;
 pub mod keep;

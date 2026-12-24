@@ -542,7 +542,7 @@ impl Cloud {
 
     /// A book's file as the cloud names it.
     fn file(&self, book: &Book) -> String {
-        let extension = book.format.to_lowercase();
+        let extension = crate::formats::ending(&book.format);
         let s3 = match self.server.storage.as_deref() {
             Some(kind) => kind == "s3",
             None => self.custom,

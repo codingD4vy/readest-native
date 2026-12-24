@@ -2,8 +2,10 @@
 //! found again: after Readest's utils/xcfi.ts. White space in a row counts as one letter there, and
 //! one tag among its like has no number.
 
-use crate::{cfi::{Place, children}, dom::Dom};
+use crate::{cfi::{Place, children}, dom::Dom, epub::{Book, Kind}};
 use blitz_dom::{NodeId, node::NodeData};
+use regex::Regex;
+use std::{collections::HashMap, sync::LazyLock};
 
 fn text<'a>(dom: Dom<'a>, n: NodeId) -> Option<&'a str> {
     match &dom.0.get_node(n)?.data {
@@ -73,33 +75,153 @@ fn byte(text: &str, letters: usize, kept: bool) -> usize {
     text.len()
 }
 
-fn path(dom: Dom, section: usize, mut n: NodeId) -> Option<String> {
-    let (body, mut parts) = (body(dom)?, Vec::new());
-    while n != body {
+/// How a book's sections are found in what KOReader has: it reads a FictionBook as it is, and an older Kindle book as one page.
+pub enum Layout {
+    Epub,
+    /// The elements of the first body, each a section here, and how many sections there are.
+    Fiction(Vec<String>, usize),
+    /// How many elements of each kind are at the top of each section, and what they are in.
+    Mobi(&'static str, Vec<HashMap<String, usize>>),
+}
+
+/// Newer versions of KOReader number an element without its like, too: `p[1]` is `p`.
+pub fn plain(pointer: &str) -> String {
+    static FIRST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([\w-])\[1\]").unwrap());
+    FIRST.replace_all(pointer, "$1").into_owned()
+}
+
+fn number(name: &str) -> (&str, usize) {
+    name.split_once('[').map_or((name, 1), |(tag, n)| (tag, n.trim_end_matches(']').parse().unwrap_or(1).max(1)))
+}
+
+/// The empty mark that foliate-js puts where a link leads to in a Kindle book.
+fn is_mark(dom: Dom, n: NodeId) -> bool {
+    dom.tag(n) == "a" && dom.attr(n, "id").is_some_and(|i| i.starts_with("filepos")) && dom.nodes(n).is_empty()
+}
+
+/// What an element of a FictionBook was called there.
+fn fiction_name<'a>(dom: Dom<'a>, n: NodeId) -> &'a str {
+    if dom.tag(n) == "img" { "image" } else { dom.attr(n, "class").and_then(|c| c.split_whitespace().next()).unwrap_or(dom.tag(n)) }
+}
+
+impl Layout {
+    pub fn of(book: &Book) -> Self {
+        let docs = (0..book.spine.len()).map(|i| crate::section::parse(book, i).ok());
+        match book.kind {
+            Kind::Epub => Self::Epub,
+            Kind::Fiction => {
+                let main = book.spine.iter().filter(|s| s.size > 0).count();
+                Self::Fiction(docs.take(main).flatten().filter_map(|d| Some(fiction_name(Dom(&d), Dom(&d).children(body(Dom(&d))?).next()?).to_owned())).collect(), book.spine.len())
+            }
+            Kind::Mobi => {
+                let mut guided = false;
+                let counts = docs.enumerate().map(|(i, doc)| {
+                    let mut count = HashMap::new();
+                    let Some(doc) = doc else { return count };
+                    let dom = Dom(&doc);
+                    for n in body(dom).into_iter().flat_map(|b| dom.children(b)).filter(|&n| !is_mark(dom, n)) {
+                        guided |= i == 0 && dom.tag(n) == "guide";
+                        *count.entry(dom.tag(n).to_owned()).or_default() += 1;
+                    }
+                    count
+                }).collect();
+                Self::Mobi(if guided { "/html/body/body" } else { "/html/body" }, counts)
+            }
+        }
+    }
+
+    /// What of a section stands for all of it, and its name.
+    fn root(&self, dom: Dom, section: usize) -> Option<(NodeId, String)> {
+        let body = body(dom)?;
+        Some(match self {
+            Self::Epub => (body, format!("/body/DocFragment[{}]/body", section + 1)),
+            Self::Mobi(path, _) => (body, (*path).to_owned()),
+            Self::Fiction(tags, all) => {
+                let root = dom.children(body).next()?;
+                let Some(tag) = tags.get(section) else { return Some((root, format!("/FictionBook/body[{}]", section - tags.len() + 2))) };
+                let nth = tags[..=section].iter().filter(|t| *t == tag).count();
+                let step = if tags.iter().filter(|t| *t == tag).count() > 1 { format!("{tag}[{nth}]") } else { tag.clone() };
+                (root, format!("/FictionBook/{}/{step}", if tags.len() < *all { "body[1]" } else { "body" }))
+            }
+        })
+    }
+
+    fn name<'a>(&self, dom: Dom<'a>, n: NodeId) -> &'a str {
+        if matches!(self, Self::Fiction(..)) { fiction_name(dom, n) } else { dom.tag(n) }
+    }
+
+    /// How many of a kind are before a section, and in all, at the top of one page.
+    fn beside(&self, section: usize, tag: &str) -> Option<(usize, usize)> {
+        let Self::Mobi(_, counts) = self else { return None };
+        let of = |some: &[HashMap<String, usize>]| some.iter().filter_map(|c| c.get(tag)).sum();
+        Some((of(&counts[..section.min(counts.len())]), of(counts)))
+    }
+
+    /// Which chapter a place is in, from 0.
+    pub fn section(&self, pointer: &str) -> Option<usize> {
+        match self {
+            Self::Epub => {
+                let rest = pointer.strip_prefix("/body/DocFragment")?;
+                match rest.strip_prefix('[') {
+                    Some(n) => n.split(']').next()?.parse::<usize>().ok()?.checked_sub(1),
+                    None => Some(0),
+                }
+            }
+            Self::Fiction(tags, all) => {
+                let mut parts = pointer.strip_prefix("/FictionBook/")?.split('/');
+                let (_, body) = number(parts.next().filter(|b| b.starts_with("body"))?);
+                if body > 1 {
+                    return Some(tags.len() + body - 2).filter(|i| i < all);
+                }
+                let (tag, nth) = number(parts.next()?.split('.').next()?);
+                tags.iter().enumerate().filter(|(_, t)| *t == tag).nth(nth - 1).map(|t| t.0)
+            }
+            Self::Mobi(_, counts) => {
+                let mut parts = pointer.strip_prefix("/html/body")?.split('/').filter(|p| !p.is_empty()).peekable();
+                parts.next_if_eq(&"body");
+                let Some(step) = parts.next() else { return Some(0) };
+                let (tag, nth) = number(step.split('.').next()?);
+                let mut seen = 0;
+                counts.iter().position(|c| {
+                    seen += c.get(tag).copied().unwrap_or(0);
+                    seen >= nth
+                })
+            }
+        }
+    }
+}
+
+fn path(dom: Dom, layout: &Layout, section: usize, mut n: NodeId) -> Option<String> {
+    let ((root, name), mut parts) = (layout.root(dom, section)?, Vec::new());
+    while n != root {
         let mut parent = dom.0.get_node(n)?.parent?;
         while dom.attr(parent, crate::marked::SKIP).is_some() {
             parent = dom.0.get_node(parent)?.parent?;
         }
-        if dom.attr(n, crate::marked::SKIP).is_none() {
-            let tag = dom.tag(n);
-            let alike: Vec<NodeId> = children(dom.0, parent).into_iter().filter(|&c| dom.tag(c) == tag).collect();
+        if dom.attr(n, crate::marked::SKIP).is_none() && !is_mark(dom, n) {
+            let tag = layout.name(dom, n);
+            let alike: Vec<NodeId> = children(dom.0, parent).into_iter().filter(|&c| layout.name(dom, c) == tag && !is_mark(dom, c)).collect();
+            let (mut at, mut all) = (alike.iter().position(|&c| c == n)? + 1, alike.len());
+            if parent == root && let Some((before, total)) = layout.beside(section, tag) {
+                (at, all) = (at + before, total);
+            }
             let tag = tag.to_lowercase();
-            parts.push(if alike.len() == 1 { tag } else { format!("{tag}[{}]", alike.iter().position(|&c| c == n)? + 1) });
+            parts.push(if all == 1 { tag } else { format!("{tag}[{at}]") });
         }
         n = parent;
     }
-    parts.push(format!("/body/DocFragment[{}]/body", section + 1));
+    parts.push(name);
     parts.reverse();
     Some(parts.join("/"))
 }
 
-pub fn write(dom: Dom, section: usize, place: Place) -> Option<String> {
-    let Some(_) = text(dom, place.node) else { return path(dom, section, place.node) };
+pub fn write(dom: Dom, layout: &Layout, section: usize, place: Place) -> Option<String> {
+    let Some(_) = text(dom, place.node) else { return path(dom, layout, section, place.node) };
     let mut parent = dom.0.get_node(place.node)?.parent?;
     while dom.attr(parent, crate::marked::SKIP).is_some() {
         parent = dom.0.get_node(parent)?.parent?;
     }
-    let base = path(dom, section, parent)?;
+    let base = path(dom, layout, section, parent)?;
     let runs = runs(dom, parent);
     let Some(k) = runs.iter().position(|r| r.contains(&place.node)) else { return Some(base) };
     let before: usize = runs[k].iter().take_while(|&&t| t != place.node).map(|&t| text(dom, t).map_or(0, str::len)).sum();
@@ -108,21 +230,19 @@ pub fn write(dom: Dom, section: usize, place: Place) -> Option<String> {
     Some(if runs.len() == 1 { format!("{base}/text().{at}") } else { format!("{base}/text()[{}].{at}", k + 1) })
 }
 
-/// Which chapter a place is in, from 0.
-pub fn section(pointer: &str) -> Option<usize> {
-    let rest = pointer.strip_prefix("/body/DocFragment")?;
-    match rest.strip_prefix('[') {
-        Some(n) => n.split(']').next()?.parse::<usize>().ok()?.checked_sub(1),
-        None => Some(0),
-    }
-}
-
-pub fn find(dom: Dom, pointer: &str) -> Option<Place> {
-    let rest = pointer.strip_prefix("/body/DocFragment")?;
-    let rest = rest.split_once(']').map_or(rest, |r| if rest.starts_with('[') { r.1 } else { rest });
-    let mut at = body(dom)?;
+/// A place in a section, which `Layout::section` says it is in.
+pub fn find(dom: Dom, layout: &Layout, section: usize, pointer: &str) -> Option<Place> {
+    let (mut at, _) = layout.root(dom, section)?;
+    let steps: Vec<&str> = pointer.split('/').filter(|p| !p.is_empty()).collect();
+    // What is before a section's own.
+    let skipped = match layout {
+        Layout::Epub => 3,
+        Layout::Fiction(tags, _) => if section < tags.len() { 3 } else { 2 },
+        Layout::Mobi(..) => if steps.get(2) == Some(&"body") { 3 } else { 2 },
+    };
+    let root = at;
     let mut end = None;
-    for part in rest.split('/').filter(|p| !p.is_empty()).skip(1) {
+    for part in steps.into_iter().skip(skipped) {
         // `p[2]`, `p`, `text()[2].17`, `p[2].17`.
         let (name, offset) = part.rsplit_once('.').and_then(|(n, o)| Some((n, Some(o.parse::<usize>().ok()?)))).unwrap_or((part, None));
         let (tag, number) = match name.split_once('[') {
@@ -133,7 +253,8 @@ pub fn find(dom: Dom, pointer: &str) -> Option<Place> {
             end = Some((number, offset.unwrap_or(0)));
             break;
         }
-        at = children(dom.0, at).into_iter().filter(|&c| dom.tag(c).eq_ignore_ascii_case(tag)).nth(number.saturating_sub(1))?;
+        let before = if at == root { layout.beside(section, tag).map_or(0, |b| b.0) } else { 0 };
+        at = children(dom.0, at).into_iter().filter(|&c| layout.name(dom, c).eq_ignore_ascii_case(tag) && !is_mark(dom, c)).nth(number.saturating_sub(1).checked_sub(before)?)?;
         if let Some(offset) = offset {
             // In all of its text.
             let mut left = offset;
@@ -177,9 +298,9 @@ mod tests {
             let (node, text) = dom.texts(doc.root_element().id).into_iter().find(|t| t.1.contains(word)).unwrap();
             let place = Place { node, offset: text.find(word).unwrap() };
             let own = format!("/body/DocFragment[7]/body{pointer}");
-            assert_eq!(write(dom, 6, place).unwrap(), own);
-            assert_eq!((section(&own), find(dom, &own)), (Some(6), Some(place)), "{word}");
+            assert_eq!(write(dom, &Layout::Epub, 6, place).unwrap(), own);
+            assert_eq!((Layout::Epub.section(&own), find(dom, &Layout::Epub, 6, &own)), (Some(6), Some(place)), "{word}");
         }
-        assert!(find(dom, "/body/DocFragment[7]/body/div/p[9]/text().1").is_none());
+        assert!(find(dom, &Layout::Epub, 6, "/body/DocFragment[7]/body/div/p[9]/text().1").is_none());
     }
 }
