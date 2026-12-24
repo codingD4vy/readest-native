@@ -1,0 +1,30 @@
+#!/bin/bash
+# Makes the Android app with the SDK's own tools, without Gradle: mobile/apk.sh aarch64|x86_64 [cargo profile]
+# Needs ANDROID_HOME with build tools, a platform and an NDK, and Rust's target for the processor.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+arch=${1:-aarch64} profile=${2:-quick}
+abi=$([ "$arch" = aarch64 ] && echo arm64-v8a || echo x86_64)
+least=26 newest() { ls -d "$1"/* | sort -V | tail -1; }
+ndk=${ANDROID_NDK_HOME:-$(newest "$ANDROID_HOME/ndk")}/toolchains/llvm/prebuilt/linux-x86_64
+tools=$(newest "$ANDROID_HOME/build-tools") platform=$(ls -d "$ANDROID_HOME"/platforms/android-[0-9][0-9] | sort -V | tail -1)/android.jar
+target=$arch-linux-android; under=${target//-/_}; upper=${under^^}
+export "CC_$under=$ndk/bin/$target$least-clang" "CXX_$under=$ndk/bin/$target$least-clang++" "AR_$under=$ndk/bin/llvm-ar" "CARGO_TARGET_${upper}_LINKER=$ndk/bin/$target$least-clang"
+export "BINDGEN_EXTRA_CLANG_ARGS_$under=--sysroot=$ndk/sysroot" ANDROID_NDK_HOME="${ndk%/toolchains*}" ANDROID_NDK_ROOT="${ndk%/toolchains*}"
+# Android 15 has devices with larger pages of memory.
+export "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
+cargo build --locked --profile "$profile" --target "$target" -p readest-android
+out=target/apk/$arch; rm -rf "$out"; mkdir -p "$out/classes" "$out/dex" "$out/lib/$abi"
+"$ndk/bin/llvm-strip" -o "$out/lib/$abi/libreadest_android.so" "target/$target/$profile/libreadest_android.so"
+java=$(cargo metadata --format-version 1 --locked | python3 -c "import json,sys,os; print(next(os.path.dirname(p['manifest_path']) for p in json.load(sys.stdin)['packages'] if p['name']=='gpui-mobile'))")/src
+javac -nowarn -source 8 -target 8 -classpath "$platform" -d "$out/classes" "$java"/android/java/dev/gpui/mobile/{GpuiInputActivity,GpuiPathPicker}.java "$java"/packages/clipboard/java/dev/gpui/mobile/*.java
+"$tools/d8" --release --min-api $least --lib "$platform" --output "$out/dex" $(find "$out/classes" -name '*.class')
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' mobile/Cargo.toml | head -1)
+"$tools/aapt2" link -o "$out/bare.apk" -I "$platform" --manifest mobile/AndroidManifest.xml --min-sdk-version $least --target-sdk-version 35 --version-code "${VERSION_CODE:-1}" --version-name "$version"
+cp "$out/dex/classes.dex" "$out/"; (cd "$out" && zip -q bare.apk classes.dex "lib/$abi/libreadest_android.so")
+"$tools/zipalign" -f -p 4 "$out/bare.apk" "$out/aligned.apk"
+# Without a key of ours, one for trying things.
+key=${ANDROID_KEY:-$out/try.keystore} pass=${ANDROID_KEY_PASS:-android}
+[ -f "$key" ] || keytool -genkeypair -keystore "$key" -storepass "$pass" -keypass "$pass" -alias readest -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Readest Native" >/dev/null 2>&1
+"$tools/apksigner" sign --ks "$key" --ks-pass "pass:$pass" --out "target/readest-native-$arch.apk" "$out/aligned.apk"
+ls -lh "target/readest-native-$arch.apk"

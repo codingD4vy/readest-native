@@ -313,3 +313,6 @@ pub fn on_top(window: &Window, on: bool) {
     };
     let _ = ask(); // a window manager that has no such thing leaves it as it is
 }
+
+#[cfg(target_os = "android")]
+pub fn on_top(_: &Window, _: bool) {}

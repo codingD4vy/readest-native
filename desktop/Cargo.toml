@@ -9,7 +9,6 @@ description = "Readest's native desktop app for Windows and Linux"
 [dependencies]
 readest-core = { path = "../core" }
 gpui = "0.3"
-gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 futures = "0.3"
 qrcodegen = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
@@ -20,8 +19,6 @@ smallvec = "1"
 uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 unicode-segmentation = "1"
-# What Readest itself uses for the system's media controls.
-souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
@@ -29,3 +26,8 @@ x11rb = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+# What Readest itself uses for the system's media controls.
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }

@@ -1,6 +1,9 @@
 # Builds the app for Windows and Linux, then tests it. Get it from the run's Artifacts.
 name: Build
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches-ignore: [android]
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push takes the place of a build that isn't done.

@@ -98,3 +98,23 @@ diff -ruN stylo/style/values/specified/font.rs stylo/style/values/specified/font
          // If the size is < 1024px, just snap to an integer number of appUnits.
          if size.px() < 1024.0 {
              return CSSPixelLength::from(app_units::Au::from_f32_px(size.px()));
+--- stylo/style_derive/to_css.rs	2026-12-24 20:46:19.065769478 +0000
++++ stylo/style_derive/to_css.rs	2026-12-24 20:46:19.064126574 +0000
+@@ -201,7 +201,7 @@
+ 
+     let (first, attrs) = match iter.next() {
+         Some(pair) => pair,
+-        None => return quote! { Ok(()) },
++        None => return quote! { Ok::<(), std::fmt::Error>(()) },
+     };
+     if attrs.field_bound {
+         let ty = &first.ast().ty;
+@@ -243,7 +243,7 @@
+     quote! {{
+         let mut writer = style_traits::values::SequenceWriter::new(dest, #separator);
+         #expr
+-        Ok(())
++        Ok::<(), std::fmt::Error>(())
+     }}
+ }
+ 

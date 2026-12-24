@@ -28,6 +28,12 @@ pub fn battery() -> Option<u32> {
     (known && percent <= 100).then_some(percent.into())
 }
 
+/// ponytail: Android tells of its battery and its screen in Java, which is yet to come.
+#[cfg(target_os = "android")]
+pub fn battery() -> Option<u32> {
+    None
+}
+
 /// The screen stays on while there is one of these.
 pub struct Awake {
     /// The desktop lets go of the screen when this ends.
@@ -44,6 +50,11 @@ impl Awake {
             Ok::<_, zbus::Error>(Self { _bus: bus })
         };
         ask().map_err(|e| format!("Can't keep the screen awake: {e}"))
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn new() -> Result<Self, String> {
+        Ok(Self {})
     }
 
     #[cfg(windows)]
