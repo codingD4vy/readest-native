@@ -1,0 +1,283 @@
+//! Two devices and Readest's own server between them. Runs only with READEST_SERVER, a server.json
+//! for a server with the user reader@example.com / local-test-1 (see README).
+use readest_core::{
+    library::{self, Library, Shared, lock},
+    pdf::Pdf,
+    reader::{self, Ask, Page, Tell},
+    section::Image,
+    style::PageStyle,
+    sync::{Do, News, Sync},
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+const ALICE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/sample-alice.epub");
+const PAPER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/sample-paper.pdf");
+
+struct Device {
+    dir: PathBuf,
+    library: Shared,
+    sync: Sync,
+    news: mpsc::Receiver<News>,
+}
+
+impl Device {
+    fn new(name: &str, server: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("readest-sync-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(server, dir.join("server.json")).unwrap();
+        Self::start(dir)
+    }
+
+    fn start(dir: PathBuf) -> Self {
+        let library = Library::open(dir.clone()).unwrap().shared();
+        let (tell, news) = mpsc::channel();
+        let sync = Sync::start(library.clone(), move |n| drop(tell.send(n))).unwrap();
+        Self { dir, library, sync, news }
+    }
+
+    /// As when the app is closed and opened again.
+    fn restart(mut self) -> Self {
+        self.sync.stop();
+        let dir = self.dir.clone();
+        drop(self);
+        Self::start(dir)
+    }
+
+    fn until<T>(&self, what: &str, mut want: impl FnMut(News) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            match self.news.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(News::Failed(e)) => panic!("waiting for {what}: {e}"),
+                Ok(News::SignInFailed(e)) => panic!("waiting for {what}: {e}"),
+                Ok(n) => if let Some(found) = want(n) { return found },
+                Err(_) => panic!("waited in vain for {what}"),
+            }
+        }
+    }
+
+    fn synced(&self) {
+        while self.news.try_recv().is_ok() {}
+        self.sync.ask(Do::Library);
+        self.until("a sync", |n| matches!(n, News::Synced(_)).then_some(()));
+    }
+
+    fn sign_in(&self) {
+        self.sync.ask(Do::SignIn { email: "reader@example.com".into(), password: "local-test-1".into() });
+        let account = self.until("the account", |n| if let News::Account(a) = n { a } else { None });
+        assert_eq!((account.email.as_str(), account.name.as_deref()), ("reader@example.com", Some("Test Reader")));
+        self.until("the first sync", |n| matches!(n, News::Synced(_)).then_some(()));
+    }
+
+    fn add(&self, path: &str) -> String {
+        let book = library::copy_in(&self.dir, Path::new(path)).unwrap();
+        let hash = book.hash.clone();
+        lock(&self.library).add(book);
+        hash
+    }
+
+    fn open(&self, hash: &str) -> Reading {
+        let (tell, told) = mpsc::channel();
+        let (path, open) = {
+            let mut library = lock(&self.library);
+            let book = library.book(hash).unwrap().clone();
+            (library.book_path(&book), library.open_book(hash).unwrap())
+        };
+        let style = PageStyle { width: 600.0, height: 800.0, scale: 1.0, paper: [255; 3], ink: [0; 3], link: [0, 0, 255], dark: false, settings: Default::default() };
+        let asks = reader::open(path, open, style, Arc::new, move |t| drop(tell.send(t)));
+        self.sync.ask(Do::Opened(hash.into(), asks.clone()));
+        Reading { hash: hash.into(), asks, told, library: self.library.clone(), changed: self.sync.sender() }
+    }
+}
+
+/// An open book, which tells the library and the sync what a UI would.
+struct Reading {
+    hash: String,
+    asks: mpsc::Sender<Ask>,
+    told: mpsc::Receiver<Tell<Arc<Image>>>,
+    library: Shared,
+    changed: mpsc::Sender<Do>,
+}
+
+impl Reading {
+    fn until<T>(&self, what: &str, mut want: impl FnMut(&Tell<Arc<Image>>) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            let Ok(told) = self.told.recv_timeout(end.saturating_duration_since(Instant::now())) else { panic!("waited in vain for {what}") };
+            match &told {
+                Tell::Failed(e) => panic!("{e}"),
+                Tell::Moved(at, of) => {
+                    lock(&self.library).read(&self.hash, (*at, *of));
+                    let _ = self.changed.send(Do::Changed);
+                }
+                _ => {}
+            }
+            if let Some(found) = want(&told) {
+                return found;
+            }
+        }
+    }
+
+    fn page(&self) -> Page<Arc<Image>> {
+        self.until("a page", |t| if let Tell::Page(p) = t { Some((**p).clone()) } else { None })
+    }
+
+    /// Waits until everything asked before is done.
+    fn settle(&self) {
+        self.asks.send(Ask::Deselect).unwrap();
+        self.until("an answer", |t| matches!(t, Tell::Selection(None)).then_some(()));
+    }
+
+    fn ask(&self, ask: Ask) -> Page<Arc<Image>> {
+        // Highlighting is of what is selected, which settling would drop.
+        if !matches!(ask, Ask::Highlight(..)) {
+            self.settle();
+        }
+        self.asks.send(ask).unwrap();
+        let page = self.page();
+        self.settle();
+        page
+    }
+
+    fn close(self) {
+        let _ = self.changed.send(Do::Closed);
+        drop(self.asks);
+        while self.told.recv().is_ok() {}
+    }
+}
+
+fn eventually(what: &str, mut is: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !is() {
+        assert!(Instant::now() < end, "waited in vain for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn two_devices_keep_the_same_library() {
+    let Ok(server) = std::env::var("READEST_SERVER") else { return eprintln!("skipped: no READEST_SERVER") };
+    let a = Device::new("a", &server);
+    let hash = a.add(ALICE);
+    let paper = a.add(PAPER);
+    a.sign_in();
+    for hash in [&hash, &paper] {
+        a.sync.ask(Do::Upload(hash.clone()));
+        a.until("the upload", |n| matches!(n, News::Transfer { done: None, .. }).then_some(()));
+        eventually("the row to be sent", || !lock(&a.library).book(hash).unwrap().needs_push());
+    }
+
+    // The other device gets the shelf, covers and all, and the files when asked for.
+    let b = Device::new("b", &server);
+    b.sign_in();
+    {
+        let library = lock(&b.library);
+        let (ours, theirs) = (lock(&a.library).book(&hash).unwrap().clone(), library.book(&hash).unwrap().clone());
+        assert_eq!(library.books().count(), 2);
+        assert_eq!((&theirs.title, &theirs.author, &theirs.meta_hash, &theirs.format), (&ours.title, &ours.author, &ours.meta_hash, &ours.format));
+        assert_eq!((theirs.metadata, theirs.page_count, theirs.cover_hash), (ours.metadata, ours.page_count, ours.cover_hash));
+        assert!(library.cover_path(&hash).exists() && library.cover_path(&paper).exists());
+        assert!(theirs.downloaded_at.is_none() && !library.book_path(library.book(&hash).unwrap()).exists());
+    }
+    for hash in [&hash, &paper] {
+        b.sync.ask(Do::Download(hash.clone()));
+        assert_eq!(&b.until("the download", |n| if let News::Downloaded(h) = n { Some(h) } else { None }), hash);
+        let library = lock(&b.library);
+        assert_eq!(&library::hash(&library.book_path(library.book(hash).unwrap())).unwrap(), hash);
+    }
+
+    // Read, highlight and bookmark on one; the other opens the book there, with them.
+    let on_a = a.open(&hash);
+    on_a.page();
+    on_a.ask(Ask::Contents(5));
+    let left = on_a.ask(Ask::Turn(1));
+    on_a.asks.send(Ask::Select { from: (100.0, 60.0), to: (400.0, 60.0) }).unwrap();
+    on_a.ask(Ask::Highlight("underline".into(), "green".into(), "Hm!".into()));
+    on_a.ask(Ask::Bookmark);
+    on_a.close();
+    eventually("the place to be sent", || !lock(&a.library).book(&hash).unwrap().unsynced);
+    let on_b = b.open(&hash);
+    on_b.until("the other device's place", |t| matches!(t, Tell::Synced).then_some(()));
+    let mut there = on_b.page();
+    if there.highlights.is_empty() || !there.bookmarked {
+        there = on_b.page();
+    }
+    assert_eq!((there.number, there.highlights.len(), there.bookmarked), (left.number, 1, true));
+    let mark = there.highlights[0].clone();
+    assert_eq!((mark.style.as_str(), mark.color.as_str(), mark.note.as_str()), ("underline", "green", "Hm!"));
+
+    // Changed there and read on; back here, the note is changed and the bookmark gone.
+    on_b.ask(Ask::Annotate(mark.id.clone(), "Oh.".into()));
+    on_b.ask(Ask::Bookmark);
+    let further = on_b.ask(Ask::Turn(3));
+    on_b.close();
+    eventually("that to be sent", || !lock(&b.library).book(&hash).unwrap().unsynced);
+    let on_a = a.open(&hash);
+    assert_eq!(on_a.page().number, left.number);
+    on_a.until("the place further on", |t| matches!(t, Tell::Synced).then_some(()));
+    assert_eq!(on_a.page().number, further.number);
+    let back = on_a.ask(Ask::Turn(-3));
+    assert_eq!((back.number, back.highlights[0].note.as_str(), back.bookmarked), (left.number, "Oh.", false));
+    // Turned back on purpose: it stays there, though the cloud knows of a place further on.
+    a.sync.ask(Do::Book);
+    std::thread::sleep(Duration::from_secs(5));
+    let mut moved = false;
+    while let Ok(t) = on_a.told.try_recv() {
+        moved |= matches!(t, Tell::Synced);
+    }
+    assert!(!moved);
+    on_a.close();
+
+    // A PDF's highlight, which has no CFI, is found again by its page and text.
+    let on_a = a.open(&paper);
+    let page = on_a.page();
+    let (sheet, pdf) = (page.tiles[0].rect, Pdf::open(Path::new(PAPER)).unwrap());
+    let text = pdf.text(0);
+    let line = text.rects(&text.find("These guidelines include complete").unwrap())[0].placed(sheet.width / pdf.size(0).0, sheet.x, sheet.y);
+    let y = line.y + line.height / 2.0;
+    on_a.asks.send(Ask::Select { from: (line.x + 1.0, y), to: (line.x + line.width - 1.0, y) }).unwrap();
+    let marked = on_a.ask(Ask::Highlight("highlight".into(), "red".into(), String::new()));
+    on_a.close();
+    eventually("the PDF's highlight to be sent", || !lock(&a.library).book(&paper).unwrap().unsynced);
+    let on_b = b.open(&paper);
+    on_b.page();
+    let found = on_b.until("the PDF's highlight", |t| if let Tell::Page(p) = t { p.highlights.first().cloned() } else { None });
+    assert_eq!((found.color.as_str(), &found.text, found.rects), ("red", &marked.highlights[0].text, marked.highlights[0].rects.clone()));
+    on_b.close();
+
+    // Without a connection nothing is lost: it goes once there is one.
+    let online = std::fs::read(b.dir.join("server.json")).unwrap();
+    std::fs::write(b.dir.join("server.json"), r#"{"api":"http://127.0.0.1:1/api","auth":["http://127.0.0.1:1"],"key":"x"}"#).unwrap();
+    let b = b.restart();
+    let on_b = b.open(&hash);
+    on_b.page();
+    let last = on_b.ask(Ask::Contents(12));
+    on_b.close();
+    assert!(lock(&b.library).book(&hash).unwrap().unsynced && b.sync.cloud.account().is_some());
+    std::fs::write(b.dir.join("server.json"), online).unwrap();
+    let b = b.restart();
+    b.until("the sync at the start", |n| matches!(n, News::Synced(_)).then_some(()));
+    assert!(!lock(&b.library).book(&hash).unwrap().unsynced);
+    a.synced();
+    assert_eq!(lock(&a.library).book(&hash).unwrap().progress.unwrap().0, last.number as f64);
+
+    // Deleted on one, it is gone from the other, and its file from the cloud.
+    lock(&a.library).delete(&paper).unwrap();
+    a.sync.ask(Do::Remove(paper.clone()));
+    eventually("the deletion to be sent", || !lock(&a.library).book(&paper).unwrap().needs_push());
+    b.synced();
+    assert_eq!(lock(&b.library).books().count(), 1);
+
+    a.sync.ask(Do::SignOut);
+    a.until("the end of the account", |n| matches!(n, News::Account(None)).then_some(()));
+    assert!(!a.dir.join("account.json").exists());
+    for d in [a, b] {
+        let dir = d.dir.clone();
+        drop(d);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

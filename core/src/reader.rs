@@ -120,6 +120,8 @@ pub struct Tile<P> {
     pub image: P,
     /// Highlights and the selection go over the picture, not under it.
     pub opaque: bool,
+    /// The color of a chapter that paints its own page, for the room beside it.
+    pub paper: Option<[u8; 3]>,
     /// In the page area, CSS px. Outside of it when larger.
     pub rect: Rect,
 }
@@ -218,6 +220,9 @@ struct Mark {
     tiles: Range<usize>,
 }
 
+/// A picture, whether it is opaque, and the paper of a chapter that paints its own.
+type Painted<P> = (P, bool, Option<[u8; 3]>);
+
 struct Reader<'a, P> {
     doc: Doc<'a>,
     open: Open,
@@ -227,7 +232,7 @@ struct Reader<'a, P> {
     /// What pages are made by: they are made again only when it changes.
     look: String,
     sections: HashMap<usize, Section>,
-    pictures: HashMap<At, (P, bool)>,
+    pictures: HashMap<At, Painted<P>>,
     /// Notes found in the sections looked at so far.
     marks: HashMap<usize, Vec<Mark>>,
     at: At,
@@ -715,9 +720,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let highest = sizes.iter().map(|s| s.1).fold(1.0, f32::max);
         let even: Vec<_> = sizes.iter().map(|s| (s.0 * highest / s.1, highest / s.1)).collect();
         let width: f32 = even.iter().map(|e| e.0).sum();
-        // A lone page of a pair is no larger than it was beside another.
-        let halves = if self.in_pairs() && screen.len() == 1 { 2.0 } else { 1.0 };
-        let fit = if s.settings.zoom_mode == "fit-width" { s.width / width } else { (s.width / (width * halves)).min(room / highest) };
+        let fit = if s.settings.zoom_mode == "fit-width" { s.width / width } else { (s.width / width).min(room / highest) };
         let scale = fit * self.zoom;
         let (all_width, all_height) = (width * scale, highest * scale);
         let x = if all_width <= s.width { (s.width - all_width) / 2.0 } else { -self.over.0 };
@@ -1028,7 +1031,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
     }
 
-    fn painted(&mut self, at: At) -> Result<(P, bool)> {
+    fn painted(&mut self, at: At) -> Result<Painted<P>> {
         if let Some(p) = self.pictures.get(&at) {
             return Ok(p.clone());
         }
@@ -1040,7 +1043,8 @@ impl<'a, P: Clone> Reader<'a, P> {
             Doc::Pdf { painter, .. } => painter.paint(at.0, scale, colors),
         };
         let opaque = image.opaque;
-        let picture = ((self.picture)(image), opaque);
+        let paper = (opaque && matches!(self.doc, Doc::Epub(_))).then(|| [image.pixels[0], image.pixels[1], image.pixels[2]]);
+        let picture = ((self.picture)(image), opaque, paper);
         self.pictures.insert(at, picture.clone());
         Ok(picture)
     }
@@ -1052,8 +1056,8 @@ impl<'a, P: Clone> Reader<'a, P> {
         let places = self.places(&screen);
         let mut tiles = Vec::new();
         for (&at, (rect, _)) in screen.iter().zip(places) {
-            let (image, opaque) = self.painted(at)?;
-            tiles.push(Tile { image, opaque, rect });
+            let (image, opaque, paper) = self.painted(at)?;
+            tiles.push(Tile { image, opaque, paper, rect });
         }
         self.shown = self.highlights()?;
         let found = match self.found.clone() {
