@@ -416,6 +416,25 @@ impl Cloud {
         Ok(Said { mp3, words })
     }
 
+    /// These texts in another language, by DeepL, through Readest's server.
+    pub fn translate(&self, texts: &[String], from: &str, to: &str) -> Answer<Vec<String>> {
+        use crate::translate::{deepl, plain};
+        let token = self.token()?;
+        let mut body = json!({ "text": texts, "target_lang": deepl(to), "use_cache": true });
+        if !from.is_empty() && from != "AUTO" {
+            body["source_lang"] = deepl(from).into();
+        }
+        let mut answer = self.agent.post(format!("{}/deepl/translate", self.server.api)).header("Authorization", format!("Bearer {token}")).send_json(body)?;
+        let status = answer.status().as_u16();
+        let said: Value = answer.body_mut().read_json().unwrap_or_default();
+        if !(200..300).contains(&status) {
+            let quota = said["error"] == "Daily Quota Exceeded";
+            return Err(Error::Other(if quota { "Daily translation quota reached. Upgrade your plan to continue using AI translations.".into() } else { format!("Translation failed with status {status}") }));
+        }
+        let all = said["translations"].as_array().ok_or_else(|| Error::Other("Invalid response from translation service".into()))?;
+        Ok(texts.iter().enumerate().map(|(i, text)| all.get(i).and_then(|t| t["text"].as_str()).filter(|_| !text.trim().is_empty()).map_or_else(|| text.clone(), plain)).collect())
+    }
+
     /// A page of books changed since; where to go on from; and whether there is more.
     pub fn books(&self, since: u64) -> Answer<(Vec<Book>, u64, bool)> {
         let (books, latest, count) = self.pull("books", since, None, Some(PAGE))?;

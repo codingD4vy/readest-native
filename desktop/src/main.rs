@@ -14,6 +14,7 @@ mod dialogs;
 mod drawing;
 mod field;
 mod keep;
+mod lookup;
 mod media;
 mod motion;
 mod page;
@@ -80,6 +81,8 @@ pub enum Menu {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pull {
     Side,
+    /// A popup: its corner or its title, from where, and where it was.
+    Popup { grip: bool, from: (gpui::Point<Pixels>, readest_core::section::Rect) },
 }
 
 pub struct Transfer {
@@ -138,6 +141,8 @@ pub struct Readest {
     /// The PIN is asked for before anything else.
     lock: Option<keep::Pin>,
     pub voices: voices::Shelf,
+    pub dictionaries: lookup::Opened,
+    pub naming: Option<settings::Naming>,
     /// The books' metadata is read again: how far that is.
     refreshing: Option<SharedString>,
     adding: usize,
@@ -176,6 +181,8 @@ impl Readest {
             lock: locked.then(|| keep::Pin::new(keep::PinFor::Unlock)),
             refreshing: None,
             voices: voices::Shelf::new(cx),
+            dictionaries: Default::default(),
+            naming: None,
             alone: book.is_some(),
             changed: false,
             here: true,
@@ -765,21 +772,25 @@ impl Render for Readest {
             // Over all, so that nothing else hears of the pointer.
             .when_some(self.pull, |el, pull| {
                 el.child(
-                    div().absolute().inset_0().occlude().cursor(CursorStyle::ResizeLeftRight)
+                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } => CursorStyle::ClosedHand })
                         .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
                             if e.pressed_button != Some(MouseButton::Left) {
                                 this.pull = None;
                                 return cx.notify();
                             }
+                            if let Pull::Popup { grip, from } = pull {
+                                this.pull_popup(grip, from, e.position);
+                                return cx.notify();
+                            }
                             let part = f32::from(e.position.x - px(f32::from(Self::frame(window).left))) / f32::from(Self::room(window).width);
                             let width = format!("{}%", (part.clamp(0.05, 0.45) * 10000.).round() / 100.);
-                            this.set(|s| match pull {
-                                Pull::Side => s.side_bar_width = width,
-                            });
+                            this.set(|s| s.side_bar_width = width);
                             cx.notify();
                         }))
-                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                            this.pull = None;
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                            if let Some(Pull::Popup { grip: true, .. }) = this.pull.take() {
+                                this.popup_pulled(window, cx);
+                            }
                             cx.notify();
                         })),
                 )

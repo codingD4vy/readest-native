@@ -1,0 +1,514 @@
+//! What is selected, looked up in dictionaries or translated: the popups over the page.
+
+use crate::{
+    Menu, Pull, Readest,
+    dialogs::Dialog,
+    reader::picture,
+    settings::{Options, Sub, Tab},
+    theme::{self, Theme},
+    ui::{self, Raised, icon},
+};
+use futures::{StreamExt, channel::mpsc};
+use gpui::{AnyElement, Bounds, Context, Div, FontWeight, MouseButton, Pixels, Point, RenderImage, Role, ScrollHandle, Task, Window, div, img, point, prelude::*, px};
+use readest_core::{
+    dictionary::{self, Dictionary, Look},
+    fonts,
+    section::Rect,
+    speech::{self, player},
+    translate,
+};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::{Arc, Mutex}};
+
+/// Dictionaries stay open: some take a while to be.
+pub type Opened = Arc<Mutex<HashMap<String, Arc<dyn Dictionary>>>>;
+
+const WORDS: (f32, f32) = (480., 360.);
+const TRANSLATION: (f32, f32) = (480., 265.);
+/// So much room is left around a popup.
+const ROOM: f32 = 10.;
+
+pub enum Over {
+    Words(Lookup),
+    Translation(Translating),
+}
+
+/// An entry, painted.
+struct Shown {
+    parts: Vec<Arc<RenderImage>>,
+    height: f32,
+    fold: f32,
+    links: Vec<(Rect, String)>,
+    source: String,
+}
+
+enum Card {
+    Loading,
+    Found(Shown),
+    /// Nothing, or no answer: it isn't shown.
+    Nothing,
+}
+
+pub struct Lookup {
+    /// The word, and those come to from it.
+    words: Vec<String>,
+    lang: String,
+    at: Vec<Rect>,
+    cards: Vec<(String, Card)>,
+    /// Which of them the reader opened or folded.
+    toggled: HashMap<String, bool>,
+    scroll: ScrollHandle,
+    /// Where it was moved to, or made as large.
+    place: Option<Rect>,
+    is: Rc<Cell<Bounds<Pixels>>>,
+    /// The word is being said.
+    speaks: Option<player::Preview>,
+    _task: Task<()>,
+}
+
+pub struct Translating {
+    text: String,
+    at: Vec<Rect>,
+    /// None while it is asked for.
+    found: Option<Result<String, String>>,
+    _task: Task<()>,
+}
+
+/// Where a popup of this size goes for a selection: its corner, whether it is above, and where its triangle is.
+fn beside(at: &[Rect], (width, height): (f32, f32), page: (f32, f32)) -> Option<(f32, f32, bool, f32)> {
+    let (first, last) = (at.first()?, at.last()?);
+    let (above, below) = (first.y - 12., last.y + last.height + 6.);
+    let up = above > page.1 - below;
+    let anchor = if up { first } else { last };
+    let middle = (anchor.x + anchor.width / 2.).clamp(16., (page.0 - 16.).max(16.));
+    let left = (middle - width / 2.).clamp(ROOM, (page.0 - width - ROOM).max(ROOM));
+    let top = if up { above - height } else { (below + 6.).min(page.1 - height - ROOM) };
+    Some((left, top.max(ROOM), up, middle))
+}
+
+impl Readest {
+    /// What the tools are for: the text and where it is.
+    fn chosen_text(&mut self) -> Option<(String, Vec<Rect>)> {
+        let r = self.reader.as_ref()?;
+        let (text, at) = r.shown().map(|h| (h.text.clone(), h.rects.clone())).or(r.selection.as_ref().map(|s| (s.text.clone(), s.rects.clone())))?;
+        (!text.trim().is_empty()).then_some((text, at))
+    }
+
+    pub fn look_up_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((text, at)) = self.chosen_text() else { return };
+        let lang = self.reader.as_ref().and_then(|r| r.languages.first().cloned()).unwrap_or_default();
+        self.look_up(vec![text.trim().to_owned()], lang, at, window, cx);
+    }
+
+    fn look_up(&mut self, words: Vec<String>, lang: String, at: Vec<Rect>, window: &mut Window, cx: &mut Context<Self>) {
+        let (t, all) = (self.theme, &self.settings.dictionary_settings);
+        let own = self.settings.custom_dictionaries.clone();
+        let there = |id: &String| all.is_on(id) && !id.starts_with("web:") && (id.starts_with("builtin:") || own.iter().any(|d| d.id == *id && d.deleted_at.is_none() && !d.unsupported));
+        let known = |id: &String| !id.starts_with("builtin:") || [dictionary::WIKTIONARY, dictionary::WIKIPEDIA].contains(&&**id);
+        let asked: Vec<String> = all.provider_order.iter().filter(|id| there(id) && known(id)).cloned().collect();
+        let (place, wide) = match self.over() {
+            Some(Over::Words(l)) => (l.place, l.place.map_or(WORDS.0, |p| p.width)),
+            _ => (None, WORDS.0),
+        };
+        let look = Look { width: wide - 34., scale: window.scale_factor(), dark: t.dark, text: crate::color::hex(theme::number(t.text)), primary: crate::color::hex(theme::number(t.primary)), size: all.font_scale };
+        let root = readest_core::library::lock(&self.library).dir().join("Dictionaries");
+        let (sender, mut found) = mpsc::unbounded();
+        for id in asked.clone() {
+            let (own, root, opened, look, sender) = (own.clone(), root.clone(), self.dictionaries.clone(), look.clone(), sender.clone());
+            let (word, lang) = (words.last().cloned().unwrap_or_default(), lang.clone());
+            std::thread::spawn(move || {
+                let find = || -> Result<Option<Shown>, String> {
+                    let known = opened.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
+                    let it = match known {
+                        Some(it) => it,
+                        None => {
+                            let it: Arc<dyn Dictionary> = dictionary::open(&id, &own, &root)?.into();
+                            opened.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), it.clone());
+                            it
+                        }
+                    };
+                    for form in dictionary::candidates(&word, &lang) {
+                        if let Some(entry) = it.look_up(&form, &lang)? {
+                            let sheet = entry.sheet(&look, &fonts::of(&readest_core::library::Settings::default()));
+                            return Ok(Some(Shown { height: sheet.height, fold: sheet.fold, links: sheet.links, parts: sheet.parts.into_iter().map(picture).collect(), source: entry.source }));
+                        }
+                    }
+                    Ok(None)
+                };
+                let card = match find() {
+                    Ok(Some(shown)) => Card::Found(shown),
+                    Ok(None) => Card::Nothing,
+                    Err(e) => {
+                        eprintln!("{id}: {e}");
+                        Card::Nothing
+                    }
+                };
+                let _ = sender.unbounded_send((id, card));
+            });
+        }
+        let task = cx.spawn(async move |this, cx| {
+            while let Some((id, card)) = found.next().await {
+                let told = this.update(cx, |this, cx| {
+                    if let Some(Over::Words(l)) = this.over_mut()
+                        && let Some(c) = l.cards.iter_mut().find(|c| c.0 == id)
+                    {
+                        c.1 = card;
+                    }
+                    cx.notify();
+                });
+                if told.is_err() {
+                    break;
+                }
+            }
+        });
+        let cards = asked.into_iter().map(|id| (id, Card::Loading)).collect();
+        if let Some(r) = &mut self.reader {
+            r.over = Some(Over::Words(Lookup { words, lang, at, cards, toggled: HashMap::new(), scroll: ScrollHandle::new(), place, is: Rc::default(), speaks: None, _task: task }));
+        }
+        cx.notify();
+    }
+
+    fn over(&self) -> Option<&Over> {
+        self.reader.as_ref()?.over.as_ref()
+    }
+
+    fn over_mut(&mut self) -> Option<&mut Over> {
+        self.reader.as_mut()?.over.as_mut()
+    }
+
+    /// Goes on to a word an entry links to, or back to the one before.
+    fn next_word(&mut self, to: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Over::Words(l)) = self.over() else { return };
+        let (mut words, lang, at) = (l.words.clone(), l.lang.clone(), l.at.clone());
+        match to.map(|w| w.trim().to_owned()) {
+            Some(word) if word.is_empty() || words.last() == Some(&word) => return,
+            Some(word) => words.push(word),
+            None => drop(words.pop()),
+        }
+        self.look_up(words, lang, at, window, cx);
+    }
+
+    fn follow(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let word = |w: &str| Some(percent_decode(w.split('#').next().unwrap_or_default()).replace('_', " "));
+        if link.starts_with("http://") || link.starts_with("https://") {
+            cx.open_url(link);
+        } else if let Some(to) = link.strip_prefix("/wiki/").or(link.strip_prefix("entry://")).or(link.strip_prefix("bword://")) {
+            self.next_word(word(to), window, cx);
+        }
+    }
+
+    fn say_word(&mut self, cx: &mut Context<Self>) {
+        let cloud = self.sync.cloud.clone();
+        let preferred = self.settings.tts_preferred_voices.clone();
+        let Some(Over::Words(l)) = self.over_mut() else { return };
+        if l.speaks.take().is_some() {
+            return cx.notify();
+        }
+        let lang = if l.lang.is_empty() { "en".to_owned() } else { l.lang.clone() };
+        let voice = speech::voice_for(&lang, preferred.get(lang.split('-').next().unwrap_or(&lang)).map(|v| &**v)).to_owned();
+        let (sender, mut told) = mpsc::unbounded();
+        let say: speech::Say = Arc::new(move |text, lang, voice| cloud.say(text, lang, voice));
+        l.speaks = Some(player::preview(say, player::device(), l.words.last().cloned().unwrap_or_default(), lang, voice, move |t| drop(sender.unbounded_send(t))));
+        cx.spawn(async move |this, cx| {
+            while let Some(told) = told.next().await {
+                if told == Ok(true) {
+                    continue;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(Over::Words(l)) = this.over_mut() {
+                        l.speaks = None;
+                    }
+                    if let Err(e) = told {
+                        this.say(e, true, cx);
+                    }
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn translate_selection(&mut self, cx: &mut Context<Self>) {
+        let Some((text, at)) = self.chosen_text() else { return };
+        self.translate(text, at, cx);
+    }
+
+    fn translate(&mut self, text: String, at: Vec<Rect>, cx: &mut Context<Self>) {
+        let (cloud, from, to) = (self.sync.cloud.clone(), self.settings.translate_source_lang.clone(), self.settings.translate_target_lang.clone());
+        let to = if to.is_empty() { own_lang() } else { to };
+        // As Readest: on one line.
+        let asked = text.replace('\n', "").trim().to_owned();
+        let work = cx.background_spawn(async move {
+            use readest_core::cloud::Error;
+            cloud.translate(&[asked], &from, &to).map(|mut t| t.pop().unwrap_or_default()).map_err(|e| match e {
+                Error::SignedOut => "Unable to fetch the translation. Please log in first and try again.".to_owned(),
+                e => format!("Unable to fetch the translation. Try again later.\n{e}"),
+            })
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let found = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(Over::Translation(t)) = this.over_mut() {
+                    t.found = Some(found);
+                }
+                cx.notify();
+            });
+        });
+        if let Some(r) = &mut self.reader {
+            r.over = Some(Over::Translation(Translating { text, at, found: None, _task: task }));
+        }
+        cx.notify();
+    }
+
+    /// A popup is moved by its title, or made larger by its corner. `from` is where the pointer was, and the popup.
+    pub fn pull_popup(&mut self, grip: bool, from: (Point<Pixels>, Rect), to: Point<Pixels>) {
+        let Some(r) = &mut self.reader else { return };
+        let page = (r.style.width, r.style.height);
+        let (dx, dy, start) = (f32::from(to.x - from.0.x), f32::from(to.y - from.0.y), from.1);
+        let Some(Over::Words(l)) = &mut r.over else { return };
+        if grip {
+            let width = (start.width + dx).clamp(WORDS.0.min(start.width), (page.0 - 2. * ROOM).max(WORDS.0));
+            let height = (start.height + dy).clamp(WORDS.1.min(start.height), (page.1 - 2. * ROOM).max(WORDS.1));
+            let place = |at: f32, long: f32, all: f32| at.clamp(ROOM, (all - ROOM - long).max(ROOM));
+            l.place = Some(Rect { x: place(start.x, width, page.0), y: place(start.y, height, page.1), width, height });
+        } else if l.place.is_some() || dx.hypot(dy) >= 4. {
+            let place = |at: f32, long: f32, all: f32| at.clamp(ROOM, (all - ROOM - long).max(ROOM));
+            l.place = Some(Rect { x: place(start.x + dx, start.width, page.0), y: place(start.y + dy, start.height, page.1), ..start });
+        }
+    }
+
+    /// It is as large as it will be: what is in it is laid out for that.
+    pub fn popup_pulled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Over::Words(l)) = self.over() else { return };
+        if l.place.is_some_and(|p| f32::from(l.is.get().size.width) != p.width || p.width != WORDS.0) {
+            let (words, lang, at) = (l.words.clone(), l.lang.clone(), l.at.clone());
+            self.look_up(words, lang, at, window, cx);
+        }
+    }
+
+    pub fn render_over(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let r = self.reader.as_ref()?;
+        match r.over.as_ref()? {
+            Over::Words(l) => self.render_lookup(l, (r.style.width, r.style.height), window, cx),
+            Over::Translation(t) => self.render_translation(t, (r.style.width, r.style.height), cx),
+        }
+    }
+
+    fn render_lookup(&self, l: &Lookup, page: (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let fit = (WORDS.0.min(page.0 - 2. * ROOM), WORDS.1.min(page.1 - 2. * ROOM));
+        let (left, top, up, middle) = beside(&l.at, fit, page)?;
+        let is = l.place.unwrap_or(Rect { x: left, y: top, width: fit.0, height: fit.1 });
+        let small = |name: &'static str, icon_size: f32, label: &'static str| ui::button(name, icon_size, label, &t).size_6().rounded_md();
+        let slot = || div().size_8().flex().items_center().justify_center();
+        let title = div().id("title").h_8().px_2().flex().items_center().justify_between().cursor(gpui::CursorStyle::OpenHand)
+            .on_mouse_down(MouseButton::Left, pulls(false, is, cx))
+            .child(slot().when(l.words.len() > 1, |el| el.child(ui::button("MdArrowBack", 20., "Back", &t).on_click(cx.listener(|this, _, window, cx| this.next_word(None, window, cx))))))
+            .child(div().min_w_0().flex_1().flex().items_center().justify_center().gap_1()
+                .child(small("MdVolumeUp", 18., "Speak").when(l.speaks.is_none(), |el| el.opacity(0.6)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| this.say_word(cx))))
+                .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(l.words.last().cloned().unwrap_or_default().replace('\n', " "))))
+            .child(slot().child(small("MdSettings", 16., "Manage Dictionaries").opacity(0.6).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(r) = &mut this.reader {
+                    r.close_popups();
+                }
+                (this.tab, this.sub) = (Tab::Language, Some(Sub::Dictionaries(Editing::No)));
+                this.dialog = Some(Dialog::Settings(Tab::Language));
+                cx.notify();
+            }))));
+        let over = |title: &'static str| div().mb_2().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.6)).child(title.to_uppercase());
+        let found = l.cards.iter().filter(|c| matches!(c.1, Card::Found(_))).count();
+        let cards: Vec<_> = l.cards.iter().filter(|c| !matches!(c.1, Card::Nothing)).map(|(id, card)| self.render_card_of(id, card, *l.toggled.get(id).unwrap_or(&(found <= 3)), window, cx)).collect();
+        let dictionaries = (!cards.is_empty()).then(|| div().px_4().pt_4().child(over("Dictionaries")).child(div().flex().flex_col().gap_3().children(cards)));
+        let all = &self.settings.dictionary_settings;
+        let on: Vec<&String> = all.provider_order.iter().filter(|id| all.is_on(id)).collect();
+        let web: Vec<_> = on.iter().filter_map(|id| all.web(id)).map(|(name, template)| {
+            let (word, hover) = (l.words.last().cloned().unwrap_or_default(), t.base200.opacity(0.4));
+            div().id(gpui::SharedString::from(name.clone())).role(Role::Link).aria_label(name.clone()).px_2().py_3().flex().items_center().justify_between().rounded_md().text_sm().cursor_pointer().hover(move |s| s.bg(hover))
+                .child(name).child(icon("MdChevronRight", 18., t.faint(0.6)))
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&dictionary::address(&template, &word))))
+        }).collect();
+        let web = (!web.is_empty()).then(|| div().px_4().pt_4().child(over("Search the web")).children(web));
+        let web_first = on.first().is_some_and(|id| id.starts_with("web:"));
+        let sections = if web_first { [web, dictionaries] } else { [dictionaries, web] };
+        let body = if on.is_empty() {
+            div().size_full().px_6().flex().flex_col().items_center().justify_center().text_center()
+                .child(div().font_weight(FontWeight::BOLD).child("No dictionaries enabled"))
+                .child(div().mt_2().text_sm().text_color(t.faint(0.7)).child("Enable a dictionary in Settings → Language → Dictionaries.")).into_any_element()
+        } else {
+            ui::scrolls(div().size_full(), div().id("entries").track_scroll(&l.scroll).children(sections.into_iter().flatten())).into_any_element()
+        };
+        let grip = div().id("grip").absolute().bottom_0().right_0().size_5().cursor(gpui::CursorStyle::ResizeUpLeftDownRight).on_mouse_down(MouseButton::Left, pulls(true, is, cx)).child(lines_of_grip(t.faint(0.4)));
+        let hidden = is.y < 0. || l.place.is_some() || (if up { l.at[0].y - 12. < is.y + is.height - 1. } else { l.at[l.at.len() - 1].y + l.at[l.at.len() - 1].height + 12. > is.y + 1. });
+        let area = l.is.clone();
+        let popup = frame(&t).left(px(is.x)).top(px(is.y)).w(px(is.width)).h(px(is.height)).pt_2().flex().flex_col()
+            .child(gpui::canvas(move |b, _, _| area.set(b), |_, _, _, _| ()).absolute().inset_0())
+            .child(title).child(div().flex_1().min_h_0().pb_5().child(body)).child(grip);
+        Some(self.with_triangle(popup, up, middle, &is, hidden))
+    }
+
+    fn with_triangle(&self, popup: Div, up: bool, middle: f32, is: &Rect, hidden: bool) -> AnyElement {
+        let triangle = crate::page::arrow(up, crate::page::popup_color(&self.theme)).left(px(middle - 7.)).top(px(if up { is.y + is.height - 1. } else { is.y - 6. }));
+        div().absolute().size_full().top_0().left_0().child(popup).when(!hidden, |el| el.child(triangle)).into_any_element()
+    }
+
+    fn render_card_of(&self, id: &str, card: &Card, open: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let Card::Found(s) = card else {
+            let part = if t.eink { 1. } else { (std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() % 2000) as f32 / 1000. };
+            if !t.eink {
+                window.request_animation_frame();
+            }
+            return div().h_12().rounded(px(4.)).bg(t.base200.opacity(0.5 * (0.5 + 0.5 * (part - 1.).abs()))).into_any_element();
+        };
+        let high = if open { s.height } else { s.fold.min(160.) };
+        let id = id.to_owned();
+        let place: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+        let (measured, links) = (place.clone(), s.links.clone());
+        let parts: Vec<_> = s.parts.iter().map(|p| {
+            let (w, h) = (i32::from(p.size(0).width) as f32 / window.scale_factor(), i32::from(p.size(0).height) as f32 / window.scale_factor());
+            img(p.clone()).w(px(w)).h(px(h)).flex_none()
+        }).collect();
+        div().id(gpui::SharedString::from(id.clone())).role(Role::Button).aria_label(s.source.clone()).cursor_pointer()
+            .child(
+                div().relative().h(px(high)).overflow_hidden().flex().flex_col()
+                    .child(gpui::canvas(move |b, _, _| measured.set(b), |_, _, _, _| ()).absolute().inset_0())
+                    .children(parts),
+            )
+            .child(div().mt_2().pb_2().mr(px(-16.)).border_b_1().border_color(t.faint(0.1)).text_size(px(12.)).text_color(t.faint(0.6)).child(s.source.clone()))
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                if let Some(to) = on_link(&links, e.position() - place.get().origin).filter(|_| place.get().contains(&e.position())) {
+                    return this.follow(&to, window, cx);
+                }
+                if let Some(Over::Words(l)) = this.over_mut() {
+                    l.toggled.insert(id.clone(), !open);
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    fn render_translation(&self, it: &Translating, page: (f32, f32), cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let wide = TRANSLATION.0.min(page.0 - 2. * ROOM);
+        let (left, top, up, middle) = beside(&it.at, (wide, TRANSLATION.1), page)?;
+        let mut all: Options = translate::LANGS.iter().map(|l| (l.0.into(), l.1.into())).collect();
+        all.sort_by_key(|l| l.1.to_lowercase());
+        let one = |first: (&'static str, &'static str)| std::iter::once((first.0.into(), first.1.into())).chain(all.iter().cloned()).collect::<Options>();
+        // `EN` is what Readest starts with.
+        let to = translate::LANGS.iter().find(|l| l.0.eq_ignore_ascii_case(&self.settings.translate_target_lang)).map_or("", |l| l.0);
+        let part = |title: &'static str, choice: Div, text: AnyElement, id: &'static str| {
+            ui::scrolls(div().max_h(px(300.)), div().id(id).max_h(px(300.)).p_4()
+                .child(div().mb_2().flex().items_center().justify_between().child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title)).child(choice))
+                .child(text))
+        };
+        let from = self.choose_lang("translate-from", &self.settings.translate_source_lang, one(("AUTO", "Auto Detect")), cx, |this, lang| this.set(|s| s.translate_source_lang = lang));
+        let into = self.choose_lang("translate-to", to, one(("", "System Language")), cx, |this, lang| this.set(|s| s.translate_target_lang = lang));
+        let found = match &it.found {
+            None => div().italic().text_color(t.faint(0.8)).child("Loading..."),
+            Some(Ok(text)) if text.is_empty() => div().child("No translation available."),
+            Some(Ok(text)) => div().child(text.clone()),
+            Some(Err(e)) => {
+                let (said, why) = e.split_once('\n').unwrap_or((e, ""));
+                div().child(div().text_color(theme::hsla(0xdc2626)).child(said.to_owned())).when(!why.is_empty(), |el| el.child(div().mt_1().text_xs().text_color(t.faint(0.6)).child(why.to_owned())))
+            }
+        };
+        let by = matches!(it.found, Some(Ok(_))).then_some("Translated by DeepL.");
+        let popup = frame(&t).left(px(left)).w(px(wide)).min_h(px(TRANSLATION.1)).flex().flex_col().justify_between()
+            .map(|el| if up { el.bottom(px(page.1 - it.at[0].y + 12.)) } else { el.top(px(top)) })
+            .child(part("Original Text", from, div().child(it.text.clone()).into_any_element(), "original"))
+            .child(div().mx_4().border_t_1().border_color(t.faint(0.2)))
+            .child(part("Translated Text", into, found.into_any_element(), "translated"))
+            .child(div().h_10().px_4().flex().items_center().justify_between().text_xs().text_color(t.faint(0.6)).child(by.unwrap_or_default()).child(div().text_sm().text_color(t.text).child("DeepL")));
+        let is = Rect { x: left, y: if up { it.at[0].y - 12. - TRANSLATION.1 } else { top }, width: wide, height: TRANSLATION.1 };
+        Some(self.with_triangle(popup, up, middle, &is, false))
+    }
+
+    /// A language to choose, as text with an arrow.
+    fn choose_lang(&self, id: &'static str, now: &str, all: Options, cx: &mut Context<Self>, set: impl Fn(&mut Self, String) + Clone + 'static) -> Div {
+        let t = self.theme;
+        let shown = all.iter().find(|l| l.0 == now).map_or_else(|| now.to_owned().into(), |l| l.1.clone());
+        let open = self.menu == Some(Menu::Choice(id.into()));
+        let now = now.to_owned();
+        let button = div().id(id).role(Role::ComboBox).h_8().pl_3().pr_2().flex().items_center().gap_2().rounded_lg().text_sm().cursor_pointer().hover(move |s| s.bg(t.base200)).child(shown).child(icon("FiChevronDown", 14., t.text))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = Some(Menu::Choice(id.into()));
+                cx.notify();
+            }));
+        let lines = open.then(|| {
+            let lines: Vec<_> = all.into_iter().map(|(value, label)| {
+                let set = set.clone();
+                self.pick(label, ui::check(value == now), cx, move |this, _, cx| {
+                    set(this, value.to_string());
+                    if let Some(Over::Translation(t)) = this.over() {
+                        let (text, at) = (t.text.clone(), t.at.clone());
+                        this.translate(text, at, cx);
+                    }
+                }).h_8().flex_none()
+            }).collect();
+            ui::drop_down(gpui::Anchor::TopRight, ui::menu(&t).w(px(220.)).child(ui::scrolls(div(), div().id("langs").max_h(px(320.)).children(lines))))
+        });
+        div().relative().child(button).children(lines)
+    }
+}
+
+fn pulls(grip: bool, is: Rect, cx: &mut Context<Readest>) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static + use<> {
+    let app = cx.entity();
+    move |e, _, cx| {
+        cx.stop_propagation();
+        app.update(cx, |app, cx| {
+            app.pull = Some(Pull::Popup { grip, from: (e.position, is) });
+            cx.notify();
+        });
+    }
+}
+
+fn on_link(links: &[(Rect, String)], at: Point<Pixels>) -> Option<String> {
+    links.iter().find(|l| l.0.contains(f32::from(at.x), f32::from(at.y))).map(|l| l.1.clone())
+}
+
+fn frame(t: &Theme) -> Div {
+    let back = crate::page::popup_color(t);
+    div().absolute().occlude().overflow_hidden().rounded_lg().border_1().border_color(if t.eink { t.text } else { t.faint(0.2) }).bg(back).text_color(t.text).raised(t, 18., 40., 0.25).text_size(px(16.)).font_weight(FontWeight::NORMAL)
+}
+
+/// Two strokes in the corner, for what can be made larger.
+fn lines_of_grip(color: gpui::Hsla) -> impl IntoElement {
+    gpui::canvas(|_, _, _| (), move |b, _, window, _| {
+        for (from, to) in [((15., 6.), (6., 15.)), ((15., 11.), (11., 15.))] {
+            let mut path = gpui::PathBuilder::stroke(px(1.5));
+            path.move_to(b.origin + point(px(from.0), px(from.1)));
+            path.line_to(b.origin + point(px(to.0), px(to.1)));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        }
+    })
+    .absolute()
+    .size(px(16.))
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < bytes.len() {
+        let hex = (bytes[i] == b'%').then(|| u8::from_str_radix(text.get(i + 1..i + 3)?, 16).ok()).flatten();
+        out.push(hex.unwrap_or(bytes[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The language of the reader's system, as `en`.
+pub fn own_lang() -> String {
+    let said = ["LC_ALL", "LANG"].iter().find_map(|v| std::env::var(v).ok()).filter(|v| v.len() > 1);
+    said.map(|v| v.split(['_', '.', '-']).next().unwrap_or("en").to_lowercase()).filter(|l| l.len() == 2).unwrap_or_else(|| "en".into())
+}
+
+/// What is done to the list of dictionaries.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Editing {
+    No,
+    Names,
+    Deleting,
+}

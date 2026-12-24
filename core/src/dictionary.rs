@@ -1,0 +1,308 @@
+//! Looks words up as Readest does: in Wiktionary and Wikipedia, and in dictionaries of the reader's
+//! own. What is found is HTML, for a `Sheet`.
+
+mod body;
+mod dict;
+mod lemma;
+mod mdict;
+mod online;
+mod stardict;
+
+use crate::{Result, sheet::{Files, Sheet}};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
+use unicode_normalization::UnicodeNormalization;
+
+pub const WIKTIONARY: &str = "builtin:wiktionary";
+pub const WIKIPEDIA: &str = "builtin:wikipedia";
+
+/// Pages on the web to look a word up on: id, name, address.
+pub const WEB: [(&str, &str, &str); 4] = [
+    ("web:builtin:google", "Google", "https://www.google.com/search?q=define:%WORD%&hl=en"),
+    ("web:builtin:urban", "Urban Dictionary", "https://www.urbandictionary.com/define.php?term=%WORD%"),
+    ("web:builtin:merriam-webster", "Merriam-Webster", "https://www.merriam-webster.com/dictionary/%WORD%"),
+    ("web:builtin:goodreads", "Goodreads", "https://www.goodreads.com/search?q=%WORD%"),
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WebSearch {
+    pub id: String,
+    pub name: String,
+    pub url_template: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<u64>,
+}
+
+/// Readest's `dictionarySettings`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Dictionaries {
+    pub provider_order: Vec<String>,
+    pub provider_enabled: BTreeMap<String, bool>,
+    pub web_searches: Vec<WebSearch>,
+    pub font_scale: f32,
+}
+
+impl Default for Dictionaries {
+    fn default() -> Self {
+        let own = [WIKTIONARY, WIKIPEDIA].map(|id| (id.to_owned(), true));
+        let web = WEB.map(|w| (w.0.to_owned(), false));
+        Self {
+            provider_order: own.iter().chain(&web).map(|p| p.0.clone()).collect(),
+            provider_enabled: own.into_iter().chain(web).collect(),
+            web_searches: Vec::new(),
+            font_scale: 1.0,
+        }
+    }
+}
+
+impl Dictionaries {
+    pub fn is_on(&self, id: &str) -> bool {
+        self.provider_enabled.get(id) != Some(&false)
+    }
+
+    /// A page to look words up on: its name and address.
+    pub fn web(&self, id: &str) -> Option<(String, String)> {
+        let built_in = WEB.iter().find(|w| w.0 == id).map(|w| (w.1.to_owned(), w.2.to_owned()));
+        built_in.or_else(|| self.web_searches.iter().find(|w| w.id == id && w.deleted_at.is_none()).map(|w| (w.name.clone(), w.url_template.clone())))
+    }
+}
+
+/// Files of the reader's, of which one dictionary is made.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Imported {
+    pub id: String,
+    /// `stardict`, `mdict` or `dict`.
+    pub kind: String,
+    pub name: String,
+    pub bundle_dir: String,
+    /// By what they are: `ifo`, `idx`, `dict`, `syn`; `mdx`, `mdd`, `css`; `index`. Of some there are several.
+    pub files: BTreeMap<String, serde_json::Value>,
+    pub added_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<u64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsupported: bool,
+}
+
+/// The address to look a word up at.
+pub fn address(template: &str, word: &str) -> String {
+    let word = online::encoded(word);
+    template.replace("%25WORD%25", &word).replace("%25word%25", &word).replace("%WORD%", &word).replace("%word%", &word)
+}
+
+impl Imported {
+    fn file(&self, what: &str) -> Option<String> {
+        self.files.get(what)?.as_str().map(str::to_owned)
+    }
+
+    fn all(&self, what: &str) -> Vec<String> {
+        match self.files.get(what) {
+            Some(serde_json::Value::Array(all)) => all.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+            Some(serde_json::Value::String(one)) => vec![one.clone()],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// What a dictionary has to say.
+pub struct Entry {
+    pub html: String,
+    /// Whose it is, to be written under it.
+    pub source: String,
+    pub files: Files,
+}
+
+/// How an entry is to look.
+#[derive(Clone, PartialEq)]
+pub struct Look {
+    pub width: f32,
+    pub scale: f32,
+    pub dark: bool,
+    /// As `#rrggbb`: of the text and of links.
+    pub text: String,
+    pub primary: String,
+    /// The reader's size for all entries.
+    pub size: f32,
+}
+
+impl Entry {
+    pub fn sheet(&self, look: &Look, fonts: &blitz_dom::FontContext) -> Sheet {
+        // As Tailwind has these, which Readest gives its entries.
+        let css = format!(
+            "body{{margin:0;font:{}px/1.5 Inter,sans-serif;color:{};overflow-wrap:anywhere}}
+            h1{{font-size:1.125em;font-weight:700;margin:0;line-height:1.55}} h2{{font-size:1em;font-weight:600;margin:1em 0 0}} h3{{font-size:.875em;font-weight:600;margin:.75em 0 0}}
+            p,ul,ol,dl,dd,pre{{margin:0}} ul,ol{{padding-inline-start:2em}} ul{{list-style:disc}} ol{{list-style:decimal}} dd{{padding-inline-start:1em}} pre{{white-space:pre-wrap;font-family:inherit}}
+            a{{color:{};text-decoration:underline}} img{{max-width:100%}} .block{{display:block}}
+            .text-sm{{font-size:.875em;line-height:1.43}} .faint{{opacity:.75;font-style:italic}} .mt-2{{margin-top:.5rem}} .mt-3{{margin-top:.75rem}} .p-2{{padding:.5rem}} .px-2{{padding:0 .5rem}}",
+            16.0 * look.size(), look.text, look.primary,
+        );
+        crate::sheet::sheet(&format!("<style>{css}</style>{}", self.html), look.width, look.scale, look.dark, fonts, self.files.clone())
+    }
+}
+
+impl Look {
+    fn size(&self) -> f32 {
+        if self.size > 0.0 { self.size } else { 1.0 }
+    }
+}
+
+/// A dictionary that is open. What it looks up may take a while.
+pub trait Dictionary: Send + Sync {
+    /// None when it doesn't have the word.
+    fn look_up(&self, word: &str, lang: &str) -> Result<Option<Entry>>;
+}
+
+fn no_files() -> Files {
+    Arc::new(|_| None)
+}
+
+/// Opens one of those built in, or of the reader's, whose files are in `root`.
+pub fn open(id: &str, own: &[Imported], root: &Path) -> Result<Box<dyn Dictionary>> {
+    match id {
+        WIKTIONARY => return Ok(Box::new(online::Wiktionary)),
+        WIKIPEDIA => return Ok(Box::new(online::Wikipedia)),
+        _ => {}
+    }
+    let it = own.iter().find(|d| d.id == id).ok_or("No such dictionary")?;
+    let dir = root.join(&it.bundle_dir);
+    Ok(match it.kind.as_str() {
+        "stardict" => Box::new(stardict::StarDict::open(it, &dir)?),
+        "mdict" => Box::new(mdict::Mdict::open(it, &dir)?),
+        "dict" => Box::new(dict::Dict::open(it, &dir)?),
+        kind => return Err(format!("{kind} dictionaries aren't supported yet")),
+    })
+}
+
+/// The word, and other forms of it that a dictionary may have, in the order to try them in.
+pub fn candidates(word: &str, lang: &str) -> Vec<String> {
+    let word = word.trim();
+    let mut out: Vec<String> = Vec::new();
+    if word.is_empty() {
+        return out;
+    }
+    let mut add = |spelling: &str| {
+        let mut push = |s: String| if !out.contains(&s) { out.push(s) };
+        let lower = spelling.to_lowercase();
+        let mut rest = lower.chars();
+        let first: String = spelling.chars().take(1).collect();
+        rest.next();
+        let variants = [spelling.to_owned(), lower.clone(), first + rest.as_str(), spelling.to_uppercase()];
+        variants.iter().for_each(|v| push(v.clone()));
+        variants.iter().for_each(|v| push(v.nfc().collect()));
+        variants.iter().for_each(|v| push(v.nfd().collect()));
+        if lang.is_empty() || lang.starts_with("en") {
+            for lemma in lemma::english(&lower.nfc().collect::<String>()) {
+                push(lemma.clone());
+                push(lemma.nfd().collect());
+            }
+        }
+    };
+    add(word);
+    // Without the marks on Latin letters.
+    let mut folded = String::new();
+    for c in word.nfd() {
+        let mark = unicode_normalization::char::is_combining_mark(c);
+        if !(mark && folded.chars().last().is_some_and(|l| l.is_ascii_alphabetic())) {
+            folded.push(c);
+        }
+    }
+    let folded: String = folded.nfc().collect();
+    if folded != word.nfc().collect::<String>() {
+        add(&folded);
+    }
+    out
+}
+
+/// Makes dictionaries of files, copied into folders of their own in `root`. Gives them, and the files that are of none.
+pub fn import(files: &[std::path::PathBuf], root: &Path) -> Result<(Vec<Imported>, Vec<String>)> {
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    // `word.dict.dz` and `word.idx` are both of `word`.
+    let parts = |p: &Path| {
+        let name = name(p);
+        let lower = name.to_lowercase();
+        let end = ["dict.dz", "dict", "ifo", "idx.gz", "idx", "syn", "index", "mdx", "mdd", "css"].into_iter().find(|e| lower.ends_with(&format!(".{e}")))?;
+        Some((name[..name.len() - end.len() - 1].to_owned(), end))
+    };
+    let (mut made, mut used) = (Vec::new(), Vec::new());
+    for file in files {
+        let Some((stem, end)) = parts(file) else { continue };
+        let of = |ends: &[&str]| files.iter().find(|f| parts(f).is_some_and(|(s, e)| s == stem && ends.contains(&e) && f.parent() == file.parent()));
+        let text = |s: &Path| serde_json::Value::from(name(s));
+        let mut bundle: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        let mut own = vec![file.clone()];
+        let kind = match end {
+            "ifo" => {
+                let (Some(idx), Some(dict)) = (of(&["idx"]), of(&["dict.dz", "dict"])) else { continue };
+                own.extend([idx.clone(), dict.clone()]);
+                bundle.extend([("ifo".into(), text(file)), ("idx".into(), text(idx)), ("dict".into(), text(dict))]);
+                if let Some(syn) = of(&["syn"]) {
+                    own.push(syn.clone());
+                    bundle.insert("syn".into(), text(syn));
+                }
+                "stardict"
+            }
+            "mdx" => {
+                // More of it is in `word.1.mdd`, and a style sheet has any name.
+                let mdd: Vec<_> = files.iter().filter(|f| parts(f).is_some_and(|(s, e)| e == "mdd" && (s == stem || s.strip_prefix(&*stem).is_some_and(|n| n.starts_with('.'))))).cloned().collect();
+                let alone = files.iter().filter(|f| parts(f).is_some_and(|p| p.1 == "mdx")).count() == 1;
+                let css: Vec<_> = files.iter().filter(|f| parts(f).is_some_and(|(s, e)| e == "css" && (alone || s == stem))).cloned().collect();
+                bundle.insert("mdx".into(), text(file));
+                for (what, some) in [("mdd", mdd), ("css", css)] {
+                    if !some.is_empty() {
+                        bundle.insert(what.into(), some.iter().map(|f| text(f)).collect::<Vec<_>>().into());
+                        own.extend(some);
+                    }
+                }
+                "mdict"
+            }
+            "index" => {
+                let Some(dict) = of(&["dict.dz", "dict"]) else { continue };
+                own.push(dict.clone());
+                bundle.extend([("index".into(), text(file)), ("dict".into(), text(dict))]);
+                "dict"
+            }
+            _ => continue,
+        };
+        let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+        let mut it = Imported { id: format!("{kind}:{id}"), kind: kind.into(), name: stem, bundle_dir: id, files: bundle, added_at: crate::library::now(), ..Default::default() };
+        let dir = root.join(&it.bundle_dir);
+        let copied = fs::create_dir_all(&dir).and_then(|()| own.iter().try_for_each(|f| fs::copy(f, dir.join(name(f))).map(drop))).map_err(|e| e.to_string());
+        let named = copied.and_then(|()| match kind {
+            "stardict" => stardict::StarDict::open(&it, &dir).map(|d| d.name),
+            "mdict" => mdict::Mdict::open(&it, &dir).map(|d| d.name),
+            _ => dict::Dict::open(&it, &dir).map(|d| d.name),
+        });
+        match named {
+            Ok(n) if !n.trim().is_empty() => it.name = n.trim().to_owned(),
+            Ok(_) => {}
+            Err(e) => {
+                let _ = fs::remove_dir_all(&dir);
+                return Err(format!("{}: {e}", it.name));
+            }
+        }
+        used.extend(own);
+        made.push(it);
+    }
+    let left = files.iter().filter(|f| !used.contains(f)).map(|f| name(f)).collect();
+    Ok((made, left))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_forms_of_a_word() {
+        let all = candidates(" Running ", "en");
+        assert_eq!(all[..3], ["Running", "running", "RUNNING"]);
+        assert!(all.contains(&"run".into()) && !all.contains(&"".into()));
+        assert!(candidates("mice", "en").contains(&"mouse".into()));
+        assert!(candidates("cities", "").contains(&"city".into()) && !candidates("cities", "de").contains(&"city".into()));
+        let cafe = candidates("cafés", "fr");
+        assert!(cafe.iter().position(|c| c == "cafés") < cafe.iter().position(|c| c == "cafes"));
+        assert!(candidates("  ", "en").is_empty());
+    }
+}

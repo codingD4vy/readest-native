@@ -67,7 +67,7 @@ pub fn ribbon() -> impl IntoElement {
 }
 
 /// The arrow between a popup and what it is for: under the popup when that is above.
-fn arrow(above: bool, color: Hsla) -> Div {
+pub fn arrow(above: bool, color: Hsla) -> Div {
     let triangle = canvas(
         |_, _, _| (),
         move |b, _, window, _| {
@@ -85,6 +85,23 @@ fn arrow(above: bool, color: Hsla) -> Div {
     );
     div().absolute().w(px(14.)).h(px(7.)).child(triangle.size_full())
 }
+
+pub struct Tool {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub icon: &'static str,
+}
+
+/// What can be done with what is selected, in Readest's order.
+pub const TOOLS: [Tool; 7] = [
+    Tool { id: "copy", label: "Copy", icon: "FiCopy" },
+    Tool { id: "highlight", label: "Highlight", icon: "PiHighlighterFill" },
+    Tool { id: "annotate", label: "Annotate", icon: "BsPencilSquare" },
+    Tool { id: "search", label: "Search", icon: "FiSearch" },
+    Tool { id: "dictionary", label: "Dictionary", icon: "LuBookA" },
+    Tool { id: "translate", label: "Translate", icon: "BsTranslate" },
+    Tool { id: "tts", label: "Speak", icon: "FaHeadphones" },
+];
 
 /// What is marked on the page, or in a note over it.
 struct Marks {
@@ -470,6 +487,35 @@ impl Readest {
         cx.notify();
     }
 
+    /// The tools for a selection as the reader has them, each with whether a line is before it.
+    fn tools(&self, marked: bool) -> Vec<(&'static Tool, bool)> {
+        let (mut out, mut line): (Vec<(&'static Tool, bool)>, bool) = (Vec::new(), false);
+        for item in &self.settings.annotation_toolbar_items {
+            line |= item == "separator";
+            if let Some(tool) = TOOLS.iter().find(|t| t.id == *item && !(marked && t.id == "tts") && !out.iter().any(|o| o.0.id == t.id)) {
+                let starts = std::mem::take(&mut line) && !out.is_empty();
+                out.push((tool, starts));
+            }
+        }
+        out
+    }
+
+    fn use_tool(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match id {
+            "copy" => self.copy(cx),
+            "highlight" => {
+                let style = self.settings.highlight_style.clone();
+                self.highlight(&style, cx);
+            }
+            "annotate" => self.write_note(window, cx),
+            "search" => self.search_selection(window, cx),
+            "dictionary" => self.look_up_selection(window, cx),
+            "translate" => self.translate_selection(cx),
+            "tts" => self.speak(true, cx),
+            _ => {}
+        }
+    }
+
     pub fn search_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
         let text = r.selection.as_ref().map(|s| s.text.clone()).or(r.shown().map(|h| h.text.clone())).unwrap_or_default();
@@ -480,7 +526,7 @@ impl Readest {
     /// The popup for the selection, or for the highlight pressed.
     pub fn render_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
-        let r = self.reader.as_ref()?;
+        let r = self.reader.as_ref().filter(|r| r.over.is_none())?;
         let shown = r.shown();
         let rects = shown.map(|h| &h.rects).or(r.selection.as_ref().map(|s| &s.rects))?;
         let (first, last) = (rects.first()?, rects.last()?);
@@ -491,7 +537,11 @@ impl Readest {
         let up = above > height - below;
         let anchor = if up { first } else { last };
         let middle = (anchor.x + anchor.width / 2.).clamp(16., (width - 16.).max(16.));
-        let left = (middle - WIDE / 2.).clamp(10., (width - WIDE - 10.).max(10.));
+        let tools = self.tools(shown.is_some());
+        let lines = tools.iter().filter(|t| t.1).count() as f32;
+        let small = r.writing.is_none() && !shown.is_some_and(|h| r.reading && !h.note.is_empty());
+        let wide = if small { (tools.len() as f32 * 44. + lines * 12.).clamp(242., WIDE) } else { WIDE };
+        let left = (middle - wide / 2.).clamp(10., (width - wide - 10.).max(10.));
         let back = popup_color(&t);
         let line = t.faint(0.2);
         let reading = shown.filter(|h| r.reading && !h.note.is_empty());
@@ -526,16 +576,14 @@ impl Readest {
                 )
         } else {
             let marked = shown.is_some();
-            let act = |name: &'static str, label: &'static str| ui::button(name, 20., label, &t).rounded_md();
-            card(back, line, &t)
-                .h(px(HIGH))
-                .px_2()
-                .flex()
-                .items_center()
-                .justify_around()
-                .child(act("FiCopy", "Copy").on_click(cx.listener(|this, _, _, cx| this.copy(cx))))
-                .child(if marked {
-                    act("RiDeleteBinLine", "Delete Highlight").bg(t.base200).on_click(cx.listener(|this, _, _, cx| {
+            let mut buttons = Vec::new();
+            for (tool, starts) in &tools {
+                if *starts {
+                    buttons.push(div().flex_none().h_5().w(px(1.)).bg(t.faint(0.25)).into_any_element());
+                }
+                let id = tool.id;
+                let button = if marked && id == "highlight" {
+                    ui::button("RiDeleteBinLine", 20., "Delete Highlight", &t).rounded_md().bg(t.base200).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(r) = &mut this.reader
                             && let Some(id) = r.chosen.take()
                         {
@@ -544,14 +592,11 @@ impl Readest {
                         cx.notify();
                     }))
                 } else {
-                    act("PiHighlighterFill", "Highlight").on_click(cx.listener(|this, _, _, cx| {
-                        let style = this.settings.highlight_style.clone();
-                        this.highlight(&style, cx);
-                    }))
-                })
-                .child(act("BsPencilSquare", "Annotate").on_click(cx.listener(|this, _, window, cx| this.write_note(window, cx))))
-                .child(act("FiSearch", "Search").on_click(cx.listener(|this, _, window, cx| this.search_selection(window, cx))))
-                .when(!marked, |el| el.child(act("FaHeadphones", "Speak").on_click(cx.listener(|this, _, _, cx| this.speak(true, cx)))))
+                    ui::button(tool.icon, 20., tool.label, &t).rounded_md().on_click(cx.listener(move |this, _, window, cx| this.use_tool(id, window, cx)))
+                };
+                buttons.push(button.into_any_element());
+            }
+            card(back, line, &t).h(px(HIGH)).px_2().flex().items_center().justify_between().children(buttons)
         };
         let options = (r.writing.is_none() && reading.is_none()).then(|| {
             // For a new highlight, what was picked last.
@@ -560,7 +605,7 @@ impl Readest {
             self.render_options(&style, &color, back, line, cx)
         });
         let triangle = arrow(up, back).left(px(middle - left - 7.));
-        let popup = div().absolute().left(px(left)).w(px(WIDE)).flex().flex_col().gap(px(7.));
+        let popup = div().absolute().left(px(left)).w(px(wide)).flex().flex_col().gap(px(7.));
         Some(if up {
             popup.bottom(px(height - above)).children(options).child(inside).child(triangle.bottom(px(-6.))).into_any_element()
         } else {
@@ -636,7 +681,7 @@ impl Readest {
     }
 }
 
-fn popup_color(t: &Theme) -> Hsla {
+pub fn popup_color(t: &Theme) -> Hsla {
     if t.dark || t.eink { t.base100 } else { t.base300 }
 }
 

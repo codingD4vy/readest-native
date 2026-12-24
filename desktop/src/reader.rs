@@ -95,6 +95,8 @@ pub struct Reader {
     /// The next highlight made opens no popup.
     pub silent: bool,
     pub writing: Option<Entity<Field>>,
+    /// What is selected is looked up, or translated.
+    pub over: Option<crate::lookup::Over>,
     /// Where a press began, and whether it became a drag.
     press: Option<((f32, f32), bool)>,
     /// Where a hand that drags the page last was.
@@ -187,7 +189,7 @@ impl Reader {
         });
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
-            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
+            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
             bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), _news: news,
         })
     }
@@ -237,7 +239,7 @@ impl Reader {
 
     /// Closes what is open over the page.
     pub fn close_popups(&mut self) {
-        (self.chosen, self.reading, self.writing) = (None, false, None);
+        (self.chosen, self.reading, self.writing, self.over) = (None, false, None, None);
         if self.selection.take().is_some() {
             self.ask(Ask::Deselect);
         }
@@ -573,6 +575,8 @@ impl Readest {
             }
             "search" => self.search_selection(window, cx),
             "tts" => self.speak(true, cx),
+            "dictionary" => self.look_up_selection(window, cx),
+            "translate" => self.translate_selection(cx),
             // Another device's, which this app can't do yet: the tools are there.
             _ => {}
         }
@@ -584,6 +588,12 @@ impl Readest {
         let at = r.at(e.position);
         if r.drawing.is_some() {
             return self.draw_from(at, cx);
+        }
+        if r.over.is_some() {
+            // Beside a popup is where to press to be done with it.
+            r.press = None;
+            r.close_popups();
+            return cx.notify();
         }
         if r.note().is_some_and(|n| !n.frame.contains(at.0, at.1)) {
             // Beside a note is where to press to be done with it.
@@ -815,6 +825,7 @@ impl Readest {
             .children(self.render_bubbles(cx))
             .children(self.render_footnote(cx))
             .when(!selecting, |el| el.children(self.render_popup(cx)))
+            .children(self.render_over(window, cx))
             .when(!drawing, |el| el.children(self.render_way_back(cx)))
             .children(self.render_dock(cx))
             .when(shown > 0., |el| {

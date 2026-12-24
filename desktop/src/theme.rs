@@ -57,6 +57,11 @@ pub fn bytes(color: u32) -> [u8; 3] {
 }
 
 /// `#rrggbb`, or one digit for each.
+pub fn number(color: Hsla) -> u32 {
+    let c = gpui::Rgba::from(color);
+    [c.r, c.g, c.b].into_iter().fold(0, |all, v| all << 8 | (v * 255.).round() as u32)
+}
+
 pub fn read(color: &str) -> Option<u32> {
     let digits = color.trim().strip_prefix('#').unwrap_or(color.trim());
     let digits = if digits.len() == 3 { digits.chars().flat_map(|c| [c, c]).collect() } else { digits.to_owned() };

@@ -33,6 +33,8 @@ pub enum Dialog {
     Bookshelves(Box<crate::bookshelves::Manager>),
     /// Backups, the library's place, its cache, or the PIN.
     Keep(Box<crate::keep::Keep>),
+    /// A dictionary's name, or a page to look words up on.
+    Naming,
 }
 
 pub struct Groups {
@@ -180,6 +182,7 @@ impl Readest {
             Dialog::Settings(tab) => self.render_settings(*tab, window, cx),
             Dialog::Bookshelves(m) => self.render_bookshelves(m, window, cx),
             Dialog::Keep(k) => self.render_keep(k, window, cx),
+            Dialog::Naming => self.render_naming(cx)?,
         })
     }
 

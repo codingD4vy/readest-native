@@ -38,3 +38,7 @@ parley = { version = "0.12", default-features = false, features = ["std"] }
 ureq = { version = "3", features = ["json"] }
 uuid = { version = "1", features = ["v4", "v5"] }
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+lzokay = "2.0.1"
+ripemd = "0.2.0"
+encoding_rs = "0.8.44"

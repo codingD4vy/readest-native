@@ -5,7 +5,7 @@
 //!   settings.json
 //!   Books/HASH/    book.epub or .pdf, cover.png as the cloud has it, cover.jpg small, config.json
 
-use crate::{Result, cfi, epub, fonts::CustomFont, pdf};
+use crate::{Result, cfi, dictionary::{Dictionaries, Imported}, epub, fonts::CustomFont, pdf};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use crate::replica::Replicas;
@@ -591,6 +591,13 @@ settings! {
     /// `full` or `minimal`.
     tts_player_style: String = "full".into(),
     tts_hide_text_ahead: bool = false,
+    /// Empty for the reader's own language, or as `en`.
+    translate_target_lang: String = "EN".into(),
+    translate_source_lang: String = "AUTO".into(),
+    /// The tools for what is selected, in order; `separator` is a line between two.
+    annotation_toolbar_items: Vec<String> = ["copy", "highlight", "annotate", "search", "dictionary", "translate", "tts", "proofread"].map(Into::into).into(),
+    dictionary_settings: Dictionaries = Dictionaries::default(),
+    custom_dictionaries: Vec<Imported> = Vec::new(),
     /// When the system is told what is read: `sentence`, `paragraph` or `chapter`.
     tts_media_metadata: String = "sentence".into(),
     /// What was said is kept for the next time, up to so many megabytes.
@@ -628,7 +635,7 @@ const VIEW: &[&str] = &[
     "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "fullscreenClickArea",
     "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
     "showInstantDrawButton", "copyWithCitation", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
-    "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "webtoonMode", "autoScrollSpeed",
+    "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "webtoonMode", "autoScrollSpeed",
 ];
 
 /// Those that are only ever the book's.

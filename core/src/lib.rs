@@ -3,6 +3,7 @@
 pub mod bookshelves;
 pub mod cfi;
 pub mod cloud;
+pub mod dictionary;
 mod dom;
 pub mod epub;
 pub mod fonts;
@@ -16,11 +17,13 @@ pub mod reader;
 pub mod replica;
 pub mod search;
 pub mod section;
+pub mod sheet;
 pub mod shelf;
 pub mod speech;
 pub mod style;
 pub mod sync;
 mod tint;
+pub mod translate;
 pub mod turn;
 
 pub type Result<T> = std::result::Result<T, String>;

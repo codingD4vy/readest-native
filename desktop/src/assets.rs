@@ -17,30 +17,32 @@ macro_rules! icons {
 }
 
 icons! {
-    "BiPencil" "BsPencilSquare" "CgColorPicker" "FaCheck" "FaChevronDown" "FaHeadphones" "FaSearch" "FiBookOpen"
-    "FiChevronDown" "FiChevronLeft" "FiChevronUp" "FiCopy" "FiMinus" "FiPlus" "FiSearch" "HiOutlineFolder"
-    "HiOutlineFolderMinus" "HiOutlineFolderPlus" "HighlighterBody" "HighlighterTip" "IoAccessibilityOutline"
-    "IoChevronBack" "IoChevronForward" "IoFileTray" "IoIosBuild" "IoIosList" "IoMdCloseCircle"
-    "IoMdCloseCircleOutline" "IoMdExpand" "LiaCloudDownloadAltSolid" "LiaCloudUploadAltSolid" "LiaHandPointerSolid"
-    "LiaInfoCircleSolid" "LuFolderPlus" "MdAdd" "MdAlarm" "MdArrowBack" "MdArrowBackIosNew" "MdArrowDropDown"
-    "MdBookmarkBorder" "MdCheck" "MdCheckCircle" "MdCheckCircleOutline" "MdChevronLeft" "MdChevronRight" "MdClose"
-    "MdCloudDownload" "MdCloudSync" "MdCloudUpload" "MdCollectionsBookmark" "MdComment" "MdContentCopy" "MdContrast"
-    "MdDelete" "MdEdit" "MdFavorite" "MdFavoriteBorder" "MdHeadphones" "MdHistory" "MdInfoOutline"
-    "MdKeyboardArrowLeft" "MdKeyboardArrowRight" "MdKeyboardDoubleArrowLeft" "MdKeyboardDoubleArrowRight"
-    "MdLibraryBooks" "MdMenu" "MdMenuBook" "MdOpenInNew" "MdOutlineArrowOutward" "MdOutlineCancel"
-    "MdOutlineCloudDownload" "MdOutlineCloudUpload" "MdOutlineDelete" "MdOutlineMenu" "MdOutlinePause"
-    "MdOutlinePushPin" "MdPauseCircleFilled" "MdPlayArrow" "MdPlayCircleFilled" "MdPodcasts" "MdPushPin" "MdRefresh"
-    "MdRemove" "MdSearch" "MdSkipNext" "MdSkipPrevious" "MdStop" "MdSync" "MdSyncProblem" "MdTaskAlt" "MdTextDecrease"
-    "MdTextIncrease" "MdZoomIn" "MdZoomOut" "PiBooks" "PiDotsThreeCircle" "PiDotsThreeVerticalBold" "PiGear"
-    "PiHighlighterFill" "PiMoon" "PiNotePencil" "PiPencilSimpleLine" "PiPlus" "PiScribbleLoop" "PiSelectionAll"
-    "PiSelectionAllFill" "PiSpeakerHigh" "PiSpinner" "PiSun" "PiUserCircle" "PiUserCircleCheck" "RiArrowGoBackLine"
-    "RiArrowGoForwardLine" "RiArrowLeftDoubleLine" "RiArrowLeftSLine" "RiArrowRightDoubleLine" "RiArrowRightSLine"
-    "RiBookmark3Line" "RiBookmarkFill" "RiBookmarkLine" "RiCheckboxCircleFill" "RiCloseLine" "RiDashboardLine"
-    "RiDatabase2Line" "RiDeleteBinLine" "RiDownloadCloud2Line" "RiEraserLine" "RiErrorWarningFill" "RiFolderOpenLine"
-    "RiFontSize" "RiLoader2Line" "RiMarkPenLine" "RiPencilLine" "RiSave3Line" "RiUploadCloud2Line" "RiVoiceAiFill"
-    "TbArrowAutofitHeight" "TbArrowAutofitWidth" "TbArrowBarToRight" "TbCarouselHorizontal" "TbCarouselVertical"
-    "TbColumns1" "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "Triangle" "VscLibrary"
-    "VscSymbolColor" "WinClose" "WinMax" "WinMin" "WinRestore"
+    "BiPencil" "BsPencilSquare" "BsTranslate" "CgColorPicker" "FaCheck" "FaChevronDown" "FaHeadphones" "FaSearch"
+    "FiBookOpen" "FiChevronDown" "FiChevronLeft" "FiChevronUp" "FiCopy" "FiImage" "FiLink" "FiMinus" "FiPlus"
+    "FiSearch" "HiOutlineFolder" "HiOutlineFolderMinus" "HiOutlineFolderPlus" "HighlighterBody" "HighlighterTip"
+    "IoAccessibilityOutline" "IoChevronBack" "IoChevronForward" "IoFileTray" "IoIosBuild" "IoIosList"
+    "IoMdCloseCircle" "IoMdCloseCircleOutline" "IoMdExpand" "LiaCloudDownloadAltSolid" "LiaCloudUploadAltSolid"
+    "LiaHandPointerSolid" "LiaInfoCircleSolid" "LuBookA" "LuFolderPlus" "MdAdd" "MdAlarm" "MdArrowBack"
+    "MdArrowBackIosNew" "MdArrowDropDown" "MdBookmarkBorder" "MdCheck" "MdCheckCircle" "MdCheckCircleOutline"
+    "MdChevronLeft" "MdChevronRight" "MdClose" "MdCloudDownload" "MdCloudSync" "MdCloudUpload" "MdCollectionsBookmark"
+    "MdComment" "MdContentCopy" "MdContrast" "MdDelete" "MdDragIndicator" "MdEdit" "MdFavorite" "MdFavoriteBorder"
+    "MdHeadphones" "MdHistory" "MdInfoOutline" "MdKeyboardArrowLeft" "MdKeyboardArrowRight"
+    "MdKeyboardDoubleArrowLeft" "MdKeyboardDoubleArrowRight" "MdLibraryBooks" "MdMenu" "MdMenuBook" "MdOpenInNew"
+    "MdOutlineArrowOutward" "MdOutlineCancel" "MdOutlineCloudDownload" "MdOutlineCloudUpload" "MdOutlineDelete"
+    "MdOutlineDragIndicator" "MdOutlineMenu" "MdOutlinePause" "MdOutlinePushPin" "MdPauseCircleFilled" "MdPlayArrow"
+    "MdPlayCircleFilled" "MdPodcasts" "MdPushPin" "MdRefresh" "MdRemove" "MdSearch" "MdSettings" "MdSkipNext"
+    "MdSkipPrevious" "MdStop" "MdSync" "MdSyncProblem" "MdTaskAlt" "MdTextDecrease" "MdTextIncrease" "MdVolumeUp"
+    "MdZoomIn" "MdZoomOut" "PiBooks" "PiDotsThreeCircle" "PiDotsThreeVerticalBold" "PiGear" "PiHighlighterFill"
+    "PiMoon" "PiNotePencil" "PiPencilSimpleLine" "PiPlus" "PiRobot" "PiScribbleLoop" "PiSelectionAll"
+    "PiSelectionAllFill" "PiSpeakerHigh" "PiSpinner" "PiSun" "PiTranslate" "PiUserCircle" "PiUserCircleCheck"
+    "RiArrowGoBackLine" "RiArrowGoForwardLine" "RiArrowLeftDoubleLine" "RiArrowLeftSLine" "RiArrowRightDoubleLine"
+    "RiArrowRightSLine" "RiBookmark3Line" "RiBookmarkFill" "RiBookmarkLine" "RiCheckboxCircleFill" "RiCloseLine"
+    "RiDashboardLine" "RiDatabase2Line" "RiDeleteBinLine" "RiDownloadCloud2Line" "RiEraserLine" "RiErrorWarningFill"
+    "RiFolderOpenLine" "RiFontSize" "RiLoader2Line" "RiMarkPenLine" "RiPencilLine" "RiSave3Line" "RiShareLine"
+    "RiTranslate2" "RiUploadCloud2Line" "RiVoiceAiFill" "TbArrowAutofitHeight" "TbArrowAutofitWidth"
+    "TbArrowBarToRight" "TbCarouselHorizontal" "TbCarouselVertical" "TbColumns1" "TbColumns2" "TbLayoutSidebar"
+    "TbLayoutSidebarFilled" "TbSunMoon" "Triangle" "VscLibrary" "VscSymbolColor" "WinClose" "WinMax" "WinMin"
+    "WinRestore"
 }
 
 impl AssetSource for Assets {
@@ -55,18 +57,20 @@ impl AssetSource for Assets {
 
 const LIGHT: &[u8] = include_bytes!("../assets/fonts/Inter-Light.ttf");
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const SEMI_BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.ttf");
 
 pub fn add_fonts(cx: &App) {
     let fonts: Vec<Cow<'static, [u8]>> = vec![
         Cow::Borrowed(LIGHT),
         Cow::Borrowed(REGULAR),
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Bold.ttf")),
+        Cow::Borrowed(SEMI_BOLD),
+        Cow::Borrowed(BOLD),
         Cow::Borrowed(include_bytes!("../assets/fonts/BitterCover.ttf")),
     ];
     // What the core paints of the interface, where a page turns.
-    cx.background_executor().spawn(async { [LIGHT, REGULAR].map(readest_core::fonts::give) }).detach();
+    cx.background_executor().spawn(async { [LIGHT, REGULAR, SEMI_BOLD, BOLD].map(readest_core::fonts::give) }).detach();
     if let Err(e) = cx.text_system().add_fonts(fonts) {
         eprintln!("The app's fonts can't be used: {e}");
     }
