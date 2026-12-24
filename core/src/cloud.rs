@@ -4,6 +4,7 @@
 use crate::{
     Result,
     library::{self, Book, Config, Note, now},
+    replica::{Row, SETTINGS, SHELF},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -434,6 +435,24 @@ impl Cloud {
             }).collect();
             let answer = self.call("POST", "sync", Some(&json!({ "books": [], "configs": [], "notes": rows })))?;
             kept.extend(answer["notes"].as_array().into_iter().flatten().filter_map(|r| note(parse(r)?)));
+        }
+        Ok(kept)
+    }
+
+    /// The shelves and custom themes. There are a few dozen rows at most: all of them, every time.
+    pub fn replicas(&self) -> Answer<Vec<Row>> {
+        let cursors = [SHELF, SETTINGS].map(|kind| json!({ "kind": kind, "since": null }));
+        let answer = self.call("POST", "sync/replicas", Some(&json!({ "cursors": cursors })))?;
+        let kinds = answer["results"].as_array().into_iter().flatten();
+        Ok(kinds.flat_map(|k| k["rows"].as_array().into_iter().flatten()).filter_map(|r| Row::deserialize(r).ok()).collect())
+    }
+
+    /// Sends changed rows, and returns them as the cloud has them after it.
+    pub fn push_replicas(&self, rows: &[Value]) -> Answer<Vec<Row>> {
+        let mut kept = Vec::new();
+        for batch in rows.chunks(BATCH) {
+            let answer = self.call("POST", "sync/replicas", Some(&json!({ "rows": batch })))?;
+            kept.extend(answer["rows"].as_array().into_iter().flatten().filter_map(|r| Row::deserialize(r).ok()));
         }
         Ok(kept)
     }

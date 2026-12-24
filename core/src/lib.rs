@@ -1,5 +1,6 @@
 //! Opens, lays out, paints and annotates EPUBs and PDFs with no browser and no JavaScript, and
 //! keeps the reader's library the same as in Readest's cloud.
+pub mod bookshelves;
 pub mod cfi;
 pub mod cloud;
 mod dom;
@@ -9,6 +10,7 @@ pub mod library;
 pub mod pdf;
 mod prepare;
 pub mod reader;
+pub mod replica;
 pub mod search;
 pub mod section;
 pub mod shelf;

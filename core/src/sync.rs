@@ -7,6 +7,7 @@ use crate::{
     cloud::{Account, Cloud, Code, Devices, Error, Of},
     library::{self, Book, Shared, lock, now},
     reader::Ask,
+    replica::Row,
 };
 use std::{
     collections::HashSet,
@@ -105,7 +106,7 @@ impl Sync {
         let mut worker = Worker {
             library, cloud: cloud.clone(), tell, asks: asks.clone(), open: None,
             asked: None, waiting: Arc::default(), pending: Arc::default(), changed: None, push_at: None,
-            look_at: Instant::now(), failures: 0, covers, covered,
+            look_at: Instant::now(), failures: 0, refused: HashSet::new(), covers, covered,
         };
         let thread = thread::Builder::new().name("sync".into()).spawn(move || worker.run(inbox)).map_err(|e| e.to_string())?;
         Ok(Self { asks, files, moving, thread: Some(thread), cloud })
@@ -160,6 +161,8 @@ struct Worker {
     push_at: Option<Instant>,
     look_at: Instant,
     failures: u32,
+    /// Changed shelves and themes the cloud wouldn't take, and as of when: not sent again as they are.
+    refused: HashSet<(String, String)>,
     covers: mpsc::Sender<Vec<Cover>>,
     /// The covers asked for. Many books have none: each is asked for once, until it changes.
     covered: Arc<Mutex<HashSet<Cover>>>,
@@ -376,6 +379,7 @@ impl Worker {
             since = next;
         }
         self.push()?;
+        self.get_shared()?;
         // Those of the books read last come first.
         let rows: Vec<_> = {
             let library = lock(&self.library);
@@ -416,7 +420,64 @@ impl Worker {
             }
             library.merge_books(kept);
         }
+        self.share()
+    }
+
+    /// Takes in the shelves and custom themes of the reader's other devices.
+    fn get_shared(&mut self) -> Answer<()> {
+        let rows = match self.cloud.replicas() {
+            // A server of the reader's own may be older than these.
+            Err(Error::Other(e)) if e.contains("allowlist") => return Ok(()),
+            rows => rows?,
+        };
+        self.merge_shared(rows);
         Ok(())
+    }
+
+    fn merge_shared(&self, rows: Vec<Row>) {
+        let mut changed = false;
+        lock(&self.library).set(|s| {
+            let before = s.replicas.rows.clone();
+            s.replicas.merge(rows);
+            changed = s.replicas.rows != before;
+        });
+        if changed {
+            (self.tell)(News::Shelf);
+        }
+    }
+
+    /// Sends the shelves and custom themes changed here.
+    fn share(&mut self) -> Answer<()> {
+        let Some(user) = self.cloud.account().map(|a| a.id) else { return Ok(()) };
+        let mut rows = Vec::new();
+        lock(&self.library).set(|s| rows = s.replicas.unsent(&user));
+        let name = |r: &Row| (r.replica_id.clone(), r.updated_at_ts.clone());
+        rows.retain(|(row, _)| !self.refused.contains(&name(row)));
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let all: Vec<_> = rows.iter().map(|r| r.1.clone()).collect();
+        let (mut taken, mut kept, mut failed) = (Vec::new(), Vec::new(), Ok(()));
+        match self.cloud.push_replicas(&all) {
+            Ok(theirs) => (taken, kept) = (rows.into_iter().map(|r| r.0).collect(), theirs),
+            // One of them is at fault: the others go without it.
+            Err(Error::Other(_)) => for (row, sent) in rows {
+                match self.cloud.push_replicas(&[sent]) {
+                    Ok(theirs) => { kept.extend(theirs); taken.push(row); }
+                    Err(Error::Other(e)) if e.contains("allowlist") => return Ok(()),
+                    Err(Error::Other(e)) => {
+                        self.refused.insert(name(&row));
+                        let clock = "Some changes didn't sync because this device's clock is off. Set the date and time automatically, then try again.";
+                        failed = Err(Error::Other(if e.contains("outside") { clock.into() } else { e }));
+                    }
+                    Err(e) => return Err(e),
+                }
+            },
+            Err(e) => return Err(e),
+        }
+        lock(&self.library).set(|s| taken.iter().for_each(|row| s.replicas.sent(row)));
+        self.merge_shared(kept);
+        failed
     }
 
     fn open_book(&mut self) -> Answer<()> {

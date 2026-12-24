@@ -4976,6 +4976,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "ureq",
+ "uuid",
  "zip",
 ]
 

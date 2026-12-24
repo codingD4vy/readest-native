@@ -1,6 +1,7 @@
 //! Two devices and Readest's own server between them. Runs only with READEST_SERVER, a server.json
 //! for a server with the user reader@example.com / local-test-1 (see README).
 use readest_core::{
+    bookshelves, replica::CustomTheme,
     library::{self, Library, Shared, lock},
     pdf::Pdf,
     reader::{self, Ask, Page, Tell},
@@ -264,6 +265,42 @@ fn two_devices_keep_the_same_library() {
     assert!(!lock(&b.library).book(&hash).unwrap().unsynced);
     a.synced();
     assert_eq!(lock(&a.library).book(&hash).unwrap().progress.unwrap().0, last.number as f64);
+
+    // Shelves and themes made on one are on the other, and changes to different things of them meet.
+    let mut id = String::new();
+    let mut theme: CustomTheme = serde_json::from_value(serde_json::json!({ "name": CustomTheme::name("Mine"), "label": "Mine",
+        "colors": { "light": { "fg": "#111111", "bg": "#fafafa", "primary": "#0000ff" }, "dark": { "fg": "#eeeeee", "bg": "#0a0a0a", "primary": "#00ffff" } } })).unwrap();
+    lock(&a.library).set(|s| {
+        id = bookshelves::add(s);
+        s.replicas.set_theme(&theme, true);
+    });
+    a.sync.ask(Do::Changed);
+    let all_sent = |d: &Device| lock(&d.library).settings().replicas.rows.values().all(|r| !r.unsent && !r.user_id.is_empty());
+    eventually("the shelf to be sent", || all_sent(&a));
+    b.synced();
+    let shelves = |d: &Device| bookshelves::shelves(lock(&d.library).settings());
+    assert!(shelves(&b) == shelves(&a) && shelves(&b)[1].definition.id == id);
+    assert_eq!(lock(&b.library).settings().replicas.themes(), [theme.clone()]);
+    let mut renamed = shelves(&b)[1].definition.clone();
+    renamed.name = "Renamed".into();
+    lock(&b.library).set(|s| bookshelves::save(&mut s.replicas, &renamed, false));
+    lock(&a.library).set(|s| bookshelves::put(s, &id, 0));
+    theme.colors.light.bg = "#ffffff".into();
+    lock(&a.library).set(|s| s.replicas.set_theme(&theme, true));
+    for d in [&a, &b] {
+        d.sync.ask(Do::Changed);
+        eventually("the changes to be sent", || all_sent(d));
+    }
+    for d in [&a, &b] {
+        d.synced();
+        assert_eq!(shelves(d)[0].definition, renamed);
+        assert_eq!(lock(&d.library).settings().replicas.themes(), [theme.clone()]);
+    }
+    lock(&b.library).set(|s| bookshelves::delete(&mut s.replicas, &id));
+    b.sync.ask(Do::Changed);
+    eventually("the deletion to be sent", || all_sent(&b));
+    a.synced();
+    assert_eq!(shelves(&a).len(), 5);
 
     // Deleted on one, it is gone from the other, and its file from the cloud.
     lock(&a.library).delete(&paper).unwrap();

@@ -1,6 +1,9 @@
 //! What the shelf shows: books and groups of them, found, grouped and ordered as in Readest's library.
 
-use crate::library::{self, Book, Library, Settings};
+use crate::{
+    bookshelves::{self, Definition, Found, Shelf},
+    library::{self, Book, Library, Settings},
+};
 use regex::RegexBuilder;
 use std::{cmp::Ordering, collections::HashMap, sync::Arc};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -119,10 +122,39 @@ fn compare(a: &Key, b: &Key) -> Ordering {
     a.partial_cmp(b).unwrap_or(Ordering::Equal)
 }
 
-/// The sort picked, then the rest of them for what is the same by that.
-fn sorts(settings: &Settings) -> Vec<(&str, bool)> {
-    let first = (settings.library_sort_by.as_str(), settings.library_sort_ascending);
-    [first].into_iter().chain(SORTS.iter().map(|s| (s.0, s.2)).filter(|s| s.0 != first.0)).collect()
+/// How books are grouped and sorted.
+struct View<'a> {
+    group_by: &'a str,
+    /// The sort picked, then others for what is the same by that; and the same inside a group.
+    sorts: Vec<(&'a str, bool)>,
+    inside: Vec<(&'a str, bool)>,
+}
+
+impl<'a> View<'a> {
+    /// As the View menu says.
+    fn of(settings: &'a Settings) -> Self {
+        let first = (settings.library_sort_by.as_str(), settings.library_sort_ascending);
+        let sorts: Vec<_> = [first].into_iter().chain(SORTS.iter().map(|s| (s.0, s.2)).filter(|s| s.0 != first.0)).collect();
+        Self { group_by: &settings.library_group_by, inside: sorts.clone(), sorts }
+    }
+
+    /// As a shelf says, which may be the same.
+    fn on(settings: &'a Settings, shelf: &'a Definition) -> Self {
+        let mut view = Self::of(settings);
+        if shelf.use_global_grouping == Some(false) {
+            view.group_by = shelf.group_by.as_deref().unwrap_or("group");
+        }
+        if shelf.use_global_sort == Some(false) {
+            let s = &shelf.sort;
+            view.sorts = vec![(&*s.by, s.ascending)];
+            view.inside = view.sorts.clone();
+            if s.then_by != "none" {
+                view.sorts.push((&s.then_by, s.then_ascending));
+                view.inside.insert(0, (&s.then_by, s.then_ascending));
+            }
+        }
+        view
+    }
 }
 
 fn compare_books(a: &Book, b: &Book, sorts: &[(&str, bool)]) -> Ordering {
@@ -169,16 +201,17 @@ fn finder(query: &str) -> impl Fn(&Book) -> bool {
     }
 }
 
-/// The shelf for these settings: what is in `group`, or at the top when that is empty, among what `query` finds.
-pub fn arrange<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, query: &str, group: &str) -> Vec<Item> {
-    let found = finder(query);
-    let books = books.filter(|b| found(b)).map(|b| Arc::new(b.clone()));
-    let group_by = settings.library_group_by.as_str();
+/// What is in `group`, or at the top when that is empty.
+fn arrange(books: Vec<Arc<Book>>, view: &View, group: &str) -> Vec<Item> {
+    let group_by = view.group_by;
     let (mut single, mut groups) = (Vec::new(), HashMap::<String, (String, Vec<Arc<Book>>)>::new());
     for book in books {
-        let names = match group_by {
+        let mut names = match group_by {
             "series" => Vec::from_iter(book.series().map(|s| s.0.trim().to_owned()).filter(|s| !s.is_empty())),
             "author" => authors(&book),
+            "tag" => book.tags.clone().unwrap_or_default(),
+            "subject" => bookshelves::subjects(&book),
+            "status" => vec![bookshelves::status(&book).0.to_owned()],
             "none" => Vec::new(),
             _ => {
                 let path = book.group_name.clone().unwrap_or_default();
@@ -198,6 +231,10 @@ pub fn arrange<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, q
                 continue;
             }
         };
+        names.iter_mut().for_each(|n| *n = n.trim().to_owned());
+        names.retain(|n| !n.is_empty());
+        names.sort();
+        names.dedup();
         if !group.is_empty() {
             if names.iter().any(|n| n == group) {
                 single.push(book);
@@ -206,17 +243,18 @@ pub fn arrange<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, q
             single.push(book);
         } else {
             for name in names {
-                groups.entry(name.clone()).or_insert_with(|| (name, Vec::new())).1.push(book.clone());
+                let label = if group_by == "status" { bookshelves::status(&book).1.to_owned() } else { name.clone() };
+                groups.entry(name).or_insert_with(|| (label, Vec::new())).1.push(book.clone());
             }
         }
     }
 
-    let sorts = sorts(settings);
+    let sorts = &view.sorts;
     let in_group = |a: &Arc<Book>, b: &Arc<Book>| match (group_by, place_in_series(a), place_in_series(b)) {
         ("series", Some(a), Some(b)) => a.total_cmp(&b),
         ("series", Some(_), None) => Ordering::Less,
         ("series", None, Some(_)) => Ordering::Greater,
-        _ => compare_books(a, b, &sorts),
+        _ => compare_books(a, b, &view.inside),
     };
     if !group.is_empty() && group_by == "series" {
         single.sort_by(in_group);
@@ -233,7 +271,7 @@ pub fn arrange<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, q
     };
     items.sort_by(|a, b| {
         if let (Item::Book(a), Item::Book(b)) = (a, b) {
-            return compare_books(a, b, &sorts);
+            return compare_books(a, b, sorts);
         }
         let by = |&(by, up): &(&str, bool)| {
             let order = compare(&value(a, by), &value(b, by));
@@ -244,6 +282,70 @@ pub fn arrange<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, q
         sorts.iter().map(by).find(|o| o.is_ne()).unwrap_or(is_book(a).cmp(&is_book(b)))
     });
     items
+}
+
+/// A part of the library as it is shown: a shelf, or what was looked for.
+pub struct Section {
+    pub shelf: Definition,
+    /// What stands above it. The default shelf has nothing there.
+    pub heading: Option<String>,
+    /// `carousel`, `grid` or `list`.
+    pub layout: String,
+    pub group_by: String,
+    pub items: Vec<Item>,
+}
+
+/// What the library shows: every shelf that has books; or one, with the `group` that is open on
+/// it; or all that `query` finds.
+pub fn sections<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, query: &str, open: Option<(&str, &str)>) -> Vec<Section> {
+    let shelves = bookshelves::shelves(settings);
+    let mode = &settings.library_view_mode;
+    let mut books: Vec<_> = books.map(|b| Arc::new(b.clone())).collect();
+    // What is the same by every sort: the one read last comes first.
+    books.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.hash.cmp(&b.hash)));
+    if !query.trim().is_empty() {
+        let found = finder(query);
+        books.retain(|b| found(b));
+        let shelf = shelves.into_iter().map(|s| s.definition).find(|d| d.id == bookshelves::DEFAULT).expect("a default shelf");
+        let view = View { group_by: "none", ..View::of(settings) };
+        let section = Section { shelf, heading: Some("Search results".into()), layout: mode.clone(), group_by: "none".into(), items: arrange(books, &view, "") };
+        return Vec::from_iter(Some(section).filter(|s| !s.items.is_empty()));
+    }
+    let mut definitions: Vec<_> = shelves.iter().map(|s| s.definition.clone()).collect();
+    if definitions.iter().all(|d| !d.enabled) {
+        definitions.iter_mut().filter(|d| d.id == bookshelves::DEFAULT).for_each(|d| d.enabled = true);
+    }
+    let found = bookshelves::share(&books, &definitions);
+    let shown = shelves.iter().zip(definitions).zip(found).filter(|((_, d), _)| d.enabled && open.is_none_or(|o| o.0 == d.id));
+    shown.map(|((s, d), found)| section(s, d, found, settings, open.map_or("", |o| o.1))).filter(|s| !s.items.is_empty()).collect()
+}
+
+fn section(shelf: &Shelf, definition: Definition, found: Found, settings: &Settings, group: &str) -> Section {
+    let view = View::on(settings, &definition);
+    let mut items = arrange(found.books, &view, group);
+    if shelf.by_hand {
+        shelf.arrange_by_hand(&mut items, view.group_by, group);
+    }
+    let layout = if definition.layout == "carousel" { &definition.layout } else { &settings.library_view_mode };
+    Section {
+        heading: (definition.id != bookshelves::DEFAULT).then(|| definition.title().to_owned()),
+        layout: layout.clone(), group_by: view.group_by.to_owned(), items, shelf: definition,
+    }
+}
+
+/// How one shelf looks with these settings, whether it is on or not: what is on it, how many
+/// books that is, and how many match.
+pub fn preview<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, of: &Definition) -> (Section, usize, usize) {
+    let mut books: Vec<_> = books.map(|b| Arc::new(b.clone())).collect();
+    books.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.hash.cmp(&b.hash)));
+    let shelves = bookshelves::shelves(settings);
+    let at = shelves.iter().position(|s| s.definition.id == of.id).unwrap_or(0);
+    let mut definitions: Vec<_> = shelves.iter().map(|s| s.definition.clone()).collect();
+    definitions[at] = of.clone();
+    definitions[at].enabled = true;
+    let found = bookshelves::share(&books, &definitions).swap_remove(at);
+    let (count, matching) = (found.books.len(), found.matching);
+    (section(&shelves[at], definitions.swap_remove(at), found, settings, ""), count, matching)
 }
 
 /// The folders there are, and those they are in, by name.
@@ -305,7 +407,9 @@ mod tests {
         ];
         let mut s = Settings::default();
         let show = |s: &Settings, query: &str, group: &str| {
-            names(&arrange(books.iter(), s, query, group)).into_iter().map(String::from).collect::<Vec<_>>()
+            let found = finder(query);
+            let books = books.iter().filter(|b| found(b)).map(|b| Arc::new(b.clone())).collect();
+            names(&arrange(books, &View::of(s), group)).into_iter().map(String::from).collect::<Vec<_>>()
         };
         assert_eq!(show(&s, "", ""), ["The Zoo", "Second", "Fiction", "First"]);
         assert_eq!(show(&s, "", "Fiction"), ["Book 9", "Fiction/French"]);

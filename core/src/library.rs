@@ -8,6 +8,7 @@
 use crate::{Result, cfi, epub, pdf};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use crate::replica::Replicas;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
@@ -426,6 +427,10 @@ settings! {
     /// `auto` or `none`: two pages side by side where they fit.
     spread_mode: String = "auto".into(),
     keep_cover_spread: bool = true,
+    /// For screens of electronic ink: no shades, shadows or washes; and, unless in color, highlights
+    /// as the page's negative.
+    is_eink: bool = false,
+    is_color_eink: bool = false,
     user_stylesheet: String = String::new(),
     // Sidebar
     is_side_bar_pinned: bool = true,
@@ -437,11 +442,14 @@ settings! {
     library_columns: usize = 6,
     /// `crop` or `fit`.
     library_cover_fit: String = "crop".into(),
-    /// `none`, `group`, `series` or `author`.
+    /// `none`, `group`, `series`, `author`, `tag`, `subject` or `status`.
     library_group_by: String = "group".into(),
     /// `updated`, `created`, `title`, `author`, `series`, `format`.
     library_sort_by: String = "updated".into(),
     library_sort_ascending: bool = false,
+    hide_bookshelf_page_buttons: bool = false,
+    /// The shelves and custom themes, and what of them the cloud hasn't got.
+    replicas: Replicas = Replicas::default(),
     open_last_books: bool = false,
     last_open_book: Option<String> = None,
     auto_upload: bool = true,
