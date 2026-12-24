@@ -74,6 +74,12 @@ pub enum Menu {
     OnGroup(Vec<String>, Point<Pixels>),
 }
 
+/// A panel whose edge is pulled.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pull {
+    Side,
+}
+
 pub struct Transfer {
     pub hash: String,
     pub title: String,
@@ -119,6 +125,8 @@ pub struct Readest {
     /// Whether the theme page is about the shelf, not the books.
     pub of_shelf: (bool, bool),
     pub label: Option<(SharedString, Entity<field::Field>)>,
+    /// The edge of a panel follows the pointer.
+    pub pull: Option<Pull>,
     /// Between the shelf and a book.
     pass: Option<motion::Pass>,
     /// Since when the dialog is there, and the one that is going.
@@ -182,6 +190,7 @@ impl Readest {
             textures: Default::default(),
             of_shelf: (true, true),
             label: None,
+            pull: None,
             pass: None,
             came: None,
             going: None,
@@ -747,7 +756,29 @@ impl Render for Readest {
                     cx.notify();
                 })))
             })
-            .children(self.render_toast(cx));
+            .children(self.render_toast(cx))
+            // Over all, so that nothing else hears of the pointer.
+            .when_some(self.pull, |el, pull| {
+                el.child(
+                    div().absolute().inset_0().occlude().cursor(CursorStyle::ResizeLeftRight)
+                        .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
+                            if e.pressed_button != Some(MouseButton::Left) {
+                                this.pull = None;
+                                return cx.notify();
+                            }
+                            let part = f32::from(e.position.x - px(f32::from(Self::frame(window).left))) / f32::from(Self::room(window).width);
+                            let width = format!("{}%", (part.clamp(0.05, 0.45) * 10000.).round() / 100.);
+                            this.set(|s| match pull {
+                                Pull::Side => s.side_bar_width = width,
+                            });
+                            cx.notify();
+                        }))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.pull = None;
+                            cx.notify();
+                        })),
+                )
+            });
         let framed = frame != Edges::default();
         div()
             .size_full()

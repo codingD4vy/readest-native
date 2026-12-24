@@ -284,9 +284,15 @@ fn hide_pointer(window: &mut Window, cx: &mut gpui::App) {
 
 impl Readest {
     /// How wide the sidebar is beside the page; one that isn't pinned is over it.
-    pub fn beside(&self) -> f32 {
+    pub fn beside(&self, window: &Window) -> f32 {
         let s = &self.settings;
-        if s.is_side_bar_visible && s.is_side_bar_pinned { s.side_bar_width } else { 0. }
+        if s.is_side_bar_visible && s.is_side_bar_pinned { Self::panel_width(&s.side_bar_width, window) } else { 0. }
+    }
+
+    /// A panel at the side as wide as the reader made it, in percent of the window.
+    pub fn panel_width(percent: &str, window: &Window) -> f32 {
+        let room = f32::from(Self::room(window).width);
+        (percent.trim_end_matches('%').parse().unwrap_or(15.) / 100. * room).min(0.45 * room).max(240.).round()
     }
 
     pub fn page_style(&self, window: &Window) -> PageStyle {
@@ -302,7 +308,7 @@ impl Readest {
             settings.margin_bottom_px = if settings.show_footer { settings.margin_bottom_px.max(16.) } else { 16. } + 56.;
         }
         PageStyle {
-            width: (f32::from(room.width) - self.beside()).max(120.),
+            width: (f32::from(room.width) - self.beside(window)).max(120.),
             // A PDF's page is whole above the tools.
             height: (f32::from(room.height) - if self.reader.as_ref().is_some_and(|r| r.drawing.is_some() && r.fixed) { FOOTER } else { 0. }).max(120.),
             scale: window.scale_factor(),
@@ -779,7 +785,7 @@ impl Readest {
         });
         let r = self.reader.as_ref().expect("an open book");
         let s = &self.settings;
-        let beside = self.beside();
+        let beside = self.beside(window);
         let page = div()
             .id("page")
             .relative()
@@ -812,6 +818,14 @@ impl Readest {
             .children(self.render_back_to_voice(cx))
             .when(shown == 0., |el| el.children(self.render_auto(cx)))
             .children(card);
+        let edge = s.is_side_bar_visible.then(|| {
+            let x = Self::panel_width(&s.side_bar_width, window);
+            div().id("Resize Sidebar").role(gpui::Role::Slider).aria_label("Resize Sidebar").occlude().absolute().top_0().h_full().left(px(x - 2.)).w(px(10.)).cursor(CursorStyle::ResizeLeftRight)
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.pull = Some(crate::Pull::Side);
+                    cx.notify();
+                }))
+        });
         let side = s.is_side_bar_visible.then(|| self.render_side(window, cx).into_any_element());
         div().size_full().relative().flex().bg(t.base100).map(|el| {
             if beside > 0. {
@@ -831,6 +845,7 @@ impl Readest {
                 })
             }
         })
+        .children(edge)
     }
 
     /// What the header and the footer say.
@@ -1098,7 +1113,7 @@ impl Readest {
             .left_0()
             .right_0()
             .h(px(HEADER))
-            .px(px(if self.beside() > 0. { 22. } else { 12. }))
+            .px(px(if self.beside(window) > 0. { 22. } else { 12. }))
             .pr_4()
             .bg(t.base100)
             .map(|el| if t.eink { el.border_b_1().border_color(t.text) } else { el.shadow(shadow(1., 2., 0.05)) })
@@ -1320,7 +1335,7 @@ impl Readest {
 
     /// How wide the pages' part of the window is.
     fn page_room(&self, window: &Window) -> f32 {
-        f32::from(Self::room(window).width) - self.beside()
+        f32::from(Self::room(window).width) - self.beside(window)
     }
 
     fn render_footer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

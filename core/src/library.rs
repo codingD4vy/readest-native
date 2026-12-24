@@ -557,7 +557,8 @@ settings! {
     // Sidebar
     is_side_bar_pinned: bool = true,
     is_side_bar_visible: bool = true,
-    side_bar_width: f32 = 240.0,
+    /// In percent of the window, as Readest has it.
+    side_bar_width: String = "15%".into(),
     // Library
     library_view_mode: String = "grid".into(),
     library_auto_columns: bool = true,
@@ -678,7 +679,16 @@ impl Library {
             Some(books) => serde_json::from_value(books).map_err(|e| format!("{} is damaged: {e}", books_path.display()))?,
             None => Vec::new(),
         };
-        let mut settings: Settings = load(&settings_path)?.unwrap_or_default();
+        let mut settings: Settings = match load::<Value>(&settings_path)? {
+            Some(mut all) => {
+                // It was a number once.
+                if let Some(all) = all.as_object_mut() {
+                    all.retain(|key, value| key != "sideBarWidth" || value.is_string());
+                }
+                serde_json::from_value(all).map_err(|e| format!("{} is damaged: {e}", settings_path.display()))?
+            }
+            None => Settings::default(),
+        };
         // What is only ever a book's was everyone's in early versions.
         let (mut all, fresh) = (fields(&settings), fields(&Settings::default()));
         for key in BOOK {

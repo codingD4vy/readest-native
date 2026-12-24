@@ -337,7 +337,7 @@ impl Readest {
         div()
             .id("sidebar")
             .occlude()
-            .w(px(self.settings.side_bar_width))
+            .w(px(Self::panel_width(&self.settings.side_bar_width, window)))
             .flex_none()
             .h_full()
             .flex()
