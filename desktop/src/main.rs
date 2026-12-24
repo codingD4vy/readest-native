@@ -14,6 +14,7 @@ mod dialogs;
 mod drawing;
 mod field;
 mod keep;
+mod media;
 mod motion;
 mod page;
 mod reader;

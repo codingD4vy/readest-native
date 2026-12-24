@@ -590,6 +590,11 @@ settings! {
     custom_tts_highlight_colors: Vec<String> = Vec::new(),
     /// `full` or `minimal`.
     tts_player_style: String = "full".into(),
+    /// When the system is told what is read: `sentence`, `paragraph` or `chapter`.
+    tts_media_metadata: String = "sentence".into(),
+    /// What was said is kept for the next time, up to so many megabytes.
+    tts_cache: bool = true,
+    tts_cache_megabytes: u32 = 200,
     tts_pause_after_sentence: bool = false,
     /// The shelves and custom themes, and what of them the cloud hasn't got.
     replicas: Replicas = Replicas::default(),
@@ -622,7 +627,7 @@ const VIEW: &[&str] = &[
     "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "fullscreenClickArea",
     "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
     "showInstantDrawButton", "copyWithCitation", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
-    "ttsPlayerStyle", "webtoonMode", "autoScrollSpeed",
+    "ttsPlayerStyle", "ttsMediaMetadata", "webtoonMode", "autoScrollSpeed",
 ];
 
 /// Those that are only ever the book's.

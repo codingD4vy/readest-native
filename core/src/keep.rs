@@ -400,7 +400,9 @@ fn all_files(dir: &Path) -> std::io::Result<Vec<(PathBuf, fs::Metadata)>> {
             let entry = entry?;
             let (path, about) = (folder.join(entry.file_name()), entry.metadata()?);
             if about.is_dir() {
-                folders.push(path);
+                if path != Path::new("Cache") {
+                    folders.push(path);
+                }
             } else if about.is_file() && !(folder.as_os_str().is_empty() && STAYS.iter().any(|s| path == Path::new(s))) && path.extension().is_none_or(|e| e != "part") {
                 out.push((path, about));
             }

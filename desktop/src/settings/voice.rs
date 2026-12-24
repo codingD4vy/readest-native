@@ -64,6 +64,14 @@ impl Readest {
                 row("Quick Colors", div().my_4().max_w(gpui::relative(0.65)).flex().flex_wrap().justify_end().gap_2().children(dots)),
             ], &t))
             .child(heading("Media Info", &t))
-            .child(card([self.choice("Player Style", &s.tts_player_style, options([("full", "Full"), ("minimal", "Minimal")]), cx, |s, v| s.tts_player_style = v)], &t))
+            .child(card([
+                self.choice("Player Style", &s.tts_player_style, options([("full", "Full"), ("minimal", "Minimal")]), cx, |s, v| s.tts_player_style = v),
+                self.choice("Update Frequency", &s.tts_media_metadata, options([("sentence", "Every Sentence"), ("paragraph", "Every Paragraph"), ("chapter", "Every Chapter")]), cx, |s, v| s.tts_media_metadata = v),
+            ], &t))
+            .child(heading("Audio Cache", &t))
+            .child(card([
+                self.toggle_noted(true, "Cache Synthesized Audio", "Reuse generated speech across sessions without refetching", s.tts_cache, cx, |s, v| s.tts_cache = v),
+                self.choice_if(s.tts_cache, "Storage Limit", &s.tts_cache_megabytes.to_string(), options([("50", "50 MB"), ("100", "100 MB"), ("200", "200 MB"), ("500", "500 MB"), ("1024", "1 GB")]), cx, |s, v| s.tts_cache_megabytes = v.parse().unwrap_or(200)),
+            ], &t))
     }
 }

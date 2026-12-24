@@ -18,6 +18,11 @@ smallvec = "1"
 uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 unicode-segmentation = "1"
+# What Readest itself uses for the system's media controls.
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"

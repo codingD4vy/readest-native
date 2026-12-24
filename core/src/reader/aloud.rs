@@ -72,6 +72,8 @@ pub struct Heard {
     /// The chapter's sentences, and which of them it is.
     pub lines: Arc<Vec<String>>,
     pub line: usize,
+    /// It is the first of its paragraph.
+    pub opens: bool,
 }
 
 /// A reading that goes on.
@@ -397,6 +399,7 @@ impl<P: Clone> Reader<'_, P> {
                 ready: before + lengths[now.line - chapter.start..].iter().take_while(|l| l.1).map(|l| l.0).sum::<f32>(),
                 voice: r.player.voice(&lang), lang, timer: r.timer, seconds_left: left,
                 repeat: r.repeat.map_or(0, |(_, to)| 1 + to.is_some() as u8), away: !r.follows, lines: sheet.1, line: index,
+                opens: index == 0 || r.lines[now.line - 1].block != r.lines[now.line].block,
             };
             (self.tell)(Tell::Aloud(Some(Box::new(heard.clone()))));
             r.heard = Some(heard);

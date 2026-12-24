@@ -1,6 +1,7 @@
 //! Read Aloud: a book's sentences, the voices that say them, and the thread that plays those. No UI
 //! and no book in it, so that every app of ours can use it with its own voices and its own sound.
 
+pub mod kept;
 pub mod player;
 mod sound;
 pub mod text;

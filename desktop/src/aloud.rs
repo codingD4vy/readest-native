@@ -58,17 +58,20 @@ pub struct Listening {
     since: Instant,
     card: Fade,
     waits: Option<Instant>,
+    /// The first is heard of it.
+    pub begins: bool,
 }
 
 impl Listening {
     pub fn new() -> Self {
         Self {
             heard: None, spoken: Vec::new(), sheet: ListState::new(0, ListAlignment::Top, px(200.)).measure_all(), line: usize::MAX, glide: Roll::default(), put: 0., looks: None, held: None,
-            over: false, since: Instant::now(), card: Fade::new(300.), waits: None,
+            over: false, since: Instant::now(), card: Fade::new(300.), waits: None, begins: false,
         }
     }
 
     pub fn hears(&mut self, heard: Option<Box<Heard>>) {
+        self.begins = self.heard.is_none();
         if let Some(h) = &heard {
             if self.heard.as_ref().is_none_or(|old| !Arc::ptr_eq(&old.lines, &h.lines)) {
                 // With room above the first and below the last.
@@ -203,8 +206,13 @@ impl Readest {
             return cx.notify();
         }
         let (cloud, s) = (self.sync.cloud.clone(), &self.settings);
+        let mut say: speech::Say = Arc::new(move |text, lang, voice| cloud.say(text, lang, voice));
+        if let Some(r) = self.reader.as_ref().filter(|_| s.tts_cache) {
+            let root = cx.global::<crate::windows::Common>().root.join("Cache").join("tts");
+            say = speech::kept::kept(say, root, &r.book.hash, (s.tts_cache_megabytes as u64) << 20);
+        }
         self.aloud(Aloud::Start(Box::new(Voicing {
-            say: Arc::new(move |text, lang, voice| cloud.say(text, lang, voice)),
+            say,
             device: player::device(),
             pace: self.pace(),
             voices: s.tts_preferred_voices.clone().into_iter().collect(),

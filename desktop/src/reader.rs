@@ -379,6 +379,7 @@ impl Readest {
             Tell::Aloud(heard) => {
                 let over = heard.is_none();
                 r.listening.hears(heard);
+                self.show_media(window, cx);
                 if over && matches!(self.dialog, Some(Dialog::Listen(_))) {
                     self.close_dialog(window, cx);
                 }
