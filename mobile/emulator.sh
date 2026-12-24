@@ -6,7 +6,7 @@
 set -euo pipefail
 home=${READEST_ANDROID:-$HOME/.local/share/readest-android}
 export ANDROID_HOME=$home/sdk ANDROID_AVD_HOME=$home/devices ANDROID_USER_HOME=$home/user
-image="system-images;android-35;google_apis;x86_64" app=com.readest.native_app
+image="system-images;android-34;google_apis;x86_64" app=com.readest.native_app
 stop() { echo "$*" >&2; exit 1; }
 
 for need in java curl unzip; do command -v $need >/dev/null || stop "This needs $need. On Arch or CachyOS: sudo pacman -S --needed jdk-openjdk curl unzip"; done
@@ -32,14 +32,15 @@ if [ ! -x "$tools/sdkmanager" ]; then
     unzip -qo "$home/tools.zip" -d "$home"; rm -rf "$ANDROID_HOME/cmdline-tools/latest" "$home/tools.zip"; mv "$home/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
 fi
 # Google asks here whether you accept its licences.
-[ -d "$ANDROID_HOME/system-images/android-35/google_apis/x86_64" ] && [ -x "$ANDROID_HOME/emulator/emulator" ] || "$tools/sdkmanager" --sdk_root="$ANDROID_HOME" platform-tools emulator "$image"
-[ -d "$ANDROID_AVD_HOME/readest.avd" ] || echo no | "$tools/avdmanager" create avd -n readest -k "$image" -d pixel_7
-sed -i 's/^hw.keyboard=.*/hw.keyboard=yes/' "$ANDROID_AVD_HOME/readest.avd/config.ini"
+[ -d "$ANDROID_HOME/system-images/android-34/google_apis/x86_64" ] && [ -x "$ANDROID_HOME/emulator/emulator" ] || "$tools/sdkmanager" --sdk_root="$ANDROID_HOME" platform-tools emulator "$image"
+[ -d "$ANDROID_AVD_HOME/readest.avd" ] || echo no | "$tools/avdmanager" create avd -n readest -k "$image" -d pixel_6
+conf=$ANDROID_AVD_HOME/readest.avd/config.ini
+sed -i '/^hw.keyboard=/d' "$conf"; echo hw.keyboard=yes >>"$conf"
 
 adb=$ANDROID_HOME/platform-tools/adb
 if ! "$adb" devices | grep -q '^emulator-'; then
     echo "Starting the phone…"
-    setsid "$ANDROID_HOME/emulator/emulator" -avd readest -gpu host -no-boot-anim >"$home/emulator.log" 2>&1 &
+    setsid "$ANDROID_HOME/emulator/emulator" -avd readest -no-boot-anim ${EMULATOR:--gpu host} >"$home/emulator.log" 2>&1 &
 fi
 phone=("$adb" -e)
 timeout 300 "${phone[@]}" wait-for-device || stop "The phone didn't start: see $home/emulator.log"

@@ -5554,6 +5554,7 @@ dependencies = [
  "dirs",
  "futures",
  "gpui",
+ "gpui-mobile",
  "gpui_platform",
  "image",
  "jiff",

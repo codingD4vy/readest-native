@@ -48,6 +48,12 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
           script: bash mobile/try.sh
+      # The script for one's own computer, with this machine's SDK so that it needn't fetch that again.
+      - if: matrix.arch == 'x86_64'
+        run: |
+          mkdir -p ~/own/sdk; for part in emulator platform-tools system-images licenses; do ln -s "$ANDROID_HOME/$part" ~/own/sdk/; done
+          READEST_ANDROID=~/own EMULATOR="-no-window -no-audio -gpu swiftshader_indirect" bash mobile/emulator.sh target/readest-native-x86_64.apk
+          sleep 10; ~/own/sdk/platform-tools/adb -e shell pidof com.readest.native_app; ~/own/sdk/platform-tools/adb emu kill
       - if: matrix.arch == 'x86_64' && always()
         uses: actions/upload-artifact@v4
         with:

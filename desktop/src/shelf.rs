@@ -591,7 +591,11 @@ impl Readest {
                     .text_size(px(16.))
                     .line_height(px(26.))
                     .text_color(t.faint(0.7))
-                    .child("Drop a book anywhere on this window, or pick one from your computer."),
+                    .child(if cfg!(target_os = "android") {
+                        "Pick a book from your device to add it to your library."
+                    } else {
+                        "Drop a book anywhere on this window, or pick one from your computer."
+                    }),
             )
             .child(
                 ui::plate("Import Books", t.primary, t.base100, &t)

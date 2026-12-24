@@ -9,9 +9,17 @@ adb shell am start -W -n $app/dev.gpui.mobile.GpuiInputActivity | tee $out/start
 sleep 15; see 1-shelf
 pid=$(adb shell pidof $app | tr -d '\r')
 read -r wide high < <(adb shell wm size | sed 's/.*: //; s/x/ /' | tr -d '\r')
-# The menu at the top right, then back.
-adb shell input tap $((wide * 92 / 100)) $((high * 6 / 100)); sleep 3; see 2-menu
-adb shell input keyevent BACK; sleep 2; see 3-back
+at() { adb shell input tap $((wide * $1 / 1000)) $((high * $2 / 1000)); sleep "${3:-3}"; }
+# Something the system shows, by its text.
+press() {
+    adb shell uiautomator dump /sdcard/ui.xml >/dev/null; read -r a b c d < <(adb exec-out cat /sdcard/ui.xml | grep -o "text=\"$1\"[^>]*bounds=\"[^\"]*" | head -1 | grep -o '\[.*' | tr '[],' '   ')
+    [ -n "$d" ] && adb shell input tap $(((a + c) / 2)) $(((b + d) / 2)); sleep "${2:-3}"
+}
+at 902 78; see 2-menu; adb shell input keyevent BACK; sleep 2
+adb push core/tests/data/sample-alice.epub /sdcard/Download/ >/dev/null; adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/sample-alice.epub >/dev/null
+at 500 645 5; see 3-picker; press sample-alice.epub 6; see 4-imported
+at 170 220 6; see 5-book; at 850 500; at 850 500; see 6-turned; at 500 500; see 7-bars
+adb shell input keyevent BACK; sleep 3; see 8-back
 adb shell dumpsys meminfo $app | grep -E "TOTAL PSS|Native Heap:|Graphics:" | tee $out/memory.txt
 adb logcat -d --pid="$pid" > $out/log.txt; grep -v "requestNetwork" $out/log.txt | cut -c1-260 | head -150
 adb logcat -d -b crash | tail -40

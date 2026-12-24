@@ -580,6 +580,10 @@ impl Readest {
 
     /// What of the window is this app's own frame: its shadow, on Linux.
     fn frame(window: &Window) -> Edges<Pixels> {
+        // On a phone, what the system's own bars and the camera cover.
+        if cfg!(target_os = "android") {
+            return window.insets().safe_area;
+        }
         let side = |tiled: bool| px(if tiled { 0. } else { SHADOW });
         match window.window_decorations() {
             Decorations::Client { tiling } => {
@@ -862,9 +866,16 @@ impl Render for Readest {
                         })),
                 )
             });
-        let framed = frame != Edges::default();
+        let framed = cfg!(not(target_os = "android")) && frame != Edges::default();
+        #[cfg(target_os = "android")]
+        {
+            use gpui_mobile::{StatusBarContentStyle::{Dark, Light}, SystemChromeStyle};
+            let status_bar_style = if t.dark { Light } else { Dark };
+            gpui_mobile::set_system_chrome_with_navigation_bar_style(&SystemChromeStyle { status_bar_style, ..Default::default() }, status_bar_style);
+        }
         div()
             .size_full()
+            .when(cfg!(target_os = "android"), |el| el.bg(if self.reader.is_some() { t.base100 } else { t.base200 }))
             .pt(frame.top)
             .pr(frame.right)
             .pb(frame.bottom)
