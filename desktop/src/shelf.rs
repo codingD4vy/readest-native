@@ -200,13 +200,25 @@ impl Readest {
             return;
         }
         match key {
-            "escape" if self.shelf.picked.is_some() => self.pick_mode(false),
-            "escape" | "backspace" => self.shelf.leave(),
+            "escape" => drop(self.shelf_back()),
+            "backspace" => self.shelf.leave(),
             "pageup" | "pagedown" => self.turn_shelf(key == "pagedown", window),
             "home" => self.shelf.scroll.set_offset(Point::default()),
             "end" => self.shelf.scroll.scroll_to_bottom(),
             _ => {}
         }
+    }
+
+    /// Out of picking, or of the folder that is open. False when there is nothing to leave.
+    pub fn shelf_back(&mut self) -> bool {
+        if self.shelf.picked.is_some() {
+            self.pick_mode(false);
+        } else if self.shelf.open.is_some() {
+            self.shelf.leave();
+        } else {
+            return false;
+        }
+        true
     }
 
     pub fn shelf_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -534,13 +546,13 @@ impl Readest {
             .child(self.pick("Auto Import on File Open", ui::check(import), cx, move |this, _, _| this.set(|s| s.auto_import_books_on_open = !import)))
             .child(self.pick("Open Last Book on Start", ui::check(last), cx, move |this, _, _| this.set(|s| s.open_last_books = !last)))
             .child(rule(&t))
-            .child(self.pick("Open Book in New Window", ui::check(windows), cx, move |this, _, _| this.set(|s| s.open_book_in_new_window = !windows)))
+            .when(crate::DESKTOP, |el| el.child(self.pick("Open Book in New Window", ui::check(windows), cx, move |this, _, _| this.set(|s| s.open_book_in_new_window = !windows)))
             .child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()))
             .child(self.pick("Always on Top", ui::check(self.settings.always_on_top), cx, |this, _, cx| {
                 let on = !this.settings.always_on_top;
                 this.set(|s| s.always_on_top = on);
                 cx.defer(move |cx| crate::windows::each(cx, |_, window, _| crate::windows::on_top(window, on)));
-            }))
+            })))
             .child(item(mode, mode_icon, &t).on_click(cx.listener(|this, _, _, cx| {
                 this.next_theme_mode();
                 cx.notify();
@@ -591,7 +603,7 @@ impl Readest {
                     .text_size(px(16.))
                     .line_height(px(26.))
                     .text_color(t.faint(0.7))
-                    .child(if cfg!(target_os = "android") {
+                    .child(if !crate::DESKTOP {
                         "Pick a book from your device to add it to your library."
                     } else {
                         "Drop a book anywhere on this window, or pick one from your computer."

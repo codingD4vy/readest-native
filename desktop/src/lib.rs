@@ -72,6 +72,8 @@ use ui::Raised;
 
 /// Room around the window for its shadow, where this app draws its frame itself.
 const SHADOW: f32 = 10.;
+/// Whether windows are the user's to open, move and size; a phone has the one.
+pub const DESKTOP: bool = cfg!(not(target_os = "android"));
 
 /// The menu that is open. The last ones are at where the mouse was pressed.
 #[derive(Clone, PartialEq)]
@@ -485,7 +487,7 @@ impl Readest {
             self.sync.ask(Do::Download(book.hash));
             return cx.notify();
         }
-        if !std::mem::take(&mut self.here) && !self.alone && self.settings.open_book_in_new_window {
+        if !std::mem::take(&mut self.here) && !self.alone && DESKTOP && self.settings.open_book_in_new_window {
             let hash = book.hash;
             return cx.defer(move |cx| windows::open_book(hash, cx));
         }
@@ -581,7 +583,7 @@ impl Readest {
     /// What of the window is this app's own frame: its shadow, on Linux.
     fn frame(window: &Window) -> Edges<Pixels> {
         // On a phone, what the system's own bars and the camera cover.
-        if cfg!(target_os = "android") {
+        if !DESKTOP {
             return window.insets().safe_area;
         }
         let side = |tiled: bool| px(if tiled { 0. } else { SHADOW });
@@ -866,7 +868,7 @@ impl Render for Readest {
                         })),
                 )
             });
-        let framed = cfg!(not(target_os = "android")) && frame != Edges::default();
+        let framed = DESKTOP && frame != Edges::default();
         #[cfg(target_os = "android")]
         {
             use gpui_mobile::{StatusBarContentStyle::{Dark, Light}, SystemChromeStyle};
@@ -875,7 +877,7 @@ impl Render for Readest {
         }
         div()
             .size_full()
-            .when(cfg!(target_os = "android"), |el| el.bg(if self.reader.is_some() { t.base100 } else { t.base200 }))
+            .when(!DESKTOP, |el| el.bg(if self.reader.is_some() { t.base100 } else { t.base200 }))
             .pt(frame.top)
             .pr(frame.right)
             .pb(frame.bottom)

@@ -535,10 +535,14 @@ impl Readest {
         if !self.focus.is_focused(window) || self.reader.as_ref().is_some_and(|r| r.drawing.is_some()) && self.drawing_key(event, cx) {
             return;
         }
-        let Some(r) = &mut self.reader else { return };
-        if event.keystroke.key != "escape" {
-            return;
+        if event.keystroke.key == "escape" {
+            self.reader_back(cx);
         }
+    }
+
+    /// Closes what is open over the page. False when nothing is.
+    pub fn reader_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(r) = &mut self.reader else { return false };
         if r.selection.is_some() || r.chosen.is_some() {
             r.close_popups();
         } else if r.auto.is_some() {
@@ -551,7 +555,10 @@ impl Readest {
             self.close_notebook(cx);
         } else if self.settings.is_side_bar_visible && !self.settings.is_side_bar_pinned {
             self.set(|s| s.is_side_bar_visible = false);
+        } else {
+            return false;
         }
+        true
     }
 
     /// Does what a key is for. False when there is nothing to do it to.
@@ -1514,7 +1521,7 @@ impl Readest {
                 div().id("Sync Info").role(gpui::Role::Button).aria_label("Sync Info").tooltip(ui::tip("Sync Info", &t)).mx_1().px_2().h_8().flex().items_center().rounded_md().cursor_pointer().hover(move |s| s.bg(t.base300)).child(ui::icon("MdInfoOutline", 16., t.faint(0.7))).on_click(cx.listener(|this, _, _, cx| this.show_sync_info(cx))),
             ))
             .child(rule(&t).bg(t.base300))
-            .child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()).child(ui::keys("F11", &t)))
+            .when(crate::DESKTOP, |el| el.child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()).child(ui::keys("F11", &t))))
             .child(item(mode, mode_icon, &t).on_click(cx.listener(|this, _, _, cx| {
                 this.next_theme_mode();
                 cx.notify();

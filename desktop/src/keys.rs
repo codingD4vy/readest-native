@@ -236,6 +236,17 @@ impl Readest {
             }
             return cx.notify();
         }
+        // A phone's Back. What nobody takes leaves the app, as the system has it.
+        if !crate::DESKTOP && pressed.as_deref() == Some(ESCAPE) {
+            if self.step_back(window, cx) || self.cover.is_some() && self.viewer_key(ESCAPE, window, cx) || self.reader_back(cx) || self.reader.is_none() && self.shelf_back() {
+            } else if self.reader.is_some() {
+                self.close_book();
+            } else {
+                return;
+            }
+            cx.stop_propagation();
+            return cx.notify();
+        }
         self.act_on(pressed.unwrap_or_default(), Some(event), window, cx);
     }
 
