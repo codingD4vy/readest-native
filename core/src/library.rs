@@ -520,6 +520,8 @@ settings! {
     fullscreen_click_area: bool = false,
     swap_click_area: bool = false,
     disable_double_click: bool = false,
+    /// A picture opens by itself on a click, or (`longPress`) as the button is held.
+    image_viewer_gesture: String = "tap".into(),
     show_pagination_buttons: bool = false,
     /// Pages are 1500 bytes of a book, or else this window's.
     stable_page_numbers: bool = true,
@@ -684,7 +686,7 @@ const VIEW: &[&str] = &[
 ];
 
 /// Those that are only ever the book's.
-const BOOK: &[&str] = &["isGlobal", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins"];
+const BOOK: &[&str] = &["isGlobal", "imageViewerGesture", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins"];
 
 pub(crate) const VIEW_KEYS: [&[&str]; 2] = [VIEW, BOOK];
 

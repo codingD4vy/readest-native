@@ -109,6 +109,23 @@ impl NetProvider for Files {
     }
 }
 
+/// Puts the pictures that SVGs in a chapter are around into them: many books have their cover so.
+fn embed_pictures(doc: &mut HtmlDocument, book: &Book) {
+    use base64::Engine;
+    for n in doc.query_selector_all("image").unwrap_or_default().to_vec() {
+        let Some((name, href)) = doc.get_node(n).and_then(|n| n.attrs()?.iter().find(|a| &*a.name.local == "href").map(|a| (a.name.clone(), a.value.to_string()))) else { continue };
+        if href.starts_with("data:") {
+            continue;
+        }
+        let file = doc.base_url().join(&href).ok().and_then(|u| url_path(u.as_str())).and_then(|p| book.read(&p).ok());
+        let Some(file) = file else { continue };
+        let kind = if file.trim_ascii_start().starts_with(b"<") { "svg+xml" } else { image::guess_format(&file).map_or("png", |f| f.to_mime_type().trim_start_matches("image/")) };
+        let data = format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(&file));
+        doc.mutate().set_attribute(n, name, &data);
+        crate::dom::set(doc, n, "data-file", &href);
+    }
+}
+
 /// Gives a chapter's pictures the colors they have on this paper.
 fn tint_pictures(doc: &mut HtmlDocument, style: &PageStyle) {
     let images = doc.query_selector_all("img").unwrap_or_default().to_vec();
@@ -130,6 +147,52 @@ fn tint_pictures(doc: &mut HtmlDocument, style: &PageStyle) {
             p.data = data;
         }
     }
+}
+
+/// Averages squares of so many pixels, of BGRA that is premultiplied.
+fn shrunk(pixels: &[u8], width: usize, height: usize, by: usize) -> Vec<u8> {
+    let (w, h) = (width / by, height / by);
+    let half = (by * by / 2) as u32;
+    let mut out = Vec::with_capacity(w * h * 4);
+    let mut row = vec![0u32; w * 4];
+    for y in 0..h {
+        row.fill(0);
+        for line in 0..by {
+            let from = (y * by + line) * width * 4;
+            for (sum, square) in row.as_chunks_mut::<4>().0.iter_mut().zip(pixels[from..from + w * by * 4].chunks_exact(by * 4)) {
+                for p in square.as_chunks::<4>().0 {
+                    (0..4).for_each(|c| sum[c] += u32::from(p[c]));
+                }
+            }
+        }
+        out.extend(row.iter().map(|&s| ((s + half) / (by * by) as u32) as u8));
+    }
+    out
+}
+
+/// Pictures that show at half their size or less are made that small well, once: as they are painted, only a few of their
+/// pixels would be looked at. What is laid out stays as it is, and a chapter's pictures take less memory.
+fn shrink_pictures(doc: &mut HtmlDocument, scale: f32) {
+    for img in doc.query_selector_all("img").unwrap_or_default().to_vec() {
+        let Some(node) = doc.get_node(img) else { continue };
+        let (size, Some(picture)) = (node.final_layout().size, node.element_data().and_then(|e| e.raster_image_data())) else { continue };
+        let by = (picture.width as f32 / (size.width * scale).max(1.0)).min(picture.height as f32 / (size.height * scale).max(1.0)) as usize;
+        let (w, h) = (picture.width as usize, picture.height as usize);
+        if by < 2 || size.width < 1.0 || size.height < 1.0 || picture.data.as_ref().len() < w * h * 4 || doc.resolved_style_value(img, "object-fit") == "none" {
+            continue;
+        }
+        let small = Blob::new(Arc::new(shrunk(picture.data.as_ref(), w, h, by)));
+        if let Some(p) = doc.get_node_mut(img).and_then(|n| n.element_data_mut()).and_then(|e| e.raster_image_data_mut()) {
+            (p.data, p.width, p.height) = (small, (w / by) as u32, (h / by) as u32);
+        }
+    }
+}
+
+#[test]
+fn a_picture_is_made_small_by_averages() {
+    // Lines one pixel wide are half as strong at half the size, not gone.
+    let lines: Vec<u8> = (0..4 * 4).flat_map(|i| if i % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+    assert_eq!(shrunk(&lines, 4, 4, 2), [128, 128, 128, 255].repeat(4));
 }
 
 pub struct Section {
@@ -228,6 +291,7 @@ impl Section {
             HtmlDocument::from_html(&source, config)
         };
         doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(&style::frame(g)));
+        embed_pictures(&mut doc, book);
         crate::proofread::apply(&mut doc, &style.settings.proofread_rules, index);
         crate::marked::mark(&mut doc, style);
         crate::prepare::prepare(&mut doc, style, g.text_width, g.text_height);
@@ -243,6 +307,7 @@ impl Section {
             }
         }
         tint_pictures(&mut doc, style);
+        shrink_pictures(&mut doc, style.scale);
         // Tiles and strips end on whole device pixels, or the letters of the next would be drawn differently.
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
         let height = strip.map_or(style.height, |length| length.min((style.height * style.scale).round() / style.scale));
@@ -587,6 +652,65 @@ impl Section {
 
     pub fn id_of(&self, node: NodeId) -> Option<&str> {
         self.doc.get_node(node)?.attrs()?.iter().find(|a| &*a.name.local == "id").map(|a| &*a.value)
+    }
+
+    /// The pictures of the chapter that can be looked at by themselves: an `img`, or an SVG around one.
+    pub fn pictures(&self) -> Vec<NodeId> {
+        let dom = self.dom();
+        let all = dom.inside(self.doc.root_element().id).into_iter().filter(|&n| dom.is(n, &["img", "svg"]));
+        all.filter(|&n| dom.attr(n, "zy-enlarge-src") != Some("none") && dom.attr(n, "zy-footnote").is_none() && self.picture_path(n).is_some()).collect()
+    }
+
+    /// The file a picture is of.
+    pub fn picture_path(&self, n: NodeId) -> Option<String> {
+        let dom = self.dom();
+        let from = if dom.tag(n) == "img" {
+            dom.attr(n, "src")
+        } else {
+            let image = dom.inside(n).into_iter().find(|&n| dom.tag(n) == "image")?;
+            dom.attr(image, "data-file")
+        };
+        url_path(self.doc.base_url().join(from?).ok()?.as_str())
+    }
+
+    /// What the book says a picture is.
+    pub fn caption(&self, n: NodeId) -> String {
+        let dom = self.dom();
+        let text = if dom.tag(n) == "img" { dom.attr(n, "alt").map(str::to_owned) } else { dom.inside(n).into_iter().find(|&n| dom.tag(n) == "title").map(|n| dom.text(n)) };
+        text.unwrap_or_default().trim().to_owned()
+    }
+
+    /// A picture's file as large as it is, in the colors it has on this paper. None if it is drawn, not of px.
+    pub fn picture(&self, n: NodeId, file: &[u8], style: &PageStyle) -> Option<Image> {
+        let all = image::load_from_memory(file).ok()?.into_rgba8();
+        let (width, height) = all.dimensions();
+        let times = |c: u8, a: u8| (u32::from(c) * u32::from(a) / 255) as u8;
+        let mut pixels: Vec<u8> = all.into_raw().as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [times(b, a), times(g, a), times(r, a), a]).collect();
+        if self.dom().tag(n) == "img" && let Some(tint) = Tint::of(self.dom(), n, style, || tint::is_monochrome(&pixels, width, height)) {
+            pixels = tint.picture(&pixels);
+        }
+        // Blue and red are the other way round there.
+        pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+        Some(Image { width, height, opaque: false, pixels })
+    }
+
+    /// The picture or (true) the table at a point that would open by itself. A link in a table is one, and a table of two pages is the text.
+    pub fn medium_at(&self, tile: usize, x: f32, y: f32) -> Option<(NodeId, bool)> {
+        let (x, y) = self.in_chapter(tile, x, y);
+        let dom = self.dom();
+        let hit = self.doc.hit(x, y)?.node_id;
+        let up = || std::iter::once(hit).chain(dom.up(hit));
+        if let Some(n) = up().find(|&n| dom.tag(n) == "svg").or_else(|| Some(hit).filter(|&n| dom.tag(n) == "img")) {
+            return self.picture_path(n).map(|_| (n, false));
+        }
+        let table = up().find(|&n| dom.tag(n) == "table")?;
+        let in_link = up().take_while(|&n| n != table).any(|n| dom.tag(n) == "a");
+        (!in_link && self.pages_of(table) < 2.0).then_some((table, true))
+    }
+
+    /// How many pages something covers.
+    pub fn pages_of(&self, n: NodeId) -> f32 {
+        self.doc.get_client_bounding_rect(n).map_or(0.0, |r| (r.width * r.height) as f32) / (self.width * self.height)
     }
 
     /// The note a marker at a point has in one of its attributes, and where the marker is.

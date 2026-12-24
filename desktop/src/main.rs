@@ -38,6 +38,7 @@ mod themes;
 mod times;
 mod turn;
 mod ui;
+mod viewer;
 mod voices;
 mod windows;
 
@@ -81,6 +82,8 @@ pub enum Menu {
     Color(SharedString),
     /// What is done to text as it is selected.
     Quick,
+    /// On a picture in the book.
+    OnPicture,
     OnBook(String, Point<Pixels>),
     OnGroup(Vec<String>, Point<Pixels>),
 }

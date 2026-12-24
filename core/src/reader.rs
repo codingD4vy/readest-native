@@ -32,11 +32,13 @@ mod alone;
 mod aloud;
 mod count;
 mod ink;
+mod media;
 mod note;
 mod timed;
 pub use alone::{Alone, Flash, Flashes, From as FlashFrom};
 pub use aloud::{Aloud, Heard, Timer, Voicing};
 pub use ink::Picked;
+pub use media::{Look, Picture, Table};
 pub use note::Popup;
 
 pub enum Ask {
@@ -47,6 +49,8 @@ pub enum Ask {
     ClearNotes,
     /// The page is made anew.
     Reload,
+    /// About a picture or a table by itself.
+    Look(Look),
     /// How many seconds a page of this book takes the reader, as a rule.
     Usual(Option<f64>),
     /// A paragraph by itself; None when that ends.
@@ -149,6 +153,13 @@ pub enum Tell<P> {
     Page(Box<Page<P>>),
     /// The strip is to be moved this far, in a while: a turn, where those are animated.
     Glide(f32),
+    /// A picture or a table is to be seen by itself.
+    Picture(Box<Picture<P>>),
+    Table(Table<P>),
+    /// The file of the picture at a point.
+    PictureFile { file: Arc<Vec<u8>>, kind: &'static str, at: (f32, f32) },
+    /// A click on a picture that takes up the page: in the middle it opens that, and at the sides it turns the page.
+    Full(f32, f32),
     /// Pages were read, for so long.
     Read(Vec<crate::stats::Read>),
     /// The paragraph that is seen by itself, which it is in its chapter, and of how many.
@@ -434,6 +445,8 @@ struct Reader<'a, P> {
     aloud: Option<aloud::Reading>,
     alone: alone::State,
     timed: timed::Timed,
+    /// The picture that is seen by itself: of which chapter, and which.
+    looked_at: Option<(usize, blitz_dom::NodeId)>,
     /// The sentence where flashing words was ended.
     ended: Option<Part>,
     over_page: Option<note::Over<P>>,
@@ -462,7 +475,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
+            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -684,6 +697,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Bookmark => self.bookmark(),
             Ask::Notebook(text) => self.write_notebook(text),
             Ask::Excerpt => self.excerpt(),
+            Ask::Look(ask) => self.look_at(ask),
             Ask::Usual(usual) => {
                 self.timed.usual = usual;
                 if self.numbered { self.show() } else { Ok(()) }
@@ -769,6 +783,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             return self.show();
         }
         self.look = look;
+        self.looked_at = None;
         self.fonts = fonts::of(&self.style.settings);
         self.screens = Default::default();
         self.numbered = false;
@@ -1879,6 +1894,17 @@ impl<'a, P: Clone> Reader<'a, P> {
             return Ok(());
         };
         let book = book.clone();
+        let opens = self.style.settings.image_viewer_gesture != "longPress";
+        let section = self.section(i)?;
+        // A picture opens by itself, also where it is a link, unless that leads to a note.
+        let is_note = link.is_some_and(|l| section.reference(l).is_note()) || section.written_at(tile, across, down).is_some();
+        if opens && !is_note && let Some((node, table)) = section.medium_at(tile, across, down).filter(|m| !m.1 || link.is_none()) {
+            if section.pages_of(node) >= 0.5 {
+                (self.tell)(Tell::Full(x, y));
+                return Ok(());
+            }
+            return if table { self.show_table(&book, i, node) } else { self.show_picture(&book, i, node) };
+        }
         let section = self.section(i)?;
         let Some(link) = link else {
             if let Some((text, by)) = section.written_at(tile, across, down) {

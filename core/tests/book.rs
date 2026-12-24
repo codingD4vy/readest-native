@@ -1236,7 +1236,7 @@ fn a_library_is_backed_up_moved_and_cleaned() {
         "cover" => format!("{hash}/cover.png"),
         _ => format!("{n}.json"),
     }));
-    let settings: Value = serde_json::from_reader(file.by_name("settings.json").unwrap()).unwrap();
+    let settings: Value = serde_json::from_reader(file.by_name("settings.json", "statistics.json").unwrap()).unwrap();
     assert_eq!((&settings["globalViewSettings"]["defaultFontSize"], &settings["globalReadSettings"]["highlightStyle"]), (&json!(21.0), &json!("squiggly")));
     assert!(settings.get("replicas").is_none() && settings.get("pinCodeHash").is_none());
     drop(file); // Windows deletes no open files
@@ -1299,4 +1299,16 @@ fn a_library_is_backed_up_moved_and_cleaned() {
     assert!(keep::place(&other).is_err());
     drop((moved, shelf));
     [dir, other].iter().for_each(|d| std::fs::remove_dir_all(d).unwrap());
+}
+
+#[test]
+fn a_cover_in_an_svg_shows() {
+    let cover = r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100%" height="100%" viewBox="0 0 40 40"><title>Front</title><image width="40" height="40" xlink:href="p.png"/></svg>"#;
+    let book = Arc::new(Book::open(&made(&[cover], "")).unwrap());
+    let mut section = Section::load(&book, 0, &style(), &readest_core::fonts::of(&Settings::default())).unwrap();
+    // It is black, and most of the page.
+    let black = section.paint(0).pixels.chunks(4).filter(|p| *p == [0, 0, 0, 255]).count();
+    assert!(black > 10_000, "{black}");
+    let [picture] = section.pictures()[..] else { panic!("one picture") };
+    assert_eq!((section.picture_path(picture).as_deref(), section.caption(picture).as_str()), (Some("p.png"), "Front"));
 }

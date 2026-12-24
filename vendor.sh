@@ -20,4 +20,4 @@ cp -R "$T/taffy/src" "$T/taffy/Cargo.toml" "$T/taffy/LICENSE" "$T/taffy/README.m
 curl -sSfL https://static.crates.io/crates/parley/parley-0.12.0.crate -o "$T/parley.crate"
 echo "61bd0c0c1737f0b3d3726dc06b225083af213b61913e4fbae1670613a106c6ce  $T/parley.crate" | sha256sum -c --quiet -
 tar xzf "$T/parley.crate" -C "$T"; mkdir vendor/parley; cp -R "$T/parley-0.12.0/src" "$T/parley-0.12.0/Cargo.toml" "$T"/parley-0.12.0/LICENSE* vendor/parley/
-for t in ${PATCHES:-blitz stylo taffy blitz-text parley}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+for t in ${PATCHES:-blitz stylo taffy blitz-text blitz-files parley}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

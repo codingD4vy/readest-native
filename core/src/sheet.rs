@@ -40,6 +40,8 @@ pub struct Sheet {
     /// One below the other, each `PART` high but the last.
     pub parts: Vec<Image>,
     pub links: Vec<(Rect, String)>,
+    /// How wide what is on it is.
+    pub fit: f32,
     /// How far down its fourth line ends.
     pub fold: f32,
 }
@@ -89,6 +91,8 @@ pub fn sheet_of(path: &str, html: &str, width: f32, scale: f32, dark: bool, font
         let pictures = dom.inside(a).into_iter().filter(|&n| dom.is(n, &["img", "svg"])).filter_map(|n| doc.get_client_bounding_rect(n)).map(rect);
         texts.chain(pictures).filter(|r| r.width > 0.0).map(|r| (r, to.clone())).collect::<Vec<_>>()
     }).collect();
+    let body = dom.children(doc.root_element().id).find(|&n| dom.tag(n) == "body");
+    let fit = body.into_iter().flat_map(|b| dom.children(b)).filter_map(|n| doc.get_client_bounding_rect(n)).map(|r| (r.x + r.width) as f32).fold(0.0, f32::max);
     let mut lines: Vec<f32> = Vec::new();
     for (n, text) in dom.texts(doc.root_element().id) {
         for r in doc.text_rects(n, 0, text.len()).into_iter().map(rect).filter(|r| r.width > 0.0) {
@@ -110,7 +114,7 @@ pub fn sheet_of(path: &str, html: &str, width: f32, scale: f32, dark: bool, font
         VelloCpuImageRenderer::new(w, h).render_to_vec(|scene| blitz_paint::paint_scene(scene, &mut doc, f64::from(scale), w, h, 0, 0), &mut pixels);
         parts.push(Image { width: w, height: h, opaque: false, pixels });
     }
-    Sheet { width, height, parts, links, fold }
+    Sheet { width, height, parts, links, fit, fold }
 }
 
 /// Dark text that isn't on a light box of its own gets as light as it was dark, as in Readest's `liftDarkTextColors`.

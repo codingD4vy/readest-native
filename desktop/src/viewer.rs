@@ -1,0 +1,375 @@
+//! A picture or a table of the book by itself, to look at closely: Readest's ImageViewer and TableViewer.
+
+use crate::{Menu, Readest, ui::{self, icon}};
+use gpui::{
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role, ScrollDelta, ScrollEvent, SharedString, Stateful, Task, Window,
+    div, hsla, img, prelude::*, px,
+};
+use readest_core::reader::{Ask, Look, Picture, Table};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const LEAST: f32 = 0.5;
+
+enum What {
+    Picture(Box<Picture<Arc<RenderImage>>>),
+    Table(Table<Arc<RenderImage>>),
+}
+
+pub struct Viewer {
+    what: What,
+    /// The picture as small as it is when all of it is seen: one made for that is finer than one made small by the screen.
+    small: Option<Arc<RenderImage>>,
+    scale: f32,
+    at: (f32, f32),
+    held: Option<(Point<Pixels>, (f32, f32))>,
+    moved: bool,
+    bars: bool,
+    until: Instant,
+    waits: Option<Task<()>>,
+}
+
+/// The file of a picture that was pressed, and where.
+pub type File = (Arc<Vec<u8>>, &'static str, Point<Pixels>);
+
+fn shade(alpha: f32) -> Hsla {
+    hsla(0., 0., 0., alpha)
+}
+
+impl Viewer {
+    fn new(what: What) -> Self {
+        Self { what, small: None, scale: 1., at: (0., 0.), held: None, moved: false, bars: true, until: Instant::now(), waits: None }
+    }
+
+    /// How large it is when all of it is seen, and at which scale a px of it is one of the screen.
+    fn fit(&self, view: (f32, f32), dpr: f32) -> ((f32, f32), f32) {
+        match &self.what {
+            What::Picture(p) => {
+                let (w, h) = (p.size.0.max(1) as f32, p.size.1.max(1) as f32);
+                let part = (view.0 / w).min(view.1 / h).min(1.);
+                ((w * part, h * part), 1. / (part * dpr))
+            }
+            What::Table(t) => ((t.size.0 + 48., t.size.1 + 48.), 1.),
+        }
+    }
+
+    fn most(&self, exact: f32) -> f32 {
+        if matches!(self.what, What::Table(_)) { 4. } else { (exact * 2.).max(8.) }
+    }
+}
+
+impl Readest {
+    fn viewer(&mut self) -> Option<&mut Viewer> {
+        self.reader.as_mut()?.viewer.as_mut()
+    }
+
+    pub fn view_picture(&mut self, p: Box<Picture<Arc<RenderImage>>>, window: &Window, cx: &mut Context<Self>) {
+        let view = window.viewport_size();
+        let dpr = window.scale_factor();
+        let picture = p.picture.clone();
+        let mut viewer = Viewer::new(What::Picture(p));
+        let ((w, h), exact) = viewer.fit((f32::from(view.width), f32::from(view.height)), dpr);
+        if exact > 1.3 {
+            let (w, h) = ((w * dpr).round().max(1.) as u32, (h * dpr).round().max(1.) as u32);
+            let small = cx.background_spawn(async move {
+                let size = picture.size(0);
+                let all = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, picture.as_bytes(0)?.to_vec())?;
+                Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(image::imageops::resize(&all, w, h, image::imageops::FilterType::Triangle))])))
+            });
+            viewer.waits = Some(cx.spawn(async move |this, cx| {
+                let small = small.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(v) = this.viewer() {
+                        v.small = small;
+                    }
+                    this.viewer_label(cx);
+                    cx.notify();
+                });
+            }));
+        }
+        let waits = viewer.waits.is_some();
+        if let Some(r) = &mut self.reader {
+            r.close_popups();
+            r.viewer = Some(viewer);
+        }
+        if !waits {
+            self.viewer_label(cx);
+        }
+    }
+
+    pub fn view_table(&mut self, table: Table<Arc<RenderImage>>, cx: &mut Context<Self>) {
+        if let Some(r) = &mut self.reader {
+            r.close_popups();
+            r.viewer = Some(Viewer::new(What::Table(table)));
+        }
+        self.viewer_label(cx);
+    }
+
+    /// How large it is is told for two seconds.
+    fn viewer_label(&mut self, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer() else { return };
+        v.until = Instant::now() + Duration::from_secs(2);
+        v.waits = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(2010)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
+    }
+
+    /// Nearer or farther, with what is at a point staying there, or what is in the middle.
+    fn viewer_zoom(&mut self, to: impl Fn(f32) -> f32, on: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
+        let view = window.viewport_size();
+        let view = (f32::from(view.width), f32::from(view.height));
+        let dpr = window.scale_factor();
+        let Some(v) = self.viewer() else { return };
+        let to = to(v.scale).clamp(LEAST, v.most(v.fit(view, dpr).1));
+        let by = to / v.scale;
+        v.at = match on {
+            _ if to <= 1. => (0., 0.),
+            Some(p) => {
+                let (x, y) = (f32::from(p.x) - view.0 / 2., f32::from(p.y) - view.1 / 2.);
+                (x - (x - v.at.0) * by, y - (y - v.at.1) * by)
+            }
+            None => v.at,
+        };
+        v.scale = to;
+        self.viewer_label(cx);
+        cx.notify();
+    }
+
+    fn viewer_step(&mut self, further: bool, window: &Window, cx: &mut Context<Self>) {
+        let table = self.viewer().is_some_and(|v| matches!(v.what, What::Table(_)));
+        self.viewer_zoom(move |s| match (table, further) { (true, true) => s + 0.1, (true, false) => s - 0.1, (_, true) => s * 1.2, _ => s / 1.2 }, None, window, cx);
+    }
+
+    fn viewer_turn(&mut self, by: isize) {
+        let can = self.viewer().is_some_and(|v| matches!(&v.what, What::Picture(p) if p.at.checked_add_signed(by).is_some_and(|to| to < p.of)));
+        if can {
+            self.ask(Ask::Look(Look::By(by)));
+        }
+    }
+
+    /// Keys go nowhere else meanwhile.
+    pub fn viewer_key(&mut self, pressed: &str, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.viewer().is_none() {
+            return false;
+        }
+        match pressed {
+            "Escape" => {
+                if let Some(r) = &mut self.reader {
+                    r.viewer = None;
+                }
+            }
+            "ArrowLeft" => self.viewer_turn(-1),
+            "ArrowRight" => self.viewer_turn(1),
+            "ctrl+=" | "ctrl+plus" | "ctrl+shift+plus" | "meta+=" => self.viewer_step(true, window, cx),
+            "ctrl+-" | "ctrl+_" | "meta+-" => self.viewer_step(false, window, cx),
+            "ctrl+0" | "meta+0" => self.viewer_zoom(|_| 1., None, window, cx),
+            _ => {}
+        }
+        true
+    }
+
+    pub fn save_picture(&mut self, file: Arc<Vec<u8>>, kind: &'static str, cx: &mut Context<Self>) {
+        let dir = dirs::picture_dir().or_else(dirs::home_dir).unwrap_or_default();
+        let chosen = cx.prompt_for_new_path(&dir, Some(&format!("image.{kind}")));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else { return };
+            let saved = cx.background_spawn(async move { std::fs::write(path, &*file) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.say(if saved.is_ok() { "Image saved successfully" } else { "Failed to save the image" }, saved.is_err(), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn copy_picture(&mut self, file: Arc<Vec<u8>>, cx: &mut Context<Self>) {
+        let made = cx.background_spawn(async move {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::load_from_memory(&file).ok()?.write_to(&mut out, image::ImageFormat::Png).ok()?;
+            Some(out.into_inner())
+        });
+        cx.spawn(async move |this, cx| {
+            let png = made.await;
+            let _ = this.update(cx, |this, cx| {
+                match png {
+                    Some(png) => cx.write_to_clipboard(ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, png))),
+                    None => this.say("Failed to copy the image", true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What can be done with a picture that was pressed with the right button.
+    pub fn render_picture_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let (file, kind, at) = self.reader.as_ref()?.file.clone().filter(|_| self.menu == Some(Menu::OnPicture))?;
+        let (copied, saved) = (file.clone(), file);
+        let menu = ui::menu(&t).min_w(px(160.)).child(self.pick("Copy Image", "", cx, move |this, _, cx| this.copy_picture(copied.clone(), cx))).child(self.pick("Save Image", "", cx, move |this, _, cx| this.save_picture(saved.clone(), kind, cx)));
+        Some(ui::menu_at(at, menu).into_any_element())
+    }
+
+    pub fn render_viewer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let v = self.reader.as_ref()?.viewer.as_ref()?;
+        let view = window.viewport_size();
+        let view = (f32::from(view.width), f32::from(view.height));
+        let ((w, h), exact) = v.fit(view, window.scale_factor());
+        let label = v.bars && v.until > Instant::now();
+        let (w, h) = (w * v.scale, h * v.scale);
+        let (left, top) = ((view.0 - w) / 2. + v.at.0, (view.1 - h) / 2. + v.at.1);
+        let table = matches!(v.what, What::Table(_));
+        // A table that is larger than the window starts at its beginning.
+        let (left, top) = if table && v.scale <= 1. { ((view.0 - w).max(0.) / 2. + v.at.0, (view.1 - h).max(0.) / 2. + v.at.1) } else { (left, top) };
+        let (back, front) = if t.eink { (t.base100, t.text) } else { (shade(0.5), gpui::white()) };
+        let circle = |name: &'static str, across: f32, size: f32, tip: &'static str| {
+            div().id(tip).role(Role::Button).aria_label(tip).tooltip(ui::tip(tip, &t)).size(px(across)).rounded_full().flex().items_center().justify_center().bg(back).cursor_pointer()
+                .map(|el| if t.eink { el.border_1().border_color(t.text) } else { el.hover(|s| s.bg(shade(0.7))) }).child(icon(name, size, front))
+        };
+        let act = |el: Stateful<Div>, cx: &mut Context<Self>, does: fn(&mut Self, &Window, &mut Context<Self>)| {
+            el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                does(this, window, cx);
+                cx.notify();
+            }))
+        };
+        let inside: AnyElement = match &v.what {
+            What::Picture(p) => {
+                let picture = v.small.clone().filter(|_| v.scale <= 1.).unwrap_or(p.picture.clone());
+                img(picture).size_full().into_any_element()
+            }
+            What::Table(table) => {
+                let mut y = 0.;
+                let (width, scale) = (table.parts.first().map_or(0., |p| p.size(0).width.0 as f32 / (2. * window.scale_factor())), v.scale);
+                let parts = table.parts.iter().map(|part| {
+                    let height = part.size(0).height.0 as f32 / (2. * window.scale_factor()) * scale;
+                    let top = y;
+                    y += height;
+                    img(part.clone()).absolute().left_0().top(px(top)).w(px(width * scale)).h(px(height))
+                }).collect::<Vec<_>>();
+                div().size_full().rounded_lg().overflow_hidden().bg(crate::theme::hsla(if t.dark { 0x1e1e1e } else { 0xffffff })).child(div().absolute().left(px(24. * scale)).top(px(24. * scale)).children(parts)).into_any_element()
+            }
+        };
+        let held = v.held.is_some();
+        let picture = div().id("picture").absolute().left(px(left)).top(px(top)).w(px(w)).h(px(h)).child(inside)
+            .cursor(match v.scale > 1. { true if held => gpui::CursorStyle::ClosedHand, true => gpui::CursorStyle::OpenHand, false => gpui::CursorStyle::Arrow })
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                let Some(v) = this.viewer() else { return };
+                v.moved = false;
+                if e.click_count == 2 && matches!(v.what, What::Picture(_)) {
+                    let (scale, view, dpr) = (v.scale, window.viewport_size(), window.scale_factor());
+                    let exact = v.fit((f32::from(view.width), f32::from(view.height)), dpr).1;
+                    v.moved = true;
+                    // The first click of the two did something, too.
+                    v.bars = true;
+                    this.viewer_zoom(move |_| if scale != 1. { 1. } else if exact > 1. { exact } else { 2. }, Some(e.position), window, cx);
+                    return;
+                }
+                if v.scale > 1. {
+                    v.held = Some((e.position, v.at));
+                }
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                let Some(v) = this.viewer() else { return };
+                if !std::mem::take(&mut v.moved) {
+                    v.bars = !v.bars;
+                    if v.bars {
+                        this.viewer_label(cx);
+                    }
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                if let Some(r) = &mut this.reader && let Some(Viewer { what: What::Picture(p), .. }) = &r.viewer {
+                    r.file = Some((p.file.clone(), p.kind, e.position));
+                    this.menu = Some(Menu::OnPicture);
+                    cx.notify();
+                }
+            }));
+        let (caption, at, of) = match &v.what { What::Picture(p) => (p.caption.clone(), p.at, p.of), What::Table(_) => (String::new(), 0, 1) };
+        let percent = if table { (v.scale * 20.).round() * 5. } else { (v.scale / exact * 100.).round() };
+        let controls = v.bars.then(|| {
+            div().absolute().right_4().top_2().flex().flex_col().gap_4()
+                .child(act(circle("IoClose", 40., 24., "Close"), cx, |this, _, _| {
+                    if let Some(r) = &mut this.reader {
+                        r.viewer = None;
+                    }
+                }))
+                .when(!table, |el| el.child(act(circle("IoDownloadOutline", 40., 24., "Save Image"), cx, |this, _, cx| {
+                    if let Some(Viewer { what: What::Picture(p), .. }) = this.viewer() {
+                        let (file, kind) = (p.file.clone(), p.kind);
+                        this.save_picture(file, kind, cx);
+                    }
+                })))
+                .child(act(circle("IoAdd", 40., 24., "Zoom In"), cx, |this, window, cx| this.viewer_step(true, window, cx)))
+                .child(act(circle("IoRemove", 40., 24., "Zoom Out"), cx, |this, window, cx| this.viewer_step(false, window, cx)))
+                .child(act(circle("IoExpand", 40., 24., "Reset Zoom"), cx, |this, window, cx| this.viewer_zoom(|_| 1., None, window, cx)))
+        });
+        let beside = |back: bool, cx: &mut Context<Self>| {
+            let (name, tip) = if back { ("IoChevronBack", "Previous Image") } else { ("IoChevronForward", "Next Image") };
+            let el = div().absolute().top(px(view.1 / 2. - 24.)).child(act(circle(name, 48., 32., tip), cx, if back { |this, _, _| this.viewer_turn(-1) } else { |this, _, _| this.viewer_turn(1) }));
+            if back { el.left_4() } else { el.right_4() }
+        };
+        Some(
+            div().id("viewer").absolute().inset_0().occlude().overflow_hidden().bg(if t.eink { t.base100 } else { shade(0.5) }).font_weight(FontWeight::NORMAL)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let Some(r) = &mut this.reader else { return };
+                    if r.viewer.as_mut().is_some_and(|v| std::mem::take(&mut v.moved)) {
+                        return;
+                    }
+                    r.viewer = None;
+                    cx.notify();
+                }))
+                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                    let Some(v) = this.viewer() else { return };
+                    if let Some((from, at)) = v.held {
+                        let by = e.position - from;
+                        v.at = (at.0 + f32::from(by.x), at.1 + f32::from(by.y));
+                        v.moved = true;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if let Some(v) = this.viewer() {
+                        v.held = None;
+                        cx.notify();
+                    }
+                }))
+                .on_scroll(cx.listener(move |this, e: &ScrollEvent, window, cx| {
+                    cx.stop_propagation();
+                    let (x, y) = match e.delta {
+                        ScrollDelta::Lines(d) => (d.x * crate::motion::NOTCH, d.y * crate::motion::NOTCH),
+                        ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
+                    };
+                    if e.modifiers.secondary(cx) {
+                        let by = move |s: f32| if table { s + 0.1 * (y / 10.).clamp(-1., 1.) } else { s * (y * 0.001).exp() };
+                        return this.viewer_zoom(by, Some(e.position), window, cx);
+                    }
+                    if table && let Some(v) = this.viewer() {
+                        let within = |at: f32, room: f32, all: f32| at.clamp((room - all).min(0.), 0.);
+                        v.at = (within(v.at.0 + x, view.0, w), within(v.at.1 + y, view.1, h));
+                        cx.notify();
+                    }
+                }))
+                .child(picture)
+                .children(controls)
+                .when(label && at > 0, |el| el.child(beside(true, cx)))
+                .when(label && at + 1 < of, |el| el.child(beside(false, cx)))
+                .when(v.bars && !caption.is_empty(), |el| {
+                    let wide = (view.0 - 32.).min(672.);
+                    el.child(div().id("caption").absolute().bottom_4().left(px((view.0 - wide) / 2.)).w(px(wide)).max_h(px(view.1 * 0.3)).overflow_y_scroll().rounded_lg().px_4().py_2().text_sm().text_center().bg(back).text_color(front)
+                        .on_click(|_, _, cx| cx.stop_propagation()).child(SharedString::from(caption)))
+                })
+                .when(label, |el| {
+                    el.child(div().absolute().top(px(48.)).left_0().right_0().flex().justify_center().child(div().rounded_full().px_3().py_1().text_sm().bg(back).text_color(front).child(format!("{percent:.0}%"))))
+                })
+                .into_any_element(),
+        )
+    }
+}

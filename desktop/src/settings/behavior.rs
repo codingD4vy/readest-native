@@ -30,6 +30,19 @@ impl Readest {
         if fixed {
             scroll.push(self.number_if(s.scrolled, "Overlap Pixels", s.scrolling_overlap, 10., (0., 200.), cx, |s, v| s.scrolling_overlap = v));
         }
+        let mut pages = vec![
+            self.toggle("Click to Paginate", !s.disable_click, cx, |s, on| s.disable_click = !on),
+            self.toggle_if(!s.disable_click, "Click Both Sides", s.fullscreen_click_area, cx, |s, on| s.fullscreen_click_area = on),
+            self.toggle_if(!s.disable_click && !s.fullscreen_click_area, "Swap Click Sides", s.swap_click_area, cx, |s, on| s.swap_click_area = on),
+            self.toggle("Disable Double Click", s.disable_double_click, cx, |s, on| s.disable_double_click = on),
+        ];
+        if self.reader.is_some() && !fixed {
+            pages.push(self.choice("Open Images", &s.image_viewer_gesture, options([("tap", "Click"), ("longPress", "Long Press")]), cx, |s, v| s.image_viewer_gesture = v));
+        }
+        pages.extend([
+            self.toggle("Show Page Navigation Buttons", s.show_pagination_buttons, cx, |s, on| s.show_pagination_buttons = on),
+            self.toggle_noted(true, "Stable Page Numbers", "Turn off to count pages by the screens of this device", s.stable_page_numbers, cx, |s, on| s.stable_page_numbers = on),
+        ]);
         let quick = s.enable_annotation_quick_actions;
         let mut actions = options([("", "None")]);
         actions.extend(QUICK.map(|q| (q.0.into(), q.1.into())));
@@ -37,14 +50,7 @@ impl Readest {
             .child(heading("Scroll", t).mt_3())
             .child(card(scroll, t))
             .child(heading("Pagination", t))
-            .child(card([
-                self.toggle("Click to Paginate", !s.disable_click, cx, |s, on| s.disable_click = !on),
-                self.toggle_if(!s.disable_click, "Click Both Sides", s.fullscreen_click_area, cx, |s, on| s.fullscreen_click_area = on),
-                self.toggle_if(!s.disable_click && !s.fullscreen_click_area, "Swap Click Sides", s.swap_click_area, cx, |s, on| s.swap_click_area = on),
-                self.toggle("Disable Double Click", s.disable_double_click, cx, |s, on| s.disable_double_click = on),
-                self.toggle("Show Page Navigation Buttons", s.show_pagination_buttons, cx, |s, on| s.show_pagination_buttons = on),
-                self.toggle_noted(true, "Stable Page Numbers", "Turn off to count pages by the screens of this device", s.stable_page_numbers, cx, |s, on| s.stable_page_numbers = on),
-            ], t))
+            .child(card(pages, t))
             .child(heading("Shortcuts", t))
             .child(card([self.leads("Keyboard Shortcuts", "Customize keyboard and mouse controls", cx, super::Sub::Shortcuts)], t))
             .child(heading("Annotation Tools", t))

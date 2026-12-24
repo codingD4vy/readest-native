@@ -1,0 +1,14 @@
+--- blitz/packages/blitz-dom/src/util.rs
++++ blitz/packages/blitz-dom/src/util.rs
+@@ -158,6 +158,11 @@
+ pub(crate) fn parse_svg_image(source: &[u8]) -> Result<crate::node::SvgImageData, usvg::Error> {
+     let options = usvg::Options {
+         fontdb: Arc::clone(&*FONT_DB),
++        // What a picture names is no file of this device: usvg would look for one by that name.
++        image_href_resolver: usvg::ImageHrefResolver {
++            resolve_string: Box::new(|_, _| None),
++            ..Default::default()
++        },
+         ..Default::default()
+     };
+     crate::node::SvgImageData::from_data(source, &options)

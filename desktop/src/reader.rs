@@ -23,7 +23,7 @@ use gpui::{
 use readest_core::{
     epub::TocItem,
     library::{Book, Note, Settings, lock},
-    reader::{self, Ask, Page, Popup, Selection, Shown, Tell, Under},
+    reader::{self, Ask, Look, Page, Popup, Selection, Shown, Tell, Under},
     section::Image,
     style::{Geometry, PageStyle},
     sync::Do,
@@ -99,6 +99,7 @@ pub struct Reader {
     pub over: Option<crate::lookup::Over>,
     /// Where a press began, and whether it became a drag.
     press: Option<((f32, f32), bool)>,
+    pressed: Option<Instant>,
     /// Where a hand that drags the page last was.
     hand: Option<(f32, f32)>,
     wheel: (f32, Option<Instant>),
@@ -136,6 +137,9 @@ pub struct Reader {
     pub notebook: crate::notebook::Notebook,
     /// A paragraph or a word is seen by itself.
     pub solo: Option<crate::solo::Solo>,
+    /// A picture or a table is seen by itself; and the file of the picture a menu is about.
+    pub viewer: Option<crate::viewer::Viewer>,
+    pub file: Option<crate::viewer::File>,
     /// What is replaced in the book, in every book or in this.
     pub rules: Vec<readest_core::proofread::Rule>,
     _news: Task<()>,
@@ -216,8 +220,8 @@ impl Reader {
         });
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
-            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, rules, _news: news,
+            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
+            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -383,6 +387,21 @@ impl Readest {
                 if self.settings.sorted_t_o_c {
                     let (all, numbers) = (r.contents.clone(), r.numbers.clone());
                     r.side.turned(r.page.as_ref().and_then(|p| p.contents), true, &all, &numbers);
+                }
+            }
+            Tell::Picture(p) => self.view_picture(p, window, cx),
+            Tell::Table(table) => self.view_table(table, cx),
+            Tell::PictureFile { file, kind, at } => {
+                let place = r.area.get().origin + gpui::point(px(at.0), px(at.1));
+                r.file = Some((file, kind, place));
+                self.menu = Some(Menu::OnPicture);
+            }
+            Tell::Full(x, y) => {
+                let across = x / r.style.width;
+                if r.style.settings.disable_click || (0.375..=0.625).contains(&across) {
+                    r.ask(Ask::Look(Look::At(x, y)));
+                } else {
+                    self.clicked(x);
                 }
             }
             // It was written down already.
@@ -714,7 +733,7 @@ impl Readest {
             r.quick = true;
             r.ask(Ask::SelectWord(at.0, at.1));
         } else {
-            (r.press, r.did, r.quick) = (Some((at, false)), None, false);
+            (r.press, r.did, r.quick, r.pressed) = (Some((at, false)), None, false, Some(Instant::now()));
         }
         cx.notify();
     }
@@ -799,7 +818,7 @@ impl Readest {
         if r.drawing.is_some() {
             return self.draw_done(cx);
         }
-        let press = r.press.take();
+        let (press, since) = (r.press.take(), r.pressed.take());
         if let Some((_, true)) = press {
             // The last of what was selected is on its way.
             cx.spawn_in(window, async move |this, cx| {
@@ -811,6 +830,8 @@ impl Readest {
         if let Some((at, false)) = press {
             if r.selection.is_some() || r.chosen.is_some() {
                 r.close_popups();
+            } else if r.style.settings.image_viewer_gesture == "longPress" && since.is_some_and(|s| s.elapsed() > Duration::from_millis(500)) {
+                r.ask(Ask::Look(Look::At(at.0, at.1)));
             } else {
                 r.ask(Ask::Tap(at.0, at.1));
             }
@@ -921,6 +942,12 @@ impl Readest {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_move(cx.listener(Self::moved))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, _| {
+                if let Some(r) = this.reader.as_ref().filter(|r| r.drawing.is_none()) {
+                    let at = r.at(e.position);
+                    r.ask(Ask::Look(Look::File(at.0, at.1)));
+                }
+            }))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::grab))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::wheel))
@@ -970,6 +997,8 @@ impl Readest {
         .children(edge)
         .children(over)
         .children(self.render_solo(window, cx))
+        .children(self.render_viewer(window, cx))
+        .children(self.render_picture_menu(cx))
     }
 
     /// What the header and the footer say.
