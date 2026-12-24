@@ -180,6 +180,8 @@ pub struct Page<P> {
     pub zoom: f32,
     /// Where the window starts in the page area, when the book is a strip to scroll through.
     pub strip: Option<f32>,
+    /// The end of the book is seen.
+    pub end: bool,
 }
 
 #[derive(Clone)]
@@ -383,9 +385,10 @@ impl<'a, P: Clone> Reader<'a, P> {
             Doc::Pdf { pdf, .. } => Tell::Opened { contents: pdf.toc.clone(), fixed: true, printed: true, languages: Vec::new() },
         });
         let look = Self::look(&doc, &style);
+        let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(),
-            marks: HashMap::new(), at: (0, 0), zoom: 1.0, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0,
+            marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0,
             run: None, moving: false, selected: None, found: None, reached: None, spoken: None, aloud: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
@@ -502,7 +505,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Forward => self.through_history(false),
             Ask::Scroll(x, y) => {
                 let before = (self.at, self.over);
-                self.over.0 += x;
+                self.over.0 += if self.style.settings.lock_horizontal_pan { 0.0 } else { x };
                 if self.flows() { self.scroll(y)? } else { self.over.1 += y }
                 self.keep_over()?;
                 if (self.at, self.over) == before {
@@ -515,7 +518,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.show()
             }
             Ask::Zoom(zoom) => {
-                let zoom = zoom.clamp(0.25, 5.0);
+                let zoom = zoom.clamp(0.5, 5.0);
                 self.over.1 *= zoom / self.zoom;
                 self.zoom = zoom;
                 self.pictures.clear();
@@ -606,8 +609,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 format!("{g:?} {} {} {} {} {} {colors:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
             }
             Doc::Pdf { .. } => format!(
-                "{} {} {} {} {} {} {} {} {:?}",
-                style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
+                "{} {} {} {} {} {} {} {} {} {} {:?}",
+                s.contrast, s.webtoon_mode, style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
                 (s.apply_theme_to_p_d_f.then_some((style.paper, style.ink)), style.dark && s.invert_img_color_in_dark),
             ),
         }
@@ -801,6 +804,11 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.moved()
     }
 
+    /// Between two pages of a strip.
+    fn between(&self) -> f32 {
+        if self.style.settings.webtoon_mode { 0.0 } else { BETWEEN_PAGES }
+    }
+
     /// How large a page of a PDF is in a strip.
     fn strip_scale(&self, pdf: &Pdf, page: usize) -> f32 {
         let ((width, height), s) = (pdf.size(page), &self.style);
@@ -812,7 +820,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn height_of(&mut self, at: At) -> Result<f32> {
         match &self.doc {
             Doc::Epub(_) => Ok(self.section(at.0)?.tile_height(at.1)),
-            Doc::Pdf { pdf, .. } => Ok(pdf.size(at.0).1 * self.strip_scale(pdf, at.0) + BETWEEN_PAGES),
+            Doc::Pdf { pdf, .. } => Ok(pdf.size(at.0).1 * self.strip_scale(pdf, at.0) + self.between()),
         }
     }
 
@@ -1172,7 +1180,11 @@ impl<'a, P: Clone> Reader<'a, P> {
         let highest = sizes.iter().map(|s| s.1).fold(1.0, f32::max);
         let even: Vec<_> = sizes.iter().map(|s| (s.0 * highest / s.1, highest / s.1)).collect();
         let width: f32 = even.iter().map(|e| e.0).sum();
-        let fit = if s.settings.zoom_mode == "fit-width" { s.width / width } else { (s.width / width).min(room / highest) };
+        let fit = match s.settings.zoom_mode.as_str() {
+            "fit-width" => s.width / width,
+            "fit-height" => room / highest,
+            _ => (s.width / width).min(room / highest),
+        };
         let scale = fit * self.zoom;
         let (all_width, all_height) = (width * scale, highest * scale);
         let x = if all_width <= s.width { (s.width - all_width) / 2.0 } else { -self.over.0 };
@@ -1196,7 +1208,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 Doc::Epub(_) => (s.width, self.sections.get(&i).map_or(0.0, |section| section.tile_height(tile)), 1.0, 0.0),
                 Doc::Pdf { pdf, .. } => {
                     let ((width, height), scale) = (pdf.size(i), self.strip_scale(pdf, i));
-                    (width * scale, height * scale, scale, BETWEEN_PAGES)
+                    (width * scale, height * scale, scale, self.between())
                 }
             };
             let x = if width <= s.width { (s.width - width) / 2.0 } else { -self.over.0 };
@@ -1597,7 +1609,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 (image, paper)
             }
             Doc::Pdf { painter, .. } => {
-                let mut image = painter.paint(at.0, scale, colors, invert);
+                let mut image = painter.paint(at.0, scale, colors, invert, self.style.settings.contrast);
                 let paper = colors.map_or([if invert { 0 } else { 255 }; 3], |c| c.0);
                 take_out_paper(&mut image, paper);
                 (image, Some(paper))
@@ -1645,6 +1657,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             jumps: self.jumps,
             zoom: self.zoom,
             strip: self.flows().then(|| self.window().0),
+            end: self.at_end()?,
         };
         (self.tell)(Tell::Page(Box::new(page)));
         Ok(())

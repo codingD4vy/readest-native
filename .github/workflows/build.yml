@@ -3,6 +3,10 @@ name: Build
 on: [push, workflow_dispatch]
 permissions:
   contents: read
+# A newer push takes the place of a build that isn't done.
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   app:
     strategy:

@@ -530,11 +530,21 @@ settings! {
     copy_with_citation: bool = false,
     animated: bool = false,
     page_turn_style: String = "push".into(),
-    /// `fit-page` or `fit-width`, for PDFs, and for those scrolled through.
+    /// `fit-page`, `fit-width` or `fit-height`, for PDFs, and for those scrolled through.
     zoom_mode: String = "fit-page".into(),
     scrolled_zoom_mode: String = "fit-width".into(),
     /// `auto` or `none`: two pages side by side where they fit.
     spread_mode: String = "auto".into(),
+    /// In percent of what fits.
+    zoom_level: f32 = 100.0,
+    contrast: f32 = 100.0,
+    /// What it was before it was put back.
+    last_contrast: Option<f32> = None,
+    /// The pages of a strip lie on each other with nothing between.
+    webtoon_mode: bool = false,
+    lock_horizontal_pan: bool = false,
+    /// In percent of 20 px a second.
+    auto_scroll_speed: f32 = 100.0,
     keep_cover_spread: bool = true,
     /// For screens of electronic ink: no shades, shadows or washes; and, unless in color, highlights
     /// as the page's negative.
@@ -601,11 +611,11 @@ const VIEW: &[&str] = &[
     "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "fullscreenClickArea",
     "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
     "showInstantDrawButton", "copyWithCitation", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
-    "ttsPlayerStyle",
+    "ttsPlayerStyle", "webtoonMode", "autoScrollSpeed",
 ];
 
 /// Those that are only ever the book's.
-const BOOK: &[&str] = &["isGlobal", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread"];
+const BOOK: &[&str] = &["isGlobal", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan"];
 
 const OWN: &str = "viewSettings";
 

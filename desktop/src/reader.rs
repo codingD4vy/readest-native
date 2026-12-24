@@ -37,6 +37,10 @@ use std::{
 
 const HEADER: f32 = 44.;
 pub const FOOTER: f32 = 52.;
+/// Auto Scroll's paces, in percent.
+const SLOWEST: f32 = 25.;
+const FASTEST: f32 = 500.;
+const PACE: f32 = 5.;
 
 pub type Shot = Page<Arc<RenderImage>>;
 
@@ -46,6 +50,12 @@ struct Way {
     to: Option<usize>,
     forward: bool,
     _until: Task<()>,
+}
+
+/// Auto Scroll, as it goes.
+pub struct Auto {
+    last: Instant,
+    pub rests: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -103,6 +113,8 @@ pub struct Reader {
     quick: bool,
     /// Until the pointer goes away, for lying still.
     idle: Option<Task<()>>,
+    /// The strip moves by itself: how much is left over from the last step, and since when; and whether it rests.
+    pub auto: Option<Auto>,
     /// Turns the clock.
     _clock: Task<()>,
     /// The way back from a jump, and then on again, offered for a while.
@@ -164,7 +176,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, _clock: clock, way: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(cx), drawing: None, negatives: Default::default(), _news: news,
+            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(cx), drawing: None, negatives: Default::default(), _news: news,
         })
     }
 
@@ -439,6 +451,7 @@ impl Readest {
             "}" | "{" if r.listening.heard.is_some() => r.ask(Ask::Aloud(readest_core::reader::Aloud::Step { on: key == "}", sentence: false })),
             _ if command => {}
             "j" if shift => self.set(|s| s.scrolled = !s.scrolled),
+            "a" if shift => self.toggle_auto(),
             "d" if strip => r.ask(Ask::Scroll(0., r.style.height / 2.)),
             "u" if strip => r.ask(Ask::Scroll(0., -r.style.height / 2.)),
             "h" | "l" if shift => {
@@ -447,6 +460,11 @@ impl Readest {
             }
             "right" | "down" | "pagedown" | "l" | "j" => r.ask(Ask::Turn(1)),
             "left" | "up" | "pageup" | "h" | "k" => r.ask(Ask::Turn(-1)),
+            "space" if r.auto.is_some() => {
+                if let Some(auto) = &mut r.auto {
+                    auto.rests = !auto.rests;
+                }
+            }
             "space" if r.listening.heard.is_some() && !shift => r.ask(Ask::Aloud(readest_core::reader::Aloud::Toggle)),
             "space" => r.ask(Ask::Turn(if shift { -1 } else { 1 })),
             "home" => r.ask(Ask::Fraction(0.)),
@@ -455,6 +473,7 @@ impl Readest {
             "s" => self.set(|s| s.is_side_bar_visible = !s.is_side_bar_visible),
             "enter" => r.bars = !r.bars,
             "escape" if any => r.close_popups(),
+            "escape" if r.auto.is_some() => r.auto = None,
             "escape" if r.note().is_some() => r.ask(Ask::CloseNote),
             "escape" if r.bars => r.bars = false,
             "escape" if self.settings.is_side_bar_visible && !self.settings.is_side_bar_pinned => self.set(|s| s.is_side_bar_visible = false),
@@ -480,7 +499,10 @@ impl Readest {
         let Some(r) = &self.reader else { return };
         if r.fixed {
             let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
-            r.ask(Ask::Zoom(if by == 0 { 1. } else { ((zoom + 0.1 * by as f32) * 10.).round() / 10. }));
+            let zoom = (if by == 0 { 1. } else { ((zoom + 0.1 * by as f32) * 10.).round() / 10. }).clamp(0.5, 5.);
+            r.ask(Ask::Zoom(zoom));
+            // The book is opened as large again.
+            self.set(|s| s.zoom_level = zoom * 100.);
         } else {
             self.set(|s| {
                 let to = if by == 0 { 16. } else { s.default_font_size + by as f32 };
@@ -707,6 +729,7 @@ impl Readest {
             r.ask(if r.note().is_some() { Ask::ScrollNote(step) } else { Ask::Scroll(0., step) });
             window.request_animation_frame();
         }
+        self.scroll_by_itself(window, cx);
         let r = self.reader.as_ref().expect("an open book");
         let menu = matches!(self.menu, Some(Menu::Page));
         let drawing = r.drawing.is_some();
@@ -754,6 +777,7 @@ impl Readest {
                 el.child(div().absolute().inset_0().opacity(shown).child(self.render_header(window, cx)).child(self.render_footer(window, cx)).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
             })
             .children(self.render_back_to_voice(cx))
+            .when(shown == 0., |el| el.children(self.render_auto(cx)))
             .children(card);
         let side = s.is_side_bar_visible.then(|| self.render_side(window, cx).into_any_element());
         div().size_full().relative().flex().bg(t.base100).map(|el| {
@@ -866,6 +890,82 @@ impl Readest {
             .child(zone(div()).flex().justify_end().children(place.map(|place| pill(div(), under).child(place))));
         lines.push(line.into_any_element());
         lines
+    }
+
+    /// Starts Auto Scroll, or ends it.
+    pub fn toggle_auto(&mut self) {
+        let strip = self.settings.scrolled;
+        if let Some(r) = &mut self.reader {
+            r.auto = if r.auto.is_some() || !strip { None } else { Some(Auto { last: Instant::now(), rests: false }) };
+        }
+    }
+
+    fn scroll_by_itself(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Something open over the page holds it.
+        let held = self.menu.is_some() || self.dialog.is_some();
+        let speed = 20. * self.settings.auto_scroll_speed / 100.;
+        let Some(r) = &mut self.reader else { return };
+        if !r.style.settings.scrolled {
+            r.auto = None;
+        }
+        let Some(auto) = &mut r.auto else { return };
+        if held || auto.rests || r.selection.is_some() {
+            auto.last = Instant::now();
+            return;
+        }
+        if r.page.as_ref().is_some_and(|p| p.end) {
+            r.auto = None;
+            return self.say("End of book", false, cx);
+        }
+        let step = speed * auto.last.elapsed().as_secs_f32();
+        // Whole pixels, so that letters stay sharp.
+        let step = (step * r.style.scale).floor() / r.style.scale;
+        if step > 0. {
+            // The part of a pixel left over counts for the next.
+            auto.last += Duration::from_secs_f32(step / speed);
+            r.ask(Ask::Scroll(0., step.min(120.)));
+        }
+        window.request_animation_frame();
+    }
+
+    /// Slower, faster, rest and end, under the page.
+    fn render_auto(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (t, speed) = (self.theme, self.settings.auto_scroll_speed);
+        let auto = self.reader.as_ref()?.auto.as_ref()?;
+        let button = |name: &'static str, label: &'static str, can: bool, cx: &mut Context<Self>, does: fn(&mut Self)| {
+            ui::mute_button(name, 18., label.into(), &t).rounded_full().p(px(6.)).when(!can, |el| el.opacity(0.3)).on_click(cx.listener(move |this, _, _, cx| {
+                does(this);
+                cx.notify();
+            }))
+        };
+        fn pace(this: &mut Readest, by: f32) {
+            this.set(|s| s.auto_scroll_speed = (s.auto_scroll_speed + by).clamp(SLOWEST, FASTEST));
+        }
+        let line = || div().mx_1().h_4().w(px(1.)).bg(t.faint(0.1));
+        let pill = div()
+            .occlude()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py(px(6.))
+            .rounded_full()
+            .bg(t.base300)
+            .border_1()
+            .border_color(t.faint(0.1))
+            .raised(&t, 1., 3., 0.1)
+            .child(button("FiMinus", "Slower", speed > SLOWEST, cx, |this| pace(this, -PACE)))
+            .child(div().min_w(px(56.)).flex().justify_center().font_weight(FontWeight::MEDIUM).child(format!("{speed:.0}%")))
+            .child(button("FiPlus", "Faster", speed < FASTEST, cx, |this| pace(this, PACE)))
+            .child(line())
+            .child(button(if auto.rests { "MdPlayArrow" } else { "MdOutlinePause" }, if auto.rests { "Play" } else { "Pause" }, true, cx, |this| {
+                if let Some(auto) = this.reader.as_mut().and_then(|r| r.auto.as_mut()) {
+                    auto.rests = !auto.rests;
+                }
+            }))
+            .child(line())
+            .child(button("MdClose", "Exit Auto Scroll", true, cx, Self::toggle_auto));
+        Some(div().absolute().left_0().right_0().bottom_6().flex().justify_center().child(pill))
     }
 
     /// The outline of a battery, as full as it is.
@@ -1055,7 +1155,9 @@ impl Readest {
         };
         let (cover, themed, strip) = (s.keep_cover_spread, s.apply_theme_to_p_d_f, s.scrolled);
         let two = s.spread_mode != "none" && !strip;
-        let wide = if strip { s.scrolled_zoom_mode == "fit-width" } else { s.zoom_mode == "fit-width" };
+        let fits = if strip { &s.scrolled_zoom_mode } else { &s.zoom_mode }.clone();
+        let (contrast, webtoon, locked, auto) = (s.contrast, s.webtoon_mode, s.lock_horizontal_pan, r.auto.is_some());
+        let toggled = |label: &'static str, on: bool| (label, ui::check(on));
         fn zoom_mode(s: &mut readest_core::library::Settings, to: &str) {
             if s.scrolled { s.scrolled_zoom_mode = to.into() } else { s.zoom_mode = to.into() }
         }
@@ -1072,6 +1174,27 @@ impl Readest {
                         .child(ui::link(format!("{:.0}%", zoom * 100.), t.text).on_click(cx.listener(|this, _, _, _| this.larger(0))))
                         .child(round("MdZoomIn", "Zoom In", false).on_click(cx.listener(|this, _, _, _| this.larger(1)))),
                 )
+                .child({
+                    let step = |name: &'static str, label: &'static str, by: f32, can: bool, cx: &mut Context<Self>| {
+                        round(name, label, false).when(!can, |el| el.opacity(0.4)).on_click(cx.listener(move |this, _, _, cx| {
+                            this.set(|s| s.contrast = (s.contrast + by).clamp(50., 300.));
+                            cx.notify();
+                        }))
+                    };
+                    let last = s.last_contrast.filter(|_| contrast == 100.).map_or("Reset Contrast".into(), |l| format!("Contrast {l:.0}%"));
+                    let now = div().id("contrast").role(gpui::Role::Button).aria_label("Reset Contrast").tooltip(ui::tip(last, &t)).w_1_2().h_8().flex().items_center().justify_center().gap_1().rounded_md().cursor_pointer().hover(move |s| s.bg(t.base300));
+                    div()
+                        .mt_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(step("MdRemove", "Decrease Contrast", -10., contrast > 50., cx))
+                        .child(now.child(icon("MdContrast", 16., t.text)).child(format!("{contrast:.0}%")).on_click(cx.listener(|this, _, _, cx| {
+                            this.set(|s| if s.contrast == 100. { s.contrast = s.last_contrast.unwrap_or(100.) } else { (s.last_contrast, s.contrast) = (Some(s.contrast), 100.) });
+                            cx.notify();
+                        })))
+                        .child(step("MdAdd", "Increase Contrast", 10., contrast < 300., cx))
+                })
                 .child(
                     div()
                         .my_2()
@@ -1082,20 +1205,44 @@ impl Readest {
                         .child(set("TbColumns2", "Auto Spread", two, cx, |s| (s.spread_mode, s.scrolled) = ("auto".into(), false)))
                         .child(set("TbCarouselVertical", "Vertical Scrolling", strip, cx, |s| s.scrolled = true))
                         .child(div().w(px(1.)).h_6().bg(t.base300))
-                        .child(set("IoMdExpand", "Fit Page", !wide, cx, |s| zoom_mode(s, "fit-page")))
-                        .child(set("TbArrowAutofitWidth", "Fit Width", wide, cx, |s| zoom_mode(s, "fit-width"))),
+                        .child(set("IoMdExpand", "Fit Page", fits == "fit-page", cx, |s| zoom_mode(s, "fit-page")))
+                        .child(set("TbArrowAutofitWidth", "Fit Width", fits == "fit-width", cx, |s| zoom_mode(s, "fit-width")))
+                        .when(!strip, |el| el.child(set("TbArrowAutofitHeight", "Fit Height", fits == "fit-height", cx, |s| zoom_mode(s, "fit-height")))),
                 )
                 .child(if two {
                     self.pick("Separate Cover Page", ui::check(cover), cx, move |this, _, _| this.set(|s| s.keep_cover_spread = !cover))
                 } else {
                     item("Separate Cover Page", ui::check(cover), &t).opacity(0.4).cursor_default()
                 })
-                .child(self.pick("Apply Theme Colors", ui::check(themed), cx, move |this, _, _| this.set(|s| s.apply_theme_to_p_d_f = !themed)))
+                .child({
+                    let (label, mark) = toggled("Lock Horizontal Panning", locked);
+                    self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.lock_horizontal_pan = !locked))
+                })
                 .child(rule(&t).bg(t.base300))
             })
             .when(!r.fixed, |el| {
                 let scrolled = self.pick("Scrolled Mode", ui::check(strip), cx, move |this, _, _| this.set(|s| s.scrolled = !strip));
-                el.child(scrolled.child(ui::keys("Shift+J", &t))).child(rule(&t).bg(t.base300))
+                el.child(scrolled.child(ui::keys("Shift+J", &t)))
+            })
+            // ponytail: pages that turn need Readest's wipe from line to line; until then it is for strips.
+            .child(if strip {
+                self.pick("Auto Scroll", ui::check(auto), cx, |this, _, _| this.toggle_auto()).child(ui::keys("Shift+A", &t))
+            } else {
+                item("Auto Scroll", "", &t).opacity(0.4).cursor_default().child(ui::keys("Shift+A", &t))
+            })
+            .when(r.fixed, |el| {
+                el.child(self.pick("Apply Theme Colors", ui::check(themed), cx, move |this, _, _| this.set(|s| s.apply_theme_to_p_d_f = !themed)))
+            })
+            .child(rule(&t).bg(t.base300))
+            .when(r.fixed, |el| {
+                let (label, mark) = toggled("Webtoon Mode", webtoon);
+                el.child(self.pick(label, mark, cx, move |this, _, _| {
+                    this.set(|s| (s.webtoon_mode, s.scrolled) = (!webtoon, s.scrolled || !webtoon));
+                    if !webtoon {
+                        this.larger(0);
+                    }
+                }))
+                .child(rule(&t).bg(t.base300))
             })
             .child(if self.account.is_some() {
                 self.pick(self.synced(), "MdSync", cx, |this, _, _| {

@@ -52,7 +52,7 @@ pub fn info(path: &Path) -> Result<Info> {
     let text = |t: &Option<Box<[u8]>>| t.as_deref().map(text_string).unwrap_or_default().trim().to_owned();
     let about = pdf.file.metadata();
     let (width, height) = pdf.size(0);
-    let page = Painter::new(&pdf).paint(0, (400.0 / width).min(600.0 / height), None, false);
+    let page = Painter::new(&pdf).paint(0, (400.0 / width).min(600.0 / height), None, false, 100.0);
     let mut cover = std::io::Cursor::new(Vec::new());
     let encoder = image::codecs::png::PngEncoder::new(&mut cover);
     let encoded = image::ImageEncoder::write_image(encoder, &page.pixels, page.width, page.height, image::ExtendedColorType::Rgba8);
@@ -150,7 +150,7 @@ impl<'a> Painter<'a> {
 
     /// A page at `scale` pixels a point: as it is, or in the theme's background and text colors.
     /// With `invert` its pictures are part of that; on their own, everything is light on dark.
-    pub fn paint(&mut self, page: usize, scale: f32, colors: Option<([u8; 3], [u8; 3])>, invert: bool) -> Image {
+    pub fn paint(&mut self, page: usize, scale: f32, colors: Option<([u8; 3], [u8; 3])>, invert: bool, contrast: f32) -> Image {
         // The cache only grows.
         self.painted += 1;
         if self.painted % 100 == 0 {
@@ -176,6 +176,11 @@ impl<'a> Painter<'a> {
             }
         } else if invert {
             crate::tint::invert_page(&mut pixels);
+        }
+        if contrast != 100.0 {
+            // As CSS has it: away from the middle gray.
+            let table: Vec<u8> = (0..256).map(|v| ((v as f32 - 127.5) * contrast / 100.0 + 127.5).clamp(0.0, 255.0) as u8).collect();
+            pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| (0..3).for_each(|i| p[i] = table[usize::from(p[i])]));
         }
         Image { width: painted.width().into(), height: painted.height().into(), opaque: true, pixels }
     }

@@ -64,13 +64,13 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 ## Not there yet
 
 - An Android app. The core is meant for it too; its screens are to be written.
-- Auto scroll, paragraph mode and speed reading
+- Paragraph mode, speed reading, and auto scroll over pages that turn (it works in scrolled mode)
 - Dictionaries, translation, proofreading
-- The Language, Integrations and AI pages of Settings, and some rows of the others
+- Of Settings: the Language, Integrations and AI pages; paging animation, shortcuts and the toolbar to customize; the reading ruler, code and dialogue highlighting; the voice library, media controls and audio cache of Read Aloud
+- Of the menus: reading statistics, vocabulary, a window for each book, and Advanced Settings; for PDFs trimmed margins, split pages and horizontal scrolling
 - Of Read Aloud: voices without a connection, audio kept for offline use, voice previews and favorites
-- The notebook, statistics, editing a book's details, OPDS catalogs, the image viewer
+- The notebook, editing a book's details, OPDS catalogs, the image viewer
 - MOBI, AZW3, FB2, CBZ, TXT and Markdown
-- Settings for one book: they are for all
 - Vertical and right-to-left books open, but are laid out wrong. Small kana stand beside their kanji, and tables wider than the page are cut off.
 - KOReader doesn't follow the places read here
 
@@ -78,4 +78,4 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 `READEST_NATIVE_TIMES=1` prints how long the shelf and each page took to be drawn; `READEST_NATIVE_HOME` moves the library. `cargo run -p readest-core --example screen -- BOOK OUT.png` paints a screen of a book to a file.
 
-AGPL-3.0, as Readest. The fonts (Inter, Bitter) are under the Open Font License, the icons under the licenses in `desktop/assets/icons/README.md`.
+AGPL-3.0, as Readest. The fonts are under the Open Font License and, Roboto Slab, the Apache License (`core/fonts/OFL.txt`), the background pictures are Readest's, the icons under the licenses in `desktop/assets/icons/README.md`.
