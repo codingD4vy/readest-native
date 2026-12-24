@@ -20,6 +20,7 @@ mod media;
 mod motion;
 mod page;
 mod reader;
+mod ruler;
 mod settings;
 mod shelf;
 mod sidebar;
@@ -84,6 +85,8 @@ pub enum Pull {
     Side,
     /// A popup: its corner or its title, from where, and where it was.
     Popup { grip: bool, from: (gpui::Point<Pixels>, readest_core::section::Rect) },
+    /// The reading ruler: where the pointer was, and where it was.
+    Ruler(f32, f32),
 }
 
 pub struct Transfer {
@@ -758,10 +761,14 @@ impl Render for Readest {
             // Over all, so that nothing else hears of the pointer.
             .when_some(self.pull, |el, pull| {
                 el.child(
-                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } => CursorStyle::ClosedHand })
+                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } => CursorStyle::ClosedHand, Pull::Ruler(..) => CursorStyle::ResizeUpDown })
                         .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
                             if e.pressed_button != Some(MouseButton::Left) {
                                 this.pull = None;
+                                return cx.notify();
+                            }
+                            if let Pull::Ruler(from, top) = pull {
+                                this.drag_ruler((from, top), f32::from(e.position.y));
                                 return cx.notify();
                             }
                             if let Pull::Popup { grip, from } = pull {
@@ -774,8 +781,10 @@ impl Render for Readest {
                             cx.notify();
                         }))
                         .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                            if let Some(Pull::Popup { grip: true, .. }) = this.pull.take() {
-                                this.popup_pulled(window, cx);
+                            match this.pull.take() {
+                                Some(Pull::Popup { grip: true, .. }) => this.popup_pulled(window, cx),
+                                Some(Pull::Ruler(..)) => this.ruler_dragged(),
+                                _ => {}
                             }
                             cx.notify();
                         })),

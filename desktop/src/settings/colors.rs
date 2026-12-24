@@ -140,6 +140,7 @@ impl Readest {
             .child(div().mt_6().px_4().child(self.toggle("Override Book Color", s.override_color, cx, |s, on| s.override_color = on)))
             .child(self.background_part(cx))
             .child(self.highlight_part(cx))
+            .child(self.marks_part(cx))
     }
 
     fn import_textures(&mut self, cx: &mut Context<Self>) {
@@ -245,6 +246,73 @@ impl Readest {
             .child(self.scoped("Background Image", shelf, cx, |this, shelf| this.of_shelf.1 = shelf).mb_2())
             .child(div().flex().flex_wrap().gap_4().children(cards).child(import))
             .children(more)
+    }
+
+    /// The ruler, programs, and what is said.
+    fn marks_part(&self, cx: &mut Context<Self>) -> Div {
+        let (t, s) = (self.theme, &self.settings);
+        let on = s.reading_ruler_enabled;
+        let line = s.reading_ruler_style == "line";
+        let color = if line {
+            div().when(on, |el| el.child(self.color_input("ruler-line", "Ruler Color", theme::read(&s.reading_ruler_line_color).unwrap_or(0x808080), false, cx, |this, c, _| this.set(|s| s.reading_ruler_line_color = hex(c)))))
+        } else {
+            let dots = [("transparent", None), ("yellow", Some(0xfacc15)), ("green", Some(0x4ade80)), ("blue", Some(0x60a5fa)), ("rose", Some(0xfb7185))].map(|(name, color)| {
+                let now = s.reading_ruler_color == name;
+                div().id(name).role(gpui::Role::Button).aria_label(name).size_8().rounded_full().border_2().border_color(if now { t.text } else { gpui::transparent_black() }).p(px(1.))
+                    .child(div().size_full().rounded_full().map(|el| match color { Some(c) => el.bg(theme::hsla(c)), None => el.border_1().border_color(t.faint(0.2)) }))
+                    .map(|el| if on { el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                        this.set(|s| s.reading_ruler_color = name.into());
+                        cx.notify();
+                    })) } else { el.opacity(0.5) })
+            });
+            div().flex().gap_2().children(dots)
+        };
+        let ruler = card([
+            self.toggle("Enable Reading Ruler", on, cx, |s, v| s.reading_ruler_enabled = v),
+            self.choice_if(on, "Ruler Style", &s.reading_ruler_style, options([("band", "Band"), ("line", "Line")]), cx, |s, v| s.reading_ruler_style = v),
+            if line {
+                self.number_if(on, "Line Thickness", s.reading_ruler_line_thickness, 1., (1., 8.), cx, |s, v| s.reading_ruler_line_thickness = v)
+            } else {
+                self.number_if(on, "Lines to Highlight", s.reading_ruler_lines, 1., (1., 6.), cx, |s, v| s.reading_ruler_lines = v)
+            },
+            row("Ruler Color", div().py_2().child(color)),
+            self.number_if(on, "Opacity", s.reading_ruler_opacity, 0.1, (0.1, 0.9), cx, |s, v| s.reading_ruler_opacity = v),
+        ], &t);
+        let languages = readest_core::marked::LANGUAGES.map(|l| (l.into(), if l == "auto-detect" { "Auto".into() } else { SharedString::from(l) })).to_vec();
+        let code = card([
+            self.toggle("Enable Highlighting", s.code_highlighting, cx, |s, v| s.code_highlighting = v),
+            row("Code Language", div().w(px(160.)).when(!s.code_highlighting, |el| el.opacity(0.5)).child(self.select("Code Language", &s.code_language, languages, false, cx, |this, v, _| this.set(|s| s.code_language = v)))),
+        ], &t);
+        let own = s.dialogue_highlight_custom_color;
+        let mut said = vec![self.toggle_noted(true, "Background", if !s.dialogue_highlight { "Off" } else if own { "Custom" } else { "Follows the theme color" }, s.dialogue_highlight, cx, |s, v| s.dialogue_highlight = v)];
+        if s.dialogue_highlight {
+            let sides = [("Auto", false), ("Custom", true)].map(|(label, to)| {
+                segment(label, own == to, &t).child(label).on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|s| s.dialogue_highlight_custom_color = to);
+                    cx.notify();
+                }))
+            });
+            said.push(row("Background Style", track(&t).children(sides)));
+        }
+        if s.dialogue_highlight && own {
+            said.push(row("Background Color", self.color_input("dialogue-back", "Background Color", theme::read(&s.dialogue_highlight_color).unwrap_or(0xfacc15), false, cx, |this, c, _| this.set(|s| s.dialogue_highlight_color = hex(c)))));
+        }
+        let colored = s.dialogue_highlight_custom_text_color;
+        said.push(self.toggle_noted(true, "Text Color", if colored { "Custom" } else { "Default" }, colored, cx, |s, v| {
+            s.dialogue_highlight_custom_text_color = v;
+            if s.dialogue_highlight_text_color.is_empty() {
+                s.dialogue_highlight_text_color = "#808080".into();
+            }
+        }));
+        if colored {
+            said.push(row("Color", self.color_input("dialogue-text", "Text Color", theme::read(&s.dialogue_highlight_text_color).unwrap_or(0x808080), false, cx, |this, c, _| this.set(|s| s.dialogue_highlight_text_color = hex(c)))));
+        }
+        said.push(self.choice("Weight", &s.dialogue_highlight_weight, options([("normal", "Normal"), ("slightly-heavier", "Slightly heavier"), ("bold", "Bold")]), cx, |s, v| s.dialogue_highlight_weight = v));
+        said.push(self.toggle_noted(true, "Italic Text", "Mark italic text like dialogue", s.dialogue_highlight_italic, cx, |s, v| s.dialogue_highlight_italic = v));
+        div()
+            .child(heading("Reading Ruler", &t)).child(ruler)
+            .child(heading("Code Highlighting", &t)).child(code)
+            .child(heading("Dialogue Highlighting", &t)).child(card(said, &t))
     }
 
     /// A color's name, to be written another.

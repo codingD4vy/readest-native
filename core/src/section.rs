@@ -228,6 +228,7 @@ impl Section {
             HtmlDocument::from_html(&source, config)
         };
         doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(&style::frame(g)));
+        crate::marked::mark(&mut doc, style);
         crate::prepare::prepare(&mut doc, style, g.text_width, g.text_height);
         doc
     }

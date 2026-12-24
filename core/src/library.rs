@@ -598,6 +598,27 @@ settings! {
     annotation_toolbar_items: Vec<String> = ["copy", "highlight", "annotate", "search", "dictionary", "translate", "tts", "proofread"].map(Into::into).into(),
     /// Keys the reader chose, by Readest's names of what they do.
     custom_shortcuts: std::collections::BTreeMap<String, Vec<String>> = Default::default(),
+    code_highlighting: bool = false,
+    code_language: String = "auto-detect".into(),
+    /// What is said is set apart: by what is behind it, its color, its weight.
+    dialogue_highlight: bool = false,
+    dialogue_highlight_custom_color: bool = false,
+    dialogue_highlight_color: String = "#facc15".into(),
+    dialogue_highlight_custom_text_color: bool = false,
+    dialogue_highlight_text_color: String = String::new(),
+    dialogue_highlight_italic: bool = false,
+    /// `normal`, `slightly-heavier` or `bold`.
+    dialogue_highlight_weight: String = "normal".into(),
+    reading_ruler_enabled: bool = false,
+    reading_ruler_lines: f32 = 2.0,
+    /// Where it was let go of last, in percent of the page's height.
+    reading_ruler_position: f32 = 33.0,
+    reading_ruler_opacity: f32 = 0.5,
+    reading_ruler_color: String = "transparent".into(),
+    /// `band` or `line`.
+    reading_ruler_style: String = "band".into(),
+    reading_ruler_line_color: String = "#808080".into(),
+    reading_ruler_line_thickness: f32 = 2.0,
     dictionary_settings: Dictionaries = Dictionaries::default(),
     custom_dictionaries: Vec<Imported> = Vec::new(),
     /// When the system is told what is read: `sentence`, `paragraph` or `chapter`.
@@ -637,7 +658,9 @@ const VIEW: &[&str] = &[
     "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "fullscreenClickArea",
     "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
     "showInstantDrawButton", "copyWithCitation", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
-    "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "webtoonMode", "autoScrollSpeed",
+    "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
+    "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
+    "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed",
 ];
 
 /// Those that are only ever the book's.

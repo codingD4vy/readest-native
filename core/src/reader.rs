@@ -175,6 +175,8 @@ pub struct Page<P> {
     pub spoken: Vec<Rect>,
     /// What isn't read aloud yet, where that is to be hidden: text, and pictures (`true`).
     pub ahead: Vec<(Rect, bool)>,
+    /// Where lines of text are, for a ruler to go by where there is one.
+    pub columns: Vec<crate::ruler::Column>,
     /// The note over the page.
     pub note: Option<Popup<P>>,
     /// What is drawn on the page, and where that picture goes; and what is picked of it.
@@ -1449,6 +1451,23 @@ impl<'a, P: Clone> Reader<'a, P> {
         Ok(out)
     }
 
+    /// The lines on the screen, by columns, if the reader has a ruler.
+    fn columns(&mut self, screen: &[At], places: &[(Rect, f32)]) -> Result<Vec<crate::ruler::Column>> {
+        if !self.style.settings.reading_ruler_enabled || self.fixed() {
+            return Ok(Vec::new());
+        }
+        let mut all: Vec<Vec<Rect>> = Vec::new();
+        for (&(i, tile), &(place, scale)) in screen.iter().zip(places) {
+            let text = self.section(i)?.after(tile, None).into_iter().filter(|r| !r.1).map(|(r, _)| r.placed(scale, place.x, place.y));
+            // A strip is one column, whatever it is cut into.
+            match all.last_mut().filter(|_| self.style.settings.scrolled) {
+                Some(one) => one.extend(text),
+                None => all.push(text.collect()),
+            }
+        }
+        Ok(all.iter().filter_map(|c| crate::ruler::column(c, self.style.height)).collect())
+    }
+
     /// Where on the screen is what wasn't read aloud yet.
     fn ahead(&mut self) -> Result<Vec<(Rect, bool)>> {
         use crate::speech::text::At;
@@ -1823,6 +1842,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let marked = [self.found.clone(), self.reached.clone(), self.spoken.clone()].map(|part| part.map_or(Ok(Vec::new()), |part| self.rects(&part)));
         let [found, reached, spoken] = marked;
         let (found, reached, spoken, ahead) = (found?, reached?, spoken?, self.ahead()?);
+        let columns = self.columns(&screen, &places)?;
         let ((number, numbers), printed, contents) = (self.told_number()?, self.printed()?, self.contents_entry());
         let left = self.left(contents)?;
         let (i, part) = self.progress()?;
@@ -1836,7 +1856,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         });
         let (ink, picked) = self.inked()?;
         let page = Page {
-            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, printed, left, progress, found, reached, spoken, ahead, back,
+            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, printed, left, progress, found, reached, spoken, ahead, columns, back,
             note: self.popup(),
             contents,
             highlights: self.shown.clone(),

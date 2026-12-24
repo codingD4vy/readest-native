@@ -278,6 +278,7 @@ impl Readest {
         let marks = self.marks(page.as_deref());
         let lines = r.drawing.as_ref().map(|d| d.over(&self.settings, r.style.width).0).unwrap_or_default();
         let below = px(readest_core::style::Geometry::band_below(&r.style.settings));
+        let tint = self.ruler_tint();
         canvas(|_, _, _| (), move |bounds, _, window, _| {
             if !moves {
                 area.set(bounds);
@@ -290,7 +291,6 @@ impl Readest {
             within(seen, window, |window| {
                 let last = page.tiles.len().saturating_sub(1);
                 for (i, tile) in page.tiles.iter().enumerate() {
-                    let whole = whole(tile, origin, window);
                     if let Some(paper) = tile.paper {
                         let left = if i == 0 { 0. } else { tile.rect.x };
                         let right = if i == last { f32::from(bounds.size.width) } else { tile.rect.x + tile.rect.width };
@@ -299,8 +299,14 @@ impl Readest {
                             Some(_) => tile.rect,
                             None => Rect { x: left, y: 0., width: right - left, height: f32::from(bounds.size.height) },
                         };
-                        window.paint_quad(fill(if fixed { whole } else { quad(&beside, origin) }, theme::hsla(r << 16 | g << 8 | b)));
+                        window.paint_quad(fill(if fixed { whole(tile, origin, window) } else { quad(&beside, origin) }, theme::hsla(r << 16 | g << 8 | b)));
                     }
+                }
+                if let Some((r, color)) = &tint {
+                    window.paint_quad(fill(quad(r, origin), *color).corner_radii(px(16.)));
+                }
+                for tile in &page.tiles {
+                    let whole = whole(tile, origin, window);
                     marks.paint(tile, false, origin, window);
                     // The last tile of a chapter's strip ends before its picture does.
                     let part = if page.strip.is_some() && !fixed { quad(&tile.rect, origin) } else { whole };

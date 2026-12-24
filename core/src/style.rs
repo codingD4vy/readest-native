@@ -273,6 +273,7 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
             "
         );
     }
+    css += &crate::marked::sheet(style, &link);
     css += &s.user_stylesheet;
     if g.note {
         css += "\n.duokan-footnote-content, .duokan-footnote-item { display: block !important; }
@@ -519,10 +520,10 @@ pub fn dress(source: &str, sheet: &str, style: &PageStyle, width: f32) -> String
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    fn style(width: f32, dark: bool) -> PageStyle {
+    pub fn style(width: f32, dark: bool) -> PageStyle {
         PageStyle {
             width, height: 820.0, scale: 1.0, paper: [255; 3], ink: if dark { [224; 3] } else { [23; 3] }, link: [0, 0, 238], dark,
             settings: Settings::default(),

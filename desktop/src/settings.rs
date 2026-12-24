@@ -75,7 +75,10 @@ impl Tab {
                 header_footer_font_size header_footer_text_color header_footer_background header_footer_bg_opacity),
             Tab::Theme => back!(theme_mode theme_color library_theme_mode library_theme_color override_color invert_img_color_in_dark transparent_image_background
                 highlight_opacity background_texture_id background_opacity background_size library_background_texture_id library_background_opacity
-                library_background_size custom_highlight_colors default_highlight_labels),
+                library_background_size custom_highlight_colors default_highlight_labels code_highlighting code_language dialogue_highlight
+                dialogue_highlight_custom_color dialogue_highlight_color dialogue_highlight_custom_text_color dialogue_highlight_text_color dialogue_highlight_italic
+                dialogue_highlight_weight reading_ruler_enabled reading_ruler_lines reading_ruler_opacity reading_ruler_color reading_ruler_style reading_ruler_line_color
+                reading_ruler_line_thickness),
             Tab::Behavior => back!(scrolled no_continuous_scroll scrolling_overlap hide_scrollbar disable_click fullscreen_click_area swap_click_area
                 disable_double_click show_pagination_buttons stable_page_numbers enable_annotation_quick_actions show_instant_draw_button copy_with_citation
                 is_eink),

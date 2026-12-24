@@ -131,6 +131,7 @@ pub struct Reader {
     pub listening: Listening,
     pub drawing: Option<crate::drawing::Drawing>,
     pub negatives: crate::page::Negatives,
+    pub ruler: crate::ruler::Ruler,
     _news: Task<()>,
 }
 
@@ -190,7 +191,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), _news: news,
+            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), _news: news,
         })
     }
 
@@ -367,6 +368,7 @@ impl Readest {
                 if r.chosen.is_some() && r.shown().is_none() {
                     (r.chosen, r.reading, r.writing) = (None, false, None);
                 }
+                self.ruler_on_page();
             }
             Tell::Selection(selection) => {
                 if selection.is_some() {
@@ -442,7 +444,7 @@ impl Readest {
         } else {
             let by = if s.fullscreen_click_area || (across > 0.5) != s.swap_click_area { 1 } else { -1 };
             r.did = Some(Did::Turn(by));
-            r.ask(Ask::Turn(by));
+            self.turn(by);
         }
     }
 
@@ -522,8 +524,8 @@ impl Readest {
             }
             "onGoUp" if tall => r.ask(Ask::Scroll(0., -80.)),
             "onGoDown" if tall => r.ask(Ask::Scroll(0., 80.)),
-            "onGoRight" | "onGoDown" | "onGoNext" => r.ask(Ask::Turn(1)),
-            "onGoLeft" | "onGoUp" | "onGoPrev" => r.ask(Ask::Turn(-1)),
+            "onGoRight" | "onGoDown" | "onGoNext" => self.turn(1),
+            "onGoLeft" | "onGoUp" | "onGoPrev" => self.turn(-1),
             "onGoPrevSection" => r.ask(Ask::Section(-1)),
             "onGoNextSection" => r.ask(Ask::Section(1)),
             "onGoHalfPageDown" if strip => r.ask(Ask::Scroll(0., r.style.height / 2.)),
@@ -628,9 +630,10 @@ impl Readest {
             // at once, and a second takes back what it did.
             match r.did.take() {
                 Some(Did::Bars) => r.bars = !r.bars,
-                Some(Did::Turn(by)) => r.ask(Ask::Turn(-by)),
+                Some(Did::Turn(by)) => self.turn(-by),
                 None => {}
             }
+            let Some(r) = &mut self.reader else { return };
             r.press = None;
             r.quick = true;
             r.ask(Ask::SelectWord(at.0, at.1));
@@ -817,6 +820,7 @@ impl Readest {
         let layers = turn.unwrap_or_else(|| {
             let mut layers: Vec<AnyElement> = self.textured(t.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
             layers.push(self.render_page(shot.clone(), false).into_any_element());
+            layers.extend(self.render_ruler(window, cx));
             layers.extend(shot.iter().filter(|_| shown < 1.).flat_map(|shot| self.render_around(shot, true)));
             layers.extend(shot.iter().filter(|p| p.bookmarked).map(|_| crate::page::ribbon().into_any_element()));
             layers

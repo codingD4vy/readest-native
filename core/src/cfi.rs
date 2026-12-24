@@ -40,6 +40,20 @@ fn is_element(doc: &BaseDocument, id: NodeId) -> bool {
     doc.get_node(id).is_some_and(|n| n.is_element())
 }
 
+/// An element that was put around text here, and that no other app knows of.
+fn is_skipped(doc: &BaseDocument, id: NodeId) -> bool {
+    crate::dom::Dom(doc).attr(id, crate::marked::SKIP).is_some()
+}
+
+/// What is in an element, as if there were no such elements.
+fn children(doc: &BaseDocument, id: NodeId) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    for &c in doc.get_node(id).map_or(&[][..], |n| &n.children) {
+        if is_skipped(doc, c) { out.extend(children(doc, c)) } else { out.push(c) }
+    }
+    out
+}
+
 fn utf16(s: &str) -> usize {
     s.encode_utf16().count()
 }
@@ -62,9 +76,13 @@ fn steps(doc: &BaseDocument, place: Place) -> Option<Vec<Step>> {
     let mut id = place.node;
     while id != html {
         let node = doc.get_node(id)?;
-        let parent = doc.get_node(node.parent?)?;
-        let at = parent.children.iter().position(|&c| c == id)?;
-        let before = &parent.children[..at];
+        let mut parent = node.parent?;
+        while is_skipped(doc, parent) {
+            parent = doc.get_node(parent)?.parent?;
+        }
+        let all = children(doc, parent);
+        let at = all.iter().position(|&c| c == id)?;
+        let before = &all[..at];
         let elements = before.iter().filter(|&&c| is_element(doc, c)).count();
         out.push(if let Some(content) = text(doc, id) {
             let chunk: usize = before
@@ -80,7 +98,7 @@ fn steps(doc: &BaseDocument, place: Place) -> Option<Vec<Step>> {
             let id = node.element_data()?.id.as_ref().map(|a| a.to_string());
             Step { index: 2 * (elements + 1), id, offset: None }
         });
-        id = parent.id;
+        id = parent;
     }
     out.reverse();
     Some(out)
@@ -244,7 +262,7 @@ fn locate(doc: &BaseDocument, steps: &[Step]) -> Option<Place> {
             node = found;
             continue;
         }
-        let children = &doc.get_node(node)?.children;
+        let children = children(doc, node);
         if step.index % 2 == 0 {
             node = *children.iter().filter(|&&c| is_element(doc, c)).nth((step.index / 2).checked_sub(1)?)?;
             continue;
