@@ -22,6 +22,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, LazyLock, Mutex, mpsc},
     thread,
+    time::Duration,
 };
 
 pub enum Ask {
@@ -113,6 +114,8 @@ pub struct Page<P> {
     /// Whether the last thing done was a jump, which the reader may want to undo.
     pub jumped: bool,
     pub zoom: f32,
+    /// Where the window starts in the page area, when the book is a strip to scroll through.
+    pub strip: Option<f32>,
 }
 
 #[derive(Clone)]
@@ -236,6 +239,11 @@ pub fn font_names() -> Vec<String> {
 /// A section, and a tile in it.
 type At = (usize, usize);
 
+/// Between two pages of a PDF in a strip, CSS px.
+const BETWEEN_PAGES: f32 = 4.0;
+/// From the last scroll to noting the place.
+const SETTLED: Duration = Duration::from_millis(250);
+
 enum Doc<'a> {
     Epub(Arc<Book>),
     Pdf { pdf: &'a Pdf, painter: Painter<'a>, texts: HashMap<usize, Text> },
@@ -279,6 +287,8 @@ struct Reader<'a, P> {
     jumped: bool,
     /// Whether the last thing asked for was a place on the slider.
     sliding: bool,
+    /// Whether the strip was scrolled, and where to isn't noted yet.
+    moving: bool,
     selected: Option<Part>,
     found: Option<Part>,
     shown: Vec<Shown>,
@@ -298,7 +308,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts(), style, look, sections: HashMap::new(), pictures: HashMap::new(),
             marks: HashMap::new(), at: (0, 0), zoom: 1.0, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumped: false,
-            sliding: false, selected: None, found: None, shown: Vec::new(), numbered: false, picture, tell,
+            sliding: false, moving: false, selected: None, found: None, shown: Vec::new(), numbered: false, picture, tell,
         };
         let location = reader.open.config().location.clone();
         let shown = location.map_or(Ok(()), |l| reader.go_to_cfi(&l)).and_then(|()| reader.show());
@@ -314,14 +324,25 @@ impl<'a, P: Clone> Reader<'a, P> {
             let Some(ask) = queue.pop_front() else {
                 // Nothing to do: save, then get ready what is next, one thing at a time; then wait.
                 if !self.save() && !self.paint_ahead() && !self.number_contents() {
-                    match asks.recv() {
+                    // A strip that lies still for a moment: this is the place to come back to.
+                    let wait = if self.moving { SETTLED } else { Duration::MAX };
+                    match asks.recv_timeout(wait) {
                         Ok(ask) => queue.push_back(ask),
-                        Err(_) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if let Err(e) = self.keep_place() {
+                                (self.tell)(Tell::Failed(e));
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
                 continue;
             };
             // Only the last of a run of window sizes, or of a drag's positions, matters.
+            if let (Ask::Scroll(x, y), Some(Ask::Scroll(on_x, on_y))) = (&ask, queue.front_mut()) {
+                (*on_x, *on_y) = (*on_x + x, *on_y + y);
+                continue;
+            }
             let superseded = queue.front().is_some_and(|next| {
                 matches!(
                     (&ask, next),
@@ -331,6 +352,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             if !superseded && let Err(e) = self.answer(ask) {
                 (self.tell)(Tell::Failed(e));
             }
+        }
+        if self.moving {
+            let _ = self.keep_place();
         }
         self.save();
     }
@@ -344,14 +368,15 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Style(style) => self.restyle(*style),
             Ask::Turn(by) => self.turn(by),
             Ask::Section(by) => {
-                let (i, tile) = self.at;
+                let (i, before) = self.stand()?;
                 let to = match by {
-                    1.. => (i + 1 < self.sections_of_book()).then_some((i + 1, 0)),
-                    _ if tile > 0 => Some((i, 0)),
-                    _ => i.checked_sub(1).map(|i| (i, 0)),
+                    1.. => (i + 1 < self.sections_of_book()).then_some(i + 1),
+                    _ if before > 0.0 => Some(i),
+                    _ => i.checked_sub(1),
                 };
                 let Some(to) = to else { return Ok(()) };
-                self.move_to(to)
+                self.go_to_place(to, None)?;
+                self.moved()
             }
             Ask::Contents(i) => {
                 let Some(item) = self.toc().get(i).cloned() else { return Ok(()) };
@@ -373,7 +398,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let of = self.numbers();
                 let n = n.clamp(1, of);
                 match &self.doc {
-                    Doc::Pdf { .. } => self.at = (n as usize - 1, 0),
+                    Doc::Pdf { .. } => self.go_to_place(n as usize - 1, None)?,
                     // To the middle of what the number stands for, which no rounding misses.
                     Doc::Epub(book) => {
                         let bytes: u64 = book.spine.iter().map(|s| s.size).sum();
@@ -385,15 +410,24 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Back => self.through_history(true),
             Ask::Forward => self.through_history(false),
             Ask::Scroll(x, y) => {
-                let before = self.over;
-                self.over = (before.0 + x, before.1 + y);
-                self.keep_over();
-                if self.over != before { self.show() } else { Ok(()) }
+                let before = (self.at, self.over);
+                self.over.0 += x;
+                if self.flows() { self.scroll(y)? } else { self.over.1 += y }
+                self.keep_over()?;
+                if (self.at, self.over) == before {
+                    return Ok(());
+                }
+                if self.flows() {
+                    (self.moving, self.jumped) = (true, false);
+                }
+                self.show()
             }
             Ask::Zoom(zoom) => {
-                self.zoom = zoom.clamp(0.25, 5.0);
+                let zoom = zoom.clamp(0.25, 5.0);
+                self.over.1 *= zoom / self.zoom;
+                self.zoom = zoom;
                 self.pictures.clear();
-                self.keep_over();
+                self.keep_over()?;
                 self.show()
             }
             Ask::Select { from, to } => {
@@ -454,8 +488,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 format!("{g:?} {} {} {} {} {} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
             }
             Doc::Pdf { .. } => format!(
-                "{} {} {} {} {} {} {:?}",
-                style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread,
+                "{} {} {} {} {} {} {} {} {:?}",
+                style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
                 s.apply_theme_to_p_d_f.then_some((style.paper, style.ink)),
             ),
         }
@@ -528,6 +562,9 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// The tiles a screen shows that starts at `at`.
     fn screen(&mut self, at: At) -> Result<Vec<At>> {
+        if self.flows() {
+            return self.strip(at, if at == self.at { self.over.1 } else { 0.0 });
+        }
         if let Doc::Pdf { pdf, .. } = &self.doc {
             // The first page is the cover: it stands alone, and the others lie as they would in print.
             let shift = usize::from(self.style.settings.keep_cover_spread);
@@ -590,11 +627,175 @@ impl<'a, P: Clone> Reader<'a, P> {
         Ok(Some(at))
     }
 
+    /// Whether the book is a strip to scroll through. `at` is then the first tile to be seen, and
+    /// `over` how much of it is gone past.
+    fn flows(&self) -> bool {
+        self.style.settings.scrolled
+    }
+
+    /// Where the window on the strip starts in the page area, and how high it is.
+    fn window(&self) -> (f32, f32) {
+        let top = if matches!(self.doc, Doc::Pdf { .. }) { 0.0 } else { Geometry::band(&self.style.settings) };
+        (top, self.style.height - top)
+    }
+
+    /// How large a page of a PDF is in a strip.
+    fn strip_scale(&self, pdf: &Pdf, page: usize) -> f32 {
+        let ((width, height), s) = (pdf.size(page), &self.style);
+        let wide = s.width / width;
+        self.zoom * if s.settings.scrolled_zoom_mode == "fit-page" { wide.min(s.height / height) } else { wide }
+    }
+
+    /// How much of the strip a tile takes.
+    fn height_of(&mut self, at: At) -> Result<f32> {
+        match &self.doc {
+            Doc::Epub(_) => Ok(self.section(at.0)?.tile_height(at.1)),
+            Doc::Pdf { pdf, .. } => Ok(pdf.size(at.0).1 * self.strip_scale(pdf, at.0) + BETWEEN_PAGES),
+        }
+    }
+
+    /// The tiles seen when the window starts `past` px into one.
+    fn strip(&mut self, at: At, past: f32) -> Result<Vec<At>> {
+        let room = self.window().1;
+        let (mut out, mut end) = (vec![at], self.height_of(at)? - past);
+        while end < room {
+            let Some(next) = self.after(*out.last().unwrap(), 1)? else { break };
+            out.push(next);
+            end += self.height_of(next)?;
+        }
+        Ok(out)
+    }
+
+    /// Moves the window on the strip, as far as there is something to see.
+    fn scroll(&mut self, by: f32) -> Result<()> {
+        self.scroll_on(by)?;
+        // The end of the book stays at the end of the window.
+        let room = self.window().1;
+        let (mut at, mut left) = (self.at, self.height_of(self.at)? - self.over.1);
+        while left < room {
+            let Some(next) = self.after(at, 1)? else { return self.scroll_on(left - room) };
+            at = next;
+            left += self.height_of(at)?;
+        }
+        Ok(())
+    }
+
+    fn scroll_on(&mut self, by: f32) -> Result<()> {
+        let mut y = self.over.1 + by;
+        while y < 0.0 {
+            match self.after(self.at, -1)? {
+                Some(before) if before != self.at => {
+                    self.at = before;
+                    y += self.height_of(before)?;
+                }
+                _ => y = 0.0,
+            }
+        }
+        loop {
+            let height = self.height_of(self.at)?;
+            if y < height {
+                break;
+            }
+            let Some(next) = self.after(self.at, 1)? else { break };
+            self.at = next;
+            y -= height;
+        }
+        self.over.1 = y;
+        Ok(())
+    }
+
+    /// The chapter or page the reader is at, and how much of it is before what is seen: of a strip
+    /// in px, else in tiles. In a strip it is the one in the middle of the window.
+    fn stand(&mut self) -> Result<(usize, f32)> {
+        if !self.flows() {
+            return Ok((self.at.0, self.at.1 as f32));
+        }
+        let (top, room) = self.window();
+        let screen = self.screen(self.at)?;
+        let places = self.places(&screen);
+        let k = places.iter().rposition(|p| p.0.y <= top + room / 2.0).unwrap_or(0);
+        let (i, tile) = screen[k];
+        let above = if matches!(self.doc, Doc::Epub(_)) { self.section(i)?.strip().1 * tile as f32 } else { 0.0 };
+        Ok((i, (above + top - places[k].0.y).max(0.0)))
+    }
+
+    /// The chapter or page the reader is at, and how much of it is before what is seen, 0 to 1.
+    fn progress(&mut self) -> Result<(usize, f64)> {
+        let (i, before) = self.stand()?;
+        let all = match &self.doc {
+            _ if !self.flows() => self.tiles(i)? as f32,
+            Doc::Epub(_) => self.section(i)?.strip().0,
+            Doc::Pdf { .. } => self.height_of((i, 0))?,
+        };
+        Ok((i, f64::from(before / all).clamp(0.0, 1.0)))
+    }
+
+    /// Whether the end of the book's strip is seen.
+    fn at_end(&mut self) -> Result<bool> {
+        let screen = self.screen(self.at)?;
+        let (last, end) = (*screen.last().unwrap(), self.places(&screen).last().map_or(0.0, |p| p.0.y + p.0.height));
+        Ok(self.flows() && self.after(last, 1)?.is_none() && end <= self.style.height + 2.0)
+    }
+
+    /// Goes to a place in a chapter: its page, or in a strip a little above it, as in Readest.
+    fn go_to_place(&mut self, section: usize, place: Option<Place>) -> Result<()> {
+        let flows = self.flows();
+        let point = match place {
+            // The start of a chapter's strip, with whatever room there is before its first words.
+            Some(place) if flows && self.section(section)?.first_on(0, 0.0) == Some(place) => None,
+            Some(place) => self.section(section)?.point_of_place(place),
+            None => None,
+        };
+        self.go_to_point(section, point)
+    }
+
+    fn go_to_point(&mut self, section: usize, point: Option<(f32, f32)>) -> Result<()> {
+        self.over = (0.0, 0.0);
+        self.at = (section, 0);
+        let Some(point) = point else { return if self.flows() { self.scroll(0.0) } else { Ok(()) } };
+        if self.flows() {
+            return self.scroll((point.1 - self.above()).max(0.0));
+        }
+        self.at.1 = self.section(section)?.tile_of(point);
+        Ok(())
+    }
+
+    /// How much of a strip is seen before the place gone to.
+    fn above(&self) -> f32 {
+        self.style.settings.margin_top_px + 3.0
+    }
+
+    /// How far a turn scrolls: a window, less the line that is cut off where it ends.
+    fn window_of_lines(&mut self, forward: bool) -> Result<f32> {
+        let (top, room) = self.window();
+        let edge = if forward { top + room } else { top };
+        let mut cut: Option<f32> = None;
+        for k in 1..12 {
+            let x = self.style.width * k as f32 / 12.0;
+            let Some(((i, tile), across, down)) = self.tile_at(x, edge)? else { continue };
+            if matches!(self.doc, Doc::Pdf { .. }) {
+                break;
+            }
+            let Some(line) = self.section(i)?.line_at(tile, across, down) else { continue };
+            let (start, end) = (edge - down + line.y, edge - down + line.y + line.height);
+            if start < edge - 1.0 && end > edge + 1.0 {
+                cut = Some(if forward { cut.map_or(start, |c| c.min(start)) } else { cut.map_or(end, |c| c.max(end)) });
+            }
+        }
+        let lines = cut.map_or(room, |cut| if forward { cut - top } else { top + room - cut });
+        Ok(if lines > room / 2.0 { lines } else { room })
+    }
+
     fn turn(&mut self, by: isize) -> Result<()> {
+        if self.flows() {
+            let far = self.window_of_lines(by > 0)?;
+            self.scroll(far * by as f32)?;
+            return self.moved();
+        }
         // First to the rest of a page that is higher than the window.
         let (before, room) = (self.over, self.style.height * 0.9);
         self.over.1 += room * by as f32;
-        self.keep_over();
+        self.keep_over()?;
         if (self.over.1 - before.1).abs() > 1.0 {
             return self.show();
         }
@@ -606,44 +807,46 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.moved()
     }
 
-    fn move_to(&mut self, at: At) -> Result<()> {
-        self.at = at;
-        self.over = (0.0, 0.0);
-        self.moved()
-    }
-
     fn go_to_fraction(&mut self, fraction: f64) -> Result<()> {
         self.over = (0.0, 0.0);
         let fraction = fraction.clamp(0.0, 1.0);
         let Doc::Epub(book) = &self.doc else {
             let pages = self.sections_of_book();
-            self.at = (((fraction * pages as f64) as usize).min(pages - 1), 0);
-            return Ok(());
+            let page = ((fraction * pages as f64) as usize).min(pages - 1);
+            self.at = (page, 0);
+            return if self.flows() {
+                let height = f64::from(self.height_of(self.at)?);
+                self.scroll(((fraction * pages as f64 - page as f64) * height) as f32)
+            } else {
+                Ok(())
+            };
         };
         let book = book.clone();
         let ends = |i: usize| book.progress(i, 1.0);
         let last = book.spine.len() - 1;
         let i = (0..last).find(|&i| fraction < ends(i)).unwrap_or(last);
         let (from, to) = (book.progress(i, 0.0), ends(i));
+        let part = ((fraction - from) / (to - from).max(1e-9)).max(0.0);
+        if self.flows() {
+            self.at = (i, 0);
+            let length = f64::from(self.section(i)?.strip().0);
+            return self.scroll((part * length) as f32);
+        }
         let tiles = self.tiles(i)?;
-        let tile = (fraction - from) / (to - from).max(1e-9) * tiles as f64;
-        self.at = (i, (tile.max(0.0) as usize).min(tiles - 1));
+        self.at = (i, ((part * tiles as f64) as usize).min(tiles - 1));
         Ok(())
     }
 
     fn go_to_cfi(&mut self, cfi: &str) -> Result<()> {
-        self.over = (0.0, 0.0);
         let section = cfi::section(cfi).filter(|&i| i < self.sections_of_book()).unwrap_or(0);
-        let tile = match &self.doc {
-            Doc::Epub(_) => self.section(section)?.tile_of(cfi).unwrap_or(0),
-            Doc::Pdf { .. } => 0,
+        let place = match &self.doc {
+            Doc::Epub(_) => self.section(section)?.find(cfi).map(|found| found.0),
+            Doc::Pdf { .. } => None,
         };
-        self.at = (section, tile);
-        Ok(())
+        self.go_to_place(section, place)
     }
 
     fn go(&mut self, spot: &Spot) -> Result<()> {
-        self.over = (0.0, 0.0);
         match spot {
             Spot::Cfi(cfi) => {
                 self.go_to_cfi(cfi)?;
@@ -653,14 +856,20 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.found = found.map(|(a, b)| Part::Epub(i, a, b));
             }
             Spot::Letters(page, range) => {
-                self.at = (*page, 0);
+                self.go_to_letters(*page, range)?;
                 self.found = Some(Part::Pdf(*page, range.clone()));
             }
             Spot::Note(id) => {
                 let note = self.open.config().booknotes.iter().find(|n| n.id == *id).cloned();
                 let Some(note) = note else { return Ok(()) };
                 match (&self.doc, page_of(&note)) {
-                    (Doc::Pdf { .. }, Some(page)) => self.at = (page.min(self.sections_of_book() - 1), 0),
+                    (Doc::Pdf { .. }, Some(page)) => {
+                        let page = page.min(self.sections_of_book() - 1);
+                        self.find_marks(page)?;
+                        let part = self.marks[&page].iter().find(|m| m.id == *id).map(|m| m.part.clone());
+                        let letters = if let Some(Part::Pdf(_, range)) = part { range } else { 0..0 };
+                        self.go_to_letters(page, &letters)?;
+                    }
                     _ => self.go_to_cfi(&note.cfi)?,
                 }
             }
@@ -668,13 +877,23 @@ impl<'a, P: Clone> Reader<'a, P> {
         Ok(())
     }
 
+    /// To a page of a PDF, and in a strip to where some of its text is.
+    fn go_to_letters(&mut self, page: usize, letters: &Range<usize>) -> Result<()> {
+        self.go_to_place(page, None)?;
+        let first = if self.flows() { self.text(page).rects(letters).first().map(|r| r.y) } else { None };
+        let (Some(y), Doc::Pdf { pdf, .. }) = (first, &self.doc) else { return Ok(()) };
+        let y = y * self.strip_scale(pdf, page) - self.above();
+        self.scroll(y.max(0.0))
+    }
+
     fn jump(&mut self, section: usize, fragment: Option<&str>) -> Result<()> {
         self.remember();
-        let tile = match (&self.doc, fragment) {
-            (Doc::Epub(_), Some(f)) => self.section(section)?.tile_of_fragment(f).unwrap_or(0),
-            _ => 0,
+        let point = match (&self.doc, fragment) {
+            (Doc::Epub(_), Some(f)) => self.section(section)?.point_of_fragment(f),
+            _ => None,
         };
-        self.move_to((section, tile))
+        self.go_to_point(section, point)?;
+        self.moved()
     }
 
     /// Notes where the reader is before a jump, to come back to.
@@ -698,22 +917,45 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.moved()
     }
 
+    /// The first text the reader sees, and its chapter. None when there are only pictures.
+    fn first_text(&mut self) -> Result<(usize, Option<Place>)> {
+        let (i, before) = self.stand()?;
+        let flows = self.flows();
+        // Of a strip that starts above the window, that a little below its edge: see `go_to_place`.
+        let y = if before < 1.0 { 0.0 } else { before + self.above() - 3.0 };
+        let section = self.section(i)?;
+        let tile = if flows { section.tile_of((0.0, y)) } else { before as usize };
+        let down = if flows { y - section.strip().1 * tile as f32 } else { 0.0 };
+        Ok((i, section.first_on(tile, down)))
+    }
+
     /// A CFI for the page shown.
     fn here(&mut self) -> Result<String> {
-        let (i, tile) = self.at;
-        let base = match &self.doc {
-            Doc::Epub(book) => book.spine[i].cfi.clone(),
+        if matches!(self.doc, Doc::Pdf { .. }) {
             // As foliate-js numbers sections without a CFI of their own.
-            Doc::Pdf { .. } => return Ok(page_cfi(i)),
+            return Ok(page_cfi(self.stand()?.0));
+        }
+        let (i, place) = self.first_text()?;
+        let cfi = match place {
+            Some(place) => self.section(i)?.cfi_of(place),
+            None => None,
         };
-        Ok(self.section(i)?.cfi_of(tile).unwrap_or_else(|| format!("epubcfi({base}!/4)")))
+        let Doc::Epub(book) = &self.doc else { unreachable!() };
+        Ok(cfi.unwrap_or_else(|| format!("epubcfi({}!/4)", book.spine[i].cfi)))
     }
 
     /// After the reader went somewhere: shows it, and notes it as the place to come back to.
     fn moved(&mut self) -> Result<()> {
         self.selected = None;
-        self.keep_over();
+        self.keep_over()?;
         self.show()?;
+        self.found = None;
+        self.keep_place()
+    }
+
+    /// Notes what is shown as the place to come back to.
+    fn keep_place(&mut self) -> Result<()> {
+        self.moving = false;
         let location = self.here()?;
         let progress = (self.number()? as f64, self.numbers() as f64);
         {
@@ -723,7 +965,6 @@ impl<'a, P: Clone> Reader<'a, P> {
             config.updated_at = now().max(config.updated_at + 1);
         }
         self.unsaved = true;
-        self.found = None;
         (self.tell)(Tell::Moved(progress.0, progress.1));
         Ok(())
     }
@@ -736,16 +977,20 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn number(&mut self) -> Result<u64> {
-        let (i, tile) = self.at;
-        let tiles = self.tiles(i)? as f64;
+        let (i, part) = self.progress()?;
+        let end = self.at_end()?;
         Ok(match &self.doc {
-            Doc::Epub(book) => book.location(i, tile as f64 / tiles),
+            _ if end => self.numbers(),
+            Doc::Epub(book) => book.location(i, part),
             Doc::Pdf { .. } => i as u64 + 1,
         })
     }
 
     /// Where each tile of a screen goes, and how many times as large as it is it is drawn.
     fn places(&self, screen: &[At]) -> Vec<(Rect, f32)> {
+        if self.flows() {
+            return self.places_in_strip(screen);
+        }
         let Doc::Pdf { pdf, .. } = &self.doc else {
             let g = Geometry::new(&self.style);
             let rect = |k: usize| Rect { x: g.left + g.tile * k as f32, y: 0.0, width: g.tile, height: self.style.height };
@@ -773,13 +1018,41 @@ impl<'a, P: Clone> Reader<'a, P> {
         }).collect()
     }
 
+    fn places_in_strip(&self, screen: &[At]) -> Vec<(Rect, f32)> {
+        let s = &self.style;
+        let snap = |v: f32| (v * s.scale).round() / s.scale;
+        let mut top = self.window().0 - self.over.1;
+        screen.iter().map(|&(i, tile)| {
+            let (width, height, scale, between) = match &self.doc {
+                // `screen` laid it out.
+                Doc::Epub(_) => (s.width, self.sections.get(&i).map_or(0.0, |section| section.tile_height(tile)), 1.0, 0.0),
+                Doc::Pdf { pdf, .. } => {
+                    let ((width, height), scale) = (pdf.size(i), self.strip_scale(pdf, i));
+                    (width * scale, height * scale, scale, BETWEEN_PAGES)
+                }
+            };
+            let x = if width <= s.width { (s.width - width) / 2.0 } else { -self.over.0 };
+            let rect = Rect { x: snap(x), y: snap(top), width, height };
+            top += height + between;
+            (rect, scale)
+        }).collect()
+    }
+
     /// Keeps a page larger than the window from being moved out of it.
-    fn keep_over(&mut self) {
+    fn keep_over(&mut self) -> Result<()> {
+        if self.flows() {
+            let widest = match &self.doc {
+                Doc::Epub(_) => 0.0,
+                Doc::Pdf { pdf, .. } => pdf.size(self.at.0).0 * self.strip_scale(pdf, self.at.0),
+            };
+            self.over.0 = self.over.0.clamp(0.0, (widest - self.style.width).max(0.0));
+            return self.scroll(0.0);
+        }
         if !matches!(self.doc, Doc::Pdf { .. }) {
             self.over = (0.0, 0.0);
-            return;
+            return Ok(());
         }
-        let Ok(screen) = self.screen(self.at) else { return };
+        let screen = self.screen(self.at)?;
         let over = std::mem::take(&mut self.over);
         let places = self.places(&screen);
         let width: f32 = places.iter().map(|p| p.0.width).sum();
@@ -788,13 +1061,14 @@ impl<'a, P: Clone> Reader<'a, P> {
             over.0.clamp(0.0, (width - self.style.width).max(0.0)),
             over.1.clamp(0.0, (height - self.style.height).max(0.0)),
         );
+        Ok(())
     }
 
     /// The tile at a point of the page area, and the point in it, in its own units.
     fn tile_at(&mut self, x: f32, y: f32) -> Result<Option<(At, f32, f32)>> {
         let screen = self.screen(self.at)?;
         let places = self.places(&screen);
-        let near = |r: &Rect| (r.x - x).max(x - r.x - r.width).max(0.0);
+        let near = |r: &Rect| (r.x - x).max(x - r.x - r.width).max(0.0) + if self.flows() { (r.y - y).max(y - r.y - r.height).max(0.0) } else { 0.0 };
         let nearest = (0..screen.len()).min_by(|&a, &b| near(&places[a].0).total_cmp(&near(&places[b].0)));
         Ok(nearest.map(|k| {
             let (rect, scale) = places[k];
@@ -840,12 +1114,16 @@ impl<'a, P: Clone> Reader<'a, P> {
         let screen = self.screen(self.at)?;
         let places = self.places(&screen);
         let mut out = Vec::new();
-        for (&(i, tile), &(place, scale)) in screen.iter().zip(&places) {
-            let rects = match part {
+        for (k, (&(i, tile), &(place, scale))) in screen.iter().zip(&places).enumerate() {
+            let mut rects = match part {
                 Part::Epub(section, a, b) if *section == i => self.section(i)?.rects(tile, *a, *b),
                 Part::Pdf(page, range) if *page == i => self.text(i).rects(range),
                 _ => continue,
             };
+            if self.flows() && tile > 0 && k > 0 {
+                // A line on two tiles is on the first.
+                rects.retain(|r| r.y >= 0.0);
+            }
             out.extend(rects.into_iter().map(|r| r.placed(scale, place.x, place.y)));
         }
         Ok(out)
@@ -930,13 +1208,16 @@ impl<'a, P: Clone> Reader<'a, P> {
         let here = self.marks_here("bookmark")?;
         if here.is_empty() {
             let cfi = self.here()?;
-            let (i, tile) = self.at;
             let text = match &self.doc {
                 Doc::Epub(_) => {
+                    let (i, place) = self.first_text()?;
                     let section = self.section(i)?;
-                    section.first_on(tile).map(|p| section.text_from(p, 128)).unwrap_or_default()
+                    place.map(|p| section.text_from(p, 128)).unwrap_or_default()
                 }
-                Doc::Pdf { .. } => self.text(i).text_of(&(0..usize::MAX)).chars().take(128).collect(),
+                Doc::Pdf { .. } => {
+                    let page = self.stand()?.0;
+                    self.text(page).text_of(&(0..usize::MAX)).chars().take(128).collect()
+                }
             };
             let number = self.number()?;
             let text = match text.chars().count() {
@@ -1112,10 +1393,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             None => Vec::new(),
         };
         let (number, numbers) = (self.number()?, self.numbers());
-        let (i, tile) = self.at;
-        let count = self.tiles(i)? as f64;
+        let (i, part) = self.progress()?;
         let progress = match &self.doc {
-            Doc::Epub(book) => book.progress(i, tile as f64 / count),
+            Doc::Epub(book) => book.progress(i, part),
             Doc::Pdf { .. } => number as f64 / numbers as f64,
         };
         let back = self.back.last().cloned().map(|cfi| {
@@ -1130,6 +1410,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             can_go_forward: !self.forward.is_empty(),
             jumped: self.jumped,
             zoom: self.zoom,
+            strip: self.flows().then(|| self.window().0),
         };
         (self.tell)(Tell::Page(Box::new(page)));
         Ok(())
@@ -1137,12 +1418,15 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// The last contents entry at or before the page shown.
     fn contents_entry(&mut self) -> Option<usize> {
-        let (i, tile) = self.at;
+        let (i, before) = self.stand().ok()?;
+        let (flows, above) = (self.flows(), self.above());
         let toc: Vec<(usize, Option<String>)> = self.toc().iter().map(|t| (t.section, t.fragment.clone())).collect();
         (0..toc.len()).rev().find(|&k| match &toc[k] {
             (section, _) if *section != i => *section < i,
             (_, None) => true,
-            (_, Some(f)) => self.section(i).ok().and_then(|s| s.tile_of_fragment(f)).is_none_or(|t| t <= tile),
+            (_, Some(f)) => self.section(i).ok().and_then(|s| s.point_of_fragment(f).map(|at| {
+                if flows { at.1 <= before + above + 1.0 } else { s.tile_of(at) as f32 <= before }
+            })).unwrap_or(true),
         })
     }
 
@@ -1150,9 +1434,16 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn paint_ahead(&mut self) -> bool {
         // A chapter that fails to load says so when the reader gets to it.
         let mut around: Vec<At> = self.screen(self.at).unwrap_or_default();
-        for by in [1, -1, 2] {
-            if let Some(at) = self.turned(self.at, by).ok().flatten() {
-                around.extend(self.screen(at).unwrap_or_default());
+        if self.flows() {
+            // Tiles of a strip are about as high as the window.
+            for (from, by) in [(around.last(), 1), (around.first(), -1), (around.last(), 2)].map(|(at, by)| (at.copied(), by)) {
+                around.extend(from.and_then(|at| self.after(at, by).ok().flatten()));
+            }
+        } else {
+            for by in [1, -1, 2] {
+                if let Some(at) = self.turned(self.at, by).ok().flatten() {
+                    around.extend(self.screen(at).unwrap_or_default());
+                }
             }
         }
         self.pictures.retain(|at, _| around.contains(at));

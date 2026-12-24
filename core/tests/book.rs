@@ -55,7 +55,7 @@ fn places_are_the_ones_readest_finds_and_writes() {
             assert_eq!(section.cfi(start, end).unwrap(), cfi);
         }
         if !text.is_empty() {
-            let tile = section.tile_of(cfi).unwrap();
+            let tile = section.tile_of_place(start).unwrap();
             assert!(!section.rects(tile, start, end).is_empty(), "{cfi} shows on tile {tile}");
         }
     }
@@ -109,8 +109,9 @@ fn every_tile_reopens_where_it_was_left() {
     for i in 0..book.spine.len() {
         let mut section = load(i);
         for tile in 0..section.tiles() {
-            if let Some(cfi) = section.cfi_of(tile) {
-                assert_eq!(section.tile_of(&cfi), Some(tile), "section {i}, {cfi}");
+            if let Some(cfi) = section.first_on(tile, 0.0).and_then(|p| section.cfi_of(p)) {
+                let (place, _) = section.find(&cfi).unwrap();
+                assert_eq!(section.tile_of_place(place), Some(tile), "section {i}, {cfi}");
             }
         }
     }
@@ -461,6 +462,90 @@ fn pdfs_have_text_highlights_and_contents() {
     let page = ui.page();
     assert_eq!((page.number, page.highlights.len(), page.highlights[0].id.as_str()), (2, 1, "theirs"));
     ui.close(); // Windows doesn't delete a file that is open
+    drop(shelf); // it saves
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_book_scrolls_as_one_strip() {
+    let (dir, mut shelf) = library();
+    let mut scrolled = style();
+    scrolled.settings.scrolled = true;
+    let (height, band) = (scrolled.height, scrolled.settings.margin_top_px);
+    // Where the strip is, by the tile at the top: it has no gaps.
+    let check = |page: &Page<Arc<Image>>| {
+        assert_eq!(page.strip, Some(if page.tiles[0].paper.is_some() { 0.0 } else { band }));
+        assert!(page.tiles[0].rect.y <= page.strip.unwrap() + 0.5, "{:?}", page.tiles[0].rect);
+        for two in page.tiles.windows(2) {
+            let (end, start) = (two[0].rect.y + two[0].rect.height, two[1].rect.y);
+            assert!((end - start).abs() < 5.0, "{end} {start}");
+        }
+        page.tiles[0].rect.y
+    };
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, scrolled.clone());
+    check(&ui.page());
+    // A chapter starts under the line above the strip.
+    let chapter = ui.ask(Ask::Contents(5));
+    assert_eq!((check(&chapter), chapter.contents), (band, Some(5)));
+    let on = ui.ask(Ask::Scroll(0.0, 500.0));
+    assert!(check(&on) == band - 500.0 && on.progress > chapter.progress && on.number >= chapter.number);
+    // Through two chapters and back it is where it was.
+    let mut far = ui.ask(Ask::Scroll(0.0, 700.0));
+    while far.contents != Some(7) {
+        far = ui.ask(Ask::Scroll(0.0, 700.0));
+        check(&far);
+    }
+    assert!(far.progress > on.progress);
+    let mut back = ui.ask(Ask::Scroll(0.0, -700.0));
+    while back.progress > on.progress + 1e-9 {
+        back = ui.ask(Ask::Scroll(0.0, -700.0));
+    }
+    assert!((back.progress - on.progress).abs() < 1e-6 && (check(&back) - check(&on)).abs() < 0.01, "{} {}", back.progress, on.progress);
+    // A turn goes on by nearly a window, to a whole line; and what is marked moves with its text.
+    let turned = ui.ask(Ask::Turn(1));
+    let picked = ui.select((400.0, 300.0), (600.0, 320.0));
+    let marked = ui.ask(Ask::Highlight("highlight".into(), "yellow".into(), String::new()));
+    let before = marked.highlights[0].clone();
+    assert_eq!(before.text, picked);
+    let after = ui.ask(Ask::Scroll(0.0, 100.0)).highlights[0].clone();
+    assert!((before.rects[0].y - after.rects[0].y - 100.0).abs() < 1.0, "{:?} {:?}", before.rects[0], after.rects[0]);
+    assert!(turned.progress > back.progress);
+    // It reopens at the line it was left at.
+    ui.ask(Ask::Contents(6));
+    let left = ui.ask(Ask::Scroll(0.0, 1234.0));
+    ui.close();
+    let ui = open(&mut shelf, &hash, scrolled.clone());
+    let again = ui.page();
+    let line = |page: &Page<Arc<Image>>| page.progress;
+    assert!((line(&left) - line(&again)).abs() < 0.002, "{} {}", left.progress, again.progress);
+    let settled = again.tiles[0].rect.y;
+    ui.close();
+    let ui = open(&mut shelf, &hash, scrolled.clone());
+    assert!((ui.page().tiles[0].rect.y - settled).abs() < 1.0, "it doesn't creep");
+    // The end is at the end of the window, and is the last page.
+    let end = ui.ask(Ask::Fraction(1.0));
+    let last = end.tiles.last().unwrap().rect;
+    assert!((last.y + last.height - height).abs() < 1.0 && end.number == end.numbers, "{last:?}");
+    ui.close();
+
+    let book = library::copy_in(&dir, Path::new(PAPER)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, scrolled.clone());
+    let page = ui.page();
+    check(&page);
+    assert!((page.tiles[0].rect.width - scrolled.width).abs() < 1.0, "as wide as the window: {:?}", page.tiles[0].rect);
+    // The second page is the last: it ends where the window does.
+    let second = ui.ask(Ask::Number(2));
+    check(&second);
+    let last = second.tiles.last().unwrap().rect;
+    assert!(second.number == 2 && (last.y + last.height - height).abs() < 5.0, "{last:?}");
+    let between = ui.ask(Ask::Scroll(0.0, -300.0));
+    assert_eq!((check(&between) < 0.0, between.tiles.len()), (true, 2));
+    ui.close();
     drop(shelf); // it saves
     std::fs::remove_dir_all(dir).unwrap();
 }

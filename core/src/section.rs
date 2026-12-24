@@ -1,5 +1,5 @@
-//! One spine item laid out in columns, each a tile of a page: painting them, and mapping between
-//! points, text and tiles.
+//! One spine item laid out in columns, each a tile of a page, or in one strip, cut into tiles that
+//! are painted one by one: painting them, and mapping between points, text and tiles.
 
 use crate::{
     Result,
@@ -15,7 +15,7 @@ use blitz_traits::{
     net::{NetHandler, NetProvider, Request},
     shell::{ColorScheme, Viewport},
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Pixels of a page, premultiplied RGBA. Clear where nothing is printed, so that highlights go
@@ -87,6 +87,10 @@ pub struct Section {
     width: f32,
     height: f32,
     scale: f32,
+    /// How long the strip is, when it is one.
+    strip: Option<f32>,
+    /// Where the fragments asked for are.
+    fragments: HashMap<String, Option<(f32, f32)>>,
     base_cfi: String,
 }
 
@@ -132,21 +136,41 @@ impl Section {
                 break;
             }
         }
-        Ok(Self { index, doc, width: g.tile, height: style.height, scale: style.scale, base_cfi: item.cfi.clone() })
+        // Tiles and strips end on whole device pixels, or the letters of the next would be drawn differently.
+        let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
+        let height = if g.scrolled { (style.height * style.scale).round() / style.scale } else { style.height };
+        Ok(Self { index, doc, width: g.tile, height, scale: style.scale, strip, fragments: HashMap::new(), base_cfi: item.cfi.clone() })
     }
 
-    /// How many columns the chapter takes.
+    /// How many tiles the chapter takes.
     pub fn tiles(&self) -> usize {
-        self.doc.tree().columns().map_or(1, |c| c.slices.len()).max(1)
+        match self.strip {
+            Some(length) => (length / self.height).ceil() as usize,
+            None => self.doc.tree().columns().map_or(1, |c| c.slices.len()),
+        }.max(1)
+    }
+
+    /// How high a tile is: the last of a strip, not all of its picture.
+    pub fn tile_height(&self, tile: usize) -> f32 {
+        self.strip.map_or(self.height, |length| (length - self.height * tile as f32).clamp(1.0 / self.scale, self.height))
+    }
+
+    /// How long the strip is, and each of its tiles but the last.
+    pub fn strip(&self) -> (f32, f32) {
+        (self.strip.unwrap_or(self.height), self.height)
     }
 
     fn scroll_to(&mut self, tile: usize) {
-        self.doc.set_viewport_scroll(Point { x: f64::from(self.width) * tile as f64, y: 0.0 });
+        let (x, y) = self.in_chapter(tile, 0.0, 0.0);
+        self.doc.set_viewport_scroll(Point { x: x.into(), y: y.into() });
     }
 
     /// Hit tests take the chapter's coordinates; boxes come back in the tile scrolled to.
-    fn in_chapter(&self, tile: usize, x: f32) -> f32 {
-        x + self.width * tile as f32
+    fn in_chapter(&self, tile: usize, x: f32, y: f32) -> (f32, f32) {
+        match self.strip {
+            Some(_) => (x, y + self.height * tile as f32),
+            None => (x + self.width * tile as f32, y),
+        }
     }
 
     pub fn paint(&mut self, tile: usize) -> Image {
@@ -165,14 +189,16 @@ impl Section {
 
     /// The text nearest a point on `tile`.
     pub fn place_at(&self, tile: usize, x: f32, y: f32) -> Option<Place> {
-        let (node, offset) = self.doc.caret_position_from_point(self.in_chapter(tile, x), y)?;
+        let (x, y) = self.in_chapter(tile, x, y);
+        let (node, offset) = self.doc.caret_position_from_point(x, y)?;
         Some(Place { node, offset })
     }
 
     /// The word at a point that is on it.
     pub fn word_at(&mut self, tile: usize, x: f32, y: f32) -> Option<(Place, Place)> {
         self.scroll_to(tile);
-        let (node, offset) = self.doc.caret_position_on_text(self.in_chapter(tile, x), y)?;
+        let (across, down) = self.in_chapter(tile, x, y);
+        let (node, offset) = self.doc.caret_position_on_text(across, down)?;
         // The caret is at the nearer edge of a letter: at a word's end it could be in the next one.
         self.text(node)?.split_word_bound_indices().find_map(|(from, word)| {
             let to = from + word.len();
@@ -195,7 +221,7 @@ impl Section {
             .into_iter()
             .flat_map(|(node, a, b)| self.doc.text_rects(node, a, b))
             .map(|r| Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 })
-            .filter(|r| r.width > 0.0 && r.x + r.width > 0.0 && r.x < width && r.y < height)
+            .filter(|r| r.width > 0.0 && r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height)
             .collect()
     }
 
@@ -229,52 +255,76 @@ impl Section {
         cfi::find(&self.doc, cfi)
     }
 
-    /// The tile a CFI starts on.
-    pub fn tile_of(&mut self, cfi: &str) -> Option<usize> {
-        let (start, _) = self.find(cfi)?;
-        self.tile_of_place(start)
+    /// Where a fragment is in the chapter.
+    pub fn point_of_fragment(&mut self, fragment: &str) -> Option<(f32, f32)> {
+        if let Some(point) = self.fragments.get(fragment) {
+            return *point;
+        }
+        let node = self.doc.get_fragment_target(fragment);
+        let point = node.and_then(|node| self.point_of_place(Place { node, offset: 0 }));
+        self.fragments.insert(fragment.to_owned(), point);
+        point
     }
 
-    pub fn tile_of_fragment(&mut self, fragment: &str) -> Option<usize> {
-        let node = self.doc.get_fragment_target(fragment)?;
-        self.tile_of_place(Place { node, offset: 0 })
+    /// The tile a point of the chapter is on.
+    pub fn tile_of(&self, (x, y): (f32, f32)) -> usize {
+        let tile = if self.strip.is_some() { y / self.height } else { x / self.width };
+        (tile.max(0.0) as usize).min(self.tiles() - 1)
     }
 
     pub fn tile_of_place(&mut self, place: Place) -> Option<usize> {
+        self.point_of_place(place).map(|point| self.tile_of(point))
+    }
+
+    /// Where a place is in the chapter: the top left of its letter.
+    pub fn point_of_place(&mut self, place: Place) -> Option<(f32, f32)> {
         self.scroll_to(0);
         // The text from there on: a place in collapsed white space has no box of its own.
         let texts = self.texts(self.doc.root_element().id);
         let first = if self.text(place.node).is_some() { place.node } else { *self.texts(place.node).first().unwrap_or(&place.node) };
-        let x = texts.iter().skip_while(|&&n| n != first).find_map(|&n| {
+        let r = texts.iter().skip_while(|&&n| n != first).find_map(|&n| {
             let from = if n == place.node { place.offset } else { 0 };
             self.doc.text_rects(n, from, self.text(n)?.len()).into_iter().find(|r| r.width > 0.0)
         });
         // No text: an image.
-        let x = x.or_else(|| self.doc.get_client_bounding_rect(place.node))?.x;
-        Some(((x.max(0.0) as f32 / self.width) as usize).min(self.tiles() - 1))
+        let r = r.or_else(|| self.doc.get_client_bounding_rect(place.node))?;
+        Some((r.x as f32, r.y as f32))
     }
 
-    /// The first text on `tile`.
-    pub fn first_on(&mut self, tile: usize) -> Option<Place> {
+    /// The first text on `tile`, or of a strip from `down` px below the start of that.
+    pub fn first_on(&mut self, tile: usize, down: f32) -> Option<Place> {
         self.scroll_to(tile);
+        let strip = self.strip.is_some();
+        // A line of a strip of which more than half is above is gone past.
+        let ahead = |r: &blitz_dom::BoundingRect| if strip { r.y + r.height / 2.0 > f64::from(down) } else { r.x + r.width > 0.0 };
         self.texts(self.doc.root_element().id).into_iter().find_map(|node| {
             let content = self.text(node)?;
-            let on_page = |r: &blitz_dom::BoundingRect| r.width > 0.0 && r.x + r.width > 0.0;
-            self.doc.text_rects(node, 0, content.len()).iter().any(on_page).then_some(())?;
+            self.doc.text_rects(node, 0, content.len()).iter().any(|r| r.width > 0.0 && ahead(r)).then_some(())?;
             // The first letter not on an earlier tile: letters go on through the tiles in order.
             let letters: Vec<usize> = content.char_indices().map(|(i, _)| i).collect();
             let at = letters.partition_point(|&i| {
                 let next = i + content[i..].chars().next().map_or(0, char::len_utf8);
-                self.doc.text_rects(node, i, next).last().is_none_or(|r| r.x + r.width <= 0.0)
+                self.doc.text_rects(node, i, next).last().is_none_or(|r| !ahead(r))
             });
             Some(Place { node, offset: *letters.get(at)? })
         })
     }
 
-    /// A CFI for the first text on `tile`: where to come back to. None on one with only images.
-    pub fn cfi_of(&mut self, tile: usize) -> Option<String> {
-        let place = self.first_on(tile)?;
+    /// The CFI of a place.
+    pub fn cfi_of(&self, place: Place) -> Option<String> {
         cfi::point(&self.doc, &self.base_cfi, place)
+    }
+
+    /// The box of the line at a point of a tile, if one is there.
+    pub fn line_at(&mut self, tile: usize, x: f32, y: f32) -> Option<Rect> {
+        self.scroll_to(tile);
+        let (across, down) = self.in_chapter(tile, x, y);
+        let (node, offset) = self.doc.caret_position_on_text(across, down)?;
+        let content = self.text(node)?;
+        let end = offset + content[offset..].chars().next().map_or(0, char::len_utf8);
+        let start = if end > offset { offset } else { content[..offset].char_indices().last()?.0 };
+        let r = self.doc.text_rects(node, start, end).into_iter().find(|r| r.width > 0.0)?;
+        Some(Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 })
     }
 
     /// Some of the text from a place on, for a bookmark.
@@ -284,7 +334,8 @@ impl Section {
     }
 
     pub fn link_at(&self, tile: usize, x: f32, y: f32) -> Option<Link> {
-        let mut node = self.doc.get_node(self.doc.hit(self.in_chapter(tile, x), y)?.node_id);
+        let (x, y) = self.in_chapter(tile, x, y);
+        let mut node = self.doc.get_node(self.doc.hit(x, y)?.node_id);
         while let Some(n) = node {
             if let Some(href) = n.element_data().filter(|e| &*e.name.local == "a").and_then(|e| {
                 e.attrs().iter().find(|a| &*a.name.local == "href").map(|a| a.value.to_string())

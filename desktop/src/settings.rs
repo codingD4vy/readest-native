@@ -322,7 +322,9 @@ impl Readest {
     fn behavior_tab(&self, cx: &mut Context<Self>) -> Div {
         let (t, s) = (&self.theme, &self.settings);
         div()
-            .child(heading("Pagination", t).mt_3())
+            .child(heading("Scroll", t).mt_3())
+            .child(card([self.toggle("Scrolled Mode", s.scrolled, cx, |s, on| s.scrolled = on)], t))
+            .child(heading("Pagination", t))
             .child(card([
                 self.toggle("Click to Paginate", !s.disable_click, cx, |s, on| s.disable_click = !on),
                 self.toggle("Click Both Sides", s.fullscreen_click_area, cx, |s, on| s.fullscreen_click_area = on),

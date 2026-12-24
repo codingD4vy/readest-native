@@ -20,8 +20,10 @@ pub struct PageStyle {
 }
 
 /// Where the columns are. Each has a tile of the page, as high as the page, with its text in it.
+/// Scrolled there is one, a strip as high as the chapter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Geometry {
+    pub scrolled: bool,
     pub columns: usize,
     /// Where the first tile starts, and how wide each is.
     pub left: f32,
@@ -30,6 +32,8 @@ pub struct Geometry {
     pub text_width: f32,
     pub text_top: f32,
     pub text_height: f32,
+    /// Room beside the lines above and below the text, on the left and the right.
+    pub beside: (f32, f32),
 }
 
 impl Geometry {
@@ -40,6 +44,17 @@ impl Geometry {
         let bottom = if s.show_footer { s.margin_bottom_px } else { 16.0 };
         let (left, right) = (s.margin_left_px, s.margin_right_px);
         let width = style.width.floor();
+        if s.scrolled {
+            let gap = (s.gap_percent / 100.0).clamp(0.0, 0.9);
+            let all = (width - left - right).min(s.max_inline_size * s.max_column_count as f32 - gap * width).max(50.0) + left + right;
+            let gap = gap / (1.0 - gap) * all;
+            let room = (all - left / 2.0 - right / 2.0 - gap).max(50.0);
+            let text_width = room.min(s.max_inline_size.max(100.0));
+            let text_left = (width - all) / 2.0 + left / 2.0 + gap / 2.0 + (room - text_width) / 2.0;
+            let text_height = (style.height - Self::band(s) - s.margin_top_px - s.margin_bottom_px).max(50.0);
+            let beside = ((width - all) / 2.0 + left / 2.0 + gap / 2.0, (width - all) / 2.0 + right / 2.0 + gap / 2.0);
+            return Self { scrolled: true, columns: 1, left: 0.0, tile: width, text_left, text_width, text_top: 0.0, text_height, beside };
+        }
         let wide = (width / s.max_inline_size.max(100.0)).ceil().max(1.0) as usize;
         let columns = wide.min(s.max_column_count.max(1));
         let n = columns as f32;
@@ -55,15 +70,26 @@ impl Geometry {
         // On whole device pixels, or the letters of two tiles would be drawn differently.
         let snap = |v: f32| (v * style.scale).round() / style.scale;
         let tile = snap(all / n);
+        let first = snap(outer(left) + spare);
+        let text_width = (tile - side(left) - side(right)).max(50.0);
         Self {
+            scrolled: false,
             columns,
-            left: snap(outer(left) + spare),
+            left: first,
             tile,
             text_left: side(left),
-            text_width: (tile - side(left) - side(right)).max(50.0),
+            text_width,
             text_top: top,
             text_height: (style.height - top - bottom).max(50.0),
+            beside: (first + side(left), style.width - first - tile * (n - 1.0) - side(left) - text_width),
         }
+    }
+}
+
+impl Geometry {
+    /// How high the line above a strip is, which the strip goes under.
+    pub fn band(s: &Settings) -> f32 {
+        if s.show_header { s.margin_top_px.max(16.0) } else { 0.0 }
     }
 }
 
@@ -89,6 +115,16 @@ fn families(s: &Settings) -> [(&'static str, String); 3] {
 pub fn frame(g: &Geometry) -> String {
     let (width, height, gap) = (g.text_width, g.text_height, g.tile - g.text_width);
     let (left, top) = (g.text_left, g.text_top);
+    if g.scrolled {
+        return format!(
+            "html {{ margin: 0 !important; border: 0 !important; box-sizing: content-box !important;
+                width: {width}px !important; min-width: 0 !important; max-width: none !important;
+                height: auto !important; min-height: 0 !important; max-height: none !important;
+                padding: 0 0 0 {left}px !important; position: static !important; }}
+            body {{ width: auto !important; min-width: 0 !important; max-width: none !important; height: auto !important;
+                max-height: none !important; margin: 0 !important; padding: 0 !important; position: static !important; }}"
+        );
+    }
     format!(
         "html {{ margin: 0 !important; border: 0 !important; box-sizing: content-box !important;
             width: {width}px !important; min-width: 0 !important; max-width: none !important;

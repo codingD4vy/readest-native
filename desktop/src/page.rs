@@ -89,7 +89,10 @@ impl Readest {
                     window.paint_quad(fill(quad(r), red.opacity(0.)).corner_radii(px(3.)).border_widths(px(2.)).border_color(red));
                 }
             };
-            window.with_content_mask(Some(gpui::ContentMask { bounds, ..Default::default() }), |window| {
+            // A strip goes under the line above it.
+            let top = px(page.strip.unwrap_or(0.));
+            let seen = Bounds::new(bounds.origin + point(px(0.), top), size(bounds.size.width, bounds.size.height - top));
+            window.with_content_mask(Some(gpui::ContentMask { bounds: seen, ..Default::default() }), |window| {
                 let last = page.tiles.len().saturating_sub(1);
                 for (i, tile) in page.tiles.iter().enumerate() {
                     // At its own size: while the window is resized the last page stays sharp, not stretched.
@@ -100,11 +103,18 @@ impl Readest {
                         let left = if i == 0 { 0. } else { tile.rect.x };
                         let right = if i == last { f32::from(bounds.size.width) } else { tile.rect.x + tile.rect.width };
                         let [r, g, b] = paper.map(u32::from);
-                        let beside = Rect { x: left, y: 0., width: right - left, height: f32::from(bounds.size.height) };
+                        let beside = match page.strip {
+                            Some(_) => tile.rect,
+                            None => Rect { x: left, y: 0., width: right - left, height: f32::from(bounds.size.height) },
+                        };
                         window.paint_quad(fill(if fixed { whole } else { quad(&beside) }, theme::hsla(r << 16 | g << 8 | b)));
                     }
                     marks(tile, false, window);
-                    let _ = window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false);
+                    // The last tile of a chapter's strip ends before its picture does.
+                    let part = if page.strip.is_some() && !fixed { quad(&tile.rect) } else { whole };
+                    window.with_content_mask(Some(gpui::ContentMask { bounds: part, ..Default::default() }), |window| {
+                        let _ = window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false);
+                    });
                     marks(tile, true, window);
                 }
             });

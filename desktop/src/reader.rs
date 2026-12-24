@@ -60,6 +60,8 @@ pub struct Reader {
     /// Where a press began, and whether it became a drag.
     press: Option<((f32, f32), bool)>,
     wheel: (f32, Option<Instant>),
+    /// How far the wheel is still to move the strip, and when it last did: it glides, as in a browser.
+    glide: (f32, Instant),
     /// The bars show while the pointer is where they are, or after a click in the middle.
     near: bool,
     bars: bool,
@@ -107,7 +109,7 @@ impl Reader {
         });
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), fixed: false, notes: Arc::default(), page: None, style,
-            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, wheel: (0., None), near: false,
+            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, wheel: (0., None), glide: (0., Instant::now()), near: false,
             bars: false, hint: None, waved: false, slide: None, number: None, side: Side::new(window, cx), _news: news,
         })
     }
@@ -253,7 +255,8 @@ impl Readest {
         let Some(r) = &mut self.reader else { return };
         let (some, any) = (r.selection.is_some(), r.selection.is_some() || r.chosen.is_some());
         // A PDF larger than the window is moved over first.
-        let tall = r.fixed && r.page.as_ref().is_some_and(|p| p.tiles.iter().any(|t| t.rect.height > r.style.height + 1.));
+        let strip = r.style.settings.scrolled;
+        let tall = r.fixed && !strip && r.page.as_ref().is_some_and(|p| p.tiles.iter().any(|t| t.rect.height > r.style.height + 1.));
         match key {
             "left" | "up" if alt => r.ask(Ask::Section(-1)),
             "right" | "down" if alt => r.ask(Ask::Section(1)),
@@ -278,6 +281,9 @@ impl Readest {
             "-" | "_" if command || shift => self.larger(-1),
             "0" if command => self.larger(0),
             _ if command => {}
+            "j" if shift => self.set(|s| s.scrolled = !s.scrolled),
+            "d" if strip => r.ask(Ask::Scroll(0., r.style.height / 2.)),
+            "u" if strip => r.ask(Ask::Scroll(0., -r.style.height / 2.)),
             "h" if shift => r.ask(Ask::Back),
             "l" if shift => r.ask(Ask::Forward),
             "right" | "down" | "pagedown" | "l" | "j" => r.ask(Ask::Turn(1)),
@@ -379,6 +385,19 @@ impl Readest {
             ScrollDelta::Lines(d) => (d.x * 40., d.y * 40.),
             ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
         };
+        if r.style.settings.scrolled && !command {
+            r.close_popups();
+            if e.delta.precise() {
+                r.ask(Ask::Scroll(-x, -y));
+            } else {
+                if r.glide.0 == 0. {
+                    r.glide.1 = Instant::now();
+                }
+                r.glide.0 -= y;
+                cx.notify();
+            }
+            return;
+        }
         // Over a PDF larger than the window it moves that, until its end.
         let page = r.page.clone();
         let edge = |back: bool| {
@@ -411,6 +430,13 @@ impl Readest {
         if style != r.style {
             r.style = style.clone();
             r.ask(Ask::Style(Box::new(style)));
+        }
+        if r.glide.0 != 0. {
+            let part = 1. - (-r.glide.1.elapsed().as_secs_f32() / 0.05).exp();
+            let step = if r.glide.0.abs() < 1. { r.glide.0 } else { r.glide.0 * part };
+            r.glide = (r.glide.0 - step, Instant::now());
+            r.ask(Ask::Scroll(0., step));
+            window.request_animation_frame();
         }
         let r = self.reader.as_ref().expect("an open book");
         let menu = matches!(self.menu, Some(Menu::Page));
@@ -465,9 +491,7 @@ impl Readest {
         let r = self.reader.as_ref().expect("an open book");
         let Some(page) = r.page.as_ref().filter(|_| !bars) else { return Vec::new() };
         let g = Geometry::new(&r.style);
-        let left = if r.fixed { 24. } else { g.left + g.text_left };
-        let all = g.left * 2. + g.tile * g.columns as f32;
-        let right = if r.fixed { 24. } else { r.style.width - all + g.left + g.tile - g.text_left - g.text_width };
+        let (left, right) = if r.fixed { (24., 24.) } else { g.beside };
         let line = |top: bool, height: f32| {
             let line = div().absolute().left(px(left)).right(px(right)).h(px(height)).flex().items_center().text_xs().line_height(px(18.)).font_weight(FontWeight::LIGHT);
             // Over a PDF's own page.
@@ -486,6 +510,8 @@ impl Readest {
             lines.push(line(true, s.margin_top_px.max(18.)).justify_end().child(div().px_2().rounded_md().bg(t.base100).child(hint.clone())));
         }
         if s.show_footer {
+            // Over the text of a strip, on some paper of its own.
+            let place = div().child(place).when(page.strip.is_some(), |el| el.px(px(6.)).rounded_md().bg(t.base100.opacity(0.85)));
             lines.push(line(false, s.margin_bottom_px.max(18.)).justify_end().child(place));
         }
         lines
@@ -606,8 +632,12 @@ impl Readest {
                 cx.notify();
             }))
         };
-        let (cover, themed) = (s.keep_cover_spread, s.apply_theme_to_p_d_f);
-        let two = s.spread_mode != "none";
+        let (cover, themed, strip) = (s.keep_cover_spread, s.apply_theme_to_p_d_f, s.scrolled);
+        let two = s.spread_mode != "none" && !strip;
+        let wide = if strip { s.scrolled_zoom_mode == "fit-width" } else { s.zoom_mode == "fit-width" };
+        fn zoom_mode(s: &mut readest_core::library::Settings, to: &str) {
+            if s.scrolled { s.scrolled_zoom_mode = to.into() } else { s.zoom_mode = to.into() }
+        }
         ui::menu(&t)
             .bg(t.base200)
             .min_w(px(266.))
@@ -627,11 +657,12 @@ impl Readest {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(set("TbColumns1", "Single Page", !two, cx, |s| s.spread_mode = "none".into()))
-                        .child(set("TbColumns2", "Auto Spread", two, cx, |s| s.spread_mode = "auto".into()))
+                        .child(set("TbColumns1", "Single Page", !two && !strip, cx, |s| (s.spread_mode, s.scrolled) = ("none".into(), false)))
+                        .child(set("TbColumns2", "Auto Spread", two, cx, |s| (s.spread_mode, s.scrolled) = ("auto".into(), false)))
+                        .child(set("TbCarouselVertical", "Vertical Scrolling", strip, cx, |s| s.scrolled = true))
                         .child(div().w(px(1.)).h_6().bg(t.base300))
-                        .child(set("IoMdExpand", "Fit Page", s.zoom_mode != "fit-width", cx, |s| s.zoom_mode = "fit-page".into()))
-                        .child(set("TbArrowAutofitWidth", "Fit Width", s.zoom_mode == "fit-width", cx, |s| s.zoom_mode = "fit-width".into())),
+                        .child(set("IoMdExpand", "Fit Page", !wide, cx, |s| zoom_mode(s, "fit-page")))
+                        .child(set("TbArrowAutofitWidth", "Fit Width", wide, cx, |s| zoom_mode(s, "fit-width"))),
                 )
                 .child(if two {
                     self.pick("Separate Cover Page", ui::check(cover), cx, move |this, _, _| this.set(|s| s.keep_cover_spread = !cover))
@@ -640,6 +671,10 @@ impl Readest {
                 })
                 .child(self.pick("Apply Theme Colors", ui::check(themed), cx, move |this, _, _| this.set(|s| s.apply_theme_to_p_d_f = !themed)))
                 .child(rule(&t).bg(t.base300))
+            })
+            .when(!r.fixed, |el| {
+                let scrolled = self.pick("Scrolled Mode", ui::check(strip), cx, move |this, _, _| this.set(|s| s.scrolled = !strip));
+                el.child(scrolled.child(ui::keys("Shift+J", &t))).child(rule(&t).bg(t.base300))
             })
             .child(if self.account.is_some() {
                 self.pick(self.synced(), "MdSync", cx, |this, _, _| {

@@ -415,11 +415,14 @@ settings! {
         .map(|(style, color)| (style.into(), color.into()))
         .into(),
     // Behavior
+    /// A book is a strip to scroll through, not pages.
+    scrolled: bool = false,
     disable_click: bool = false,
     fullscreen_click_area: bool = false,
     swap_click_area: bool = false,
-    /// `fit-page` or `fit-width`, for PDFs.
+    /// `fit-page` or `fit-width`, for PDFs, and for those scrolled through.
     zoom_mode: String = "fit-page".into(),
+    scrolled_zoom_mode: String = "fit-width".into(),
     /// `auto` or `none`: two pages side by side where they fit.
     spread_mode: String = "auto".into(),
     keep_cover_spread: bool = true,
