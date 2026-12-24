@@ -488,6 +488,10 @@ impl Section {
         self.doc.caret_position_on_text(x, y).is_some()
     }
 
+    pub(crate) fn dom(&self) -> Dom<'_> {
+        Dom(&self.doc)
+    }
+
     fn text(&self, node: NodeId) -> Option<&str> {
         match &self.doc.get_node(node)?.data {
             NodeData::Text(t) => Some(&t.content),

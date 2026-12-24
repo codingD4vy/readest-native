@@ -5,9 +5,10 @@ use readest_core::{
     ink::Dot,
     library::{self, Config, Library, Note, Settings},
     pdf::{self, Pdf},
-    reader::{self, Ask, Page, Spot, Tell},
+    reader::{self, Aloud, Ask, Heard, Page, Spot, Tell, Timer, Voicing},
     search,
     section::{Image, Link, Noted, Rect, Section},
+    speech::{Pace, Said, Trouble, Word},
     style::PageStyle,
 };
 use serde_json::{Value, json};
@@ -743,5 +744,127 @@ fn search_finds_words_and_leads_to_them() {
     }).unwrap();
     assert_eq!(pages[0], (0, true));
     drop(shelf); // it saves
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A voice that says each sentence in the same second, and a device a hundred times as fast as one is.
+fn voicing(asked: Arc<std::sync::Mutex<Vec<(String, String)>>>) -> Voicing {
+    let say = move |text: &str, _: &str, voice: &str| {
+        asked.lock().unwrap().push((text.to_owned(), voice.to_owned()));
+        if text.starts_with("Oh dear! Oh") { return Err(Trouble::Skip) }
+        let words: Vec<_> = text.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
+        let each = 1.0 / words.len() as f32;
+        Ok(Said {
+            mp3: include_bytes!("data/voice.mp3").to_vec(),
+            words: words.iter().enumerate().map(|(i, w)| Word { at: 0.3 + i as f32 * each, text: w.to_string() }).collect(),
+        })
+    };
+    let device = |mut fill: Box<dyn FnMut(&mut [f32]) + Send>, _| {
+        let on = Arc::new(());
+        let weak = Arc::downgrade(&on);
+        std::thread::spawn(move || {
+            let mut out = [0.0; 240];
+            while weak.strong_count() > 0 {
+                fill(&mut out);
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        });
+        Ok((24_000, Box::new(on) as Box<dyn Send>))
+    };
+    Voicing {
+        say: Arc::new(say), device: Box::new(device), pace: Pace { rate: 1.0, sentence_gap: 0.15, paragraph_gap: 0.3 },
+        voices: [("en".to_owned(), "en-GB-OliverNeural".to_owned())].into(), pause_after: false, by_word: true, selection: false,
+    }
+}
+
+impl Ui {
+    fn heard(&self, want: impl Fn(&Heard) -> bool) -> Heard {
+        self.until(|t| if let Tell::Aloud(Some(h)) = t { want(&h).then_some(*h) } else { None })
+    }
+}
+
+#[test]
+fn a_book_is_read_aloud() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, style());
+    ui.page();
+    let chapter = ui.ask(Ask::Contents(2));
+    let asked = Arc::default();
+    ui.0.send(Ask::Aloud(Aloud::Start(Box::new(voicing(Arc::clone(&asked)))))).unwrap();
+    // The page is turned after the voice, and what is heard is on it.
+    let (mut spoken, mut pages) = (0, vec![chapter.number]);
+    while pages.len() < 4 {
+        ui.until(|t| match t {
+            Tell::Page(p) => {
+                assert!(!p.spoken.is_empty(), "page {} shows what is heard", p.number);
+                (p.number != *pages.last().unwrap()).then(|| pages.push(p.number))
+            }
+            Tell::Spoken(r) => {
+                spoken += (r.len() == 1) as usize;
+                Some(())
+            }
+            _ => None,
+        });
+    }
+    assert!(pages.windows(2).all(|w| w[1] > w[0]) && spoken > 50, "{pages:?} {spoken}");
+    let first = asked.lock().unwrap()[..3].to_vec();
+    assert!(first.iter().all(|a| a.1 == "en-GB-OliverNeural") && !first[1].0.contains("  "), "{first:?}");
+    let heard = ui.heard(|h| h.playing && h.at > 0.0);
+    assert!(heard.all > heard.ready && heard.ready >= heard.at && !heard.away, "{heard:?}");
+
+    // Somewhere else in the book it goes on without the page, and that comes back when asked.
+    ui.ask(Ask::Turn(-1));
+    ui.ask(Ask::Turn(-1));
+    assert!(ui.heard(|h| h.away).playing);
+    ui.0.send(Ask::Aloud(Aloud::Back)).unwrap();
+    ui.heard(|h| !h.away);
+
+    ui.0.send(Ask::Aloud(Aloud::Toggle)).unwrap();
+    let still = ui.heard(|h| !h.playing);
+    for (on, sentence) in [(true, true), (true, false), (false, true), (false, false)] {
+        ui.0.send(Ask::Aloud(Aloud::Step { on, sentence })).unwrap();
+        let now = ui.heard(|h| !h.playing);
+        assert!(if on { now.at >= still.at } else { true }, "{now:?} {still:?}");
+    }
+    // Another size of the letters: the same sentence is marked where it is now.
+    let mut large = style();
+    large.settings.default_font_size *= 1.4;
+    ui.0.send(Ask::Style(Box::new(large))).unwrap();
+    ui.until(|t| match t { Tell::Page(p) if !p.spoken.is_empty() => Some(()), Tell::Spoken(r) if !r.is_empty() => Some(()), _ => None });
+    // On to the next chapter, unless the timer ends it with this one.
+    ui.0.send(Ask::Aloud(Aloud::Timer(Timer::ChapterEnd))).unwrap();
+    ui.0.send(Ask::Aloud(Aloud::Seek(still.all - 4.0))).unwrap();
+    ui.0.send(Ask::Aloud(Aloud::Toggle)).unwrap();
+    ui.until(|t| matches!(t, Tell::Aloud(None)).then_some(()));
+    ui.close();
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_pdf_is_read_aloud() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(PAPER)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, style());
+    ui.page();
+    let asked = Arc::default();
+    ui.0.send(Ask::Aloud(Aloud::Start(Box::new(voicing(Arc::clone(&asked)))))).unwrap();
+    // To the end of its two pages, where it stops by itself.
+    let mut last = 1;
+    ui.until(|t| match t {
+        Tell::Page(p) => { last = p.number; None }
+        Tell::Aloud(None) => Some(()),
+        _ => None,
+    });
+    assert_eq!(last, 2);
+    let asked = asked.lock().unwrap();
+    assert!(asked.len() > 40 && asked.iter().any(|a| a.0.contains("The abstract should appear at the top of the left")), "{:?}", &asked[..4]);
+    ui.close();
+    drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
 }

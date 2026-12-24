@@ -6,6 +6,7 @@ use crate::{
     library::{self, Book, Config, Note, now},
     replica::{Row, SETTINGS, SHELF},
 };
+use crate::speech::{Said, Trouble, Word};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use std::{
@@ -381,6 +382,38 @@ impl Cloud {
         });
         // A row this version can't read must not stop the others.
         Ok((rows.iter().filter_map(|r| parse(r)).collect(), latest.max().unwrap_or(0), rows.len()))
+    }
+
+    /// A sentence said by one of Readest's online voices, through its own server: what its website
+    /// asks, too. (Its apps ask Microsoft themselves, in the name of a browser; this one doesn't.)
+    pub fn say(&self, text: &str, lang: &str, voice: &str) -> std::result::Result<Said, Trouble> {
+        let offline = || Trouble::Offline("Readest's voices can't be reached".into());
+        let token = self.token().map_err(|e| match e {
+            Error::SignedOut => Trouble::Stop("Please log in to use advanced TTS features".into()),
+            _ => offline(),
+        })?;
+        let body = json!({ "input": text, "voice": voice, "rate": 1.0, "lang": lang }).to_string();
+        let mut answer = self.files.post(format!("{}/tts/edge", self.server.api))
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token}"))
+            .send(body)
+            .map_err(|_| offline())?;
+        match answer.status().as_u16() {
+            200..300 => {}
+            401 | 403 => return Err(Trouble::Stop("Please log in to use advanced TTS features".into())),
+            status => {
+                let said = answer.body_mut().read_to_string().unwrap_or_default();
+                return Err(if status == 400 || said.contains("No audio data") { Trouble::Skip } else { offline() });
+            }
+        }
+        // In ticks of 100 ns; left out by the server when it would be too long.
+        let words = answer.headers().get("X-TTS-Word-Boundaries").and_then(|h| h.to_str().ok())
+            .and_then(|h| serde_json::from_str::<Vec<Value>>(&percent_encoding::percent_decode_str(h).decode_utf8_lossy()).ok());
+        let words = words.unwrap_or_default().iter().filter_map(|w| {
+            Some(Word { at: (w["offset"].as_f64()? / 1e7) as f32, text: w["text"].as_str()?.to_owned() })
+        }).collect();
+        let mp3 = answer.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|_| offline())?;
+        Ok(Said { mp3, words })
     }
 
     /// A page of books changed since; where to go on from; and whether there is more.

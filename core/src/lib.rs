@@ -15,6 +15,7 @@ pub mod replica;
 pub mod search;
 pub mod section;
 pub mod shelf;
+pub mod speech;
 pub mod style;
 pub mod sync;
 

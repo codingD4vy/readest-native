@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::ink::{self, Dot, Shape, Stroke, Trace};
-use std::time::Instant;
+
 
 /// A letter written soon after another and close to it goes with the same words.
 const BURST: Duration = Duration::from_secs(4);

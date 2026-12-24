@@ -23,11 +23,13 @@ use std::{
     path::PathBuf,
     sync::{Arc, LazyLock, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+mod aloud;
 mod ink;
 mod note;
+pub use aloud::{Aloud, Heard, Timer, Voicing};
 pub use ink::Picked;
 pub use note::Popup;
 
@@ -84,6 +86,8 @@ pub enum Ask {
     PickInk(Option<Rect>),
     ColorInk(String),
     RemoveInk,
+    /// Read Aloud: begins it, or changes how it goes on.
+    Aloud(Aloud),
     /// Another device's place in the book, further on than this one was when it was asked for.
     Synced(Box<Config>),
     SyncedFraction(f64),
@@ -125,6 +129,10 @@ pub enum Tell<P> {
     Web(String),
     /// All there are, for the lists of them.
     Notes(Vec<Note>),
+    /// What is heard now is here on the page.
+    Spoken(Vec<Rect>),
+    /// How the reading aloud goes; none when it is over.
+    Aloud(Option<Box<Heard>>),
     /// The reader moved to this page of so many, or changed a note: there is something to sync.
     Moved(f64, f64),
     /// The book went to where another device was.
@@ -147,6 +155,8 @@ pub struct Page<P> {
     pub found: Vec<Rect>,
     /// What a link led to, to be marked for a moment.
     pub reached: Vec<Rect>,
+    /// What is read aloud.
+    pub spoken: Vec<Rect>,
     /// The note over the page.
     pub note: Option<Popup<P>>,
     /// What is drawn on the page, and where that picture goes; and what is picked of it.
@@ -363,6 +373,8 @@ struct Reader<'a, P> {
     selected: Option<Part>,
     found: Option<Part>,
     reached: Option<Part>,
+    spoken: Option<Part>,
+    aloud: Option<aloud::Reading>,
     over_page: Option<note::Over<P>>,
     under: Under,
     shown: Vec<Shown>,
@@ -383,7 +395,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts(), style, look, sections: HashMap::new(), pictures: HashMap::new(),
             marks: HashMap::new(), at: (0, 0), zoom: 1.0, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0,
-            run: None, moving: false, selected: None, found: None, reached: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false, picture, tell,
+            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, aloud: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false, picture, tell,
         };
         let location = reader.open.config().location.clone();
         let shown = location.map_or(Ok(()), |l| reader.go_to_cfi(&l)).and_then(|()| reader.show());
@@ -393,16 +405,23 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn run(&mut self, asks: mpsc::Receiver<Ask>) {
-        let mut queue = VecDeque::new();
+        let (mut queue, mut last) = (VecDeque::new(), Instant::now());
         loop {
+            if let Err(e) = self.hear() {
+                self.aloud = None;
+                (self.tell)(Tell::Failed(e));
+                (self.tell)(Tell::Aloud(None));
+            }
             queue.extend(asks.try_iter());
             let Some(ask) = queue.pop_front() else {
                 // Nothing to do: save, then get ready what is next, one thing at a time; then wait.
                 if !self.save() && !self.paint_ahead() && !self.number_contents() {
                     // A strip that lies still for a moment: this is the place to come back to.
-                    let wait = if self.moving { SETTLED } else { Duration::MAX };
+                    let wait = if self.moving { SETTLED.saturating_sub(last.elapsed()) } else { Duration::MAX };
+                    let wait = if self.aloud.is_some() { wait.min(aloud::LOOK) } else { wait };
                     match asks.recv_timeout(wait) {
                         Ok(ask) => queue.push_back(ask),
+                        Err(mpsc::RecvTimeoutError::Timeout) if !self.moving || last.elapsed() < SETTLED => {}
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             if let Err(e) = self.keep_place() {
                                 (self.tell)(Tell::Failed(e));
@@ -413,6 +432,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 }
                 continue;
             };
+            last = Instant::now();
             // Only the last of a run of window sizes, or of a drag's positions, matters.
             if let (Ask::Scroll(x, y), Some(Ask::Scroll(on_x, on_y))) = (&ask, queue.front_mut()) {
                 (*on_x, *on_y) = (*on_x + x, *on_y + y);
@@ -560,6 +580,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             }
             Ask::PickInk(room) => self.pick_ink(room),
             Ask::ColorInk(color) => self.color_picked(&color),
+            Ask::Aloud(ask) => self.aloud(ask),
             Ask::RemoveInk => self.remove_picked(),
             Ask::Synced(theirs) => {
                 let here = self.open.config().location.clone();
@@ -613,6 +634,10 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
         self.look = look;
         self.sections.clear();
+        self.spoken = None;
+        if let Some(r) = &mut self.aloud {
+            r.stale = true;
+        }
         self.untie_ink();
         self.pictures.clear();
         self.marks.clear();
@@ -1577,9 +1602,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             tiles.push(Tile { image, covered, paper, rect });
         }
         self.shown = self.highlights()?;
-        let marked = [self.found.clone(), self.reached.clone()].map(|part| part.map_or(Ok(Vec::new()), |part| self.rects(&part)));
-        let [found, reached] = marked;
-        let (found, reached) = (found?, reached?);
+        let marked = [self.found.clone(), self.reached.clone(), self.spoken.clone()].map(|part| part.map_or(Ok(Vec::new()), |part| self.rects(&part)));
+        let [found, reached, spoken] = marked;
+        let (found, reached, spoken) = (found?, reached?, spoken?);
         let (number, numbers) = (self.number()?, self.numbers());
         let (i, part) = self.progress()?;
         let progress = match &self.doc {
@@ -1592,7 +1617,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         });
         let (ink, picked) = self.inked()?;
         let page = Page {
-            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, progress, found, reached, back,
+            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, progress, found, reached, spoken, back,
             note: self.popup(),
             contents: self.contents_entry(),
             highlights: self.shown.clone(),

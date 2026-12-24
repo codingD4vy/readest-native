@@ -1,0 +1,452 @@
+//! Plays sentences one after the other, and knows at any time which word is heard. A thread gets the
+//! next ones ready ahead of time; the sound device takes them from there.
+
+use super::{Pace, Say, Trouble, sound, text::Line, voice_for, words_in};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::{
+    collections::{HashMap, VecDeque}, ops::Range,
+    sync::{Arc, Condvar, Mutex, MutexGuard, mpsc}, thread, time::Duration,
+};
+
+/// So much is got ready ahead, in seconds as they are heard, and in sentences.
+const AHEAD: f32 = 45.0;
+const LINES_AHEAD: usize = 12;
+/// So many sentences in a row may be out of reach before it stops.
+const SKIPS: usize = 3;
+
+/// A sentence as its voice said it, without the silence around it.
+struct Clip {
+    samples: Vec<f32>,
+    rate: u32,
+    /// When each word begins, and where it is in the line's text.
+    words: Vec<(f32, Range<usize>)>,
+}
+
+impl Clip {
+    fn seconds(&self) -> f32 {
+        self.samples.len() as f32 / self.rate as f32
+    }
+}
+
+/// One ready to be heard, at the device's rate and the reader's speed.
+struct Chunk {
+    line: usize,
+    clip: Arc<Clip>,
+    samples: Vec<f32>,
+    /// Silence before it, in samples.
+    gap: usize,
+}
+
+/// What was heard last.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Now {
+    pub line: usize,
+    /// Of its sound at normal speed, in seconds.
+    pub at: f32,
+    pub word: Option<Range<usize>>,
+    pub playing: bool,
+    /// It should play, but the next sentence isn't there yet.
+    pub waits: bool,
+    /// The last sentence has been heard, and no more come.
+    pub done: bool,
+    /// More sentences should be added soon.
+    pub hungry: bool,
+    pub trouble: Option<String>,
+}
+
+struct State {
+    lines: Vec<Arc<Line>>,
+    /// No more come.
+    whole: bool,
+    /// The next one to get ready, and how far into it to start.
+    next: usize,
+    skip: f32,
+    /// Counts up whenever what was got ready is no longer wanted.
+    turn: u64,
+    chunks: VecDeque<Chunk>,
+    /// How far into the first of them it is, its gap too.
+    pos: usize,
+    now: Option<(usize, f32, Option<Range<usize>>)>,
+    playing: bool,
+    pause_after: bool,
+    /// From a sentence to another, again and again.
+    again: Option<(usize, usize)>,
+    pace: Pace,
+    voices: HashMap<String, String>,
+    device: u32,
+    skipped: usize,
+    trouble: Option<String>,
+    /// How long sentences are, once their sound is known; and how fast that voice speaks.
+    lengths: HashMap<(String, usize), f32>,
+    speech: (f32, f32),
+    quit: bool,
+}
+
+impl State {
+    fn ahead(&self) -> f32 {
+        self.chunks.iter().map(|c| c.gap + c.samples.len()).sum::<usize>().saturating_sub(self.pos) as f32 / self.device.max(1) as f32
+    }
+
+    fn wants(&self) -> bool {
+        self.next < self.lines.len() && self.trouble.is_none() && self.device > 0 && self.chunks.len() < LINES_AHEAD && self.ahead() < AHEAD
+    }
+
+    fn aim(&mut self, line: usize, skip: f32) {
+        (self.chunks, self.pos) = (VecDeque::new(), 0);
+        (self.next, self.skip, self.skipped, self.trouble) = (line, skip, 0, None);
+        self.turn += 1;
+        self.now = (line < self.lines.len()).then_some((line, skip, None));
+    }
+
+    fn voice(&self, lang: &str) -> &'static str {
+        voice_for(lang, self.voices.get(lang.split('-').next().unwrap_or(lang)).map(|v| &**v))
+    }
+
+    /// Fills what the device plays next.
+    fn fill(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        let mut done = 0;
+        while self.playing && done < out.len() {
+            let Some(chunk) = self.chunks.front() else { break };
+            if self.pos < chunk.gap {
+                let n = (chunk.gap - self.pos).min(out.len() - done);
+                (self.pos, done) = (self.pos + n, done + n);
+                continue;
+            }
+            let from = self.pos - chunk.gap;
+            let n = (chunk.samples.len() - from).min(out.len() - done);
+            out[done..done + n].copy_from_slice(&chunk.samples[from..from + n]);
+            (self.pos, done) = (self.pos + n, done + n);
+            let clip = &chunk.clip;
+            // The samples left, not those gone: a sentence may have been entered in its middle.
+            let left = (chunk.samples.len() - from - n) as f32 / self.device as f32 * self.pace.rate;
+            let at = (clip.seconds() - left).max(0.0);
+            let word = clip.words.iter().rev().find(|w| w.0 <= at).map(|w| w.1.clone());
+            self.now = Some((chunk.line, at, word));
+            if from + n == chunk.samples.len() {
+                self.chunks.pop_front();
+                self.pos = 0;
+                if self.pause_after {
+                    self.playing = false;
+                }
+            }
+        }
+    }
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// Something changed that the thread waits for.
+    changed: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Somewhere to be heard: takes a function that fills samples, of one channel, and gives how many a
+/// second it wants, and something that keeps it going.
+pub type Open = Box<dyn FnOnce(Fill, Failed) -> Result<(u32, Box<dyn Send>), String> + Send>;
+pub type Fill = Box<dyn FnMut(&mut [f32]) + Send>;
+pub type Failed = Box<dyn Fn(String) + Send>;
+
+/// Reads sentences aloud, until it is dropped.
+pub struct Player {
+    shared: Arc<Shared>,
+    _device: Box<dyn Send>,
+}
+
+impl Player {
+    pub fn new(say: Say, open: Open, pace: Pace, voices: HashMap<String, String>, pause_after: bool) -> Result<Self, String> {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                lines: Vec::new(), whole: false, next: 0, skip: 0.0, turn: 0, chunks: VecDeque::new(), pos: 0, now: None, playing: false, pause_after,
+                again: None, pace, voices, device: 0, skipped: 0, trouble: None, lengths: HashMap::new(), speech: (0.0, 0.0), quit: false,
+            }),
+            changed: Condvar::new(),
+        });
+        let (from, bad) = (shared.clone(), shared.clone());
+        let fill: Fill = Box::new(move |out| {
+            from.lock().fill(out);
+            from.changed.notify_one();
+        });
+        let (rate, device) = open(fill, Box::new(move |e| {
+            let mut s = bad.lock();
+            (s.trouble, s.playing) = (Some(e), false);
+        }))?;
+        shared.lock().device = rate;
+        let worker = shared.clone();
+        thread::Builder::new().name("voice".into()).spawn(move || work(&worker, &say)).map_err(|e| e.to_string())?;
+        Ok(Self { shared, _device: device })
+    }
+
+    fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        let out = change(&mut self.shared.lock());
+        self.shared.changed.notify_one();
+        out
+    }
+
+    /// Reads these from now on, from one of them on.
+    pub fn read(&self, lines: Vec<Arc<Line>>, from: usize) {
+        self.change(|s| {
+            (s.lines, s.whole, s.playing, s.again) = (lines, false, true, None);
+            s.lengths.clear();
+            s.aim(from, 0.0);
+        });
+    }
+
+    /// Those that come after them; none when the book ends.
+    pub fn add(&self, more: Vec<Arc<Line>>) {
+        self.change(|s| {
+            s.whole = more.is_empty();
+            s.lines.extend(more);
+        });
+    }
+
+    pub fn play(&self, on: bool) {
+        self.change(|s| {
+            s.playing = on;
+            if on && s.trouble.take().is_some() {
+                // Once more, from where it went wrong.
+                let (line, at) = s.now.as_ref().map_or((0, 0.0), |n| (n.0, n.1));
+                s.aim(line, at);
+            }
+        });
+    }
+
+    pub fn go(&self, line: usize, seconds: f32) {
+        self.change(|s| s.aim(line, seconds));
+    }
+
+    /// Another speed or voice: the sentence begins again with it.
+    pub fn set(&self, pace: Option<Pace>, voice: Option<(&str, &str)>) {
+        self.change(|s| {
+            s.pace = pace.unwrap_or(s.pace);
+            if let Some((lang, id)) = voice {
+                s.voices.insert(lang.split('-').next().unwrap_or(lang).to_owned(), id.to_owned());
+                (s.speech, s.lengths) = ((0.0, 0.0), HashMap::new());
+            }
+            let line = s.now.as_ref().map_or(s.next, |n| n.0);
+            s.aim(line, 0.0);
+        });
+    }
+
+    pub fn pause_after(&self, on: bool) {
+        self.change(|s| s.pause_after = on);
+    }
+
+    /// From one sentence to another again and again, or on as usual.
+    pub fn repeat(&self, lines: Option<(usize, usize)>) {
+        self.change(|s| {
+            s.again = lines;
+            // What is ready may be the wrong next one, the one that is heard isn't.
+            if let Some((line, ..)) = s.now {
+                s.chunks.truncate(s.chunks.front().is_some_and(|c| c.line == line) as usize);
+                (s.next, s.turn) = (after(s.again, line + !s.chunks.is_empty() as usize), s.turn + 1);
+                s.skip = 0.0;
+            }
+        });
+    }
+
+    pub fn voice(&self, lang: &str) -> &'static str {
+        self.shared.lock().voice(lang)
+    }
+
+    pub fn now(&self) -> Option<Now> {
+        let s = self.shared.lock();
+        let (line, at, word) = s.now.clone()?;
+        let out = s.chunks.is_empty();
+        Some(Now {
+            line, at, word, playing: s.playing,
+            waits: s.playing && out && s.trouble.is_none() && !(s.whole && s.next >= s.lines.len()),
+            done: out && s.whole && s.next >= s.lines.len() && s.pos == 0,
+            hungry: !s.whole && s.next + LINES_AHEAD >= s.lines.len(),
+            trouble: s.trouble.clone(),
+        })
+    }
+
+    /// How long some of the sentences take at normal speed, in seconds each, and whether that is
+    /// known or guessed from their letters (Readest's ttsDuration.ts).
+    pub fn lengths(&self, lines: Range<usize>) -> Vec<(f32, bool)> {
+        let s = self.shared.lock();
+        lines.map(|i| {
+            let line = &s.lines[i];
+            if let Some(known) = s.lengths.get(&(s.voice(&line.lang).to_owned(), i)) {
+                return (*known, true);
+            }
+            let cjk = ["zh", "ja", "ko"].iter().any(|l| line.lang.starts_with(l));
+            let speed = if s.speech.1 > 0.0 { s.speech.0 / s.speech.1 } else if cjk { 4.5 } else { 15.0 };
+            ((letters(&line.text) / speed).max(0.3), false)
+        }).collect()
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.change(|s| (s.quit, s.playing) = (true, false));
+    }
+}
+
+fn letters(text: &str) -> f32 {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.chars().count() + 1).sum::<usize>().saturating_sub(1) as f32
+}
+
+/// The sentence to come after the one before this.
+fn after(again: Option<(usize, usize)>, next: usize) -> usize {
+    match again {
+        Some((from, to)) if next == to + 1 => from,
+        _ => next,
+    }
+}
+
+fn work(shared: &Shared, say: &Say) {
+    // Sentences are heard again after a jump back, or another speed.
+    let mut heard: VecDeque<((String, String), Arc<Clip>)> = VecDeque::new();
+    loop {
+        let mut s = shared.lock();
+        while !s.quit && !s.wants() {
+            s = shared.changed.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+        if s.quit {
+            return;
+        }
+        let (turn, at, line, pace, device, skip) = (s.turn, s.next, s.lines[s.next].clone(), s.pace, s.device, s.skip);
+        let voice = s.voice(&line.lang);
+        // Its pause belongs before it, but goes by the sentence before.
+        let before = s.chunks.back().map(|c| c.line).or(s.now.as_ref().map(|n| n.0).filter(|&n| n != at)).map(|b| s.lines[b].clone());
+        drop(s);
+
+        let spoken = line.spoken();
+        let key = (voice.to_owned(), spoken.clone());
+        let clip = match heard.iter().find(|h| h.0 == key) {
+            Some(h) => Ok(h.1.clone()),
+            None => get(say, &line, &spoken, voice, &|| shared.lock().turn != turn),
+        };
+        let mut chunk = None;
+        if let Ok(clip) = &clip {
+            if !heard.iter().any(|h| h.0 == key) {
+                heard.push_back((key, clip.clone()));
+                // A few minutes of speech.
+                if heard.len() > 60 {
+                    heard.pop_front();
+                }
+            }
+            let from = ((skip * clip.rate as f32) as usize).min(clip.samples.len().saturating_sub(1));
+            let mut samples = sound::resample(&sound::stretch(&clip.samples[from..], clip.rate, pace.rate), clip.rate, device);
+            sound::fade_edges(&mut samples, device);
+            let gap = before.map_or(0.0, |b| pace.after(&b.text, (b.section, b.block) != (line.section, line.block)));
+            chunk = Some(Chunk { line: at, clip: clip.clone(), samples, gap: (gap * device as f32) as usize });
+        }
+
+        let mut s = shared.lock();
+        if s.quit {
+            return;
+        }
+        if s.turn != turn {
+            continue;
+        }
+        match clip {
+            Ok(clip) => {
+                s.lengths.insert((voice.to_owned(), at), clip.seconds());
+                let letters = letters(&line.text);
+                if letters >= 10.0 {
+                    s.speech = (s.speech.0 + letters, s.speech.1 + clip.seconds());
+                }
+                s.chunks.extend(chunk);
+                (s.skip, s.skipped) = (0.0, 0);
+                s.next = after(s.again, at + 1);
+            }
+            Err(Trouble::Stop(e)) => (s.trouble, s.playing) = (Some(e), false),
+            Err(Trouble::Offline(e)) if s.skipped >= SKIPS => (s.trouble, s.playing) = (Some(e), false),
+            Err(e) => {
+                s.skipped += matches!(e, Trouble::Offline(_)) as usize;
+                s.skip = 0.0;
+                s.next = after(s.again, at + 1);
+                if s.chunks.is_empty() && s.next < s.lines.len() {
+                    // So that it doesn't seem to be at a sentence that won't be heard.
+                    s.now = Some((s.next, 0.0, None));
+                }
+            }
+        }
+    }
+}
+
+/// Asks the voice, three times if it must, unless it is no longer wanted.
+fn get(say: &Say, line: &Line, spoken: &str, voice: &str, stale: &dyn Fn() -> bool) -> Result<Arc<Clip>, Trouble> {
+    let mut last = Trouble::Skip;
+    for attempt in 1..=3 {
+        match say(spoken, &line.lang, voice) {
+            Ok(said) => {
+                let (samples, rate) = sound::decode(said.mp3).map_err(|_| Trouble::Skip)?;
+                let part = sound::speech(&samples, rate);
+                let lead = part.start as f32 / rate as f32;
+                // Some voices count from the first word, not from the beginning.
+                let late = (lead - said.words.first().map_or(lead, |w| w.at)).max(0.0);
+                let places = words_in(&line.text, &said.words);
+                let words = said.words.iter().zip(places).filter_map(|(w, p)| Some(((w.at + late - lead).max(0.0), p?))).collect();
+                return Ok(Arc::new(Clip { samples: samples[part].to_vec(), rate, words }));
+            }
+            Err(Trouble::Offline(e)) => last = Trouble::Offline(e),
+            Err(e) => return Err(e),
+        }
+        if stale() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(200 * attempt));
+    }
+    Err(last)
+}
+
+/// The system's own sound device.
+pub fn device() -> Open {
+    Box::new(|fill, failed| {
+        // Not every system lets a stream move between threads: it stays in the one that made it.
+        let (told, tell) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel::<()>();
+        let run = move || match stream(fill, failed) {
+            Ok((rate, stream)) => {
+                let _ = told.send(Ok(rate));
+                let _ = stopped.recv();
+                drop(stream);
+            }
+            Err(e) => drop(told.send(Err(e))),
+        };
+        thread::Builder::new().name("sound".into()).spawn(run).map_err(|e| e.to_string())?;
+        let rate = tell.recv().map_err(|_| "No sound device answers".to_owned())??;
+        Ok((rate, Box::new(stop) as Box<dyn Send>))
+    })
+}
+
+fn stream(fill: Fill, failed: Failed) -> Result<(u32, cpal::Stream), String> {
+    let device = cpal::default_host().default_output_device().ok_or("There is no sound device")?;
+    let config = device.default_output_config().map_err(|e| format!("The sound device can't be used: {e}"))?;
+    let (format, config) = (config.sample_format(), config.config());
+    fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, config: &cpal::StreamConfig, mut fill: Fill, failed: Failed) -> Result<cpal::Stream, cpal::Error> {
+        let (channels, mut one) = (config.channels.max(1) as usize, Vec::new());
+        let play = move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+            one.resize(out.len() / channels, 0.0f32);
+            fill(&mut one);
+            for (frame, &s) in out.chunks_exact_mut(channels).zip(&one) {
+                frame.fill(T::from_sample(s));
+            }
+        };
+        let lost = move |e: cpal::Error| {
+            // A hiccup is no reason to stop.
+            if !matches!(e.kind(), cpal::ErrorKind::Xrun) {
+                failed(format!("The sound device stopped: {e}"));
+            }
+        };
+        device.build_output_stream(config.clone(), play, lost, None)
+    }
+    let made = match format {
+        cpal::SampleFormat::F32 => build::<f32>(&device, &config, fill, failed),
+        cpal::SampleFormat::I32 => build::<i32>(&device, &config, fill, failed),
+        cpal::SampleFormat::U8 => build::<u8>(&device, &config, fill, failed),
+        _ => build::<i16>(&device, &config, fill, failed),
+    };
+    let stream = made.map_err(|e| format!("The sound device can't be used: {e}"))?;
+    stream.play().map_err(|e| format!("The sound device can't be used: {e}"))?;
+    Ok((config.sample_rate, stream))
+}
