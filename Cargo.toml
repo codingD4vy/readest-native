@@ -1,5 +1,6 @@
 [workspace]
-members = ["core"]
+# GPUI 0.3 needs Rust 1.98 or later.
+members = ["core", "desktop"]
 # Patched Blitz, Stylo and Taffy (vendor.sh), each its own workspace.
 exclude = ["vendor"]
 resolver = "3"

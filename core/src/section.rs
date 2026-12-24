@@ -35,10 +35,12 @@ pub struct PageStyle {
     pub link: String,
 }
 
-/// Pixels of a page, premultiplied RGBA on transparent: highlights go under it.
+/// Pixels of a page, premultiplied RGBA. Clear where nothing is printed, so that highlights go
+/// under the text; `opaque` when the book paints the whole page, and they must go over it.
 pub struct Image {
     pub width: u32,
     pub height: u32,
+    pub opaque: bool,
     pub pixels: Vec<u8>,
 }
 
@@ -142,7 +144,7 @@ impl Section {
             },
             &mut pixels,
         );
-        Image { width, height, pixels }
+        Image { width, height, opaque: pixels.get(3) == Some(&255), pixels }
     }
 
     /// The text nearest a point on `page`.
@@ -181,22 +183,26 @@ impl Section {
             .collect()
     }
 
+    /// The text of a range, a line for each paragraph.
     pub fn text_of(&self, start: Place, end: Place) -> String {
-        let mut out = String::new();
-        let mut last_block = None;
+        let mut paragraphs: Vec<(NodeId, String)> = Vec::new();
         for (node, a, b) in self.text_between(start, end) {
-            let block = self.doc.get_node(node).and_then(|n| n.inline_root_ancestor()).map(|n| n.id);
-            if block.is_none() {
-                continue; // laid out nowhere: a stylesheet, or white space between blocks
+            // Laid out nowhere: a stylesheet, or white space between paragraphs.
+            let Some(block) = self.doc.get_node(node).and_then(|n| n.inline_root_ancestor()) else { continue };
+            if paragraphs.last().is_none_or(|p| p.0 != block.id) {
+                paragraphs.push((block.id, String::new()));
             }
-            if last_block.is_some() && last_block != block {
-                out.push('\n');
-            }
-            last_block = block;
-            out += &self.text(node).unwrap_or_default()[a..b];
+            paragraphs.last_mut().unwrap().1 += &self.text(node).unwrap_or_default()[a..b];
         }
-        let lines = out.split('\n').map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
-        lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+        let squeezed = paragraphs.iter().map(|p| p.1.split_whitespace().collect::<Vec<_>>().join(" "));
+        squeezed.filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Two places, the earlier first.
+    pub fn in_order(&self, a: Place, b: Place) -> (Place, Place) {
+        let texts = self.texts(self.doc.root_element().id);
+        let at = |p: Place| (texts.iter().position(|&t| t == p.node), p.offset);
+        if at(a) <= at(b) { (a, b) } else { (b, a) }
     }
 
     pub fn cfi(&self, start: Place, end: Place) -> Option<String> {
@@ -319,9 +325,13 @@ fn css(s: &PageStyle) -> String {
     let (margin, half, gap) = (s.margin, s.gap / 2.0, s.gap);
     let align = if s.justify { "justify" } else { "start" };
     let colors = if s.dark {
-        "body * { color: inherit !important; background-color: transparent !important; }"
+        let text = &s.text;
+        format!(
+            "html {{ background: transparent !important; color: {text} !important; }}
+            body, body * {{ background-color: transparent !important; color: inherit !important; }}"
+        )
     } else {
-        ""
+        String::new()
     };
     format!(
         "html {{ margin: 0 !important; border: 0 !important; box-sizing: content-box !important;
@@ -329,10 +339,10 @@ fn css(s: &PageStyle) -> String {
             height: {height}px !important; min-height: 0 !important; max-height: none !important;
             padding: {margin}px {half}px !important; overflow: hidden !important;
             column-width: {width}px !important; column-gap: {gap}px !important; column-fill: auto !important;
-            background: transparent !important; color: {text}; font-family: serif; font-size: {size}px;
+            color: {text}; font-family: serif; font-size: {size}px;
             line-height: {line}; orphans: 2; widows: 2; }}
         body {{ margin: 0 !important; padding: 0 !important; width: auto !important; max-width: none !important;
-            height: auto !important; background: transparent !important; }}
+            height: auto !important; }}
         {colors}
         p, li, blockquote, dd {{ text-align: {align}; }}
         a:any-link {{ color: {link} !important; text-decoration: none; }}

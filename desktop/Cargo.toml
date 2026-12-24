@@ -1,0 +1,16 @@
+[package]
+name = "readest-native"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+description = "Readest's native desktop app for Windows and Linux"
+
+[dependencies]
+readest-core = { path = "../core" }
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+futures = "0.3"
+image = { version = "0.25", default-features = false }
+smallvec = "1"
+dirs = "6"
