@@ -306,8 +306,8 @@ impl Readest {
             .rounded_lg()
             .bg(t.base100.opacity(0.4))
             .text_color(t.faint(0.7))
-            .text_size(px(11.9))
-            .line_height(px(17.))
+            .text_size(px(ui::em(11.9)))
+            .line_height(px(ui::em(17.)))
             .child(div().mb(px(6.)).flex().items_center().gap(px(6.)).font_weight(FontWeight::MEDIUM).child(icon("MdInfoOutline", 16., t.faint(0.7))).child("Tips"))
             .children(lines.iter().map(|line| div().flex().items_start().gap_2().child(dot()).child(div().flex_1().min_w_0().child(*line))))
     }

@@ -390,6 +390,8 @@ impl Settings {
     }
 }
 
+use crate::phone;
+
 macro_rules! settings {
     ($($(#[$doc:meta])* $name:ident: $type:ty = $default:expr,)*) => {
         /// Settings under Readest's names, with its defaults.
@@ -409,7 +411,7 @@ macro_rules! settings {
 settings! {
     // Fonts
     /// `Serif` or `Sans-serif`: which of the two a book gets.
-    default_font: String = "Serif".into(),
+    default_font: String = if phone() { "Sans-serif" } else { "Serif" }.into(),
     serif_font: String = "Bitter".into(),
     sans_serif_font: String = "Roboto".into(),
     monospace_font: String = "Consolas".into(),
@@ -432,7 +434,7 @@ settings! {
     word_spacing: f32 = 0.0,
     letter_spacing: f32 = 0.0,
     text_indent: f32 = 0.0,
-    full_justification: bool = true,
+    full_justification: bool = !phone(),
     hyphenation: bool = true,
     margin_top_px: f32 = 44.0,
     margin_bottom_px: f32 = 44.0,
@@ -519,7 +521,7 @@ settings! {
     disable_click: bool = false,
     fullscreen_click_area: bool = false,
     swap_click_area: bool = false,
-    disable_double_click: bool = false,
+    disable_double_click: bool = phone(),
     /// A picture opens by itself on a click, or (`longPress`) as the button is held.
     image_viewer_gesture: String = "tap".into(),
     show_pagination_buttons: bool = false,
@@ -530,13 +532,13 @@ settings! {
     annotation_quick_action: Option<String> = None,
     show_instant_draw_button: bool = true,
     copy_with_citation: bool = false,
-    animated: bool = false,
+    animated: bool = phone(),
     page_turn_style: String = "push".into(),
     /// `fit-page`, `fit-width` or `fit-height`, for PDFs, and for those scrolled through.
     zoom_mode: String = "fit-page".into(),
     scrolled_zoom_mode: String = "fit-width".into(),
     /// `auto` or `none`: two pages side by side where they fit.
-    spread_mode: String = "auto".into(),
+    spread_mode: String = if phone() { "none" } else { "auto" }.into(),
     /// In percent of what fits.
     zoom_level: f32 = 100.0,
     contrast: f32 = 100.0,
@@ -562,10 +564,10 @@ settings! {
     is_color_eink: bool = false,
     user_stylesheet: String = String::new(),
     // Sidebar
-    is_side_bar_pinned: bool = true,
+    is_side_bar_pinned: bool = !phone(),
     is_side_bar_visible: bool = true,
     /// In percent of the window, as Readest has it.
-    side_bar_width: String = "15%".into(),
+    side_bar_width: String = if phone() { "25%" } else { "15%" }.into(),
     notebook_width: String = "25%".into(),
     is_notebook_pinned: bool = false,
     /// `notes`, `ai` or `dictionary`.
@@ -575,7 +577,7 @@ settings! {
     // Library
     library_view_mode: String = "grid".into(),
     library_auto_columns: bool = true,
-    library_columns: usize = 6,
+    library_columns: usize = if phone() { 3 } else { 6 },
     /// `crop` or `fit`.
     library_cover_fit: String = "crop".into(),
     /// `none`, `group`, `series`, `author`, `tag`, `subject` or `status`.
@@ -666,7 +668,7 @@ settings! {
     open_book_in_new_window: bool = true,
     last_open_book: Option<String> = None,
     /// A book opened as a file goes into the library.
-    auto_import_books_on_open: bool = false,
+    auto_import_books_on_open: bool = phone(),
     /// Of what syncs: the books.
     sync_books: bool = true,
     sync_stats: bool = true,

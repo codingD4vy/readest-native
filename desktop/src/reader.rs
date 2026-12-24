@@ -125,8 +125,8 @@ pub struct Reader {
     way: Option<Way>,
     /// One page gives way to another.
     pub turning: Option<Turning>,
-    slide: Option<f32>,
-    number: Option<Entity<Field>>,
+    pub slide: Option<f32>,
+    pub number: Option<Entity<Field>>,
     pub side: Side,
     /// While the reader draws.
     pub listening: Listening,
@@ -329,7 +329,7 @@ impl Readest {
     /// How wide the sidebar is beside the page; one that isn't pinned is over it.
     pub fn beside(&self, window: &Window) -> f32 {
         let s = &self.settings;
-        if s.is_side_bar_visible && s.is_side_bar_pinned { Self::panel_width(&s.side_bar_width, window) } else { 0. }
+        if s.is_side_bar_visible && s.is_side_bar_pinned && !self.slim { Self::panel_width(&s.side_bar_width, window) } else { 0. }
     }
 
     /// A panel at the side as wide as the reader made it, in percent of the window.
@@ -551,9 +551,9 @@ impl Readest {
             r.ask(Ask::CloseNote);
         } else if r.bars {
             r.bars = false;
-        } else if self.reader.as_ref().is_some_and(|r| r.notebook.open) && !self.settings.is_notebook_pinned {
+        } else if self.reader.as_ref().is_some_and(|r| r.notebook.open) && (!self.settings.is_notebook_pinned || self.slim) {
             self.close_notebook(cx);
-        } else if self.settings.is_side_bar_visible && !self.settings.is_side_bar_pinned {
+        } else if self.settings.is_side_bar_visible && (!self.settings.is_side_bar_pinned || self.slim) {
             self.set(|s| s.is_side_bar_visible = false);
         } else {
             return false;
@@ -945,6 +945,11 @@ impl Readest {
             layers.extend(shot.iter().filter(|p| p.bookmarked).map(|_| crate::page::ribbon().into_any_element()));
             layers
         });
+        let footer = match shown > 0. {
+            true if self.phone => self.render_bottom(shown, window, cx),
+            true => self.render_footer(cx).into_any_element(),
+            false => div().into_any_element(),
+        };
         let r = self.reader.as_ref().expect("an open book");
         let s = &self.settings;
         let beside = self.beside(window);
@@ -982,27 +987,35 @@ impl Readest {
             .when(!drawing, |el| el.children(self.render_way_back(cx)).children(self.render_results_bar(cx)))
             .children(self.render_dock(cx))
             .when(shown > 0., |el| {
-                el.child(div().absolute().inset_0().opacity(shown).child(self.render_header(window, cx)).child(self.render_footer(window, cx)).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
+                el.child(div().absolute().inset_0().opacity(shown).child(self.render_header(window, cx)).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
             })
             .children(self.render_back_to_voice(cx))
             .when(shown == 0., |el| el.children(self.render_auto(cx)))
             .children(card);
-        let edge = s.is_side_bar_visible.then(|| {
+        let edge = (s.is_side_bar_visible && !self.slim).then(|| {
             let x = Self::panel_width(&s.side_bar_width, window);
             div().id("Resize Sidebar").role(gpui::Role::Slider).aria_label("Resize Sidebar").occlude().absolute().top_0().h_full().left(px(x - 2.)).w(px(10.)).cursor(CursorStyle::ResizeLeftRight)
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.pull = Some(crate::Pull::Side);
                     cx.notify();
                 }))
+                .child(ui::finger())
         });
         let side = s.is_side_bar_visible.then(|| self.render_side(window, cx).into_any_element());
         let notebook = self.render_notebook(window, cx);
-        let (fixed, over) = if s.is_notebook_pinned { (notebook, None) } else { (None, notebook) };
+        let (fixed, over) = if s.is_notebook_pinned && !self.slim { (notebook, None) } else { (None, notebook) };
         div().size_full().relative().flex().bg(t.base100).map(|el| {
             if beside > 0. {
                 el.children(side).child(page).children(fixed)
             } else {
                 el.child(page).children(fixed).when_some(side, |el, side| {
+                    if self.slim {
+                        let gone = cx.listener(|this, _, _, cx| {
+                            this.set(|s| s.is_side_bar_visible = false);
+                            cx.notify();
+                        });
+                        return el.child(self.sheet_shade(1.).on_mouse_down(MouseButton::Left, gone).child(self.over_sheet(1., t.base200, side, cx)));
+                    }
                     el.child(
                         div().absolute().inset_0().occlude().bg(gpui::hsla(0., 0., 0., 0.2)).on_mouse_down(
                             MouseButton::Left,
@@ -1242,13 +1255,14 @@ impl Readest {
         let (t, now) = (self.theme, self.settings.annotation_quick_action.clone());
         let chosen = QUICK.iter().find(|q| Some(q.0) == now.as_deref());
         let label = if chosen.is_some() { "Disable Quick Action" } else { "Enable Quick Action on Selection" };
+        let size = ui::big(18.);
         let button = ui::mute_button("HighlighterBody", 0., label.into(), &t).occlude().when(chosen.is_some(), |el| el.bg(t.base300.opacity(0.5)));
         let button = match chosen {
-            Some(q) if q.0 != "highlight" => button.child(ui::icon(q.2, 18., t.text)),
+            Some(q) if q.0 != "highlight" => button.child(ui::icon(q.2, size, t.text)),
             _ => {
                 let style = &self.settings.highlight_style;
                 let tip = chosen.map_or(theme::hsla(0x8f8f8f).opacity(0.5), |_| theme::highlight(self.settings.highlight_styles.get(style).map_or("yellow", |c| c)).opacity(0.8));
-                button.child(div().relative().size(px(18.)).child(div().absolute().inset_0().child(ui::icon("HighlighterTip", 18., tip))).child(div().absolute().inset_0().child(ui::icon("HighlighterBody", 18., t.text))))
+                button.child(div().relative().size(px(size)).child(div().absolute().inset_0().child(ui::icon("HighlighterTip", size, tip))).child(div().absolute().inset_0().child(ui::icon("HighlighterBody", size, t.text))))
             }
         };
         let open = self.menu == Some(Menu::Quick);
@@ -1291,7 +1305,7 @@ impl Readest {
             .left_0()
             .right_0()
             .h(px(HEADER))
-            .px(px(if self.beside(window) > 0. { 22. } else { 12. }))
+            .px(px(if self.beside(window) > 0. || self.slim { 22. } else { 12. }))
             .pr_4()
             .bg(t.base100)
             .map(|el| if t.eink { el.border_b_1().border_color(t.text) } else { el.shadow(shadow(1., 2., 0.05)) })
@@ -1309,14 +1323,14 @@ impl Readest {
                     .bg(t.base100)
                     .flex()
                     .gap_4()
-                    .when(!self.settings.is_side_bar_visible, |el| el.child(self.side_button(cx).occlude()))
-                    .child(act("VscLibrary", 18., "Go to Library").on_click(cx.listener(|this, _, window, cx| this.leave_book(true, window, cx))))
+                    .when(!self.settings.is_side_bar_visible && !self.slim, |el| el.child(self.side_button(cx).occlude()))
+                    .when(!self.slim, |el| el.child(act("VscLibrary", 18., "Go to Library").on_click(cx.listener(|this, _, window, cx| this.leave_book(true, window, cx)))))
                     .child(
                         act(if marked { "RiBookmarkFill" } else { "RiBookmarkLine" }, 18., if marked { "Remove Bookmark" } else { "Add Bookmark" })
                             .on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark))),
                     )
                     .when(self.settings.show_instant_draw_button, |el| el.child(act("PiScribbleLoop", 18., "Instant Draw").on_click(cx.listener(|this, _, _, cx| this.toggle_drawing(cx)))))
-                    .when(self.settings.enable_annotation_quick_actions, |el| el.child(self.quick_button(cx))),
+                    .when(self.settings.enable_annotation_quick_actions, |el| el.child(self.quick_button(cx).ml(px(6.)))),
             )
             .child(div().flex_1())
             .child(
@@ -1329,7 +1343,7 @@ impl Readest {
                         div()
                             .relative()
                             .child(self.bar_icon("MdOutlineMenu", 20., "View Options", Menu::Page, t.text, cx))
-                            .when(self.menu == Some(Menu::Page), |el| el.child(ui::drop_down(Anchor::TopRight, self.page_menu(cx)))),
+                            .when(self.menu == Some(Menu::Page), |el| el.child(ui::drop_by(6., Anchor::TopRight, self.page_menu(cx)))),
                     )
                     .child(
                         div()
@@ -1357,7 +1371,8 @@ impl Readest {
     /// Somewhere chosen in the sidebar, which makes way unless it is pinned.
     pub fn go(&mut self, to: Ask, cx: &mut Context<Self>) {
         self.ask(to);
-        self.set(|s| s.is_side_bar_visible = s.is_side_bar_pinned);
+        let beside = !self.slim;
+        self.set(|s| s.is_side_bar_visible = s.is_side_bar_pinned && beside);
         cx.notify();
     }
 
@@ -1400,7 +1415,7 @@ impl Readest {
         }
         ui::menu(&t)
             .bg(t.base200)
-            .min_w(px(266.))
+            .when(!self.slim, |el| el.min_w(px(266.)))
             .when(r.fixed, |el| {
                 el.child(
                     div()
@@ -1521,7 +1536,7 @@ impl Readest {
                 div().id("Sync Info").role(gpui::Role::Button).aria_label("Sync Info").tooltip(ui::tip("Sync Info", &t)).mx_1().px_2().h_8().flex().items_center().rounded_md().cursor_pointer().hover(move |s| s.bg(t.base300)).child(ui::icon("MdInfoOutline", 16., t.faint(0.7))).on_click(cx.listener(|this, _, _, cx| this.show_sync_info(cx))),
             ))
             .child(rule(&t).bg(t.base300))
-            .when(crate::DESKTOP, |el| el.child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()).child(ui::keys("F11", &t))))
+            .when(!crate::phone(), |el| el.child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()).child(ui::keys("F11", &t))))
             .child(item(mode, mode_icon, &t).on_click(cx.listener(|this, _, _, cx| {
                 this.next_theme_mode();
                 cx.notify();
@@ -1540,29 +1555,29 @@ impl Readest {
         f32::from(Self::room(window).width) - self.beside(window) - self.beside_end(window)
     }
 
-    fn render_footer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// What a button of the footer asks.
+    pub fn press_footer(&mut self, ask: Ask) {
+        if let Some(r) = &mut self.reader {
+            if matches!(ask, Ask::Back | Ask::Forward) {
+                r.way = None;
+            }
+            r.ask(ask);
+        }
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let roomy = self.page_room(window) >= 500.;
         let r = self.reader.as_ref().expect("an open book");
-        let page = r.page.clone();
-        let (back, forward) = page.as_ref().map_or((false, false), |p| (p.back.is_some(), p.can_go_forward));
+        let (back, forward) = r.page.as_ref().map_or((false, false), |p| (p.back.is_some(), p.can_go_forward));
         let act = |name: &'static str, label: &'static str, on: bool, ask: fn() -> Ask, cx: &mut Context<Self>| {
             let el = ui::button(name, 20., label, &t);
-            let go = move |this: &mut Self| {
-                if let Some(r) = &mut this.reader {
-                    let ask = ask();
-                    if matches!(ask, Ask::Back | Ask::Forward) {
-                        r.way = None;
-                    }
-                    r.ask(ask);
-                }
-            };
-            if on { el.on_click(cx.listener(move |this, _, _, _| go(this))) } else { el.opacity(0.5).cursor_default() }
+            if on { el.on_click(cx.listener(move |this, _, _, _| this.press_footer(ask()))) } else { el.opacity(0.5).cursor_default() }
         };
         let rtl = r.rtl();
+        // The buttons at the page's sides do that already, where they are.
+        let turns = !self.settings.show_pagination_buttons;
         let far = |name: &'static str, on: bool, cx: &mut Context<Self>| if on { act(name, "Next Section", true, || Ask::Section(1), cx) } else { act(name, "Previous Section", true, || Ask::Section(-1), cx) };
         let near = |name: &'static str, on: bool, cx: &mut Context<Self>| if on { act(name, "Next Page", true, || Ask::Turn(1), cx) } else { act(name, "Previous Page", true, || Ask::Turn(-1), cx) };
-        let place = page.as_ref().map(|p| format!("{} / {}", p.number, p.numbers)).unwrap_or_default();
         div()
             .id("footer")
             .occlude()
@@ -1575,57 +1590,85 @@ impl Readest {
             .px_4()
             .bg(t.base100)
             .map(|el| if t.eink { el.border_t_1().border_color(t.text) } else { el.shadow(shadow(-1., 2., 0.05)) })
+            .overflow_x_scroll()
             .flex()
             .items_center()
             .gap_4()
-            .when(roomy, |el| el.child(far("RiArrowLeftDoubleLine", rtl, cx)))
-            .child(near("RiArrowLeftSLine", rtl, cx))
-            .when(roomy, |el| {
-                el.child(act("RiArrowGoBackLine", "Go Back", back, || Ask::Back, cx))
-                    .child(act("RiArrowGoForwardLine", "Go Forward", forward, || Ask::Forward, cx))
-            })
-            .child(match &r.number {
-                Some(field) => ui::input(field, &t).w(px(75.)).h_7().px_2().py(px(3.)).into_any_element(),
-                None => div()
-                    .id("number")
-                    .role(gpui::Role::Button)
-                    .aria_label("Go to Page")
-                    .tooltip(ui::tip("Go to Page", &t))
-                    .min_w(px(75.))
-                    .text_center()
-                    .cursor_text()
-                    .child(place)
-                    .on_click(cx.listener(|this, _, window, cx| this.type_number(window, cx)))
-                    .into_any_element(),
-            })
+            .when(turns, |el| el.child(far("RiArrowLeftDoubleLine", rtl, cx)).child(near("RiArrowLeftSLine", rtl, cx)))
+            .child(act("RiArrowGoBackLine", "Go Back", back, || Ask::Back, cx))
+            .child(act("RiArrowGoForwardLine", "Go Forward", forward, || Ask::Forward, cx))
+            .child(div().mx_2().flex_none().text_sm().line_height(px(20.)).child(self.page_number(false, cx)))
             .child(self.render_slider(cx))
             .child(ui::mute_button("FaHeadphones", 20., "Speak".into(), &Theme { text: if r.listening.heard.is_some() { theme::hsla(0x3b82f6) } else { t.text }, ..t }).tooltip(ui::tip("Speak", &t)).on_click(cx.listener(|this, _, _, cx| this.speak(false, cx))))
-            .child(near("RiArrowRightSLine", !rtl, cx))
-            .when(roomy, |el| el.child(far("RiArrowRightDoubleLine", !rtl, cx)))
+            .when(turns, |el| el.child(near("RiArrowRightSLine", !rtl, cx)).child(far("RiArrowRightDoubleLine", !rtl, cx)))
+    }
+
+    /// Where the book is, in the words that the reader chose for it, or as a page of so many: a press makes that a field
+    /// to type a page in. While the slider is moved it is where that would lead.
+    pub fn page_number(&self, pages: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let r = self.reader.as_ref().expect("an open book");
+        let Some(page) = &r.page else { return div().into_any_element() };
+        let (all, at) = (page.numbers, r.slide.map(f64::from));
+        let number = at.map_or(page.number, |at| ((at * all as f64).ceil() as u64).clamp(1, all.max(1)));
+        let (text, widest) = match (self.settings.progress_style.as_str(), &page.printed) {
+            ("reference", Some((label, of))) => (format!("{label} / {of}"), format!("{of} / {of}")),
+            (style, _) if pages || style == "fraction" => (format!("{number} / {all}"), format!("{all} / {all}")),
+            _ if number >= all => ("100%".into(), "100%".into()),
+            _ => (format!("{:.0}%", (at.unwrap_or(page.progress) * 100.).min(99.)), "100%".into()),
+        };
+        let widest = if text.len() > widest.len() { text.clone() } else { widest };
+        let over = || div().absolute().inset_0().flex().items_center();
+        let (hover, on) = (t.faint(0.1), r.number.is_some());
+        // As wide as the last page needs it, so that nothing beside it moves.
+        let el = div().id("Go to Page").font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)]))).role(gpui::Role::Button).aria_label("Go to Page").relative().px_1().py(px(2.)).rounded_md().whitespace_nowrap().child(div().invisible().child(widest));
+        match &r.number {
+            Some(field) => el.bg(hover).lined(&t).child(over().px_1().child(field.clone())),
+            None => el.cursor_pointer().hover(move |s| s.bg(hover)).tooltip(ui::tip("Go to Page", &t)).child(over().justify_center().child(text)).on_click(cx.listener(|this, _, window, cx| this.type_number(window, cx))),
+        }
+        .when(on, |el| el.cursor_text())
+        .into_any_element()
     }
 
     fn type_number(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| Field::new("Page", cx));
-        cx.subscribe_in(&field, window, |this, field, typed: &Typed, window, cx| {
-            if let Typed::Enter = typed
-                && let Ok(n) = field.read(cx).text().trim().parse()
-            {
-                this.ask(Ask::Number(n));
+        let Some(page) = self.reader.as_ref().and_then(|r| r.page.clone()) else { return };
+        let (now, all) = match &page.printed {
+            Some((label, of)) if self.settings.progress_style == "reference" => (label.clone(), *of),
+            _ => (page.number.to_string(), page.numbers),
+        };
+        let was = format!("{now} / {all}");
+        let field = cx.new(|cx| {
+            let mut f = Field::new("", cx);
+            f.set(was.clone(), cx);
+            f.select(0..now.len());
+            f
+        });
+        // Typed over the page's number, with the rest left there or not.
+        let go = move |this: &Self, text: &str| {
+            let page = text.split('/').next().unwrap_or_default().trim().parse::<u64>();
+            if let Some(n) = page.ok().filter(|n| *n > 0 && text != was) {
+                this.ask(Ask::Number(n.min(all)));
             }
-            if !matches!(typed, Typed::Changed) {
-                if let Some(r) = &mut this.reader {
-                    r.number = None;
-                }
-                this.focus.focus(window, cx);
+        };
+        let end = |this: &mut Self| this.reader.as_mut().and_then(|r| r.number.take());
+        let typed = go.clone();
+        cx.subscribe_in(&field, window, move |this, field, event: &Typed, window, cx| {
+            if matches!(event, Typed::Changed) {
+                return;
             }
+            // Before the focus leaves it, which would take it for typed, too.
+            end(this);
+            if let Typed::Enter = event {
+                typed(this, field.read(cx).text());
+            }
+            this.focus.focus(window, cx);
             cx.notify();
         })
         .detach();
         field.focus_handle(cx).focus(window, cx);
-        // Left for something else, it is gone.
-        cx.on_blur(&field.focus_handle(cx), window, |this, _, cx| {
-            if let Some(r) = &mut this.reader {
-                r.number = None;
+        cx.on_blur(&field.focus_handle(cx), window, move |this, _, cx| {
+            if let Some(field) = end(this) {
+                go(this, field.read(cx).text());
             }
             cx.notify();
         })
@@ -1687,6 +1730,8 @@ impl Readest {
             )
             .size_full(),
         )
+        .relative()
+        .child(ui::finger())
     }
 
     /// After a jump: the way back.

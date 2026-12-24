@@ -33,7 +33,7 @@ pub fn segment(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
         .justify_center()
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(11.9))
+        .text_size(px(ui::em(11.9)))
         .font_weight(FontWeight::MEDIUM)
         .when(on, |el| if t.eink { el.bg(t.text).text_color(t.base100) } else { el.bg(t.base300).raised(t, 1., 2., 0.05) })
         .when(!on, |el| el.text_color(t.faint(0.6)).hover(move |s| s.text_color(text)))

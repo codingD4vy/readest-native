@@ -15,6 +15,7 @@ pub use language::Naming;
 use crate::{
     Menu, Readest,
     dialogs::Dialog,
+    phone,
     ui::{self, Raised, heading, icon, noted, row, switch},
 };
 use gpui::{Anchor, AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, uniform_list};
@@ -203,7 +204,7 @@ impl Readest {
             .cursor_pointer()
             .child(
                 div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).when(!status.is_empty(), |el| {
-                    el.child(div().truncate().text_size(px(11.9)).line_height(px(17.)).text_color(t.faint(0.65)).child(status))
+                    el.child(div().truncate().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.))).text_color(t.faint(0.65)).child(status))
                 }),
             )
             .child(icon("MdChevronRight", 20., t.faint(0.5)))
@@ -287,6 +288,12 @@ impl Readest {
         div().relative().child(button).children(list)
     }
 
+    /// How wide the settings are; on a tablet more of the screen.
+    fn dialog_width(&self) -> f32 {
+        let room = f32::from(self.room.width);
+        if phone() || self.room.width < self.room.height { (room * 0.75).max(520.).min(room) } else { (room * 0.5).clamp(520., 600.) }
+    }
+
     pub fn render_settings(&self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let tabs = TABS.map(|(to, name, label)| {
@@ -305,8 +312,12 @@ impl Readest {
                 .rounded_lg()
                 .cursor_pointer()
                 .font_weight(FontWeight::SEMIBOLD)
-                .when(on, |el| el.bg(t.base300).child(icon(name, 20., t.text)).child(label))
-                .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.6))).child(icon(name, 20., t.text)))
+                .flex_none()
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .child(icon(name, ui::big(20.), t.text))
+                .when(on, |el| el.bg(t.base300).when(!self.slim, |el| el.child(label)))
+                .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.6))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     (this.tab, this.theme_editor, this.sub) = (to, None, None);
                     this.dialog = Some(Dialog::Settings(to));
@@ -314,16 +325,7 @@ impl Readest {
                 }))
         });
         let more = self.menu == Some(Menu::More);
-        let bar = div()
-            .h(px(48.))
-            .flex_none()
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_1()
-            .children(tabs)
-            .child(div().flex_1())
-            .child(
+        let menu = 
                 div()
                     .relative()
                     .child(ui::button("PiDotsThreeVerticalBold", 20., "Settings Menu", &t).on_click(cx.listener(|this, _, _, cx| {
@@ -351,12 +353,36 @@ impl Readest {
                             .child(self.pick("Manage Custom Fonts", "", cx, |this, _, _| this.sub = Some(Sub::Fonts(false))))
                         });
                         el.child(ui::drop_down(Anchor::TopRight, menu))
-                    }),
-            )
-            .child(ui::round("MdClose", 24., 16., "Close", &t).bg(t.base300.opacity(0.65)).ml_2().mr_2().on_click(cx.listener(|this, _, window, cx| {
-                this.close_dialog(window, cx);
-                cx.notify();
-            })));
+                    });
+        // On a phone it leaves some of the book in sight.
+        let part = if phone() { 0.7 } else { 1. };
+        let bar = match self.slim {
+            true => {
+                let title = TABS.iter().find(|t| t.0 == tab).map_or("", |t| t.2);
+                let whole = self.sheet.rest(part) == 0.;
+                div().flex_none()
+                    .child(
+                        div().relative().h_8().flex().justify_center().line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(title)
+                            .when(whole, |el| el.child(div().absolute().left_3().top(px(-4.)).child(self.sheet_back("Back", 32., cx, |this, window, cx| if this.sub.take().is_none() && this.theme_editor.take().is_none() { this.close_dialog(window, cx) }))))
+                            .child(div().absolute().right_3().top(px(-4.)).child(menu)),
+                    )
+                    .child(div().id("settings-tabs").h_10().ml_3().flex().items_center().gap_1().overflow_x_scroll().children(tabs))
+            }
+            false => div()
+                .h(px(48.))
+                .flex_none()
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(tabs)
+                .child(div().flex_1())
+                .child(menu)
+                .child(ui::round("MdClose", 24., ui::big(16.), "Close", &t).bg(t.base300.opacity(0.65)).ml_2().mr_2().on_click(cx.listener(|this, _, window, cx| {
+                    this.close_dialog(window, cx);
+                    cx.notify();
+                }))),
+        };
         let page = match tab {
             Tab::Font if let Some(Sub::Fonts(deleting)) = self.sub => self.fonts_page(deleting, cx),
             Tab::Voice if self.sub == Some(Sub::Voices) => self.voices_page(window, cx),
@@ -378,6 +404,13 @@ impl Readest {
             Tab::Voice => self.voice_tab(cx),
             Tab::Custom => self.custom_tab(cx),
         };
+        let side = if self.slim { 24. } else { 0.1 * self.dialog_width() };
+        let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + self.joining.as_ref().map_or(0, Joining::long) * 10 } else { 0 });
+        let foot = self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx));
+        let page = ui::scrolls(div().flex_1(), div().id(id).px(px(side)).pb_6().child(page)).pages();
+        if self.slim {
+            return self.sheet_dialog(part, t.base200, div().flex_1().min_h_0().flex().flex_col().child(bar).child(page).children(foot), cx);
+        }
         // In a book, what a setting does shows behind.
         let shade = gpui::hsla(0., 0., 0., if t.eink { 0. } else if self.reader.is_some() { 0.2 } else { 0.5 });
         self.shade(cx)
@@ -387,12 +420,12 @@ impl Readest {
             .justify_center()
             .p_4()
             .child(
-                ui::dialog_box(590., &t)
+                ui::dialog_box(self.dialog_width(), &t)
                     .bg(t.base200)
-                    .h(px(533.))
+                    .h(self.room.height * if self.room.width < self.room.height { 0.5 } else { 0.65 })
                     .child(bar)
-                    .child(ui::scrolls(div().flex_1(), div().id(("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + self.joining.as_ref().map_or(0, Joining::long) * 10 } else { 0 })).px(px(59.)).pb_6().child(page)).pages())
-                    .children(self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx))),
+                    .child(page)
+                    .children(foot),
             )
             .into_any_element()
     }

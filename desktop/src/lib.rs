@@ -33,6 +33,7 @@ mod settings;
 mod share;
 mod shelf;
 mod sidebar;
+mod slim;
 mod solo;
 mod stats;
 mod status;
@@ -72,8 +73,8 @@ use ui::Raised;
 
 /// Room around the window for its shadow, where this app draws its frame itself.
 const SHADOW: f32 = 10.;
-/// Whether windows are the user's to open, move and size; a phone has the one.
-pub const DESKTOP: bool = cfg!(not(target_os = "android"));
+/// Windows are the user's to open, move and size elsewhere; a phone has the one.
+pub use readest_core::phone;
 
 /// The menu that is open. The last ones are at where the mouse was pressed.
 #[derive(Clone, PartialEq)]
@@ -106,6 +107,8 @@ pub enum Pull {
     Popup { grip: bool, from: (gpui::Point<Pixels>, readest_core::section::Rect) },
     /// The reading ruler: where the pointer was, and where it was.
     Ruler(f32, f32),
+    /// A sheet by its handle.
+    Sheet,
 }
 
 pub struct Transfer {
@@ -163,6 +166,17 @@ pub struct Readest {
     pub label: Option<(SharedString, Entity<field::Field>)>,
     /// The edge of a panel follows the pointer.
     pub pull: Option<Pull>,
+    /// The window is narrower than Readest's layout for desktops needs; and whether the reader's bars are the ones for phones.
+    pub slim: bool,
+    pub phone: bool,
+    /// What a phone's own bars and its camera cover of the window. The app is between them; what is over all goes under them.
+    pub inset: Edges<Pixels>,
+    /// The height of the whole window, and what of it is the app's.
+    pub tall: f32,
+    pub room: Size<Pixels>,
+    pub tray: Option<slim::Tray>,
+    trays: [motion::Fade; 3],
+    pub sheet: motion::Sheet,
     /// Between the shelf and a book.
     pass: Option<motion::Pass>,
     /// Since when the dialog is there, and the one that is going.
@@ -258,10 +272,12 @@ impl Readest {
             of_shelf: (true, true),
             label: None,
             pull: None,
+            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(),
             pass: None,
             came: None,
             going: None,
         };
+        this.measure(window);
         let last = || this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty() && cx.windows().len() < 2);
         match book.or_else(last) {
             Some(hash) => this.open_book(&hash, window, cx),
@@ -275,6 +291,16 @@ impl Readest {
             this.blink(cx);
         }
         this
+    }
+
+    /// Which of Readest's layouts the window has room for.
+    fn measure(&mut self, window: &Window) {
+        let room = Self::room(window);
+        (self.tall, self.room) = (f32::from(window.viewport_size().height), room);
+        ui::fit(f32::from(room.width));
+        self.slim = ui::slim();
+        self.phone = self.slim || phone() && room.width <= room.height;
+        self.inset = if phone() { Self::frame(window) } else { Edges::default() };
     }
 
     /// Changes settings. Those of a book that is open change for it alone if the reader wants that.
@@ -487,7 +513,7 @@ impl Readest {
             self.sync.ask(Do::Download(book.hash));
             return cx.notify();
         }
-        if !std::mem::take(&mut self.here) && !self.alone && DESKTOP && self.settings.open_book_in_new_window {
+        if !std::mem::take(&mut self.here) && !self.alone && !phone() && self.settings.open_book_in_new_window {
             let hash = book.hash;
             return cx.defer(move |cx| windows::open_book(hash, cx));
         }
@@ -504,13 +530,14 @@ impl Readest {
         }
         match reader::Reader::open(self, book, window, cx) {
             Ok(mut reader) => {
-                reader.notebook.open = self.settings.is_notebook_pinned;
+                reader.notebook.open = self.settings.is_notebook_pinned && !self.slim;
                 self.reader = Some(reader);
                 self.pass = Some(motion::Pass::new(None));
                 let hash = Some(hash.to_owned());
+                let beside = !self.slim;
                 self.set(|s| {
                     s.last_open_book = hash;
-                    s.is_side_bar_visible = s.is_side_bar_pinned;
+                    s.is_side_bar_visible = s.is_side_bar_pinned && beside;
                 });
             }
             Err(e) => {
@@ -583,7 +610,7 @@ impl Readest {
     /// What of the window is this app's own frame: its shadow, on Linux.
     fn frame(window: &Window) -> Edges<Pixels> {
         // On a phone, what the system's own bars and the camera cover.
-        if !DESKTOP {
+        if phone() {
             return window.insets().safe_area;
         }
         let side = |tiled: bool| px(if tiled { 0. } else { SHADOW });
@@ -792,8 +819,12 @@ impl Render for Readest {
             };
         }
         let frame = Self::frame(window);
+        self.measure(window);
         window.set_client_inset(px(SHADOW));
         self.hush();
+        if self.sheet.moves() {
+            window.request_animation_frame();
+        }
         let screen = match self.lock.take() {
             Some(pin) => {
                 let screen = self.render_lock(&pin, window, cx);
@@ -810,7 +841,7 @@ impl Render for Readest {
             .when(self.lock.is_none(), |el| el.on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| this.add_all(files.paths().to_vec(), false, window, cx))))
             .relative()
             .size_full()
-            .overflow_hidden()
+            .when(!phone(), |el| el.overflow_hidden())
             .bg(t.base100)
             .font_family("Inter")
             .text_color(t.text)
@@ -832,10 +863,14 @@ impl Render for Readest {
             // Over all, so that nothing else hears of the pointer.
             .when_some(self.pull, |el, pull| {
                 el.child(
-                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side | Pull::Notebook | Pull::Details => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } => CursorStyle::ClosedHand, Pull::Ruler(..) => CursorStyle::ResizeUpDown })
+                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side | Pull::Notebook | Pull::Details => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } => CursorStyle::ClosedHand, Pull::Ruler(..) | Pull::Sheet => CursorStyle::ResizeUpDown })
                         .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
                             if e.pressed_button != Some(MouseButton::Left) {
                                 this.pull = None;
+                                return cx.notify();
+                            }
+                            if pull == Pull::Sheet {
+                                this.sheet.pull(f32::from(e.position.y), this.tall);
                                 return cx.notify();
                             }
                             if let Pull::Ruler(from, top) = pull {
@@ -858,8 +893,9 @@ impl Render for Readest {
                             this.set(|s| if pull == Pull::Notebook { s.notebook_width = width } else { s.side_bar_width = width });
                             cx.notify();
                         }))
-                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
                             match this.pull.take() {
+                                Some(Pull::Sheet) => this.drop_sheet(e.position.y, window, cx),
                                 Some(Pull::Popup { grip: true, .. }) => this.popup_pulled(window, cx),
                                 Some(Pull::Ruler(..)) => this.ruler_dragged(),
                                 _ => {}
@@ -868,7 +904,8 @@ impl Render for Readest {
                         })),
                 )
             });
-        let framed = DESKTOP && frame != Edges::default();
+        let app = app.child(ui::fingers_move());
+        let framed = !phone() && frame != Edges::default();
         #[cfg(target_os = "android")]
         {
             use gpui_mobile::{StatusBarContentStyle::{Dark, Light}, SystemChromeStyle};
@@ -877,7 +914,7 @@ impl Render for Readest {
         }
         div()
             .size_full()
-            .when(!DESKTOP, |el| el.bg(if self.reader.is_some() { t.base100 } else { t.base200 }))
+            .when(phone(), |el| el.bg(if self.reader.is_some() { t.base100 } else { t.base200 }))
             .pt(frame.top)
             .pr(frame.right)
             .pb(frame.bottom)

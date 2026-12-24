@@ -295,7 +295,7 @@ impl Readest {
             .child(adds)
             .child(list("Selected Text Rules", "No selected text replacement rules", here, cx))
             .child(list("Book Specific Rules", "No book-level replacement rules", all, cx));
-        Some(self.panel("Proofread Replacement Rules", 600., div().h(px(560.)).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("rules").child(body)).pages()), cx))
+        Some(self.panel("Proofread Replacement Rules", 600., ui::tall(560.).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("rules").child(body)).pages()), cx))
     }
 
     fn render_replacement(&self, rule: &Rule, order: Vec<String>, cx: &mut Context<Self>) -> AnyElement {

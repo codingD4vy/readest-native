@@ -252,11 +252,16 @@ impl Readest {
         let pinned = self.settings.is_side_bar_pinned;
         let searching = side.searching;
         let menu = self.menu == Some(Menu::Book);
-        let header = drags_window(div().id("side-header")).h_11().flex_none().pl_3().pr_2().flex().items_center().child(self.side_button(cx).occlude()).child(div().flex_1()).child(
+        let slim = self.slim;
+        let first = match slim {
+            true => self.sheet_back("Close", 24., cx, |this, _, _| this.set(|s| s.is_side_bar_visible = false)),
+            false => self.side_button(cx).occlude(),
+        };
+        let header = drags_window(div().id("side-header")).h_11().flex_none().pl(px(if slim { 6. } else { 12. })).pr_2().flex().items_center().child(first).child(div().flex_1()).child(
             div()
                 .flex()
                 .items_center()
-                .gap_4()
+                .gap(px(if slim { 32. } else { 16. }))
                 .child(ui::button("FiSearch", 18., if searching { "Hide Search Bar" } else { "Show Search Bar" }, &t).occlude().when(searching, |b| b.bg(t.base300.opacity(0.7))).on_click(cx.listener(
                     move |this, _, window, cx| if searching { this.close_search(window, cx) } else { this.show_search(window, cx) },
                 )))
@@ -268,8 +273,9 @@ impl Readest {
                         _ => self.pick("Clear Annotations", "", cx, move |this, _, _| this.dialog = Some(crate::dialogs::Dialog::Clear(marked))),
                     };
                     let sorted = self.settings.sorted_t_o_c;
-                    el.child(ui::drop_down(
-                        Anchor::TopCenter,
+                    el.child(ui::drop_by(
+                        4.,
+                        if slim { Anchor::TopRight } else { Anchor::TopCenter },
                         ui::menu(&t)
                             .min_w(px(220.))
                             .child(self.pick("Book Details", "", cx, move |this, _, cx| this.show_details(&hash, cx)))
@@ -292,8 +298,8 @@ impl Readest {
                             .child(self.pick("About Readest", "", cx, |this, _, _| this.show_about())),
                     ))
                 }))
-                .child(
-                    ui::round(if pinned { "MdPushPin" } else { "MdOutlinePushPin" }, 24., 15., if pinned { "Unpin Sidebar" } else { "Pin Sidebar" }, &t)
+                .when(!slim, |el| el.child(
+                    ui::round(if pinned { "MdPushPin" } else { "MdOutlinePushPin" }, 24., ui::big(15.), if pinned { "Unpin Sidebar" } else { "Pin Sidebar" }, &t)
                         .occlude()
                         .ml_1()
                         .mr_1()
@@ -305,9 +311,10 @@ impl Readest {
                             });
                             cx.notify();
                         })),
-                ),
+                )),
         );
         let hash = r.book.hash.clone();
+        let wide = if slim { f32::from(Self::room(window).width) } else { Self::panel_width(&self.settings.side_bar_width, window) };
         let card = div()
             .h(px(81.))
             .flex_none()
@@ -316,7 +323,7 @@ impl Readest {
             .items_center()
             .border_b_1()
             .border_color(t.base300.opacity(0.6))
-            .child(div().mr_4().child(self.render_cover(&r.book, 32.4)))
+            .child(div().mr_4().child(self.render_cover(&r.book, ((wide - 24.) * 0.15).min(48.))))
             .child(
                 div()
                     .flex_1()
@@ -344,7 +351,7 @@ impl Readest {
                 .when(!on, |el| el.tooltip(ui::tip(label, &t)))
                 .flex_1()
                 .m(px(6.))
-                .h_10()
+                .h(px(if slim { 52. } else { 40. }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -352,9 +359,14 @@ impl Readest {
                 .cursor_pointer()
                 .when(on, |el| el.bg(t.base300.opacity(0.85)))
                 .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5))))
-                .child(icon(name, 20., t.text))
+                .child(icon(name, ui::big(20.), t.text))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if on && slim {
+                        // Back to the page, with its bars.
+                        this.set(|s| s.is_side_bar_visible = false);
+                    }
                     if let Some(r) = &mut this.reader {
+                        r.bars |= on && slim;
                         r.side.show(tab);
                     }
                     cx.notify();
@@ -363,9 +375,8 @@ impl Readest {
         div()
             .id("sidebar")
             .occlude()
-            .w(px(Self::panel_width(&self.settings.side_bar_width, window)))
-            .flex_none()
-            .h_full()
+            .w(px(wide))
+            .map(|el| if slim { el.flex_1().min_h_0().text_size(px(16.)).line_height(px(24.)) } else { el.flex_none().h_full() })
             .flex()
             .flex_col()
             .bg(t.base200)
@@ -375,7 +386,7 @@ impl Readest {
             .children(search)
             .child(card)
             .child(div().relative().flex_1().min_h_0().child(body))
-            .when(!searching, |el| {
+            .when(!searching || slim, |el| {
                 el.child(
                     div()
                         .flex_none()
@@ -390,7 +401,7 @@ impl Readest {
     }
 
     fn render_contents(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
+        let (t, slim) = (self.theme, self.slim);
         let r = self.reader.as_ref().expect("an open book");
         let state = r.side.list.clone();
         let lines = list(
@@ -415,43 +426,44 @@ impl Readest {
                             cx.notify();
                         }))
                 });
-                let number = |n: Option<u64>| div().flex_none().pl(px(2.)).pr_1().text_xs().line_height(px(16.)).text_color(t.faint(0.5)).children(n.map(|n| n.to_string()));
+                // One above the other, with a line between them where there is no pointer to say which it is on.
+                let rowed = || div().w_full().pt(px(1.)).pl_2().map(|el| if slim { el.pr_4().border_b_1().border_color(t.base300) } else { el.pr_2() });
+                let number = |n: Option<u64>| div().flex_none().pl(px(2.)).pr(px(if slim { 0. } else { 4. })).text_xs().line_height(px(16.)).text_color(t.faint(0.5)).children(n.map(|n| n.to_string()));
                 let line = div()
                     .id(i)
                     .w_full()
-                    .px_2()
-                    .pt(px(1.))
-                    .child(
+                    .child(rowed().child(
                         div()
                             .id(SharedString::from(entry.label.clone()))
                             .role(gpui::Role::Button)
                             .aria_label(entry.label.clone())
                             .pl(inset)
-                            .py_2()
+                            .py(px(if slim { 16. } else { 8. }))
                             .flex()
                             .items_center()
                             .rounded_md()
                             .cursor_pointer()
-                            .hover(move |s| s.bg(t.base300.opacity(0.75)))
+                            .when(!slim, |el| el.hover(move |s| s.bg(t.base300.opacity(0.75))))
                             .children(more)
                             .child(div().ml_2().flex_1().min_w_0().mr(px(-3.)).child(entry.label.clone()))
                             .child(number(r.numbers.get(i).copied()))
                             .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Contents(i), cx))),
-                    )
+                    ))
                     .when(here, |el| {
-                        el.child(
+                        let color = if slim && !t.eink { theme::hsla(0x3b82f6) } else { t.text };
+                        el.child(rowed().child(
                             div()
-                                .mt(px(1.))
                                 .pl(px(12. * (entry.depth as f32 + 1.) + 8.))
-                                .py_2()
+                                .py(px(if slim { 16. } else { 8. }))
                                 .flex()
                                 .items_center()
                                 .rounded_md()
-                                .bg(t.base300.opacity(0.85))
-                                .child(icon("FiBookOpen", 16., t.text))
+                                .text_color(color)
+                                .when(!slim, |el| el.bg(t.base300.opacity(0.65)))
+                                .child(icon("FiBookOpen", 16., color))
                                 .child(div().ml_2().flex_1().child("Current position"))
                                 .child(number(page.map(|p| p.number))),
-                        )
+                        ))
                     });
                 line.into_any_element()
             }),

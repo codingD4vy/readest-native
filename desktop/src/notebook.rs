@@ -113,7 +113,7 @@ impl Readest {
     /// How much of the window the panel takes from the page.
     pub fn beside_end(&self, window: &Window) -> f32 {
         let open = self.reader.as_ref().is_some_and(|r| r.notebook.open);
-        if open && self.settings.is_notebook_pinned { self.notebook_width(window) } else { 0. }
+        if open && self.settings.is_notebook_pinned && !self.slim { self.notebook_width(window) } else { 0. }
     }
 
     pub fn notebook_width(&self, window: &Window) -> f32 {
@@ -209,19 +209,21 @@ impl Readest {
     pub fn render_notebook(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let r = self.reader.as_ref().filter(|r| r.notebook.open)?;
         let t = self.theme;
-        let (pinned, tab) = (self.settings.is_notebook_pinned, self.settings.notebook_active_tab.clone());
-        let wide = self.notebook_width(window);
+        let slim = self.slim;
+        let (pinned, tab) = (self.settings.is_notebook_pinned && !slim, self.settings.notebook_active_tab.clone());
+        let wide = if slim { f32::from(Self::room(window).width) } else { self.notebook_width(window) };
         let words = tab == "dictionary";
         let (title, picture) = if words { ("Dictionary", "LuBookA") } else { ("Notebook", "RiQuillPenLine") };
         let header = div().relative().h_11().flex_none().px_3().flex().items_center().justify_between()
-            .child(div().absolute().inset_0().flex().items_center().justify_center().gap_2().child(icon(picture, 18., t.text)).child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title)))
-            .child(ui::round(if pinned { "MdPushPin" } else { "MdOutlinePushPin" }, 24., 15., if pinned { "Unpin Notebook" } else { "Pin Notebook" }, &t).bg(t.base300.opacity(if pinned { 1. } else { 0.65 })).on_click(cx.listener(move |this, _, _, cx| {
+            .child(div().absolute().inset_0().flex().items_center().justify_center().gap_2().child(icon(picture, ui::big(18.), t.text)).child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title)))
+            .when(slim, |el| el.child(self.sheet_back("Close", 44., cx, |this, _, cx| this.close_notebook(cx))))
+            .when(!slim, |el| el.child(ui::round(if pinned { "MdPushPin" } else { "MdOutlinePushPin" }, 24., ui::big(15.), if pinned { "Unpin Notebook" } else { "Pin Notebook" }, &t).bg(t.base300.opacity(if pinned { 1. } else { 0.65 })).on_click(cx.listener(move |this, _, _, cx| {
                 this.set(|s| s.is_notebook_pinned = !pinned);
                 if pinned {
                     this.close_notebook(cx);
                 }
                 cx.notify();
-            })))
+            }))))
             .when(words, |el| {
                 el.child(ui::button("MdSettings", 18., "Manage Dictionaries", &t).on_click(cx.listener(|this, _, _, cx| {
                     (this.tab, this.sub) = (Tab::Language, Some(Sub::Dictionaries(Editing::No)));
@@ -242,11 +244,15 @@ impl Readest {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.pull = Some(crate::Pull::Notebook);
                 cx.notify();
-            }));
+            }))
+            .child(ui::finger());
         let back = if t.eink { t.base100 } else { t.base200 };
-        let panel = div().id("notebook").occlude().w(px(wide)).flex_none().h_full().flex().flex_col().relative().bg(back).text_color(t.text).text_sm().when(t.eink, |el| el.border_l_1().border_color(t.text))
-            .children(self.textured(theme::written(back), cx)).child(header).child(body).child(tabs).child(edge);
-        Some(if pinned {
+        let panel = div().id("notebook").occlude().w(px(wide)).flex().flex_col().relative().bg(back).text_color(t.text).text_sm()
+            .map(|el| if slim { el.flex_1().min_h_0() } else { el.flex_none().h_full().when(t.eink, |el| el.border_l_1().border_color(t.text)) })
+            .children(self.textured(theme::written(back), cx)).child(header).child(body).child(tabs).when(!slim, |el| el.child(edge));
+        Some(if slim {
+            self.sheet_shade(1.).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_notebook(cx))).child(self.over_sheet(1., back, panel, cx)).into_any_element()
+        } else if pinned {
             panel.into_any_element()
         } else {
             div().absolute().inset_0()
@@ -260,7 +266,9 @@ impl Readest {
         let t = self.theme;
         let n = &r.notebook;
         let Some(field) = &n.field else { return div().flex_1() };
-        let small = |label: &'static str| div().id(label).role(Role::Button).aria_label(label).h_8().px_2().flex().items_center().gap_1().rounded_lg().text_xs().cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.7))).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+        // A finger needs more than a pointer.
+        let tall = if self.slim { 44. } else { 32. };
+        let small = |label: &'static str| div().id(label).role(Role::Button).aria_label(label).h(px(tall)).px_2().flex().items_center().gap_1().rounded_lg().text_xs().cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.7))).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         let mut excerpts: Vec<_> = r.notes.iter().filter(|n| n.kind == "excerpt" && n.text.as_ref().is_some_and(|t| !t.is_empty())).cloned().collect();
         excerpts.sort_by_key(|n| n.created_at);
         let lines: Vec<AnyElement> = excerpts.into_iter().map(|e| {
@@ -288,7 +296,7 @@ impl Readest {
         }).collect();
         let previews = n.previews;
         let tool = |name: &'static str, label: &'static str, kind: Format, cx: &mut Context<Self>| {
-            ui::button(name, 18., label, &t).size_8().when(previews, |el| el.opacity(0.4).cursor_default()).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()).on_click(cx.listener(move |this, _, window, cx| {
+            ui::button(name, ui::exact(18.), label, &t).size(px(tall)).when(previews, |el| el.opacity(0.4).cursor_default()).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()).on_click(cx.listener(move |this, _, window, cx| {
                 if !previews {
                     this.format_note(kind, window, cx);
                 }
@@ -331,7 +339,7 @@ impl Readest {
                             r.side.show(crate::sidebar::Tab::Notes);
                         }
                         this.set(|s| s.is_side_bar_visible = true);
-                        if !this.settings.is_notebook_pinned {
+                        if !this.settings.is_notebook_pinned || this.slim {
                             this.close_notebook(cx);
                         }
                         this.focus.focus(window, cx);

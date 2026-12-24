@@ -77,6 +77,15 @@ impl Fade {
         self.now().0
     }
 
+    /// With Tailwind's `ease-out` on the way in and its `ease-in` on the way out.
+    pub fn slide(&mut self, on: bool) -> (f32, bool) {
+        if on != self.on {
+            (self.from, self.on, self.since) = (self.now().0, on, Some(Instant::now()));
+            self.curve = if on { (0., 0., 0.2, 1.) } else { (0.4, 0., 1., 1.) };
+        }
+        self.now()
+    }
+
     fn now(&self) -> (f32, bool) {
         let to = if self.on { 1. } else { 0. };
         // As in CSS, what has only part of the way takes only part of the time.
@@ -85,6 +94,72 @@ impl Fade {
             Some(t) if t < 1. => (self.from + (to - self.from) * curve(self.curve, t), true),
             _ => (to, false),
         }
+    }
+}
+
+/// A sheet over the window's bottom, that is pulled by its handle: away, or up to the window's whole height
+/// if it is a shorter one (`Dialog`'s and `useSwipeToDismiss`'s rules).
+#[derive(Default)]
+pub struct Sheet {
+    /// It was pulled up to the whole height.
+    pub whole: bool,
+    /// Where its top is as a part of the window's height, while it isn't where it rests.
+    top: f32,
+    held: Option<Held>,
+    /// It goes by itself: from where, to where, for how many seconds, and since when.
+    slides: Option<(f32, f32, f32, Instant)>,
+}
+
+#[derive(Clone, Copy)]
+struct Held {
+    /// The pointer, and how far below the sheet's top it took hold.
+    from: f32,
+    grip: f32,
+    since: Instant,
+    /// How much of the height it has at rest; 1 for one that only has the whole.
+    part: f32,
+}
+
+impl Sheet {
+    pub fn rest(&self, part: f32) -> f32 {
+        if self.whole { 0. } else { 1. - part }
+    }
+
+    /// Where its top is, as a part of the window's height.
+    pub fn top(&self, part: f32) -> f32 {
+        match (self.held, self.slides) {
+            (Some(_), _) => self.top,
+            (_, Some((from, to, lasts, since))) => from + (to - from) * curve(EASE_OUT, self::part(since, 0., lasts * 1000.)),
+            _ => self.rest(part),
+        }
+    }
+
+    pub fn moves(&self) -> bool {
+        self.slides.is_some_and(|(_, _, lasts, since)| part(since, 0., lasts * 1000.) < 1.)
+    }
+
+    pub fn hold(&mut self, y: f32, high: f32, part: f32) {
+        self.top = self.top(part);
+        self.held = Some(Held { from: y, grip: y - self.top * high, since: Instant::now(), part });
+        self.slides = None;
+    }
+
+    pub fn pull(&mut self, y: f32, high: f32) {
+        if let Some(h) = self.held {
+            self.top = ((y - h.grip) / high).clamp(0., 1.);
+        }
+    }
+
+    /// The pointer let go there. How soon the sheet is to be closed, if it is.
+    pub fn release(&mut self, y: f32) -> Option<Duration> {
+        let h = self.held.take()?;
+        let speed = (y - h.from) / (h.since.elapsed().as_secs_f32() * 1000.).max(1.);
+        let (upper, lower) = if h.part < 1. { (0.8 - h.part, 1.2 - h.part) } else { (0.5, 0.5) };
+        let goes = speed > 0.5 || speed >= 0. && self.top >= lower;
+        self.whole = !goes && !(h.part < 1. && self.top > upper && self.top < lower);
+        let (to, lasts) = if goes { (1., 0.15 / speed.max(0.5)) } else { (self.rest(h.part), 0.3) };
+        self.slides = Some((self.top, to, lasts, Instant::now()));
+        goes.then_some(Duration::from_secs_f32(lasts))
     }
 }
 

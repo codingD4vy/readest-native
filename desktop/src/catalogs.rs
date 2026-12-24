@@ -169,7 +169,7 @@ impl Readest {
         let head = div().mb_8().child(div().mb(px(6.)).text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("OPDS Catalogs"))
             .child(div().text_sm().line_height(px(22.)).text_color(t.faint(0.7)).child("Browse and download books from online catalogs"));
         let all = div().px_6().pb_6().child(head).child(self.catalogs(592., cx));
-        self.panel("Online Library", 640., div().h(px(560.)).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("catalogs").pt_4().child(all)).pages()), cx)
+        self.panel("Online Library", 640., ui::tall(560.).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("catalogs").pt_4().child(all)).pages()), cx)
     }
 
     fn keep_catalog(&mut self, mut catalog: Catalog) {
@@ -284,7 +284,7 @@ impl Readest {
                     .child(ui::plate(if form.busy { "Validating..." } else if form.id.is_some() { "Save" } else { "Add Catalog" }, t.primary, t.base100, &t).when(form.busy, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| this.save_catalog(cx)))),
             );
         let title = if form.id.is_some() { "Edit OPDS Catalog" } else { "Add OPDS Catalog" };
-        Some(self.panel(title, 640., div().h(px(560.)).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("catalog-form").child(body)).pages()), cx))
+        Some(self.panel(title, 640., ui::tall(560.).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("catalog-form").child(body)).pages()), cx))
     }
 
     // Their pages.

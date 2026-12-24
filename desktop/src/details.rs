@@ -147,11 +147,15 @@ impl Readest {
         let body = match &self.details {
             None => div().mt_8().text_center().child("Select a book to see its details").into_any_element(),
             Some(d) => match &d.edit {
-                Some(e) => self.render_edit(d, e, pinned.map_or(600., |w| w) - 48., cx),
+                Some(e) => self.render_edit(d, e, pinned.unwrap_or(f32::from(self.room.width).min(600.)) - 48., cx),
                 None => self.render_about_book(d, cx),
             },
         };
         let inside = div().id(if edits { "edit-details" } else { "details" }).px_6().py_4().child(body);
+        if self.slim {
+            let inside = div().flex_1().min_h_0().flex().flex_col().child(self.sheet_head(title, 1., cx)).child(ui::scrolls(div().my_2().flex_1().min_h_0(), inside));
+            return self.sheet_dialog(1., t.base100, inside, cx);
+        }
         if let Some(wide) = pinned {
             let edge = div().id("Resize Book Details").role(gpui::Role::Slider).aria_label("Resize Book Details").occlude().absolute().top_0().h_full().left(px(-8.)).w(px(18.)).cursor(gpui::CursorStyle::ResizeLeftRight)
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {

@@ -3,10 +3,39 @@
 use crate::{Readest, field::Field, motion::{BAR, Fade, NOTCH, Roll}, theme::Theme};
 use gpui::{
     Anchor, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, Div, ElementId, Entity, FontWeight, HitboxBehavior, Hsla, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Stateful, Svg,
-    Toggled, Window, anchored, canvas, deferred, div, fill, hsla, point, prelude::*, px, size, svg,
+    Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
+    Stateful, Svg, Toggled, TouchDragEvent, TouchPhase, Window, anchored, canvas, deferred, div, fill, hsla, point, prelude::*, px, size, svg,
 };
-use std::time::{Duration, Instant};
+use std::{cell::Cell, time::{Duration, Instant}};
+
+thread_local! {
+    /// The window that is drawn: how wide it is, as Readest's styles ask it.
+    static WIDE: Cell<f32> = const { Cell::new(f32::MAX) };
+}
+
+pub fn fit(wide: f32) {
+    WIDE.set(wide);
+}
+
+/// Tailwind's `max-sm`: where Readest has its layout for phones.
+pub fn slim() -> bool {
+    WIDE.get() < 640.
+}
+
+/// `useResponsiveSize`: most icons are larger in a window that isn't a desktop's.
+pub fn big(size: f32) -> f32 {
+    if WIDE.get() <= 1024. { size * 1.25 } else { size }
+}
+
+/// For a button whose icon is as large in any window.
+pub fn exact(size: f32) -> f32 {
+    size / big(1.)
+}
+
+/// A size that goes by the letters of a dialog or a menu, which are 14 px, and 16 in a narrow window.
+pub fn em(size: f32) -> f32 {
+    if WIDE.get() <= 768. { size * 16. / 14. } else { size }
+}
 
 pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
     svg().path(name).size(px(size)).flex_none().text_color(color)
@@ -67,7 +96,7 @@ pub fn mute_button(name: &'static str, icon_size: f32, label: SharedString, t: &
         .rounded_lg()
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .child(icon(name, icon_size, t.text))
+        .child(icon(name, big(icon_size), t.text))
 }
 
 /// A round one: a window's or dialog's, or a stepper's.
@@ -172,8 +201,8 @@ pub fn menu(t: &Theme) -> Stateful<Div> {
         .bg(t.base100)
         .raised(&t, 12., 40., 0.22)
         .text_color(t.text)
-        .text_size(px(14.))
-        .line_height(px(20.))
+        .text_size(px(em(14.)))
+        .line_height(px(em(21.)))
         .font_weight(FontWeight::NORMAL)
 }
 
@@ -181,7 +210,7 @@ pub fn rule(t: &Theme) -> Div {
     div().h(px(1.)).flex_none().my_1().bg(if t.eink { t.text } else { t.base200 })
 }
 
-/// A line of a menu, with an icon or a check mark (or room for one), 40 high.
+/// A line of a menu, with an icon or a check mark (or room for one), 40 high; 44 in a narrow window.
 pub fn item(label: impl Into<SharedString>, name: &'static str, t: &Theme) -> Stateful<Div> {
     let (label, hover) = (label.into(), t.base300);
     div()
@@ -195,7 +224,8 @@ pub fn item(label: impl Into<SharedString>, name: &'static str, t: &Theme) -> St
         .rounded_md()
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .child(div().size_4().flex_none().children((!name.is_empty()).then(|| icon(name, 16., t.text))))
+        .map(|el| if slim() { el.text_size(px(16.)).line_height(px(24.)) } else { el.text_size(px(14.)).line_height(px(20.)) })
+        .child(div().size(px(big(16.))).flex_none().children((!name.is_empty()).then(|| icon(name, big(16.), t.text))))
         .child(div().mx_2().flex_1().min_w_0().child(label))
 }
 
@@ -205,7 +235,7 @@ pub fn check(on: bool) -> &'static str {
 
 /// The keys for a menu's line.
 pub fn keys(keys: &'static str, t: &Theme) -> Div {
-    div().ml_4().px(px(6.)).py(px(1.)).rounded_md().bg(t.base300.opacity(0.75)).text_color(t.quiet).text_size(px(12.)).line_height(px(18.)).child(keys)
+    div().when(slim(), |el| el.hidden()).ml_4().px(px(6.)).py(px(1.)).rounded_md().bg(t.base300.opacity(0.75)).text_color(t.quiet).text_size(px(12.)).line_height(px(18.)).child(keys)
 }
 
 pub fn switch(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
@@ -260,13 +290,13 @@ pub fn row(label: impl Into<SharedString>, control: impl IntoElement) -> AnyElem
 /// One that says more of itself in a second line.
 pub fn noted(label: impl Into<SharedString>, note: &'static str, control: impl IntoElement, t: &Theme) -> AnyElement {
     let words = div().flex_1().min_w_0().child(label.into()).when(!note.is_empty(), |el| {
-        el.child(div().truncate().text_size(px(11.2)).line_height(px(15.4)).text_color(t.faint(0.65)).child(note))
+        el.child(div().truncate().text_size(px(em(11.2))).line_height(px(em(15.4))).text_color(t.faint(0.65)).child(note))
     });
     div().w_full().flex().items_center().gap_4().child(words).child(control).into_any_element()
 }
 
 pub fn heading(label: impl Into<SharedString>, t: &Theme) -> Div {
-    div().mt_6().mb_2().pl_4().text_size(px(11.2)).line_height(px(16.8)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label.into())
+    div().mt_6().mb_2().pl_4().text_size(px(em(11.2))).line_height(px(em(16.8))).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label.into())
 }
 
 /// A box to type in.
@@ -285,14 +315,84 @@ pub fn input(field: &Entity<Field>, t: &Theme) -> Div {
         .child(field.clone())
 }
 
+/// Calls back with where the pointer is from a press in here until it lets go, wherever it goes; and whether that was all.
+pub fn follow(id: &'static str, hitbox: Hitbox, window: &mut Window, cx: &mut App, on: impl Fn(Point<Pixels>, bool, &mut Window, &mut App) + 'static) {
+    let held = window.use_keyed_state(id, cx, |_, _| false);
+    let on = std::rc::Rc::new(on);
+    let (pressed, down, area) = (held.clone(), on.clone(), hitbox.clone());
+    window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && area.is_hovered(window) {
+            pressed.update(cx, |held, _| *held = true);
+            down(e.position, false, window, cx);
+        }
+    });
+    let (pulled, moved) = (held.clone(), on.clone());
+    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture && *pulled.read(cx) {
+            moved(e.position, false, window, cx);
+        }
+    });
+    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture && *held.read(cx) {
+            held.update(cx, |held, _| *held = false);
+            on(e.position, true, window, cx);
+        }
+    });
+    takes_fingers(hitbox, window);
+}
+
+/// Where a finger does what the mouse would: it presses, pulls and lets go. Elsewhere one that moves scrolls.
+pub fn finger() -> impl IntoElement {
+    canvas(|b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal), |_, hitbox, window, _| takes_fingers(hitbox, window)).absolute().inset_0()
+}
+
+fn takes_fingers(hitbox: Hitbox, window: &mut Window) {
+    window.on_mouse_event(move |e: &TouchDragEvent, phase, window, cx| {
+        if e.phase == TouchPhase::Started && phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+            // The finger is this one's from here on.
+            window.prevent_default();
+            cx.stop_propagation();
+            as_mouse(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: e.start_position, click_count: 1, ..Default::default() }), window, cx);
+        }
+    });
+}
+
+/// Hands on as the mouse's what a finger does after that; once in a window.
+pub fn fingers_move() -> impl IntoElement {
+    canvas(|_, _, _| (), |_, _, window, _| {
+        window.on_mouse_event(|e: &TouchDragEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture || e.phase == TouchPhase::Started {
+                return;
+            }
+            let (button, position) = (MouseButton::Left, e.position);
+            as_mouse(match e.phase {
+                TouchPhase::Moved => PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() }),
+                _ => PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }),
+            }, window, cx);
+        });
+    })
+    .absolute()
+}
+
+fn as_mouse(event: PlatformInput, window: &Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| drop(window.dispatch_event(event, cx)));
+}
+
 /// Opens below what it is a child of (or above it, where there is no room below), over everything.
 pub fn drop_down(anchor: Anchor, menu: impl IntoElement) -> impl IntoElement {
+    drop_by(8., anchor, menu)
+}
+
+/// This far below it.
+pub fn drop_by(gap: f32, anchor: Anchor, menu: impl IntoElement) -> impl IntoElement {
     let at = match anchor {
         Anchor::TopRight => div().absolute().right_0().bottom_0(),
         Anchor::TopCenter => div().absolute().left_1_2().bottom_0(),
         _ => div().absolute().left_0().bottom_0(),
     };
-    at.child(deferred(anchored().anchor(anchor).snap_to_window_with_margin(px(8.)).child(div().pt_2().child(menu))).with_priority(2))
+    // In a narrow window a menu at the right goes as far that way as it can.
+    let (aside, margin) = if slim() { (if anchor == Anchor::TopRight { 640. } else { 0. }, 16.) } else { (0., 8.) };
+    at.child(deferred(anchored().anchor(anchor).offset(point(px(aside), px(0.))).snap_to_window_with_margin(px(margin)).child(div().pt(px(gap)).child(menu))).with_priority(2))
 }
 
 /// A menu at a point: where the mouse was pressed.
@@ -617,12 +717,13 @@ impl Readest {
                 }
             });
         });
-        div().w(px(128.)).h(px(20.)).cursor_pointer().child(line.size_full())
+        div().w(px(128.)).h(px(20.)).relative().cursor_pointer().child(line.size_full()).child(finger())
     }
 
     /// The shade behind a dialog. A press on it closes that.
     pub fn shade(&self, cx: &mut Context<Self>) -> Div {
-        div().absolute().inset_0().occlude().bg(hsla(0., 0., 0., if self.theme.eink { 0. } else { 0.5 })).on_mouse_down(
+        // Under a phone's own bars, too.
+        div().absolute().top(-self.inset.top).bottom(-self.inset.bottom).left(-self.inset.left).right(-self.inset.right).occlude().bg(hsla(0., 0., 0., if self.theme.eink { 0. } else { 0.5 })).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
                 this.close_dialog(window, cx);
@@ -634,6 +735,12 @@ impl Readest {
     /// A dialog's box in the middle of the window, with its title and a button to close it.
     pub fn panel(&self, title: impl Into<SharedString>, width: f32, body: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        let title = title.into();
+        if self.slim {
+            let id = SharedString::from(format!("sheet of {title}"));
+            let body = scrolls(div().my_2().flex_1().min_h_0(), div().id(id).size_full().child(body));
+            return self.sheet_dialog(1., t.base100, div().flex_1().min_h_0().flex().flex_col().child(self.sheet_head(title, 1., cx)).child(body), cx);
+        }
         self.shade(cx)
             .flex()
             .items_center()
@@ -649,7 +756,7 @@ impl Readest {
                             .flex()
                             .items_center()
                             .child(div().size_6())
-                            .child(div().flex_1().text_center().font_weight(FontWeight::BOLD).child(title.into()))
+                            .child(div().flex_1().text_center().font_weight(FontWeight::BOLD).child(title))
                             .child(round("MdClose", 24., 16., "Close", &t).on_click(cx.listener(|this, _, window, cx| {
                                 this.close_dialog(window, cx);
                                 cx.notify();
@@ -659,6 +766,11 @@ impl Readest {
             )
             .into_any_element()
     }
+}
+
+/// As high as this, or as a narrow window lets it be.
+pub fn tall(high: f32) -> Div {
+    if slim() { div().h_full() } else { div().h(px(high)) }
 }
 
 pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
@@ -678,7 +790,7 @@ pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
         .overflow_hidden()
         .bg(t.base100)
         .text_color(t.text)
-        .text_size(px(14.))
-        .line_height(px(21.))
+        .text_size(px(em(14.)))
+        .line_height(px(em(21.)))
         .raised(&t, 20., 40., 0.3)
 }

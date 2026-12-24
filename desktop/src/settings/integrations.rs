@@ -41,7 +41,7 @@ impl Readest {
         let t = self.theme;
         div().id(title).group(title).role(Role::Button).aria_label(title).w_full().ml(px(-1.)).py_3().flex().items_center().gap_3().cursor_pointer()
             .child(div().size_9().flex_none().rounded_full().flex().items_center().justify_center().bg(t.base200).group_hover(title, move |s| s.bg(t.base300.opacity(0.7))).child(icon(picture, 20., t.faint(0.7))))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).child(div().truncate().text_size(px(11.9)).line_height(px(17.)).text_color(t.faint(0.65)).child(status)))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).child(div().truncate().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.))).text_color(t.faint(0.65)).child(status)))
             .child(icon("MdChevronRight", 20., t.faint(0.5)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.join(to, cx);
@@ -180,7 +180,7 @@ impl Readest {
     pub fn labeled(&self, label: &'static str, field: &Entity<Field>, tall: bool) -> Div {
         let t = &self.theme;
         div().flex().flex_col().gap(px(6.))
-            .child(div().pl_4().text_size(px(11.2)).line_height(px(16.8)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label))
+            .child(div().pl_4().text_size(px(ui::em(11.2))).line_height(px(ui::em(16.8))).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label))
             .child(ui::input(field, t).when(tall, |el| el.h(px(96.))))
     }
 
@@ -219,7 +219,7 @@ impl Readest {
             }
             cx.notify();
         }));
-        div().child(div().px_4().mb_2().text_xs().line_height(px(17.)).text_color(t.faint(0.65)).child("Skips certificate checks for this server. Turn it off if the server has a valid certificate"))
+        div().child(div().px_4().mb_2().text_xs().line_height(px(ui::em(17.))).text_color(t.faint(0.65)).child("Skips certificate checks for this server. Turn it off if the server has a valid certificate"))
             .child(card([ui::row("Allow Self-Signed Certificate", knob)], &t)).into_any_element()
     }
 

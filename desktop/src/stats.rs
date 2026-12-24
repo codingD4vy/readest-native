@@ -250,6 +250,14 @@ impl Readest {
                 this.close_dialog(window, cx);
                 cx.notify();
             })));
+        if self.slim {
+            let body = ui::scrolls(div().my_2().flex_1().min_h_0(), div().id(SharedString::from(id)).size_full().px_4().child(body));
+            let head = self.sheet_head("Reading Statistics", 1., cx).when(deep, |el| {
+                // Over the way out, there is one page to go back first.
+                el.child(div().absolute().left_2().bg(t.base100).child(self.sheet_back("Back", 32., cx, |this, _, cx| { this.stats_back(cx); })))
+            });
+            return self.sheet_dialog(1., t.base100, div().relative().flex_1().min_h_0().flex().flex_col().child(head).child(body).children(asked), cx);
+        }
         let inside = div().id(SharedString::from(id)).px_6().child(body);
         self.shade(cx).flex().items_center().justify_center().child(
             ui::dialog_box(560., &t).relative().h(px(high)).child(bar).child(ui::scrolls(div().flex_1(), inside)).children(asked),

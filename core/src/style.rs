@@ -196,11 +196,16 @@ pub fn frame(g: &Geometry) -> String {
     )
 }
 
+/// How much larger letters are than the reader's size for them: that is the same on all their devices.
+fn letters() -> f32 {
+    if crate::phone() { 1.25 } else { 1.0 }
+}
+
 /// Readest's sheet, which comes after the book's own.
 pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
     let s = &style.settings;
     let (ink, link) = (hex(style.ink), hex(style.link));
-    let (size, least, weight) = (s.default_font_size, s.minimum_font_size, s.font_weight);
+    let (size, least, weight) = (s.default_font_size * letters(), s.minimum_font_size, s.font_weight);
     let families = families(s);
     let default = if s.default_font == "Serif" { "serif" } else { "sans-serif" };
     let (width, height) = (g.text_width, g.text_height);
@@ -405,7 +410,7 @@ pub fn adapt(css: &str, style: &PageStyle, width: f32) -> String {
             "x-large" => 1.5,
             "xx-large" => 2.0,
             "xxx-large" => 3.0,
-            _ => number("px").map(|n| n / 16.0).or(number("pt").map(|n| n / 12.0)).unwrap_or(1.0),
+            _ => number("px").map(|n| n / letters() / 16.0).or(number("pt").map(|n| n / letters() / 12.0)).unwrap_or(1.0),
         };
         format!("{}font-size: max({rem}rem, {least}px)", &c[1])
     });

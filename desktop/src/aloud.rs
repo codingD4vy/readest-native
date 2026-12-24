@@ -443,6 +443,11 @@ impl Readest {
             this.close_dialog(window, cx);
             cx.notify();
         }));
+        if self.slim {
+            // The words that are read take more of the window.
+            let part = if view == View::Main { 0.8 } else { 0.65 };
+            return self.sheet_dialog(part, t.base100, div().relative().flex_1().min_h_0().flex().flex_col().children(head).child(div().flex_1().min_h_0().px_4().flex().flex_col().child(body)), cx);
+        }
         self.shade(cx).flex().items_center().justify_center().p_4()
             .child(
                 ui::dialog_box(420., &t)

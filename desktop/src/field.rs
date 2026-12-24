@@ -102,6 +102,10 @@ impl Field {
         (self.selected, self.over, self.follows) = (0..0, Point::default(), false);
     }
 
+    pub fn select(&mut self, range: Range<usize>) {
+        (self.selected, self.reversed) = (range, false);
+    }
+
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         (self.selected, self.reversed) = (0..self.text.len(), false);
         cx.notify();

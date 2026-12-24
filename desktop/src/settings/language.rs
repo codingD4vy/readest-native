@@ -91,7 +91,7 @@ impl Readest {
         };
         let size = self.settings.dictionary_settings.font_scale;
         let sizes = options([("0.85", "85%"), ("1", "100%"), ("1.15", "115%"), ("1.3", "130%"), ("1.5", "150%"), ("1.75", "175%")]);
-        let note = |text: &'static str| div().mt_2().px_4().text_size(px(11.2)).line_height(px(15.4)).text_color(t.faint(0.65)).child(text);
+        let note = |text: &'static str| div().mt_2().px_4().text_size(px(ui::em(11.2))).line_height(px(ui::em(15.4))).text_color(t.faint(0.65)).child(text);
         div()
             .child(self.trail("Language", "Dictionaries", cx).children(modes))
             .child(card(rows, &t))
@@ -116,7 +116,7 @@ impl Readest {
     fn context_card(&self, cx: &mut Context<Self>) -> Div {
         let (t, d) = (self.theme, &self.settings.dictionary_settings);
         let own = d.context_prompt_id.as_deref() == Some("custom");
-        let words = |text: &'static str| div().px_4().text_size(px(11.2)).line_height(px(15.4)).text_color(t.faint(0.65)).child(text);
+        let words = |text: &'static str| div().px_4().text_size(px(ui::em(11.2))).line_height(px(ui::em(15.4))).text_color(t.faint(0.65)).child(text);
         let field = own.then(|| {
             div().mt_3().flex().flex_col().gap_2().child(self.labeled("Dictionary Instructions", &self.prompt, true))
                 .child(words("The selected text, surrounding passage, book title, and author are included automatically. Leave blank to use the default prompt."))
