@@ -51,6 +51,11 @@ impl Readest {
                 self.toggle("Show Instant Draw Button", s.show_instant_draw_button, cx, |s, on| s.show_instant_draw_button = on),
                 self.toggle("Copy with Citation", s.copy_with_citation, cx, |s, on| s.copy_with_citation = on),
             ], t))
+            .child(heading("Animation", t))
+            .child(card([
+                self.toggle_if(!s.is_eink, "Paging Animation", s.animated && !s.is_eink, cx, |s, on| s.animated = on),
+                self.choice_if(s.animated && !s.is_eink, "Animation Style", &s.page_turn_style, options(crate::turn::STYLES), cx, |s, v| s.page_turn_style = v),
+            ], t))
             .child(heading("Device", t))
             .child(card([
                 self.toggle("E-Ink Mode", s.is_eink, cx, |s, on| s.is_eink = on),

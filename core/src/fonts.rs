@@ -117,6 +117,11 @@ pub fn add(path: &Path) -> Result<String, String> {
     family.ok_or_else(|| format!("{} isn't a font this app can use.", path.file_name().unwrap_or_default().to_string_lossy()))
 }
 
+/// Takes in one of the interface's own, for `section::label`.
+pub fn give(bytes: &'static [u8]) {
+    known().collection.register_fonts(bytes.to_vec().into(), None);
+}
+
 /// A font file, unpacked where it is a web font.
 pub fn read(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok().map(|b| decode_font_bytes(&b).into_owned())

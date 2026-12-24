@@ -51,15 +51,20 @@ impl AssetSource for Assets {
     }
 }
 
+const LIGHT: &[u8] = include_bytes!("../assets/fonts/Inter-Light.ttf");
+const REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+
 pub fn add_fonts(cx: &App) {
     let fonts: Vec<Cow<'static, [u8]>> = vec![
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Light.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
+        Cow::Borrowed(LIGHT),
+        Cow::Borrowed(REGULAR),
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/BitterCover.ttf")),
     ];
+    // What the core paints of the interface, where a page turns.
+    cx.background_executor().spawn(async { [LIGHT, REGULAR].map(readest_core::fonts::give) }).detach();
     if let Err(e) = cx.text_system().add_fonts(fonts) {
         eprintln!("The app's fonts can't be used: {e}");
     }

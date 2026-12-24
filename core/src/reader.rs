@@ -123,6 +123,8 @@ pub enum Tell<P> {
     /// The page number of each contents entry, and how far through the book chapters start.
     Numbers { contents: Vec<u64>, ticks: Vec<f64> },
     Page(Box<Page<P>>),
+    /// The strip is to be moved this far, in a while: a turn, where those are animated.
+    Glide(f32),
     Selection(Option<Selection>),
     /// A tap on this highlight.
     Highlight(String),
@@ -188,6 +190,10 @@ pub struct Page<P> {
     pub above: f32,
     /// That strip goes from left to right.
     pub sideways: bool,
+    /// It was turned to: from the page before it (1) or the one after (-1).
+    pub turned: isize,
+    /// Two pages are beside each other.
+    pub spread: bool,
 }
 
 #[derive(Clone)]
@@ -364,6 +370,8 @@ struct Reader<'a, P> {
     back: Vec<String>,
     forward: Vec<String>,
     jumps: u32,
+    /// Which way the page about to be shown was turned to.
+    turned: isize,
     /// The list the last jump was a step through, if it was: more of them in a row are one jump.
     run: Option<Run>,
     /// Whether the strip was scrolled, and where to isn't noted yet.
@@ -398,7 +406,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
-            marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0,
+            marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
             run: None, moving: false, selected: None, found: None, reached: None, spoken: None, aloud: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
@@ -898,7 +906,9 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let crop = self.crop(at.0);
                 let long = if self.sideways() { crop.width } else { crop.height } * self.strip_scale(at.0);
                 // One that is to be seen whole has the window to itself.
-                Ok(if self.whole_pages() { long.max(self.window().1) } else { long } + self.between())
+                // After the last there is half as much room, as in Readest.
+                let room = if at.0 + 1 == self.sections_of_book() { self.between() / 2.0 } else { self.between() };
+                Ok(if self.whole_pages() { long.max(self.window().1) } else { long } + room)
             }
         }
     }
@@ -1052,7 +1062,15 @@ impl<'a, P: Clone> Reader<'a, P> {
             let kept = if matches!(self.doc, Doc::Pdf { .. }) { self.style.settings.scrolling_overlap } else { 0.0 };
             let far = (self.window_of_lines(by > 0)? - kept).max(20.0);
             self.scroll(far * by as f32)?;
-            return if self.by_chapter() && (self.at, self.over) == before { self.turn_chapter(by > 0) } else { self.moved() };
+            if (self.at, self.over) == before {
+                return if self.by_chapter() { self.turn_chapter(by > 0) } else { self.moved() };
+            }
+            if self.style.settings.animated && !self.style.settings.is_eink {
+                (self.at, self.over) = before;
+                (self.tell)(Tell::Glide(far * by as f32));
+                return Ok(());
+            }
+            return self.moved();
         }
         // First to the rest of a page that is higher than the window.
         let (before, room) = (self.over, self.style.height * 0.9);
@@ -1064,6 +1082,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.over = before;
         let Some(to) = self.turned(self.at, by)? else { return Ok(()) };
         self.at = to;
+        self.turned = by.signum();
         // Back to a page is to its end.
         self.over.1 = if by < 0 { f32::MAX } else { 0.0 };
         self.moved()
@@ -1789,6 +1808,8 @@ impl<'a, P: Clone> Reader<'a, P> {
             beyond: (beyond.0.max(0.0), beyond.1.max(0.0)),
             above: if self.flows() { 0.0 } else { self.over.1 },
             sideways: self.sideways(),
+            turned: std::mem::take(&mut self.turned),
+            spread: !self.flows() && if self.fixed() { screen.len() > 1 } else { Geometry::new(&self.style).columns == 2 },
         };
         (self.tell)(Tell::Page(Box::new(page)));
         Ok(())

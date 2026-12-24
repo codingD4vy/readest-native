@@ -3,6 +3,7 @@
 use crate::{
     Readest,
     field::{Field, Typed},
+    reader::Shot,
     theme::{self, COLORS, Theme},
     ui::{self, Raised, icon},
 };
@@ -13,6 +14,7 @@ use gpui::{
 use readest_core::{
     reader::{Ask, Shown, Tile},
     section::Rect,
+    turn::Sheet,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
@@ -170,25 +172,71 @@ fn within(bounds: Bounds<Pixels>, window: &mut Window, paint: impl FnOnce(&mut W
     window.with_content_mask(Some(gpui::ContentMask { bounds, ..Default::default() }), paint);
 }
 
+/// The page as pixels: laid on a sheet at `scale` px to one of CSS, its own pictures `by` times their size.
+pub fn flat(app: &Readest, page: &Shot, scale: f32, by: f32, sheet: &mut Sheet) {
+    let marks = app.marks(Some(page));
+    let place = |r: &Rect| [r.x, r.y, r.width, r.height].map(|v| v * scale);
+    let color = |c: Hsla| {
+        let c = gpui::Rgba::from(c);
+        ([c.b, c.g, c.r].map(|v| (v * 255.).round() as u8), c.a)
+    };
+    let last = page.tiles.len().saturating_sub(1);
+    let (width, height) = (sheet.width as f32 / scale, sheet.height as f32 / scale);
+    for (i, tile) in page.tiles.iter().enumerate() {
+        if let Some([r, g, b]) = tile.paper {
+            let left = if i == 0 { 0. } else { tile.rect.x };
+            let right = if i == last { width } else { tile.rect.x + tile.rect.width };
+            let beside = if app.reader.as_ref().is_some_and(|r| r.fixed) { tile.rect } else { Rect { x: left, y: 0., width: right - left, height } };
+            sheet.fill(place(&beside), [b, g, r], 1.);
+        }
+        let under_or_over = |over: bool, sheet: &mut Sheet| {
+            for h in &marks.highlights {
+                for r in h.rects.iter().filter(|r| tile.rect.contains(r.x + r.width / 2., r.y + r.height / 2.) && tile.covers(r) == over) {
+                    let (c, _) = color(theme::highlight(&h.color));
+                    let line = ["underline", "squiggly"].contains(&&*h.style);
+                    let r = if line { Rect { y: r.y + r.height - 1., height: 2., ..*r } } else { *r };
+                    sheet.fill(place(&r), c, if line { 1. } else { marks.opacity });
+                }
+            }
+        };
+        under_or_over(false, sheet);
+        let (w, h) = (i32::from(tile.image.size(0).width) as usize, i32::from(tile.image.size(0).height) as usize);
+        sheet.lay((w, h, tile.image.as_bytes(0).unwrap_or_default()), (tile.rect.x * scale, tile.rect.y * scale), by);
+        under_or_over(true, sheet);
+    }
+    if let Some((ink, rect)) = &page.ink {
+        let (w, h) = (i32::from(ink.size(0).width) as usize, i32::from(ink.size(0).height) as usize);
+        sheet.lay((w, h, ink.as_bytes(0).unwrap_or_default()), (rect.x * scale, rect.y * scale), rect.width * scale / w as f32);
+    }
+}
+
 impl Readest {
-    pub fn render_page(&self) -> impl IntoElement + use<> {
+    fn marks(&self, page: Option<&Shot>) -> Marks {
         let t = self.theme;
         let r = self.reader.as_ref().expect("an open book");
-        let (page, area, fixed) = (r.page.clone(), r.area.clone(), r.fixed);
-        let marks = Marks {
-            highlights: page.as_ref().map(|p| p.highlights.clone()).unwrap_or_default(),
+        Marks {
+            highlights: page.map(|p| p.highlights.clone()).unwrap_or_default(),
             selection: r.selection.as_ref().filter(|s| !s.in_note).map(|s| s.rects.clone()).unwrap_or_default(),
-            found: page.as_ref().map(|p| p.found.clone()).unwrap_or_default(),
-            reached: page.as_ref().filter(|_| r.reached.is_some()).map(|p| p.reached.clone()).unwrap_or_default(),
+            found: page.map(|p| p.found.clone()).unwrap_or_default(),
+            reached: page.filter(|_| r.reached.is_some()).map(|p| p.reached.clone()).unwrap_or_default(),
             spoken: (r.listening.spoken.clone(), self.settings.tts_highlight_style.clone(), crate::aloud::color_of(&self.settings.tts_highlight_color)),
             opacity: self.settings.highlight_opacity,
             t,
             negatives: r.negatives.clone(),
-        };
+        }
+    }
+
+    /// The page; one that `moves` isn't where the pointer takes it to be.
+    pub fn render_page(&self, page: Option<Arc<Shot>>, moves: bool) -> impl IntoElement + use<> {
+        let r = self.reader.as_ref().expect("an open book");
+        let (area, fixed) = (r.area.clone(), r.fixed);
+        let marks = self.marks(page.as_deref());
         let lines = r.drawing.as_ref().map(|d| d.over(&self.settings, r.style.width).0).unwrap_or_default();
         let below = px(readest_core::style::Geometry::band_below(&r.style.settings));
         canvas(|_, _, _| (), move |bounds, _, window, _| {
-            area.set(bounds);
+            if !moves {
+                area.set(bounds);
+            }
             let Some(page) = &page else { return };
             let origin = bounds.origin;
             // A strip goes under the line above it, and the one below if that has its own room.

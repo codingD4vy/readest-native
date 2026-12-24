@@ -25,6 +25,7 @@ mod texture;
 mod theme;
 mod themes;
 mod times;
+mod turn;
 mod ui;
 
 use dialogs::Dialog;

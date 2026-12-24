@@ -7,6 +7,10 @@ permissions:
 concurrency:
   group: ${{ github.ref }}
   cancel-in-progress: true
+env:
+  # A push is built with the quick profile, a tag or a run by hand as a release. Tests share it, so nothing is built twice.
+  PROFILE: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && 'release' || 'quick' }}
+  CARGO_INCREMENTAL: 0
 jobs:
   app:
     strategy:
@@ -21,13 +25,23 @@ jobs:
       - uses: actions/checkout@v5
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev fonts-dejavu
-      - run: rustup toolchain install stable --profile minimal && rustc --version
-      - run: sh vendor.sh
-      - run: cargo build --release --locked -p readest-native
+      - id: rust
+        run: rustup toolchain install stable --profile minimal && rustc --version && echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      # Cargo goes by dates: with the same ones each time, what was built from vendor/ is still good.
+      - run: sh vendor.sh && find vendor -exec touch -t 202001010000 {} +
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/${{ env.PROFILE }}
+          key: ${{ runner.os }}-${{ env.PROFILE }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'patches/*', 'vendor.sh') }}
+      - run: cargo build --profile "$PROFILE" --locked -p readest-native
       - uses: actions/upload-artifact@v4
         with:
           name: readest-native-${{ runner.os }}
           path: |
-            target/release/readest-native
-            target/release/readest-native.exe
-      - run: cargo test --release --locked
+            target/${{ env.PROFILE }}/readest-native
+            target/${{ env.PROFILE }}/readest-native.exe
+      - run: cargo test --profile "$PROFILE" --locked

@@ -156,6 +156,23 @@ pub fn parse(book: &Book, index: usize) -> Result<HtmlDocument> {
     Ok(if item.xhtml { HtmlDocument::from_xml(&source, config) } else { HtmlDocument::from_html(&source, config) })
 }
 
+/// A piece of an interface, clear where nothing is. Sizes are in CSS px.
+pub fn label(html: &str, width: f32, height: f32, scale: f32) -> Image {
+    let size = |v: f32| (v * scale).round() as u32;
+    let (width, height) = (size(width), size(height));
+    let config = DocumentConfig {
+        viewport: Some(Viewport::new(width, height, scale, ColorScheme::Light)),
+        font_ctx: Some(crate::fonts::of(&crate::library::Settings::default())),
+        style_threading: StyleThreading::Sequential,
+        ..DocumentConfig::default()
+    };
+    let mut doc = HtmlDocument::from_html(html, config);
+    doc.resolve(0.0);
+    let mut pixels = Vec::new();
+    VelloCpuImageRenderer::new(width, height).render_to_vec(|scene| blitz_paint::paint_scene(scene, &mut doc, f64::from(scale), width, height, 0, 0), &mut pixels);
+    Image { width, height, opaque: false, pixels }
+}
+
 impl Section {
     pub fn load(book: &Arc<Book>, index: usize, style: &PageStyle, fonts: &FontContext) -> Result<Self> {
         let item = book.spine.get(index).ok_or("No such chapter")?;

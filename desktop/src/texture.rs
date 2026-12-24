@@ -27,13 +27,18 @@ pub struct Textures(RefCell<HashMap<Key, Option<Arc<RenderImage>>>>);
 impl Readest {
     /// What lies over this color here, to be the first thing in what has it.
     pub fn textured(&self, color: u32, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (image, fit) = self.texture_here(color, cx)?;
+        Some(canvas(|_, _, _| (), move |b, _, window, _| lay(&image, &fit, b, window)).absolute().inset_0())
+    }
+
+    /// That picture, and how it is laid.
+    pub fn texture_here(&self, color: u32, cx: &mut Context<Self>) -> Option<(Arc<RenderImage>, String)> {
         let (id, opacity, fit) = self.settings.texture(self.reader.is_some());
         if id == "none" || self.theme.eink && !self.settings.is_color_eink {
             return None;
         }
         let (key, fit) = ((id.to_owned(), color, (opacity * 100.) as u8, self.theme.dark), fit.to_owned());
-        let image = self.texture(key, cx)?;
-        Some(canvas(|_, _, _| (), move |b, _, window, _| lay(&image, &fit, b, window)).absolute().inset_0())
+        Some((self.texture(key, cx)?, fit))
     }
 
     /// One picture as it is over a color. It is made on another thread the first time.
@@ -93,19 +98,26 @@ fn blend(bytes: &[u8], color: u32, percent: u32, dark: bool) -> Option<Arc<Rende
 pub fn lay(image: &Arc<RenderImage>, fit: &str, b: Bounds<Pixels>, window: &mut gpui::Window) {
     let own = image.size(0);
     let (w, h) = (i32::from(own.width) as f32, i32::from(own.height) as f32);
-    let (room_w, room_h) = (f32::from(b.size.width), f32::from(b.size.height));
+    window.with_content_mask(Some(gpui::ContentMask { bounds: b, ..Default::default() }), |window| {
+        places(image, fit, (f32::from(b.size.width), f32::from(b.size.height)), |(x, y), scale| {
+            let place = Bounds::new(b.origin + point(px(x), px(y)), size(px(w * scale), px(h * scale)));
+            let _ = window.paint_image(place, place, Corners::default(), image.clone(), 0, false);
+        });
+    });
+}
+
+/// Where each copy of it starts in a box of this size, and how many times its own size it is.
+pub fn places(image: &RenderImage, fit: &str, (room_w, room_h): (f32, f32), mut at: impl FnMut((f32, f32), f32)) {
+    let own = image.size(0);
+    let (w, h) = (i32::from(own.width) as f32, i32::from(own.height) as f32);
     let scale = match fit {
         "cover" => (room_w / w).max(room_h / h),
         "contain" => (room_w / w).min(room_h / h),
         _ => 1.,
-    };
-    let (w, h) = ((w * scale).max(8.), (h * scale).max(8.));
-    window.with_content_mask(Some(gpui::ContentMask { bounds: b, ..Default::default() }), |window| {
-        for row in 0..(room_h / h).ceil() as usize {
-            for column in 0..(room_w / w).ceil() as usize {
-                let place = Bounds::new(b.origin + point(px(w * column as f32), px(h * row as f32)), size(px(w), px(h)));
-                let _ = window.paint_image(place, place, Corners::default(), image.clone(), 0, false);
-            }
+    }.max(8. / w.min(h));
+    for row in 0..(room_h / (h * scale)).ceil() as usize {
+        for column in 0..(room_w / (w * scale)).ceil() as usize {
+            at((w * scale * column as f32, h * scale * row as f32), scale);
         }
-    });
+    }
 }

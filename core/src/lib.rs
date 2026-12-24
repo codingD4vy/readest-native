@@ -20,5 +20,6 @@ pub mod speech;
 pub mod style;
 pub mod sync;
 mod tint;
+pub mod turn;
 
 pub type Result<T> = std::result::Result<T, String>;

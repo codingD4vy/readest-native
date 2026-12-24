@@ -4,7 +4,7 @@
 use crate::{dialogs::Dialog, reader::Reader};
 use std::time::{Duration, Instant};
 
-type Bezier = (f32, f32, f32, f32);
+pub type Bezier = (f32, f32, f32, f32);
 const EASE_OUT: Bezier = (0., 0., 0.58, 1.);
 /// CSS's `ease`.
 const EASE: Bezier = (0.25, 0.1, 0.25, 1.);
@@ -12,7 +12,7 @@ const EASE: Bezier = (0.25, 0.1, 0.25, 1.);
 const TAILWIND: Bezier = (0.4, 0., 0.2, 1.);
 
 /// CSS's `cubic-bezier`, at a part of the time.
-fn curve((x1, y1, x2, y2): Bezier, part: f32) -> f32 {
+pub fn curve((x1, y1, x2, y2): Bezier, part: f32) -> f32 {
     let at = |a: f32, b: f32, t: f32| 3. * a * t * (1. - t) * (1. - t) + 3. * b * t * t * (1. - t) + t * t * t;
     let (mut low, mut high) = (0., 1.);
     for _ in 0..16 {
@@ -23,7 +23,7 @@ fn curve((x1, y1, x2, y2): Bezier, part: f32) -> f32 {
 }
 
 /// The part of a time that is over, after a delay; both in ms.
-fn part(since: Instant, delay: f32, lasts: f32) -> f32 {
+pub fn part(since: Instant, delay: f32, lasts: f32) -> f32 {
     ((since.elapsed().as_secs_f32() * 1000. - delay) / lasts).clamp(0., 1.)
 }
 
@@ -158,6 +158,11 @@ impl Roll {
         }
         let slope = if way == 0. { 0. } else { (speed * lasts / way).clamp(-1000., 1000.) };
         *self = Self { way, done: self.done - here, begun: Instant::now(), lasts, curve: (0.42, 0.42 * slope, 0.58, 1.) };
+    }
+
+    /// A turn of a strip, where those are animated: 0.3 s.
+    pub fn turn(&mut self, by: f32) {
+        *self = Self { way: self.left() + by, done: 0., begun: Instant::now(), lasts: 0.3, curve: (0.25, 0.46, 0.45, 0.94) };
     }
 
     /// How far to go now.

@@ -1,6 +1,7 @@
 //! An open book: its page, Readest's bars over it, and what keys, clicks and menus do in it.
 
 use crate::{
+    turn::Turning,
     aloud::Listening,
     motion::{Fade, NOTCH, Roll},
     Menu, Readest,
@@ -119,6 +120,8 @@ pub struct Reader {
     _clock: Task<()>,
     /// The way back from a jump, and then on again, offered for a while.
     way: Option<Way>,
+    /// One page gives way to another.
+    pub turning: Option<Turning>,
     slide: Option<f32>,
     number: Option<Entity<Field>>,
     pub side: Side,
@@ -129,8 +132,17 @@ pub struct Reader {
     _news: Task<()>,
 }
 
+/// What is over and under the page.
+pub struct Said {
+    pub title: Option<String>,
+    pub left: Option<String>,
+    pub clock: Option<String>,
+    pub battery: Option<u32>,
+    pub place: Option<String>,
+}
+
 /// A page's pixels as GPUI wants them: BGRA, not premultiplied.
-fn picture(image: Image) -> Arc<RenderImage> {
+pub fn picture(image: Image) -> Arc<RenderImage> {
     let mut pixels = image.pixels;
     for p in pixels.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
@@ -176,7 +188,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(cx), drawing: None, negatives: Default::default(), _news: news,
+            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(cx), drawing: None, negatives: Default::default(), _news: news,
         })
     }
 
@@ -204,6 +216,10 @@ impl Reader {
     }
 
     pub fn ask(&self, ask: Ask) {
+        // As in Readest: a page that turns is waited for.
+        if self.turning.is_some() && matches!(ask, Ask::Turn(_)) {
+            return;
+        }
         let _ = self.asks.send(ask); // a book that failed to open has said so
     }
 
@@ -300,6 +316,7 @@ impl Readest {
     }
 
     fn told(&mut self, tell: Tell<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
+        let turns = self.turns_pages();
         let Some(r) = &mut self.reader else { return };
         match tell {
             Tell::Opened { contents, fixed, printed, languages } => {
@@ -307,8 +324,12 @@ impl Readest {
                 (r.contents, r.fixed, r.printed, r.languages) = (Arc::new(contents), fixed, printed, languages);
             }
             Tell::Numbers { contents, ticks } => (r.numbers, r.ticks) = (Arc::new(contents), Arc::new(ticks)),
+            Tell::Glide(by) => r.glide.turn(by),
             Tell::Page(page) => {
                 crate::times::arrived();
+                if turns && page.turned != 0 && let Some(from) = r.page.clone() {
+                    r.turning = Some(Turning::new(from, page.turned > 0));
+                }
                 let here = r.page.as_ref().map(|p| (p.contents, p.number));
                 if here != Some((page.contents, page.number)) {
                     r.side.turned(page.contents, here.is_none_or(|h| h.0 != page.contents));
@@ -743,6 +764,15 @@ impl Readest {
         }
         let shown = if t.eink { if bars { 1. } else { 0. } } else { shown };
         let card = self.render_card(shown, window, cx).filter(|_| !drawing);
+        let turn = self.render_turn(window, cx);
+        let shot = self.reader.as_ref().and_then(|r| r.page.clone());
+        let layers = turn.unwrap_or_else(|| {
+            let mut layers: Vec<AnyElement> = self.textured(t.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
+            layers.push(self.render_page(shot.clone(), false).into_any_element());
+            layers.extend(shot.iter().filter(|_| shown < 1.).flat_map(|shot| self.render_around(shot, true)));
+            layers.extend(shot.iter().filter(|p| p.bookmarked).map(|_| crate::page::ribbon().into_any_element()));
+            layers
+        });
         let r = self.reader.as_ref().expect("an open book");
         let s = &self.settings;
         let beside = self.beside();
@@ -766,10 +796,7 @@ impl Readest {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::wheel))
             .on_hover(cx.listener(Self::left))
-            .children(self.textured(t.paper, cx))
-            .child(self.render_page())
-            .children(self.render_around(shown == 1.))
-            .when(r.page.as_ref().is_some_and(|p| p.bookmarked), |el| el.child(crate::page::ribbon()))
+            .children(layers)
             .children(self.render_bubbles(cx))
             .children(self.render_footnote(cx))
             .when(!selecting, |el| el.children(self.render_popup(cx)))
@@ -802,19 +829,57 @@ impl Readest {
         })
     }
 
+    /// What the header and the footer say.
+    pub fn said(&self, page: &Shot) -> Said {
+        let s = &self.settings;
+        let r = self.reader.as_ref().expect("an open book");
+        let title = (s.show_header && !r.fixed).then(|| r.chapter(page.contents)).filter(|t| !t.is_empty());
+        let (pages, minutes) = page.left;
+        let what = if r.fixed { "book" } else { "chapter" };
+        let time = match (minutes / 60, minutes % 60) {
+            (0, m) => format!("{m}m"),
+            (h, 0) => format!("{h}h"),
+            (h, m) => format!("{h}h {m}m"),
+        };
+        let some = if pages == 1 { "page" } else { "pages" };
+        let left = match (s.show_remaining_time, s.show_remaining_pages) {
+            (true, true) => Some(format!("{time} and {pages} {some} left in {what}")),
+            (true, false) => Some(format!("{time} left in {what}")),
+            (false, true) => Some(format!("{pages} {some} left in {what}")),
+            _ => None,
+        };
+        let digits = usize::from(page.numbers > 100);
+        let percent = || match page.number >= page.numbers {
+            true => "100%".to_owned(),
+            false => format!("{:.digits$}%", (page.progress * 100.).min(100. - 0.1f64.powi(digits as i32))),
+        };
+        let place = s.show_progress_info.then(|| match (s.progress_style.as_str(), &page.printed) {
+            ("fraction", _) => format!("{} / {}", page.number, page.numbers),
+            ("reference", Some((label, of))) => format!("{label} / {of}"),
+            _ => percent(),
+        });
+        let clock = s.show_current_time.then(|| status::clock(s.use24_hour_clock));
+        Said { title, left, clock, battery: s.show_current_battery_status.then(status::battery).flatten(), place }
+    }
+
+    /// The reader's own color for that; or over a PDF's page, which has its own, a gray.
+    pub fn around_color(&self) -> gpui::Hsla {
+        let (t, s) = (self.theme, &self.settings);
+        let fixed = self.reader.as_ref().is_some_and(|r| r.fixed);
+        let own = theme::read(&s.header_footer_text_color).filter(|_| !t.eink).map(theme::hsla);
+        own.unwrap_or(if fixed && !(s.scrolled && s.footer_band()) { theme::hsla(0x808080) } else { t.text })
+    }
+
     /// The chapter's title over the page, and under it where the reader is.
-    fn render_around(&self, bars: bool) -> Vec<AnyElement> {
+    pub fn render_around(&self, page: &Shot, hints: bool) -> Vec<AnyElement> {
         let (t, s) = (self.theme, &self.settings);
         let r = self.reader.as_ref().expect("an open book");
-        let Some(page) = r.page.as_ref().filter(|_| !bars) else { return Vec::new() };
-        let g = Geometry::new(&r.style);
-        let (left, right) = if r.fixed { (24., 24.) } else { g.beside };
+        let Said { title, left, clock, battery, place } = self.said(page);
+        let (from, to) = if r.fixed { (24., 24.) } else { Geometry::new(&r.style).beside };
         let size = if s.header_footer_font_size > 0. { s.header_footer_font_size } else { 12. };
-        // A color of the reader's own; or over a PDF's page, which has its own, a gray.
-        let own = theme::read(&s.header_footer_text_color).filter(|_| !t.eink).map(theme::hsla);
-        let color = own.unwrap_or(if r.fixed && !(s.scrolled && s.footer_band()) { theme::hsla(0x808080) } else { t.text });
+        let color = self.around_color();
         let line = |top: bool, height: f32| {
-            let line = div().absolute().left(px(left)).right(px(right)).h(px(height)).flex().items_center().text_size(px(size)).line_height(px(size * 1.5)).text_color(color);
+            let line = div().absolute().left(px(from)).right(px(to)).h(px(height)).flex().items_center().text_size(px(size)).line_height(px(size * 1.5)).text_color(color);
             let line = line.font_weight(if t.eink { FontWeight::NORMAL } else { FontWeight::LIGHT });
             if top { line.top_0() } else { line.bottom_0() }
         };
@@ -832,11 +897,10 @@ impl Readest {
         let under = if auto { Some(t.base100.opacity(0.85)) } else { back };
         let pill = |el: Div, back: Option<gpui::Hsla>| el.when_some(back, |el, back| el.px(px(6.)).rounded_md().bg(back).when(t.eink, |el| el.border_1().border_color(t.text)));
         let mut lines = Vec::new();
-        if s.show_header && !r.fixed {
-            let title = r.chapter(page.contents);
-            lines.push(line(true, s.margin_top_px.max(18.)).when(!title.is_empty(), |el| el.child(pill(div().min_w_0().truncate(), back).child(title))).into_any_element());
+        if let Some(title) = title {
+            lines.push(line(true, s.margin_top_px.max(18.)).child(pill(div().min_w_0().truncate(), back).child(title)).into_any_element());
         }
-        if let Some((hint, _)) = &r.hint {
+        if let Some((hint, _)) = r.hint.as_ref().filter(|_| hints) {
             lines.push(line(true, s.margin_top_px.max(18.)).justify_end().child(div().px_2().rounded_md().bg(t.base100).child(hint.clone())).into_any_element());
         }
         if !s.show_footer || r.drawing.is_some() {
@@ -853,36 +917,8 @@ impl Readest {
         let whole = bar.is_some();
         // With a bar the rest is packed at its end; without, there are three zones.
         let zone = |el: Div| if whole { el.flex_none() } else { el.flex_1().min_w_0() };
-        let (pages, minutes) = page.left;
-        let what = if r.fixed { "book" } else { "chapter" };
-        let time = match (minutes / 60, minutes % 60) {
-            (0, m) => format!("{m}m"),
-            (h, 0) => format!("{h}h"),
-            (h, m) => format!("{h}h {m}m"),
-        };
-        let some = if pages == 1 { "page" } else { "pages" };
-        let left = match (s.show_remaining_time, s.show_remaining_pages) {
-            (true, true) => Some(format!("{time} and {pages} {some} left in {what}")),
-            (true, false) => Some(format!("{time} left in {what}")),
-            (false, true) => Some(format!("{pages} {some} left in {what}")),
-            _ => None,
-        };
-        let status = {
-            let clock = s.show_current_time.then(|| status::clock(s.use24_hour_clock));
-            let battery = s.show_current_battery_status.then(status::battery).flatten();
-            (clock.is_some() || battery.is_some()).then(|| {
-                pill(div().flex().flex_none().items_center().gap_2(), under).children(clock).children(battery.map(|level| self.battery(level, color, s.show_battery_percentage)))
-            })
-        };
-        let digits = usize::from(page.numbers > 100);
-        let percent = || match page.number >= page.numbers {
-            true => "100%".to_owned(),
-            false => format!("{:.digits$}%", (page.progress * 100.).min(100. - 0.1f64.powi(digits as i32))),
-        };
-        let place = s.show_progress_info.then(|| match (s.progress_style.as_str(), &page.printed) {
-            ("fraction", _) => format!("{} / {}", page.number, page.numbers),
-            ("reference", Some((label, of))) => format!("{label} / {of}"),
-            _ => percent(),
+        let status = (clock.is_some() || battery.is_some()).then(|| {
+            pill(div().flex().flex_none().items_center().gap_2(), under).children(clock).children(battery.map(|level| self.battery(level, color, s.show_battery_percentage)))
         });
         let line = line(false, high)
             .gap(px(if whole { 12. } else { 8. }))

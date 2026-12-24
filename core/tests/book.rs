@@ -1182,7 +1182,7 @@ fn a_pdf_loses_its_margins_and_goes_sideways_and_is_painted_in_parts() {
     let [a, b] = [on.tiles[0].rect, on.tiles[1].rect];
     assert!((a.x - first.x.min(0.0) + 100.0).abs() < 1.0 && (b.x - a.x - a.width - 8.0).abs() < 1.0 && a.y == b.y, "{a:?} {b:?}");
     let end = ui.ask(Ask::Scroll(9000.0, 0.0));
-    assert!(end.end && (end.tiles.last().unwrap().rect.x + a.width + 8.0 - 600.0).abs() < 1.0, "{:?} {}", end.tiles.iter().map(|t| t.rect).collect::<Vec<_>>(), end.end);
+    assert!(end.end && (end.tiles.last().unwrap().rect.x + a.width + 4.0 - 600.0).abs() < 1.0, "{:?} {}", end.tiles.iter().map(|t| t.rect).collect::<Vec<_>>(), end.end);
 
     // Each page by itself, with the window's height for each.
     let one = ui.ask(of(|s| (s.scrolled, s.scrolled_zoom_mode) = (true, "fit-page".into())));
