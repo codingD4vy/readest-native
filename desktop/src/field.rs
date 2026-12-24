@@ -96,6 +96,12 @@ impl Field {
         cx.notify();
     }
 
+    /// So that typing replaces what is there.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        (self.selected, self.reversed) = (0..self.text.len(), false);
+        cx.notify();
+    }
+
     pub fn set(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.text = text.into();
         self.selected = self.text.len()..self.text.len();

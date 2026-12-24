@@ -244,6 +244,11 @@ impl Reader {
         self.ask(Ask::Scroll(from.0 - to.0, if down { from.1 - to.1 } else { 0. }));
     }
 
+    /// The bars show, or are about to.
+    pub fn near(&self) -> bool {
+        self.near || self.bars
+    }
+
     pub fn hide_bars(&mut self) {
         (self.near, self.bars) = (false, false);
     }
@@ -957,7 +962,7 @@ impl Readest {
             .children(self.render_footnote(cx))
             .when(!selecting, |el| el.children(self.render_popup(cx)))
             .children(self.render_over(window, cx))
-            .when(!drawing, |el| el.children(self.render_way_back(cx)))
+            .when(!drawing, |el| el.children(self.render_way_back(cx)).children(self.render_results_bar(cx)))
             .children(self.render_dock(cx))
             .when(shown > 0., |el| {
                 el.child(div().absolute().inset_0().opacity(shown).child(self.render_header(window, cx)).child(self.render_footer(window, cx)).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))

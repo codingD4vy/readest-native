@@ -5,6 +5,7 @@ use crate::{
     dialogs::Dialog,
     drags_window,
     field::{Field, Typed},
+    find::AllBooks,
     theme::{self, Theme},
     stream::{self, Look, On},
     ui::{self, Raised, Scroll, icon, item, rule},
@@ -39,6 +40,8 @@ struct Open {
 
 pub struct Shelf {
     search: Entity<Field>,
+    /// The search in the books' texts.
+    pub all: AllBooks,
     open: Option<Open>,
     pub sections: Arc<Vec<Section>>,
     /// Set when `items` have to be worked out again.
@@ -63,32 +66,31 @@ pub fn percent(book: &Book) -> Option<String> {
 impl Shelf {
     pub fn new(window: &mut Window, cx: &mut Context<Readest>) -> Self {
         let search = cx.new(|cx| Field::new("Search Books...", cx));
-        cx.subscribe_in(&search, window, |this, _, typed: &Typed, window, cx| {
-            match typed {
-                Typed::Changed => {
-                    this.shelf.stale = true;
-                    this.shelf.scroll.set_offset(Point::default());
-                }
-                Typed::Escape => {
-                    this.shelf.search.update(cx, |f, cx| f.set("", cx));
-                    this.shelf.stale = true;
-                    this.focus.focus(window, cx);
-                }
-                Typed::Enter => {
-                    let first = this.shelf.items().find_map(|i| if let Item::Book(b) = i { Some(b.hash.clone()) } else { None });
-                    if let Some(hash) = first.filter(|_| !this.shelf.search.read(cx).text().is_empty()) {
-                        this.open_book(&hash, window, cx);
-                    }
-                }
-                Typed::Next(_) => this.focus.focus(window, cx),
-            }
-            cx.notify();
-        })
+        cx.subscribe_in(&search, window, |this, _, typed: &Typed, window, cx| this.typed_for_books(typed, window, cx))
         .detach();
         Self {
-            search, open: None, sections: Arc::default(), stale: true, picked: None, covers: HashMap::new(), count: 0,
+            search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: HashMap::new(), count: 0,
             scroll: ScrollHandle::new(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(),
         }
+    }
+
+    pub fn field(&self) -> &Entity<Field> {
+        &self.search
+    }
+
+    pub fn text(&self, cx: &App) -> String {
+        self.search.read(cx).text().to_owned()
+    }
+
+    pub fn set_text(&mut self, text: &str, cx: &mut App) {
+        self.search.update(cx, |f, cx| f.set(text, cx));
+        self.queried();
+    }
+
+    /// Other books may be asked for.
+    pub fn queried(&mut self) {
+        self.stale = true;
+        self.scroll.set_offset(Point::default());
     }
 
     /// Books came, went or changed. A cover may be new.
@@ -146,7 +148,7 @@ impl Shelf {
             return;
         }
         let library = lock(library);
-        let query = self.search.read(cx).text();
+        let query = if self.all.on { "" } else { self.search.read(cx).text() };
         self.sections = Arc::new(loop {
             let open = self.open.as_ref().map(|o| (&*o.shelf, &*o.name));
             let sections = shelf::sections(library.books(), settings, query, open);
@@ -240,7 +242,10 @@ impl Readest {
         let rows = stream::rows(&self.shelf.sections, columns, cell, true, self.steps());
         let scroll = self.shelf.scroll.clone();
         let empty = self.shelf.count == 0;
-        let body = if empty {
+        let texts = self.searches_books();
+        let body = if texts {
+            self.render_all_results(cx).into_any_element()
+        } else if empty {
             self.render_empty(cx).into_any_element()
         } else if self.shelf.sections.is_empty() {
             div().px_6().py_8().text_color(t.faint(0.6)).child("No books").into_any_element()
@@ -257,8 +262,8 @@ impl Readest {
             .children(self.textured(theme::written(t.base200), cx))
             .child(self.render_shelf_header(window, cx))
             .when(self.shelf.is_open() && !searching, |el| el.child(self.render_group_header(cx)))
-            .child(div().relative().flex_1().min_h_0().child(body).child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain)))
-            .when(self.steps() && !empty, |el| el.child(self.render_turns(rows, f32::from(scroll.bounds().size.height), cx)))
+            .child(div().relative().flex_1().min_h_0().child(body).when(!texts, |el| el.child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain))))
+            .when(self.steps() && !empty && !texts, |el| el.child(self.render_turns(rows, f32::from(scroll.bounds().size.height), cx)))
             .when(self.shelf.picked.is_some() && self.dialog.is_none(), |el| el.child(self.render_pick_bar(cx)))
             .children(match self.menu.clone() {
                 Some(Menu::OnBook(hash, at)) => self.book_menu(&hash, cx).map(|m| ui::menu_at(at, m).into_any_element()),
@@ -272,7 +277,13 @@ impl Readest {
         let shelf = &self.shelf;
         let typed = !shelf.search.read(cx).text().is_empty();
         let (count, picking) = (shelf.count, shelf.picked.is_some());
-        let hint = if count > 1 { format!("Search in {count} books...") } else { "Search Books...".into() };
+        let all = shelf.all.on;
+        let hint = match count {
+            1 if all => "Search contents in 1 book...".into(),
+            n if all => format!("Search contents in {n} books..."),
+            n if n > 1 => format!("Search in {n} books..."),
+            _ => "Search Books...".into(),
+        };
         shelf.search.update(cx, |f, _| f.set_hint(hint));
         let faint = t.faint(0.5);
         let search = div()
@@ -281,24 +292,30 @@ impl Readest {
             .flex_1()
             .min_w_0()
             .h_7()
+            .relative()
             .pl(px(6.))
-            .pr(px(28.))
+            .when(!all, |el| el.pr(px(28.)))
             .flex()
             .items_center()
             .rounded_full()
+
             .map(|el| if t.eink { el.lined(&t) } else { el.bg(t.base300.opacity(0.45)) })
-            .child(div().w_8().flex().justify_center().child(icon("FaSearch", 14., t.faint(0.55))))
-            .child(div().ml(px(2.)).flex_1().min_w_0().h_5().font_weight(FontWeight::LIGHT).child(shelf.search.clone()))
+            .child(self.render_target(cx))
+            .child(div().ml(px(2.)).flex_1().min_w_0().h_5().font_weight(FontWeight::LIGHT).child(shelf.search.clone()).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.shelf.all.recent = true;
+                cx.notify();
+            })))
             .when(typed, |el| {
                 el.child(
-                    ui::button("IoMdCloseCircle", 16., "Clear Search", &t).size_6().child(div()).on_click(cx.listener(|this, _, _, cx| {
-                        this.shelf.search.update(cx, |f, cx| f.set("", cx));
-                        this.shelf.stale = true;
-                        cx.notify();
+                    ui::button("IoMdCloseCircle", 16., "Clear Search", &t).size_6().child(div()).on_click(cx.listener(|this, _, window, cx| {
+                        this.shelf.set_text("", cx);
+                        this.typed_for_books(&Typed::Changed, window, cx);
                     })),
                 )
             })
-            .child(div().mx_2().h_4().w(px(1.)).bg(t.faint(0.35)))
+            .children(self.render_recent(window, cx))
+            .when(all, |el| el.child(self.render_all_options(cx)))
+            .when(!all, |el| el.child(div().mx_2().h_4().w(px(1.)).bg(t.faint(0.35)))
             .child(
                 div()
                     .relative()
@@ -314,7 +331,7 @@ impl Readest {
                         this.pick_mode(!picking);
                         cx.notify();
                     })),
-            );
+            ));
         let all = shelf.picked.as_ref().is_some_and(|p| !p.is_empty() && p.len() == self.shown_books().len());
         drags_window(div().id("header"))
             .h_11()
@@ -622,7 +639,7 @@ impl Readest {
         (f32::from(room.height), ((f32::from(room.width) - 16.) / columns as f32).floor(), columns)
     }
 
-    fn shown_books(&self) -> Vec<String> {
+    pub fn shown_books(&self) -> Vec<String> {
         let of = |i: &Item| match i {
             Item::Book(b) => vec![b.hash.clone()],
             Item::Group { books, .. } => hashes(books),

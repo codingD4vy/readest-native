@@ -2,8 +2,6 @@
 //! Readest's. What comes out is made to look like the files of an EPUB: a page for each section, and what those name.
 
 use crate::{Result, dom::Dom, epub::{Identifier, Kind, Made, MadeItem, Metadata, TocItem}};
-use blitz_dom::DocumentConfig;
-use blitz_html::HtmlDocument;
 use regex::{Captures, Regex, bytes};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -527,7 +525,7 @@ fn older(kindle: Kindle) -> Result<Made> {
 
 /// The contents are a page of the book, which its first page names; deeper entries are further in.
 fn older_contents(source: &impl Fn(&Kindle, usize, bool) -> Option<String>, kindle: &Kindle, sections: usize, section_of: &impl Fn(usize) -> Option<usize>) -> (Vec<TocItem>, Option<usize>) {
-    let parse = |i: usize| source(kindle, i, false).map(|html| HtmlDocument::from_html(&html, DocumentConfig::default()));
+    let parse = |i: usize| source(kindle, i, false).map(|html| super::html::parse(&html));
     let Some(first) = parse(0) else { return (Vec::new(), None) };
     let dom = Dom(&first);
     let place = dom.inside(first.root_element().id).into_iter().filter(|&n| dom.tag(n) == "reference")

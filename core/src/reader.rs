@@ -73,6 +73,8 @@ pub enum Ask {
     /// A contents entry.
     Contents(usize),
     Go(Spot),
+    /// What a search found, each with its chapter: it is marked on all pages, until there is nothing.
+    Results(Arc<Vec<(usize, Vec<Spot>)>>),
     /// 0 to 1 through the book.
     Fraction(f64),
     /// A page number, from 1.
@@ -213,8 +215,9 @@ pub struct Page<P> {
     /// The contents entry this page is under.
     pub contents: Option<usize>,
     pub highlights: Vec<Shown>,
-    /// The search result gone to.
+    /// The search result gone to, or all there are here; and the first and the last of those.
     pub found: Vec<Rect>,
+    pub results: Option<(usize, usize)>,
     /// What a link led to, to be marked for a moment.
     pub reached: Vec<Rect>,
     /// What is read aloud.
@@ -440,6 +443,9 @@ struct Reader<'a, P> {
     moving: bool,
     selected: Option<Part>,
     found: Option<Part>,
+    /// All that a search found, and where those of a chapter are in it.
+    results: Arc<Vec<(usize, Vec<Spot>)>>,
+    results_in: HashMap<usize, Vec<(usize, Part, Range<usize>)>>,
     reached: Option<Part>,
     spoken: Option<Part>,
     /// Up to where it has been read aloud, where the rest is hidden.
@@ -478,7 +484,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
+            run: None, moving: false, selected: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -576,6 +582,11 @@ impl<'a, P: Clone> Reader<'a, P> {
                 }
                 self.go(&spot)?;
                 self.moved()
+            }
+            Ask::Results(results) => {
+                (self.results, self.found) = (results, None);
+                self.results_in.clear();
+                self.show()
             }
             Ask::Fraction(fraction) => {
                 self.jumps += 1;
@@ -752,6 +763,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             }
             Ask::NotesChanged => {
                 self.marks.clear();
+        self.results_in.clear();
                 self.forget_ink();
                 self.tell_notes();
                 self.show()
@@ -799,6 +811,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.untie_ink();
         self.pictures.clear();
         self.marks.clear();
+        self.results_in.clear();
         (self.selected, self.found, self.over_page, self.ended) = (None, None, None, None);
         // From where the reader last went, not from this page: sizes tried on the way don't add up.
         let location = self.open.config().location.clone();
@@ -1763,6 +1776,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn noted(&mut self) -> Result<()> {
         self.unsaved = true;
         self.marks.clear();
+        self.results_in.clear();
         self.forget_ink();
         self.tell_notes();
         let progress = (self.number()? as f64, self.numbers() as f64);
@@ -1861,6 +1875,46 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
         ids.retain(|id| self.open.config().booknotes.iter().any(|n| n.id == *id && n.kind == kind));
         Ok(ids)
+    }
+
+    /// Which of a search's results are on the screen, and where.
+    fn results_here(&mut self, screen: &[At]) -> Result<(Vec<Rect>, Option<(usize, usize)>)> {
+        let (mut rects, mut ends) = (Vec::new(), None::<(usize, usize)>);
+        if self.results.is_empty() {
+            return Ok((rects, ends));
+        }
+        for i in screen.iter().map(|at| at.0).collect::<std::collections::BTreeSet<_>>() {
+            if !self.results_in.contains_key(&i) {
+                let results = self.results.clone();
+                let from = results.partition_point(|r| r.0 < i);
+                let mut all = Vec::new();
+                for (k, (_, spots)) in results.iter().enumerate().skip(from).take_while(|(_, r)| r.0 == i) {
+                    for spot in spots {
+                        match spot {
+                            Spot::Letters(page, range) => all.push((k, Part::Pdf(*page, range.clone()), 0..1)),
+                            Spot::Cfi(cfi) => {
+                                let section = self.section(i)?;
+                                let Some((a, b)) = section.find(cfi) else { continue };
+                                let first = section.tile_of_place(a).unwrap_or(0);
+                                let last = section.tile_of_place(b).unwrap_or(first).max(first);
+                                all.push((k, Part::Epub(i, a, b), first..last + 1));
+                            }
+                            Spot::Note(_) => {}
+                        }
+                    }
+                }
+                self.results_in.insert(i, all);
+            }
+            let here: Vec<_> = self.results_in[&i].iter().filter(|r| screen.iter().any(|at| at.0 == i && r.2.contains(&at.1))).map(|r| (r.0, r.1.clone())).collect();
+            for (k, part) in here {
+                let found = self.rects(&part)?;
+                if !found.is_empty() {
+                    ends = Some(ends.map_or((k, k), |e| (e.0.min(k), e.1.max(k))));
+                    rects.extend(found);
+                }
+            }
+        }
+        Ok((rects, ends))
     }
 
     fn highlights(&mut self) -> Result<Vec<Shown>> {
@@ -2073,6 +2127,8 @@ impl<'a, P: Clone> Reader<'a, P> {
         let marked = [self.found.clone(), self.reached.clone(), self.spoken.clone()].map(|part| part.map_or(Ok(Vec::new()), |part| self.rects(&part)));
         let [found, reached, spoken] = marked;
         let (found, reached, spoken, ahead) = (found?, reached?, spoken?, self.ahead()?);
+        let (all, results) = self.results_here(&screen)?;
+        let found = if self.results.is_empty() { found } else { all };
         let columns = self.columns(&screen, &places)?;
         let ((number, numbers), printed, contents) = (self.told_number()?, self.printed()?, self.contents_entry());
         let left = self.left(contents)?;
@@ -2094,7 +2150,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             None => None,
         };
         let page = Page {
-            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, printed, left, progress, found, reached, spoken, ahead, columns, back,
+            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, printed, left, progress, found, results, reached, spoken, ahead, columns, back,
             note: self.popup(),
             contents,
             highlights: self.shown.iter().cloned().chain(ended).collect(),

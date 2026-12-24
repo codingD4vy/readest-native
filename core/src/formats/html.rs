@@ -4,7 +4,7 @@
 use super::language_of;
 use crate::{Result, dom::Dom, epub::{Identifier, Kind, Made, MadeItem, Metadata, TocItem}};
 use base64::Engine;
-use blitz_dom::{DocumentConfig, NodeId, node::NodeData};
+use blitz_dom::{NodeId, node::NodeData};
 use blitz_html::HtmlDocument;
 use regex::{Captures, Regex, bytes};
 use std::{collections::{HashMap, HashSet}, sync::LazyLock};
@@ -33,7 +33,7 @@ const GONE: [&str; 17] = ["script", "style", "iframe", "object", "embed", "form"
 const EMPTY: [&str; 3] = ["br", "hr", "img"];
 
 pub fn parse(html: &str) -> HtmlDocument {
-    HtmlDocument::from_html(html, DocumentConfig::default())
+    HtmlDocument::from_html(html, crate::section::unseen())
 }
 
 pub fn escape(s: &str) -> String {

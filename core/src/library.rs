@@ -1065,6 +1065,19 @@ impl Library {
         Ok(open)
     }
 
+    /// What was searched for before in a book, or for all of them: the last first.
+    pub fn recent(&self, of: &str) -> Vec<String> {
+        let mut all: HashMap<String, Vec<String>> = load(&self.dir.join("searches.json")).ok().flatten().unwrap_or_default();
+        all.remove(of).unwrap_or_default()
+    }
+
+    pub fn set_recent(&self, of: &str, terms: Vec<String>) {
+        let path = self.dir.join("searches.json");
+        let mut all: HashMap<String, Vec<String>> = load(&path).ok().flatten().unwrap_or_default();
+        if terms.is_empty() { all.remove(of) } else { all.insert(of.to_owned(), terms) };
+        let _ = store(&path, &all); // then it is only shorter
+    }
+
     /// Forgets the configs nobody has open.
     pub fn close_books(&mut self) {
         self.open.retain(|_, open| Arc::strong_count(&open.config) > 1);
@@ -1096,6 +1109,7 @@ impl Library {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Can't delete the book: {e}")),
             _ => {}
         }
+        let _ = fs::remove_file(self.book_dir(hash).join(crate::search::TEXTS));
         self.update(hash, |b| b.downloaded_at = None);
         Ok(())
     }

@@ -2,7 +2,6 @@
 
 use super::{Dictionary, Entry, no_files};
 use crate::{Result, dom::Dom, sheet::escape, web::encoded};
-use blitz_dom::DocumentConfig;
 use blitz_html::HtmlDocument;
 use serde_json::Value;
 use std::{sync::{Arc, LazyLock}, time::Duration};
@@ -121,7 +120,7 @@ fn native(word: &str, lang: &str, name: &str) -> Result<Option<Entry>> {
 }
 
 fn section(html: &str, name: &str) -> Option<String> {
-    let doc = HtmlDocument::from_html(html, DocumentConfig::default());
+    let doc = HtmlDocument::from_html(html, crate::section::unseen());
     let dom = Dom(&doc);
     let root = dom.inside(doc.root_element().id).into_iter().find(|&n| dom.has(n, "class", &["mw-parser-output"]))?;
     // Words between spaces: `deutsch` is in `Haus (Deutsch)`, not in `Niederdeutsch`.

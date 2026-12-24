@@ -738,13 +738,16 @@ fn a_page_the_book_has_begin_anew_begins_the_screen() {
 #[test]
 fn search_finds_words_and_leads_to_them() {
     let (mut chapters, mut results) = (Vec::new(), Vec::new());
-    search::search(Path::new(ALICE), "white  RABBIT", |i, found| {
-        chapters.push(i);
-        results.extend(found);
+    let query = |text: &str| search::Query::new(text, &search::Rules::default()).unwrap();
+    search::search(Path::new(ALICE), &query("white  RABBIT"), None, search::MOST, true, |chapter, _| {
+        if let Some(c) = chapter {
+            chapters.push(c.section);
+            results.extend(c.found);
+        }
         true
     }).unwrap();
     assert!(chapters.len() > 4 && results.len() > 15);
-    assert!(results.iter().all(|f| f.text.eq_ignore_ascii_case("white rabbit") && !f.after.is_empty()));
+    assert!(results.iter().all(|f| f.parts[0].0.eq_ignore_ascii_case("white rabbit") && !f.after.is_empty()));
     let (dir, mut shelf) = library();
     let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
     let hash = book.hash.clone();
@@ -752,13 +755,30 @@ fn search_finds_words_and_leads_to_them() {
     let ui = open(&mut shelf, &hash, style());
     ui.page();
     for found in [&results[0], &results[12]] {
-        let page = ui.ask(Ask::Go(found.spot.clone()));
+        let page = ui.ask(Ask::Go(found.spot.clone().unwrap()));
         assert!(!page.found.is_empty() && page.found[0].width > 60.0, "{:?}", page.found);
     }
+    // All of them are marked, and the page says which of them it has.
+    let all: Vec<_> = chapters.iter().flat_map(|&s| results.iter().filter(move |f| matches!(&f.spot, Some(Spot::Cfi(c)) if readest_core::cfi::section(c) == Some(s)))).map(|f| (readest_core::cfi::section(match &f.spot { Some(Spot::Cfi(c)) => c, _ => "" }).unwrap(), f.marked())).collect();
+    assert_eq!(all.len(), results.len());
+    let page = ui.ask(Ask::Results(Arc::new(all)));
+    assert!(page.results.is_some_and(|(a, b)| a <= 12 && 12 <= b) && !page.found.is_empty(), "{:?}", page.results);
+    assert!(ui.ask(Ask::Results(Arc::default())).found.is_empty());
     ui.close();
+    // The library's own copy is searched by the texts kept beside it.
+    let own = dir.join("Books").join(&hash).join("book.epub");
+    for kept in [false, true] {
+        assert_eq!(own.with_file_name("text.json").exists(), kept);
+        let mut count = 0;
+        search::search(&own, &query("white rabbit"), None, search::MOST_OF_ONE, false, |c, _| { count += c.map_or(0, |c| c.found.len()); true }).unwrap();
+        assert_eq!(count, results.len());
+    }
+    assert_eq!(search::spot_of(&own, chapters[0], results[0].range.clone()), results[0].spot);
     let mut pages = Vec::new();
-    search::search(Path::new(PAPER), "paper title", |page, found| {
-        pages.push((page, matches!(found[0].spot, Spot::Letters(p, _) if p == page)));
+    search::search(Path::new(PAPER), &query("paper title"), None, search::MOST, true, |chapter, _| {
+        if let Some(c) = chapter {
+            pages.push((c.section, matches!(c.found[0].spot, Some(Spot::Letters(p, _)) if p == c.section)));
+        }
         true
     }).unwrap();
     assert_eq!(pages[0], (0, true));

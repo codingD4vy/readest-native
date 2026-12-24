@@ -20,7 +20,7 @@ use blitz_traits::{
     net::{NetHandler, NetProvider, Request},
     shell::{ColorScheme, Viewport},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex}};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Pixels of a page, premultiplied RGBA. Clear where nothing is printed, so that highlights go
@@ -224,8 +224,16 @@ pub fn target(doc: &BaseDocument, fragment: &str) -> Option<NodeId> {
 pub fn parse(book: &Book, index: usize) -> Result<HtmlDocument> {
     let item = book.spine.get(index).ok_or("No such chapter")?;
     let source = epub::decode(&book.read(&item.path)?);
-    let config = DocumentConfig::default();
-    Ok(if item.xhtml { HtmlDocument::from_xml(&source, config) } else { HtmlDocument::from_html(&source, config) })
+    Ok(if item.xhtml { HtmlDocument::from_xml(&source, unseen()) } else { HtmlDocument::from_html(&source, unseen()) })
+}
+
+/// For a document that is only read, not laid out. By default each one looks through all of the system's fonts first.
+pub fn unseen() -> DocumentConfig {
+    use parley::fontique::{Collection, CollectionOptions, SourceCache};
+    static NONE: LazyLock<Mutex<FontContext>> = LazyLock::new(|| {
+        Mutex::new(FontContext { source_cache: SourceCache::new_shared(), collection: Collection::new(CollectionOptions { shared: false, system_fonts: false }) })
+    });
+    DocumentConfig { font_ctx: Some(NONE.lock().unwrap().clone()), ..DocumentConfig::default() }
 }
 
 /// A piece of an interface, clear where nothing is. Sizes are in CSS px.

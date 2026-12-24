@@ -4,21 +4,20 @@ use crate::{
     Menu, Readest,
     drags_window,
     field::{Field, Typed},
+    find::Finding,
     reader::Reader,
     theme,
     ui::{self, Scroll, icon},
 };
-use futures::{StreamExt, channel::mpsc};
 use gpui::{
     Anchor, AnyElement, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, HighlightStyle, ListAlignment, ListState, SharedString,
-    StyledText, Task, Window, div, list, prelude::*, px,
+    StyledText, Window, div, list, prelude::*, px,
 };
 use readest_core::{
     cfi,
     epub::TocItem,
     library::Note,
     reader::{Ask, Spot},
-    search::{self, Found},
 };
 use std::{collections::HashSet, sync::Arc};
 
@@ -38,19 +37,18 @@ pub struct Side {
     sorted: bool,
     /// The rows of the notes, bookmarks or search results.
     rows: ListState,
-    searching: bool,
-    field: Entity<Field>,
-    found: Arc<Vec<(usize, Vec<Found>)>>,
-    /// Chapters of results that are closed.
+    pub searching: bool,
+    pub field: Entity<Field>,
+    pub finding: Finding,
+    /// Chapters of results or notes that are closed.
     closed: HashSet<usize>,
-    /// Still looking; ends the search when it is dropped.
-    task: Option<Task<()>>,
 }
 
 #[derive(Clone)]
 enum Row {
     Chapter(usize, String, usize),
     Found(usize, usize),
+    Count(usize),
     Note(Box<Note>),
 }
 
@@ -105,14 +103,14 @@ impl Side {
                     let text = field.read(cx).text().trim().to_owned();
                     this.search(text, matches!(typed, Typed::Enter), window, cx);
                 }
-                Typed::Escape => this.leave_search(window, cx),
+                Typed::Escape => this.close_search(window, cx),
                 Typed::Next(_) => this.focus.focus(window, cx),
             }
             cx.notify();
         })
         .detach();
         let list = || ListState::new(0, ListAlignment::Top, px(400.));
-        Self { tab: Tab::Contents, list: list(), listed: Vec::new(), unfolded: HashSet::new(), sorted: false, rows: list(), searching: false, field, found: Arc::default(), closed: HashSet::new(), task: None }
+        Self { tab: Tab::Contents, list: list(), listed: Vec::new(), unfolded: HashSet::new(), sorted: false, rows: list(), searching: false, field, finding: Finding::default(), closed: HashSet::new() }
     }
 
     /// The one after this.
@@ -196,18 +194,15 @@ impl Side {
     fn rows(&self, r: &Reader) -> Vec<Row> {
         let mut rows = Vec::new();
         if self.searching {
-            let mut last = None;
-            for (i, (section, found)) in self.found.iter().enumerate() {
-                let of = self.entry(r, *section).unwrap_or(usize::MAX);
-                if last != Some(of) {
-                    let count = self.found.iter().filter(|f| self.entry(r, f.0).unwrap_or(usize::MAX) == of).map(|f| f.1.len()).sum();
-                    let title = r.contents.get(of).map_or_else(|| format!("Page {}", section + 1), |c| c.label.clone());
-                    rows.push(Row::Chapter(of, title, count));
-                    last = Some(of);
+            for (i, c) in self.finding.chapters.iter().enumerate() {
+                rows.push(Row::Chapter(i, c.label.clone(), c.found.len()));
+                if !self.closed.contains(&i) {
+                    rows.extend((0..c.found.len()).map(|k| Row::Found(i, k)));
                 }
-                if !self.closed.contains(&of) {
-                    rows.extend((0..found.len()).map(|k| Row::Found(i, k)));
-                }
+            }
+            let count = self.finding.count();
+            if count > 0 && self.finding.task.is_none() {
+                rows.push(Row::Count(count));
             }
             return rows;
         }
@@ -237,6 +232,8 @@ impl Readest {
         (r.side.searching, r.side.closed) = (true, HashSet::new());
         r.side.rows.reset(0);
         r.side.field.focus_handle(cx).focus(window, cx);
+        r.side.field.update(cx, |f, cx| f.select_all(cx));
+        self.recall();
         cx.notify();
     }
 
@@ -247,60 +244,9 @@ impl Readest {
         self.search(text.to_owned(), true, window, cx);
     }
 
-    fn leave_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(r) = &mut self.reader {
-            (r.side.searching, r.side.task) = (false, None);
-            r.side.rows.reset(0);
-        }
-        self.focus.focus(window, cx);
-        cx.notify();
-    }
-
-    /// Looks for words in the book on another thread, once the typing pauses.
-    fn search(&mut self, text: String, at_once: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(r) = &mut self.reader else { return };
-        (r.side.found, r.side.task) = (Arc::default(), None);
-        r.side.rows.reset(0);
-        // One letter is in every line, except in scripts where it is a word.
-        if text.is_empty() || (text.len() == 1 && !at_once) {
-            return;
-        }
-        let path = r.path.clone();
-        r.side.task = Some(cx.spawn_in(window, async move |this, cx| {
-            if !at_once {
-                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-            }
-            let (sender, mut found) = mpsc::unbounded();
-            let looking = cx.background_spawn(async move {
-                // Ends when nothing listens any more.
-                search::search(&path, &text, |section, results| sender.unbounded_send((section, results)).is_ok())
-            });
-            while let Some(results) = found.next().await {
-                let going = this.update(cx, |this, cx| {
-                    if let Some(r) = &mut this.reader {
-                        Arc::make_mut(&mut r.side.found).push(results);
-                    }
-                    cx.notify();
-                });
-                if going.is_err() {
-                    return;
-                }
-            }
-            let result = looking.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(r) = &mut this.reader {
-                    r.side.task = None;
-                }
-                if let Err(e) = result {
-                    this.say(e, true, cx);
-                }
-                cx.notify();
-            });
-        }));
-    }
-
     pub fn render_side(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
+        let search = self.reader.as_ref().is_some_and(|r| r.side.searching).then(|| self.render_search_bar(cx).into_any_element());
         let r = self.reader.as_ref().expect("an open book");
         let side = &r.side;
         let pinned = self.settings.is_side_bar_pinned;
@@ -311,8 +257,8 @@ impl Readest {
                 .flex()
                 .items_center()
                 .gap_4()
-                .child(ui::button("FiSearch", 18., "Search", &t).occlude().when(searching, |b| b.bg(t.base300.opacity(0.7))).on_click(cx.listener(
-                    move |this, _, window, cx| if searching { this.leave_search(window, cx) } else { this.show_search(window, cx) },
+                .child(ui::button("FiSearch", 18., if searching { "Hide Search Bar" } else { "Show Search Bar" }, &t).occlude().when(searching, |b| b.bg(t.base300.opacity(0.7))).on_click(cx.listener(
+                    move |this, _, window, cx| if searching { this.close_search(window, cx) } else { this.show_search(window, cx) },
                 )))
                 .child(div().relative().child(self.bar_icon("MdOutlineMenu", 20., "Book Menu", Menu::Book, t.text, cx)).when(menu, |el| {
                     let hash = r.book.hash.clone();
@@ -387,28 +333,10 @@ impl Readest {
                 this.show_details(&hash, cx);
                 cx.notify();
             })));
-        let typed = !side.field.read(cx).text().is_empty();
-        let search = searching.then(|| {
-            div().h_12().flex_none().p_2().child(
-                div()
-                    .h_8()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded_lg()
-                    .bg(t.base100)
-                    .child(icon("FaSearch", 14., t.faint(0.5)))
-                    .child(div().flex_1().min_w_0().h_5().font_weight(FontWeight::LIGHT).child(side.field.clone()))
-                    .when(typed, |el| {
-                        el.child(div().id("clear").cursor_pointer().child(icon("IoMdCloseCircle", 16., t.faint(0.6))).on_click(cx.listener(|this, _, window, cx| {
-                            this.search_for("", window, cx);
-                        })))
-                    }),
-            )
-        });
+        // Until something is looked for, the contents stay.
+        let results = searching && (side.finding.count() > 0 || side.finding.progress > 0. || side.finding.task.is_some());
         let body = match side.tab {
-            Tab::Contents if !searching => self.render_contents(cx).into_any_element(),
+            Tab::Contents if !results => self.render_contents(cx).into_any_element(),
             _ => self.render_rows(window, cx).into_any_element(),
         };
         let tab = |name: &'static str, label: &'static str, tab: Tab, cx: &mut Context<Self>| {
@@ -573,13 +501,7 @@ impl Readest {
         let side = &r.side;
         let middle = || div().size_full().px_4().flex().flex_col().items_center().justify_center().text_center();
         if side.searching {
-            let text = if side.task.is_some() {
-                "Searching…"
-            } else if side.field.read(cx).text().is_empty() {
-                ""
-            } else {
-                "No results found"
-            };
+            let text = if side.finding.task.is_some() || side.finding.problem.is_some() { "" } else { "No results found" };
             return middle().justify_start().pt_8().text_color(t.faint(0.6)).child(text).into_any_element();
         }
         let (name, title) = if side.tab == Tab::Notes { ("PiHighlighterFill", "No Annotations") } else { ("RiBookmark3Line", "No Bookmarks") };
@@ -626,30 +548,8 @@ impl Readest {
                     }))
                     .into_any_element()
             }
-            Row::Found(i, k) => {
-                let Some(found) = r.side.found.get(*i).and_then(|f| f.1.get(*k)) else { return div().into_any_element() };
-                let before = found.before.trim_start();
-                // A few words of it, so that what was found is on the first line.
-                let cut = before.char_indices().rev().nth(24).map_or(0, |c| c.0);
-                let cut = before[cut..].find(' ').filter(|_| cut > 0).map_or(cut, |s| cut + s + 1);
-                let before = format!("…{}", &before[cut..]);
-                let text = format!("{before}{}{}", found.text, found.after);
-                let red = HighlightStyle { color: Some(theme::hsla(0xef4444)), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
-                let text = StyledText::new(text).with_highlights([(before.len()..before.len() + found.text.len(), red)]);
-                let spot = found.spot.clone();
-                div()
-                    .id(SharedString::from(format!("found {i} {k}")))
-                    .my_1()
-                    .p_2()
-                    .rounded_lg()
-                    .bg(t.base100)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.base300))
-                    .font_weight(FontWeight::LIGHT)
-                    .child(div().line_clamp(3).text_ellipsis().child(text))
-                    .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Go(spot.clone()), cx)))
-                    .into_any_element()
-            }
+            Row::Found(i, k) => self.render_found(*i, *k, cx),
+            Row::Count(n) => div().px_2().py_2().text_center().text_xs().text_color(t.faint(0.6)).child(if *n == 1 { "1 result".into() } else { format!("{n} results") }).into_any_element(),
             Row::Note(note) => self.render_note(note, cx),
         }
     }
