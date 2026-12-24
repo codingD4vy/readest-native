@@ -49,6 +49,8 @@ pub enum Ask {
     Turn(isize),
     /// All highlights go.
     ClearNotes,
+    /// Notes of another copy of the book, or of another app.
+    TakeIn(Box<crate::passing::Incoming>),
     /// The page is made anew.
     Reload,
     /// About a picture or a table by itself.
@@ -725,6 +727,10 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Flash(ask) => self.flash(ask),
             Ask::ClearNotes => {
                 self.open.config().booknotes.iter_mut().filter(|n| n.kind == "annotation" && n.is_shown()).for_each(Note::delete);
+                self.noted()
+            }
+            Ask::TakeIn(incoming) => {
+                crate::passing::merge(&mut self.open.config().booknotes, incoming.notes);
                 self.noted()
             }
             Ask::Reload => {

@@ -116,12 +116,21 @@ pub fn plate(label: impl Into<SharedString>, back: Hsla, front: Hsla, t: &Theme)
         .child(label)
 }
 
+/// ponytail: what each system surely has; Readest's `font-mono` is a list of such.
+pub const MONO: &str = if cfg!(windows) { "Consolas" } else { "DejaVu Sans Mono" };
+
 /// A box to tick, and what for.
-pub fn checkbox(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
+pub fn checkbox(label: impl Into<SharedString>, on: bool, t: &Theme) -> Stateful<Div> {
+    ticked(label, on, None, t)
+}
+
+/// With something between the box and what it is for.
+pub fn ticked(label: impl Into<SharedString>, on: bool, dot: Option<Div>, t: &Theme) -> Stateful<Div> {
+    let label = label.into();
     div()
-        .id(label)
+        .id(label.clone())
         .role(Role::CheckBox)
-        .aria_label(label)
+        .aria_label(label.clone())
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .flex()
         .items_center()
@@ -131,6 +140,7 @@ pub fn checkbox(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
             div().size_5().flex_none().flex().items_center().justify_center().rounded(px(4.)).border_1().border_color(t.text.opacity(if on { 1. } else { 0.2 }))
                 .when(on, |el| el.bg(t.text).child(icon("MdCheck", 14., t.base100))),
         )
+        .children(dot)
         .child(label)
 }
 

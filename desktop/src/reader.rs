@@ -1711,40 +1711,6 @@ impl Readest {
         )
     }
 
-    /// Saves the highlights and notes as a Markdown file.
-    pub fn export_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(r) = &self.reader else { return };
-        let mut out = format!("# {}\n\n{}\n", r.book.title, r.book.author);
-        let mut chapter = None;
-        for note in r.side.in_order(r).iter().filter(|n| n.kind == "annotation") {
-            let of = r.side.contents_of(r, note);
-            if chapter != Some(of) {
-                chapter = Some(of);
-                out += &format!("\n## {}\n", of.map_or_else(String::new, |i| r.chapter(Some(i))));
-            }
-            let text = note.text.as_deref().unwrap_or_default().replace('\n', "\n> ");
-            out += &format!("\n> {text}\n");
-            if !note.note.is_empty() {
-                out += &format!("\n{}\n", note.note);
-            }
-        }
-        let name: String = r.book.title.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { ' ' }).collect();
-        let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default();
-        let chosen = cx.prompt_for_new_path(&dir, Some(&format!("{}.md", name.trim())));
-        cx.spawn_in(window, async move |this, cx| {
-            let (said, failed) = match chosen.await {
-                Ok(Ok(Some(path))) => match std::fs::write(&path, out) {
-                    Ok(()) => ("Annotations exported".to_owned(), false),
-                    Err(e) => (format!("Can't write {}: {e}", path.display()), true),
-                },
-                Ok(Err(e)) => (format!("Can't show the file picker: {e}"), true),
-                _ => return,
-            };
-            let _ = this.update(cx, |this, cx| this.say(said, failed, cx));
-        })
-        .detach();
-    }
-
     pub fn show_tab(&mut self, tab: Tab) {
         if let Some(r) = &mut self.reader {
             r.side.show(tab);

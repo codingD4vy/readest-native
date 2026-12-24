@@ -175,6 +175,11 @@ impl Query {
         }
     }
 
+    /// The first ones in a text.
+    pub(crate) fn first(&self, text: &str, most: usize) -> Vec<Range<usize>> {
+        self.find(text, most).into_iter().map(|m| m.range).collect()
+    }
+
     fn contained(&self, text: &str, most: usize, fits: &dyn Fn(&Range<usize>) -> bool) -> Vec<Range<usize>> {
         let wanted = &self.folded;
         let mut out = Vec::new();
@@ -469,27 +474,30 @@ impl Source {
         };
         let Ok(doc) = section::parse(book, i) else { return vec![None; ranges.len()] };
         let (text, pieces) = text_of(&doc);
-        let place = |at: usize| {
-            let k = pieces.partition_point(|p| p.0 <= at).checked_sub(1)?;
-            let (from, node) = pieces[k];
-            let length = match &doc.get_node(node)?.data {
-                NodeData::Text(t) => t.content.len(),
-                _ => 0,
-            };
-            Some(Place { node, offset: (at - from).min(length) })
-        };
-        ranges.into_iter().map(|r| {
-            // The end is after the last letter, in the node that letter is in.
-            let last = text.get(..r.end)?.char_indices().next_back()?;
-            let mut end = place(last.0)?;
-            end.offset += last.1.len_utf8();
-            Some(Spot::Cfi(cfi::range(&doc, &book.spine[i].cfi, place(r.start)?, end)?))
-        }).collect()
+        ranges.into_iter().map(|r| cfi_of(&doc, &text, &pieces, &book.spine[i].cfi, r).map(Spot::Cfi)).collect()
     }
 }
 
+/// Where a part of the text that `text_of` gives is. `base` is the chapter's.
+pub(crate) fn cfi_of(doc: &HtmlDocument, text: &str, pieces: &[(usize, NodeId)], base: &str, r: Range<usize>) -> Option<String> {
+    let place = |at: usize| {
+        let k = pieces.partition_point(|p| p.0 <= at).checked_sub(1)?;
+        let (from, node) = pieces[k];
+        let length = match &doc.get_node(node)?.data {
+            NodeData::Text(t) => t.content.len(),
+            _ => 0,
+        };
+        Some(Place { node, offset: (at - from).min(length) })
+    };
+    // The end is after the last letter, in the node that letter is in.
+    let last = text.get(..r.end)?.char_indices().next_back()?;
+    let mut end = place(last.0)?;
+    end.offset += last.1.len_utf8();
+    cfi::range(doc, base, place(r.start)?, end)
+}
+
 /// A chapter's text in one piece, and where each part of it is from.
-fn text_of(doc: &HtmlDocument) -> (String, Vec<(usize, NodeId)>) {
+pub(crate) fn text_of(doc: &HtmlDocument) -> (String, Vec<(usize, NodeId)>) {
     let (mut text, mut pieces) = (String::new(), Vec::new());
     let mut stack = vec![doc.root_element().id];
     while let Some(id) = stack.pop() {

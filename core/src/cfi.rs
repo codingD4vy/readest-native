@@ -254,6 +254,25 @@ pub fn find(doc: &BaseDocument, cfi: &str) -> Option<(Place, Place)> {
     }
 }
 
+/// The text between two places.
+pub fn between(doc: &BaseDocument, a: Place, b: Place) -> String {
+    let (mut out, mut inside) = (String::new(), false);
+    let mut stack = vec![doc.root_element().id];
+    while let Some(id) = stack.pop() {
+        let from = if id == a.node { a.offset } else { 0 };
+        inside |= id == a.node;
+        if inside && let Some(t) = text(doc, id) {
+            let to = if id == b.node { b.offset } else { t.len() };
+            out += t.get(from..to).unwrap_or_default();
+        }
+        if id == b.node {
+            break;
+        }
+        stack.extend(doc.get_node(id).into_iter().flat_map(|n| n.children.iter().rev()));
+    }
+    out
+}
+
 fn locate(doc: &BaseDocument, steps: &[Step]) -> Option<Place> {
     let mut node = doc.root_element().id;
     for (i, step) in steps.iter().enumerate() {

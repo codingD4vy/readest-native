@@ -16,6 +16,7 @@ pub mod kosync;
 pub mod library;
 pub mod marked;
 pub mod opds;
+pub mod passing;
 pub mod pdf;
 mod prepare;
 pub mod proofread;

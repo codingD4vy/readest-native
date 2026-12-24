@@ -49,6 +49,9 @@ pub enum Dialog {
     Stats,
     /// So many highlights are to go.
     Clear(usize),
+    /// Notes on their way out of the book, and in.
+    Export(Box<crate::passing::Exporting>),
+    Import,
     /// A text as a code to be photographed.
     Code(std::sync::Arc<gpui::RenderImage>),
 }
@@ -193,6 +196,7 @@ impl Readest {
     }
 
     pub fn render_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.write_export(window, cx);
         Some(match self.dialog.as_ref()? {
             Dialog::SignIn(form) => self.render_sign_in(form, cx),
             Dialog::Details(book, size) => self.render_details(book, *size, cx),
@@ -213,6 +217,8 @@ impl Readest {
             Dialog::Stats => return Some(self.render_stats(window, cx)),
             &Dialog::Clear(count) => self.render_clear(count, cx),
             Dialog::Code(code) => self.panel("Share as QR Code", 448., div().p_4().flex().justify_center().child(gpui::img(code.clone()).size(px(400.))), cx),
+            Dialog::Export(_) => self.render_export(window, cx)?,
+            Dialog::Import => self.render_import(cx),
             Dialog::Catalogs => self.render_catalogs(cx),
             Dialog::Catalog => self.render_catalog_form(cx)?,
             Dialog::Shortcuts => self.render_shortcuts(cx),

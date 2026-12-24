@@ -632,6 +632,7 @@ settings! {
     sorted_t_o_c: bool = false,
     /// Words replaced in every book.
     proofread_rules: Vec<crate::proofread::Rule> = Vec::new(),
+    note_export_config: crate::passing::Export = crate::passing::Export::default(),
     /// How many times the book's letters those of a paragraph seen by itself are.
     paragraph_font_scale: f32 = 1.0,
     flashing: crate::flash::Flashing = Default::default(),
@@ -683,7 +684,7 @@ const VIEW: &[&str] = &[
     "showInstantDrawButton", "copyWithCitation", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
     "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
     "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
-    "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC",
+    "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC", "noteExportConfig",
 ];
 
 /// Those that are only ever the book's.

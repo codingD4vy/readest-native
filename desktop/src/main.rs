@@ -23,6 +23,7 @@ mod media;
 mod motion;
 mod notebook;
 mod page;
+mod passing;
 mod proofread;
 mod reader;
 mod ruler;

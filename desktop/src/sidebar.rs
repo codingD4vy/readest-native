@@ -262,12 +262,6 @@ impl Readest {
                 )))
                 .child(div().relative().child(self.bar_icon("MdOutlineMenu", 20., "Book Menu", Menu::Book, t.text, cx)).when(menu, |el| {
                     let hash = r.book.hash.clone();
-                    let some = r.notes.iter().any(|n| n.kind == "annotation");
-                    let export = if some {
-                        self.pick("Export Annotations", "", cx, |this, window, cx| this.export_notes(window, cx))
-                    } else {
-                        ui::item("Export Annotations", "", &t).opacity(0.4).cursor_default()
-                    };
                     let marked = r.notes.iter().filter(|n| n.kind == "annotation").count();
                     let clear = match marked {
                         0 => ui::item("Clear Annotations", "", &t).opacity(0.4).cursor_default(),
@@ -283,7 +277,8 @@ impl Readest {
                             .child(ui::rule(&t))
                             .child(self.pick("Proofread", "", cx, |this, _, cx| this.show_rules(cx)))
                             .child(ui::rule(&t))
-                            .child(export)
+                            .child(self.pick("Export Annotations", "", cx, |this, _, cx| this.show_export(cx)))
+                            .child(self.pick("Import Annotations", "", cx, |this, _, _| this.dialog = Some(crate::dialogs::Dialog::Import)))
                             .child(clear)
                             .child(self.pick("Sort TOC by Page", ui::check(sorted), cx, move |this, _, _| {
                                 this.set(|s| s.sorted_t_o_c = !sorted);

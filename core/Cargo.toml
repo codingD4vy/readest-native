@@ -7,6 +7,7 @@ publish = false
 description = "Opens, lays out, paints and annotates EPUBs and PDFs with no browser, and syncs with Readest. No UI: the desktop and Android apps share it."
 
 [dependencies]
+minijinja = { version = "2", default-features = false, features = ["builtins", "macros", "serde"] }
 blitz-dom = { path = "../vendor/blitz/packages/blitz-dom", default-features = false, features = ["floats", "svg", "woff", "system-fonts"] }
 blitz-html = { path = "../vendor/blitz/packages/blitz-html", default-features = false }
 blitz-paint = { path = "../vendor/blitz/packages/blitz-paint", default-features = false, features = ["svg"] }

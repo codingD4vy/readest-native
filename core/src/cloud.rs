@@ -745,7 +745,7 @@ fn encode(s: &str) -> String {
 }
 
 /// A file name as Readest makes it (its utils/misc.ts `makeSafeFilename`).
-pub(crate) fn safe_name(name: &str) -> String {
+pub fn safe_name(name: &str) -> String {
     let mut safe: String = name.chars().map(|c| if "<>:%#\"/\\|?*".contains(c) || c < ' ' { '_' } else { c }).collect();
     safe = safe.trim().to_owned();
     let lower = safe.to_lowercase();
