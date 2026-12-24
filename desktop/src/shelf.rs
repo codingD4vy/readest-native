@@ -497,6 +497,9 @@ impl Readest {
             })))
             .child(self.pick("Settings", "PiGear", cx, |this, _, cx| this.open_settings(cx)))
             .child(rule(&t))
+            .child(self.fold("Advanced Settings", "", 10., cx))
+            .when(self.unfolded.contains("Advanced Settings"), |el| self.advanced_items(el, cx))
+            .child(rule(&t))
             .child(self.pick("About Readest", "", cx, |this, _, _| this.dialog = Some(Dialog::About)))
     }
 

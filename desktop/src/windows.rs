@@ -25,6 +25,10 @@ static ENDS: AtomicBool = AtomicBool::new(false);
 pub struct Common {
     pub library: Shared,
     pub sync: Rc<Sync>,
+    /// Where the app looks for the library first.
+    pub root: PathBuf,
+    /// The PIN wasn't typed yet.
+    pub locked: bool,
     /// Where the last window of each kind was: left, top, width, height, and whether it filled the screen.
     places: HashMap<String, (f32, f32, f32, f32, bool)>,
 }
@@ -32,12 +36,13 @@ pub struct Common {
 impl Global for Common {}
 
 /// The library is this app's as long as it runs; `files` are to be opened.
-pub fn begin(library: Library, files: Vec<PathBuf>, first: Option<First>, cx: &mut App) -> Result<(), String> {
+pub fn begin(library: Library, root: PathBuf, files: Vec<PathBuf>, first: Option<First>, cx: &mut App) -> Result<(), String> {
     let places = std::fs::read(library.dir().join("windows.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let locked = library.settings().pin_code_enabled;
     let library = library.shared();
     let (sender, mut news) = mpsc::unbounded();
     let sync = Rc::new(Sync::start(library.clone(), move |n| drop(sender.unbounded_send(n)))?);
-    cx.set_global(Common { library, sync, places });
+    cx.set_global(Common { library, sync, root, locked, places });
     cx.spawn(async move |cx| {
         while let Some(news) = news.next().await {
             cx.update(|cx| told(&news, cx));

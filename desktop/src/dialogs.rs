@@ -31,6 +31,8 @@ pub enum Dialog {
     Listen(crate::aloud::View),
     Settings(Tab),
     Bookshelves(Box<crate::bookshelves::Manager>),
+    /// Backups, the library's place, its cache, or the PIN.
+    Keep(Box<crate::keep::Keep>),
 }
 
 pub struct Groups {
@@ -81,8 +83,9 @@ fn published(text: &str) -> String {
     day.map(|d| d.strftime("%B %-d, %Y").to_string()).unwrap_or_else(|| text.to_owned())
 }
 
-fn bytes(n: u64) -> String {
+pub fn bytes(n: u64) -> String {
     match n as f64 / 1024. {
+        k if k >= 1048576. => format!("{:.2} GB", k / 1048576.),
         k if k >= 1024. => format!("{:.2} MB", k / 1024.),
         k => format!("{k:.2} kB"),
     }
@@ -176,6 +179,7 @@ impl Readest {
             &Dialog::Listen(view) => return Some(self.render_listen(view, window, cx)),
             Dialog::Settings(tab) => self.render_settings(*tab, window, cx),
             Dialog::Bookshelves(m) => self.render_bookshelves(m, window, cx),
+            Dialog::Keep(k) => self.render_keep(k, window, cx),
         })
     }
 

@@ -116,6 +116,33 @@ pub fn plate(label: impl Into<SharedString>, back: Hsla, front: Hsla, t: &Theme)
         .child(label)
 }
 
+/// A box to tick, and what for.
+pub fn checkbox(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
+    div()
+        .id(label)
+        .role(Role::CheckBox)
+        .aria_label(label)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .child(
+            div().size_5().flex_none().flex().items_center().justify_center().rounded(px(4.)).border_1().border_color(t.text.opacity(if on { 1. } else { 0.2 }))
+                .when(on, |el| el.bg(t.text).child(icon("MdCheck", 14., t.base100))),
+        )
+        .child(label)
+}
+
+/// A picture that turns about itself, once in a second.
+pub fn turning(name: &'static str, size: f32, color: Hsla, window: &mut Window, t: &Theme) -> AnyElement {
+    let part = if t.eink { 0. } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.subsec_millis() as f32 / 1000.) };
+    if !t.eink {
+        window.request_animation_frame();
+    }
+    icon(name, size, color).with_transformation(gpui::Transformation::rotate(gpui::percentage(part))).into_any_element()
+}
+
 /// Words to press.
 pub fn link(label: impl Into<SharedString>, color: Hsla) -> Stateful<Div> {
     let label = label.into();

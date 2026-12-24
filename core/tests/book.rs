@@ -1226,6 +1226,7 @@ fn a_library_is_backed_up_moved_and_cleaned() {
     let settings: Value = serde_json::from_reader(file.by_name("settings.json").unwrap()).unwrap();
     assert_eq!((&settings["globalViewSettings"]["defaultFontSize"], &settings["globalReadSettings"]["highlightStyle"]), (&json!(21.0), &json!("squiggly")));
     assert!(settings.get("replicas").is_none() && settings.get("pinCodeHash").is_none());
+    drop(file); // Windows deletes no open files
 
     // Into an empty library, and into one that is further on, where the book was deleted.
     let (other, theirs) = library();
@@ -1265,7 +1266,7 @@ fn a_library_is_backed_up_moved_and_cleaned() {
     std::fs::write(stray.join("book.epub"), "gone").unwrap();
     assert!(keep::leftovers(&theirs, true).unwrap().is_empty(), "one being added right now");
     let old = std::time::SystemTime::now() - Duration::from_secs(3600);
-    std::fs::File::open(&stray).unwrap().set_modified(old).unwrap();
+    std::fs::OpenOptions::new().write(true).open(stray.join("book.epub")).unwrap().set_modified(old).unwrap();
     let left = keep::leftovers(&theirs, false).unwrap();
     assert_eq!((left.len(), left[0].size), (1, 4));
     assert_eq!((keep::clear(&theirs, &left, &mut |_, _, _| ()), stray.exists()), (0, false));

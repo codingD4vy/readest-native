@@ -13,6 +13,7 @@ mod color;
 mod dialogs;
 mod drawing;
 mod field;
+mod keep;
 mod motion;
 mod page;
 mod reader;
@@ -124,6 +125,10 @@ pub struct Readest {
     came: Option<(std::mem::Discriminant<Dialog>, std::time::Instant)>,
     going: Option<(Dialog, std::time::Instant)>,
     toast: Option<(SharedString, bool, Task<()>)>,
+    /// The PIN is asked for before anything else.
+    lock: Option<keep::Pin>,
+    /// The books' metadata is read again: how far that is.
+    refreshing: Option<SharedString>,
     adding: usize,
     pub focus: FocusHandle,
 }
@@ -132,7 +137,7 @@ impl Readest {
     /// A window for this book, or for the shelf, with files to open.
     pub fn new(book: Option<String>, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let common = cx.global::<windows::Common>();
-        let (library, sync) = (common.library.clone(), common.sync.clone());
+        let (library, sync, locked) = (common.library.clone(), common.sync.clone(), common.locked);
         let settings = lock(&library).settings().clone();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -157,6 +162,8 @@ impl Readest {
             shelf.changed(&library, cx);
         }
         let mut this = Self {
+            lock: locked.then(|| keep::Pin::new(keep::PinFor::Unlock)),
+            refreshing: None,
             alone: book.is_some(),
             changed: false,
             here: true,
@@ -188,6 +195,9 @@ impl Readest {
         this.add(files, true, window, cx);
         // It starts in the book.
         this.pass = None;
+        if locked {
+            this.blink(cx);
+        }
         this
     }
 
@@ -445,6 +455,9 @@ impl Readest {
     }
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_keeping() {
+            return;
+        }
         if let Some(dialog) = self.dialog.take() {
             if let Dialog::SignIn(_) = dialog {
                 self.sync.ask(Do::CancelSignIn);
@@ -478,6 +491,9 @@ impl Readest {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, m) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let command = m.secondary(cx);
+        if !(command && key == "q") && self.pin_key(event, window, cx) {
+            return;
+        }
         match key {
             "f11" => window.toggle_fullscreen(),
             "escape" if self.menu.is_some() => self.menu = None,
@@ -701,12 +717,19 @@ impl Render for Readest {
         }
         let frame = Self::frame(window);
         window.set_client_inset(px(SHADOW));
-        let screen = self.render_screen(window, cx);
+        let screen = match self.lock.take() {
+            Some(pin) => {
+                let screen = self.render_lock(&pin, window, cx);
+                (self.lock, self.menu, self.dialog) = (Some(pin), None, None);
+                screen
+            }
+            None => self.render_screen(window, cx),
+        };
         let app = div()
             .id("app")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| this.add_all(files.paths().to_vec(), false, window, cx)))
+            .when(self.lock.is_none(), |el| el.on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| this.add_all(files.paths().to_vec(), false, window, cx))))
             .relative()
             .size_full()
             .overflow_hidden()
@@ -778,7 +801,7 @@ fn main() {
     };
     let dir = dir.unwrap_or_else(|| give_up("This system names no folder for app data".into()));
     let Some(first) = windows::First::or_tell(&dir, &files).unwrap_or_else(|e| give_up(e)) else { return };
-    let library = Library::open(dir);
+    let library = readest_core::keep::place(&dir).and_then(Library::open);
     let own = library.as_ref().map(Library::font_paths).unwrap_or_default();
     std::thread::spawn(move || {
         readest_core::fonts::warm();
@@ -792,6 +815,6 @@ fn main() {
             // As the pages are. Windows has a setting for it.
             cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         }
-        windows::begin(library, files, Some(first), cx).unwrap_or_else(|e| give_up(e));
+        windows::begin(library, dir, files, Some(first), cx).unwrap_or_else(|e| give_up(e));
     });
 }

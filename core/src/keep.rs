@@ -309,12 +309,15 @@ pub fn leftovers(library: &Shared, deleted: bool) -> Result<Vec<Leftover>> {
     let mut all = Vec::new();
     for book in fs::read_dir(&dir).map_err(failed)?.flatten() {
         let name = book.file_name().to_string_lossy().into_owned();
-        let recent = book.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|e| e < Duration::from_secs(600)));
-        // One that is just being added isn't in the list yet.
-        if live.contains(&name) || !book.path().is_dir() || (if gone.contains(&name) { !deleted } else { recent }) {
+        if live.contains(&name) || !book.path().is_dir() || gone.contains(&name) && !deleted {
             continue;
         }
-        all.extend(fs::read_dir(book.path()).map_err(failed)?.flatten().filter_map(|f| Some(Leftover { size: f.metadata().ok().filter(|m| m.is_file())?.len(), path: f.path() })));
+        let files: Vec<_> = fs::read_dir(book.path()).map_err(failed)?.flatten().filter_map(|f| Some((f.path(), f.metadata().ok().filter(|m| m.is_file())?))).collect();
+        // One that is just being added isn't in the list yet.
+        let recent = |m: &fs::Metadata| m.modified().is_ok_and(|at| at.elapsed().is_ok_and(|e| e < Duration::from_secs(600)));
+        if gone.contains(&name) || !files.iter().any(|f| recent(&f.1)) {
+            all.extend(files.into_iter().map(|(path, about)| Leftover { path, size: about.len() }));
+        }
     }
     Ok(all)
 }
