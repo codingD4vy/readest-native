@@ -72,6 +72,8 @@ pub struct Reader {
     pub writing: Option<Entity<Field>>,
     /// Where a press began, and whether it became a drag.
     press: Option<((f32, f32), bool)>,
+    /// Where a hand that drags the page last was.
+    hand: Option<(f32, f32)>,
     wheel: (f32, Option<Instant>),
     /// How far the wheel is still to move the strip, and when it last did: it glides, as in a browser.
     glide: Roll,
@@ -127,7 +129,7 @@ impl Reader {
         });
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), fixed: false, notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
-            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
+            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
             bars: false, hint: None, way: None, slide: None, number: None, side: Side::new(window, cx), drawing: None, negatives: Default::default(), _news: news,
         })
     }
@@ -136,6 +138,16 @@ impl Reader {
     pub fn end(&mut self) {
         self.asks = mpsc::channel().0;
         self._news = Task::ready(());
+    }
+
+    /// Whether there is more of the page than the window shows, for a hand to drag into view.
+    fn roams(&self) -> bool {
+        let Some(page) = self.page.as_ref().filter(|_| self.note().is_none()) else { return false };
+        let out = |t: &readest_core::reader::Tile<_>| {
+            let r = &t.rect;
+            r.x < -1. || r.y < -1. || r.x + r.width > self.style.width + 1. || r.y + r.height > self.style.height + 1.
+        };
+        page.strip.is_some() || self.fixed && page.tiles.iter().any(out)
     }
 
     pub fn ask(&self, ask: Ask) {
@@ -417,9 +429,25 @@ impl Readest {
         cx.notify();
     }
 
+    /// The middle button takes hold of the page, wherever it is pressed.
+    fn grab(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = self.reader.as_mut().filter(|r| r.roams()) {
+            (r.hand, r.press) = (Some(r.at(e.position)), None);
+            cx.notify();
+        }
+    }
+
     fn moved(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
         let to = r.at(e.position);
+        if let Some(from) = r.hand {
+            // Let go of outside of the window.
+            r.hand = e.pressed_button.is_some().then_some(to);
+            if r.hand.is_some() {
+                r.ask(Ask::Scroll(from.0 - to.0, from.1 - to.1));
+            }
+            return cx.notify();
+        }
         if r.drawing.is_some() {
             r.near = false;
             // Let go of outside of the window.
@@ -441,6 +469,12 @@ impl Readest {
         *dragging |= (from.0 - to.0).hypot(from.1 - to.1) > 4.;
         if *dragging {
             let from = *from;
+            if r.fixed && r.selection.is_none() && r.under == Under::Nothing && r.roams() {
+                // Not on text: this drags the page.
+                (r.hand, r.press) = (Some(to), None);
+                r.ask(Ask::Scroll(from.0 - to.0, from.1 - to.1));
+                return cx.notify();
+            }
             r.ask(Ask::Select { from, to });
         }
     }
@@ -457,6 +491,9 @@ impl Readest {
 
     fn release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
+        if r.hand.take().is_some() {
+            return cx.notify();
+        }
         if r.drawing.is_some() {
             return self.draw_done(cx);
         }
@@ -549,7 +586,8 @@ impl Readest {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .cursor(if drawing { CursorStyle::Crosshair } else { match r.under {
+            .cursor(if r.hand.is_some() { CursorStyle::ClosedHand } else if drawing { CursorStyle::Crosshair } else { match r.under {
+                Under::Nothing if r.fixed && r.roams() => CursorStyle::OpenHand,
                 Under::Nothing => CursorStyle::Arrow,
                 Under::Text => CursorStyle::IBeam,
                 Under::Link => CursorStyle::PointingHand,
@@ -557,6 +595,8 @@ impl Readest {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_move(cx.listener(Self::moved))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::grab))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::wheel))
             .on_hover(cx.listener(Self::left))
             .child(self.render_page())
