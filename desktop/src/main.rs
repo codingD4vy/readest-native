@@ -21,6 +21,7 @@ mod shelf;
 mod sidebar;
 mod status;
 mod stream;
+mod texture;
 mod theme;
 mod themes;
 mod times;
@@ -103,6 +104,11 @@ pub struct Readest {
     pub fonts: Option<settings::FontList>,
     /// The interface has the fonts there are to choose from.
     pub faces: bool,
+    /// The pictures under pages and the shelf, as they are over each color.
+    textures: texture::Textures,
+    /// Whether the theme page is about the shelf, not the books.
+    pub of_shelf: (bool, bool),
+    pub label: Option<(SharedString, Entity<field::Field>)>,
     /// Between the shelf and a book.
     pass: Option<motion::Pass>,
     /// Since when the dialog is there, and the one that is going.
@@ -148,7 +154,7 @@ impl Readest {
         let mut shelf = shelf::Shelf::new(window, cx);
         shelf.changed(&library, cx);
         let mut this = Self {
-            theme: Theme::of(&settings, window),
+            theme: Theme::of(&settings, false, window),
             shelf,
             account: sync.cloud.account(),
             library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, reader: None, menu: None,
@@ -160,6 +166,9 @@ impl Readest {
             awake: None,
             fonts: None,
             faces: false,
+            textures: Default::default(),
+            of_shelf: (true, true),
+            label: None,
             pass: None,
             came: None,
             going: None,
@@ -420,22 +429,24 @@ impl Readest {
             }
             self.going = Some((dialog, std::time::Instant::now()));
         }
-        (self.menu, self.theme_editor, self.sub) = (None, None, None);
+        (self.menu, self.theme_editor, self.sub, self.label) = (None, None, None, None);
         self.focus.focus(window, cx);
     }
 
     /// Off, light, dark, or as the system is.
     pub fn next_theme_mode(&mut self) {
-        let next = match self.settings.theme_mode.as_str() {
+        // Of the shelf alone only where that was set apart.
+        let apart = self.reader.is_none() && self.settings.library_theme_mode.is_some();
+        let next = match self.settings.theme(self.reader.is_some()).0 {
             "auto" => "light",
             "light" => "dark",
             _ => "auto",
         };
-        self.set(|s| s.theme_mode = next.into());
+        self.set(|s| if apart { s.library_theme_mode = Some(next.into()) } else { s.theme_mode = next.into() });
     }
 
     pub fn theme_mode(&self) -> (&'static str, &'static str) {
-        match self.settings.theme_mode.as_str() {
+        match self.settings.theme(self.reader.is_some()).0 {
             "light" => ("Light Mode", "PiSun"),
             "dark" => ("Dark Mode", "PiMoon"),
             _ => ("Auto Mode", "TbSunMoon"),
@@ -584,6 +595,8 @@ impl Readest {
     /// The shelf or the open book; for a moment both, on the way from one to the other.
     fn render_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let mut render = |this: &mut Self| {
+            // The shelf and the books may have a theme each.
+            this.theme = Theme::of(&this.settings, this.reader.is_some(), window);
             if this.reader.is_some() { this.render_reader(window, cx).into_any_element() } else { this.render_shelf(window, cx).into_any_element() }
         };
         let Some((mut pass, shows)) = self.pass.take().filter(|_| !self.theme.eink).and_then(|mut p| { let now = p.now()?; Some((p, now)) }) else {
@@ -638,7 +651,9 @@ impl Readest {
 
 impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.theme = Theme::of(&self.settings, window);
+        self.theme = Theme::of(&self.settings, self.reader.is_some(), window);
+        theme::set_highlights(&self.settings);
+        self.picked(cx);
         let t = self.theme;
         if let Some(e) = lock(&self.library).failure() {
             self.toast = Some((e.into(), true, Task::ready(())));

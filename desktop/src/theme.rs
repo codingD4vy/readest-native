@@ -45,6 +45,12 @@ pub fn hsla(color: u32) -> Hsla {
     Rgba::into(rgb(color))
 }
 
+/// A color as it is written.
+pub fn written(color: Hsla) -> u32 {
+    let c = gpui::Rgba::from(color);
+    [c.r, c.g, c.b].into_iter().fold(0, |all, c| all << 8 | (c * 255.).round() as u32)
+}
+
 pub fn bytes(color: u32) -> [u8; 3] {
     let [_, r, g, b] = color.to_be_bytes();
     [r, g, b]
@@ -91,15 +97,17 @@ impl Theme {
         }
     }
 
-    pub fn of(settings: &Settings, window: &Window) -> Self {
+    /// Of the books, or of the shelf.
+    pub fn of(settings: &Settings, reading: bool, window: &Window) -> Self {
+        let (mode, color) = settings.theme(reading);
         let system = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
-        let dark = match settings.theme_mode.as_str() {
+        let dark = match mode {
             "light" => false,
             "dark" => true,
             _ => system,
         };
-        let own = if THEMES.iter().any(|t| t.0 == settings.theme_color) { Vec::new() } else { settings.replicas.themes() };
-        let theme = Self::new(colors(&settings.theme_color, &own), dark);
+        let own = if THEMES.iter().any(|t| t.0 == color) { Vec::new() } else { settings.replicas.themes() };
+        let theme = Self::new(colors(color, &own), dark);
         if !settings.is_eink {
             return theme;
         }
@@ -119,9 +127,19 @@ impl Theme {
 pub const COLORS: [(&str, u32); 5] =
     [("red", 0xf87171), ("yellow", 0xfacc15), ("green", 0x4ade80), ("blue", 0x60a5fa), ("violet", 0xa78bfa)];
 
+/// The reader's own colors in place of those.
+static OWN: std::sync::RwLock<std::collections::BTreeMap<String, u32>> = std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+pub fn set_highlights(settings: &Settings) {
+    if let Ok(mut own) = OWN.write() {
+        *own = settings.custom_highlight_colors.iter().filter_map(|(name, color)| Some((name.clone(), read(color)?))).collect();
+    }
+}
+
 /// A highlight's color, by Readest's name for it or as `#rrggbb`.
 pub fn highlight(name: &str) -> Hsla {
-    let named = COLORS.iter().find(|c| c.0 == name).map(|c| c.1);
+    // Another one for it, if the reader chose one.
+    let named = OWN.read().ok().and_then(|own| own.get(name).copied()).or_else(|| COLORS.iter().find(|c| c.0 == name).map(|c| c.1));
     let written = || u32::from_str_radix(name.strip_prefix('#')?, 16).ok();
     hsla(named.or_else(written).unwrap_or(COLORS[1].1))
 }

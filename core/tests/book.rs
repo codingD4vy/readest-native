@@ -1098,3 +1098,37 @@ fn the_fonts_on_offer_are_there() {
         assert!(fonts::has(name) && fonts::of(&own).collection.family_id(name).is_some(), "{name}");
     }
 }
+
+#[test]
+fn white_of_pictures_goes_and_the_shelf_has_a_look_of_its_own() {
+    let mut own = style();
+    own.settings.transparent_image_background = true;
+    let page = |own: &PageStyle| {
+        let mut picture = image::RgbImage::from_pixel(40, 40, image::Rgb([255; 3]));
+        (0..20).for_each(|x| (0..40).for_each(|y| picture.put_pixel(x, y, image::Rgb([200, 30, 30]))));
+        let mut file = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut file, image::ImageFormat::Png).unwrap();
+        let body = format!("<p><img src=\"data:image/png;base64,{}\"/></p>", base64(file.get_ref()));
+        let book = Arc::new(Book::open(&made(&[&body], "")).unwrap());
+        let image = Section::load(&book, 0, own, &readest_core::fonts::of(&own.settings)).unwrap().paint(0);
+        let red = image.pixels.chunks(4).filter(|p| p[3] == 255 && p[0] > 150 && p[1] < 80).count();
+        let white = image.pixels.chunks(4).filter(|p| p[3] > 0 && p[0] > 250 && p[1] > 250).count();
+        (red, white)
+    };
+    assert_eq!(page(&own), (800, 0));
+    own.settings.transparent_image_background = false;
+    assert_eq!(page(&own), (800, 800));
+    let mut s = Settings { theme_mode: "dark".into(), background_texture_id: "sand".into(), ..Default::default() };
+    assert_eq!((s.theme(true), s.theme(false), s.texture(false).0), (("dark", "default"), ("dark", "default"), "sand"));
+    (s.library_theme_mode, s.library_background_texture_id) = (Some("light".into()), Some("none".into()));
+    assert_eq!((s.theme(true).0, s.theme(false).0, s.texture(true).0, s.texture(false).0), ("dark", "light", "sand", "none"));
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let group = |c: &[u8]| {
+        let n = c.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - c.len()));
+        (0..4).map(|i| if i > c.len() { '=' } else { LETTERS[(n >> (18 - 6 * i)) as usize & 63] as char }).collect::<String>()
+    };
+    bytes.chunks(3).map(group).collect()
+}

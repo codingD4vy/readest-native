@@ -19,6 +19,8 @@ pub enum Tint {
     GrayPaper(Color),
     /// Inverted, its black becomes the paper.
     InvertPaper(Color),
+    /// Its white becomes nothing; the rest stays, or is inverted.
+    Clear(bool),
 }
 
 /// The part of one color channel that is left on a paper it is multiplied with.
@@ -28,12 +30,15 @@ fn times(a: u8, b: u8) -> u8 {
 
 impl Tint {
     /// Of a picture on the page, or none.
-    pub fn of(dom: Dom, img: NodeId, style: &PageStyle, monochrome: impl FnOnce() -> bool) -> Option<Self> {
+    pub fn of(dom: Dom, img: NodeId, style: &PageStyle, monochrome: impl Fn() -> bool) -> Option<Self> {
         let s = &style.settings;
         let letter = dom.attr(img, "data-in-line").is_some() || dom.attr(img, "class").is_some_and(|c| c.contains("gaiji"));
         let alone_in_sized = dom.parent(img).is_some_and(|p| {
             dom.tag(p) == "p" && dom.attr(p, "width").is_some() && dom.attr(p, "height").is_some() && dom.children(p).count() == 1
         });
+        if s.transparent_image_background && !(style.dark && !s.invert_img_color_in_dark && (letter || monochrome())) {
+            return Some(Tint::Clear(style.dark && s.invert_img_color_in_dark));
+        }
         if !style.dark {
             return (letter || alone_in_sized || s.override_color).then_some(Tint::Paper(style.paper));
         }
@@ -56,6 +61,8 @@ impl Tint {
         let light = |r: u8, g: u8, b: u8, w: [i32; 3]| (i32::from(r) * w[0] + i32::from(g) * w[1] + i32::from(b) * w[2]) / 1000;
         match self {
             Tint::Invert => ([255 - r, 255 - g, 255 - b], 255),
+            Tint::Clear(_) if r.min(g).min(b) >= 245 => ([0; 3], 0),
+            Tint::Clear(invert) => (if invert { [255 - r, 255 - g, 255 - b] } else { [r, g, b] }, 255),
             Tint::InvertPaper(p) => {
                 // Blended as `screen` does.
                 let on = |c: u8, p: u8| 255 - times(c, 255 - p);

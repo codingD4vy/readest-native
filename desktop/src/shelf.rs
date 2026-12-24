@@ -246,6 +246,8 @@ impl Readest {
             .flex()
             .flex_col()
             .bg(if t.eink { t.base100 } else { t.base200 })
+            .relative()
+            .children(self.textured(theme::written(t.base200), cx))
             .child(self.render_shelf_header(window, cx))
             .when(self.shelf.is_open() && !searching, |el| el.child(self.render_group_header(cx)))
             .child(div().relative().flex_1().min_h_0().child(body).child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain)))

@@ -1,16 +1,17 @@
 //! The settings dialog, as in Readest: its frame, and the rows its pages are made of.
 
 mod behavior;
+mod colors;
 mod font;
 mod layout;
+mod voice;
 pub use behavior::QUICK;
 pub use font::FontList;
 
 use crate::{
     Menu, Readest,
     dialogs::Dialog,
-    theme::{self, THEMES, Theme},
-    ui::{self, Raised, card, heading, icon, noted, row, switch},
+    ui::{self, Raised, heading, icon, noted, row, switch},
 };
 use gpui::{Anchor, AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, uniform_list};
 use readest_core::library::Settings;
@@ -64,11 +65,13 @@ impl Tab {
                 max_block_size show_header show_footer show_remaining_time show_remaining_pages show_progress_info progress_style reference_page_count
                 show_sticky_progress_bar solid_scrolled_footer show_current_time use24_hour_clock show_current_battery_status show_battery_percentage
                 header_footer_font_size header_footer_text_color header_footer_background header_footer_bg_opacity),
-            Tab::Theme => back!(theme_mode theme_color override_color invert_img_color_in_dark highlight_opacity tts_highlight_granularity tts_highlight_style),
+            Tab::Theme => back!(theme_mode theme_color library_theme_mode library_theme_color override_color invert_img_color_in_dark transparent_image_background
+                highlight_opacity background_texture_id background_opacity background_size library_background_texture_id library_background_opacity
+                library_background_size custom_highlight_colors default_highlight_labels),
             Tab::Behavior => back!(scrolled no_continuous_scroll scrolling_overlap hide_scrollbar disable_click fullscreen_click_area swap_click_area
                 disable_double_click show_pagination_buttons stable_page_numbers enable_annotation_quick_actions show_instant_draw_button copy_with_citation
                 is_eink),
-            Tab::Voice => back!(tts_player_style),
+            Tab::Voice => back!(tts_player_style tts_highlight_granularity tts_highlight_style tts_highlight_color),
             Tab::Custom => back!(user_stylesheet),
         }
     }
@@ -80,6 +83,7 @@ impl Readest {
         self.css.update(cx, |f, cx| f.set(css, cx));
         (self.menu, self.sub) = (None, None);
         self.show_fonts(cx);
+        self.of_shelf = (self.reader.is_none(), self.reader.is_none());
         self.dialog = Some(Dialog::Settings(self.tab));
     }
 
@@ -258,7 +262,7 @@ impl Readest {
         div().relative().child(button).children(list)
     }
 
-    pub fn render_settings(&self, tab: Tab, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_settings(&self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let tabs = TABS.map(|(to, name, label)| {
             let on = to == tab;
@@ -334,7 +338,7 @@ impl Readest {
             Tab::Layout => self.layout_tab(cx),
             Tab::Theme => match &self.theme_editor {
                 Some(editor) => self.render_theme_editor(editor, cx),
-                None => self.theme_tab(cx),
+                None => self.theme_tab(window, cx),
             },
             Tab::Behavior => self.behavior_tab(cx),
             Tab::Voice => self.voice_tab(cx),
@@ -357,118 +361,6 @@ impl Readest {
                     .children(self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx))),
             )
             .into_any_element()
-    }
-
-    fn theme_tab(&self, cx: &mut Context<Self>) -> Div {
-        let (t, s) = (self.theme, &self.settings);
-        let modes = [("auto", "TbSunMoon", "Auto Mode"), ("light", "PiSun", "Light Mode"), ("dark", "PiMoon", "Dark Mode")].map(|(mode, name, label)| {
-            let on = s.theme_mode == mode;
-            div()
-                .id(mode)
-                .role(gpui::Role::Button)
-                .aria_label(label)
-                .tooltip(ui::tip(label, &t))
-                .w(px(44.))
-                .h(px(36.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .when(on, |el| el.bg(t.base300).raised(&t, 1., 2., 0.06))
-                .child(icon(name, 20., t.faint(if on { 1. } else { 0.65 })))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set(|s| s.theme_mode = mode.into());
-                    cx.notify();
-                }))
-        });
-        let own = s.replicas.themes();
-        let given = THEMES.iter().map(|t| (t.0.to_owned(), t.1.to_owned(), None));
-        let all = given.chain(own.iter().map(|o| (o.name.clone(), o.label.clone(), Some(o.clone()))));
-        let colors: Vec<_> = all.map(|(name, label, custom)| {
-            let c = Theme::new(theme::colors(&name, &own), t.dark);
-            let on = s.theme_color == name;
-            let label = SharedString::from(label);
-            let edit = custom.filter(|_| on).map(|custom| {
-                let el = div().id("edit-theme").role(gpui::Role::Button).aria_label("Edit Theme").absolute().top_2().right_2().child(icon("BiPencil", 16., c.text));
-                el.on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.edit_theme(Some(&custom), cx);
-                }))
-            });
-            div()
-                .id(SharedString::from(name.clone()))
-                .role(gpui::Role::Button)
-                .aria_label(label.clone())
-                .relative()
-                .w(px(146.))
-                .h(px(80.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .rounded_lg()
-                .bg(c.base100)
-                .text_color(c.text)
-                .raised(&t, 1., 3., 0.12)
-                .border_2()
-                .border_color(if on { t.text } else { gpui::transparent_black() })
-                .cursor_pointer()
-                .child(div().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child("Aa"))
-                .child(div().max_w_full().px_2().truncate().font_weight(FontWeight::SEMIBOLD).child(label))
-                .children(edit)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set(|s| s.theme_color = name.clone());
-                    cx.notify();
-                }))
-        }).collect();
-        let new = div()
-            .id("new-theme")
-            .role(gpui::Role::Button)
-            .aria_label("Custom")
-            .w(px(146.))
-            .h(px(80.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .rounded_lg()
-            .border_1()
-            .border_dashed()
-            .border_color(t.text)
-            .cursor_pointer()
-            .hover(move |s| s.bg(t.base300.opacity(0.4)))
-            .child(icon("PiPlus", 24., t.text))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Custom"))
-            .on_click(cx.listener(|this, _, _, cx| this.edit_theme(None, cx)));
-        div()
-            .child(div().px_4().py_3().child(row("Theme Mode", div().flex().children(modes))))
-            .child(heading("Theme Color", &t).mt_2())
-            .child(div().flex().flex_wrap().gap_4().children(colors).child(new))
-            .child(div().mt_6().px_4().child(self.toggle_if(t.dark, "Invert Image In Dark Mode", s.invert_img_color_in_dark, cx, |s, on| s.invert_img_color_in_dark = on)))
-            .child(div().mt_6().px_4().child(self.toggle("Override Book Color", s.override_color, cx, |s, on| s.override_color = on)))
-            .child(heading("Highlight Colors", &t))
-            .child(card([self.number("Opacity", s.highlight_opacity, 0.1, (0.1, 1.), cx, |s, v| s.highlight_opacity = v)], &t))
-            .child(heading("TTS Highlighting", &t))
-            .child(card([
-                self.choice("Granularity", &s.tts_highlight_granularity, [("word", "Word"), ("sentence", "Sentence")].map(|(v, l)| (v.into(), l.into())).to_vec(), cx, |s, v| s.tts_highlight_granularity = v),
-                self.choice(
-                    "Style",
-                    &s.tts_highlight_style,
-                    options([("highlight", "Highlighter"), ("underline", "Underline"), ("strikethrough", "Strikethrough"), ("squiggly", "Squiggly"), ("outline", "Outline")]),
-                    cx,
-                    |s, v| s.tts_highlight_style = v,
-                ),
-            ], &t))
-    }
-
-    fn voice_tab(&self, cx: &mut Context<Self>) -> Div {
-        let (t, s) = (&self.theme, &self.settings);
-        let styles = options([("full", "Full"), ("minimal", "Minimal")]);
-        div()
-            .child(heading("Media Info", t).mt_3())
-            .child(card([self.choice("Player Style", &s.tts_player_style, styles, cx, |s, v| s.tts_player_style = v)], t))
     }
 
     fn custom_tab(&self, cx: &mut Context<Self>) -> Div {

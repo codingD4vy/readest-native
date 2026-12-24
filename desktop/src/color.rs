@@ -20,6 +20,8 @@ pub struct Picker {
     hsv: [f32; 3],
     hex: Entity<Field>,
     set: Set,
+    /// For a color that counts once the picker closes.
+    done: Option<Set>,
     _typed: Subscription,
 }
 
@@ -49,6 +51,25 @@ pub fn hex(color: u32) -> String {
 }
 
 impl Readest {
+    /// Hands over what was picked, once the picker is closed.
+    pub fn picked(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.menu, Some(Menu::Color(_))) {
+            return;
+        }
+        if let Some(p) = self.picker.take()
+            && let Some(done) = p.done
+        {
+            done(self, p.color, cx);
+        }
+    }
+
+    /// A color to pick, which counts once the picker closes. With the dropper beside it.
+    pub fn color_adder(&self, id: &'static str, label: &'static str, color: u32, cx: &mut Context<Self>, done: impl Fn(&mut Self, u32, &mut Context<Self>) + 'static) -> Div {
+        let done: Set = Rc::new(done);
+        // The one being picked is seen on the button.
+        let shown = self.picker.as_ref().filter(|_| self.menu == Some(Menu::Color(id.into()))).map_or(color, |p| p.color);
+        self.color_button(id.into(), label.into(), shown, false, Rc::new(|_, _, _| ()), Some(done), cx)
+    }
     fn pick_color(&mut self, hsv: [f32; 3], cx: &mut Context<Self>) {
         let Some(p) = &mut self.picker else { return };
         (p.hsv, p.color) = (hsv, from_hsv(hsv));
@@ -63,9 +84,14 @@ impl Readest {
         &self, id: impl Into<SharedString>, label: impl Into<SharedString>, color: u32, square: bool, cx: &mut Context<Self>,
         set: impl Fn(&mut Self, u32, &mut Context<Self>) + 'static,
     ) -> Div {
-        let (t, id, set): (_, SharedString, Set) = (self.theme, id.into(), Rc::new(set));
+        self.color_button(id.into(), label.into(), color, square, Rc::new(set), None, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn color_button(&self, id: SharedString, label: SharedString, color: u32, square: bool, set: Set, done: Option<Set>, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
         let open = self.menu == Some(Menu::Color(id.clone()));
-        let label = label.into();
+        let dropper = done.is_some();
         let swatch = div()
             .id(id.clone())
             .role(gpui::Role::Button)
@@ -86,10 +112,11 @@ impl Readest {
                         cx.notify();
                     }
                 });
-                this.picker = Some(Picker { color, hsv: to_hsv(color), hex: field, set: set.clone(), _typed: typed });
+                this.picker = Some(Picker { color, hsv: to_hsv(color), hex: field, set: set.clone(), done: done.clone(), _typed: typed });
                 this.menu = Some(Menu::Color(id.clone()));
                 cx.notify();
             }));
+        let swatch = div().flex().items_center().gap(px(6.)).child(swatch).when(dropper, |el| el.child(div().size_7().flex().items_center().justify_center().child(ui::icon("CgColorPicker", 20., t.faint(0.6)))));
         div().relative().child(swatch).when(open, |el| el.children(self.picker.as_ref().map(|p| ui::drop_down(Anchor::TopRight, self.render_picker(p, cx)))))
     }
 

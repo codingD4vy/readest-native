@@ -260,7 +260,7 @@ impl Readest {
 
     pub fn page_style(&self, window: &Window) -> PageStyle {
         let room = Self::room(window);
-        let t = Theme::of(&self.settings, window);
+        let t = Theme::of(&self.settings, true, window);
         let mut settings = Settings { replicas: Default::default(), synced_at: 0, last_synced_at_books: 0, ..self.settings.clone() };
         if self.reader.as_ref().is_some_and(|r| r.drawing.is_some()) {
             // The text makes room for the tools.
@@ -741,6 +741,7 @@ impl Readest {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::wheel))
             .on_hover(cx.listener(Self::left))
+            .children(self.textured(t.paper, cx))
             .child(self.render_page())
             .children(self.render_around(shown == 1.))
             .when(r.page.as_ref().is_some_and(|p| p.bookmarked), |el| el.child(crate::page::ribbon()))
@@ -816,10 +817,6 @@ impl Readest {
             return lines;
         }
         let high = s.margin_bottom_px.max(18.);
-        if s.scrolled && s.footer_band() {
-            // The strip ends above it.
-            lines.push(div().absolute().left_0().right_0().bottom_0().h(px(s.margin_bottom_px)).bg(theme::hsla(t.paper)).into_any_element());
-        }
         let bar = s.show_sticky_progress_bar.then(|| {
             let (ticks, done) = (r.ticks.clone(), page.progress as f32);
             let (edge, fill, tick) = if t.eink { (color, color, color) } else { (color.opacity(0.4), color.opacity(0.5), color.opacity(0.4)) };

@@ -343,6 +343,8 @@ impl Readest {
             .flex()
             .flex_col()
             .bg(t.base200)
+            .relative()
+            .children(self.textured(theme::written(t.base200), cx))
             .child(header)
             .children(search)
             .child(card)

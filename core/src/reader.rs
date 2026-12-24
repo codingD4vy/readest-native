@@ -602,7 +602,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let g = Geometry::new(style);
                 let sheet = style::sheet(style, &g);
                 // What its pictures are drawn with is in no sheet.
-                let colors = (style.paper, style.ink, s.invert_img_color_in_dark, s.override_color, s.remove_blank_lines, &s.ignore_publisher_fonts);
+                let colors = (style.paper, style.ink, s.invert_img_color_in_dark, s.override_color, s.transparent_image_background, s.remove_blank_lines, &s.ignore_publisher_fonts);
                 format!("{g:?} {} {} {} {} {} {colors:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
             }
             Doc::Pdf { .. } => format!(

@@ -542,6 +542,47 @@ impl Readest {
             .child(turn("FiPlus", "Increase", step, cx))
     }
 
+    /// A part of the whole, 0 to 1, on a line to drag along.
+    pub fn slider(&self, id: &'static str, now: f32, step: f32, cx: &mut Context<Self>, set: impl Fn(&mut Self, f32) + Clone + 'static) -> Div {
+        let (t, this) = (self.theme, cx.entity().downgrade());
+        let line = canvas(|_, _, _| (), move |b, _, window, cx| {
+            let held = window.use_keyed_state(id, cx, |_, _| false);
+            let (knob, room) = (px(20.), b.size.width - px(20.));
+            let at = room * now.clamp(0., 1.);
+            let middle = b.center().y;
+            let bar = Bounds::new(point(b.origin.x, middle - px(5.)), size(b.size.width, px(10.)));
+            window.paint_quad(fill(bar, t.text.opacity(0.1)).corner_radii(px(5.)));
+            window.paint_quad(fill(Bounds::new(bar.origin, size(at + knob / 2., px(10.))), t.text).corner_radii(px(5.)));
+            window.paint_quad(fill(Bounds::new(point(b.origin.x + at, middle - knob / 2.), size(knob, knob)), t.base100).corner_radii(knob / 2.).border_widths(px(4.)).border_color(t.text));
+            let go = move |x: Pixels, cx: &mut gpui::App| {
+                let to = ((x - b.origin.x - knob / 2.) / room).clamp(0., 1.);
+                let set = set.clone();
+                let _ = this.update(cx, |this, cx| {
+                    set(this, (to / step).round() * step);
+                    cx.notify();
+                });
+            };
+            let (press, drag, moved) = (held.clone(), held.clone(), go.clone());
+            window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Bubble && e.button == MouseButton::Left && b.contains(&e.position) {
+                    press.update(cx, |held, _| *held = true);
+                    go(e.position.x, cx);
+                }
+            });
+            window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture && *drag.read(cx) {
+                    moved(e.position.x, cx);
+                }
+            });
+            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture && *held.read(cx) {
+                    held.update(cx, |held, _| *held = false);
+                }
+            });
+        });
+        div().w(px(128.)).h(px(20.)).cursor_pointer().child(line.size_full())
+    }
+
     /// The shade behind a dialog. A press on it closes that.
     pub fn shade(&self, cx: &mut Context<Self>) -> Div {
         div().absolute().inset_0().occlude().bg(hsla(0., 0., 0., if self.theme.eink { 0. } else { 0.5 })).on_mouse_down(

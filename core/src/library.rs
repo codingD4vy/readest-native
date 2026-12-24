@@ -351,6 +351,45 @@ impl Open {
     }
 }
 
+/// A picture of the reader's to lie under pages. The file is under `Images` in the library's folder.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomTexture {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub bundle_dir: String,
+    pub byte_size: u64,
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// A color the reader added for highlights.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserColor {
+    pub hex: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl Settings {
+    /// Whether it is light or dark, and the theme, of the books or of the shelf.
+    pub fn theme(&self, reading: bool) -> (&str, &str) {
+        let mode = self.library_theme_mode.as_deref().filter(|_| !reading).unwrap_or(&self.theme_mode);
+        (mode, self.library_theme_color.as_deref().filter(|_| !reading).unwrap_or(&self.theme_color))
+    }
+
+    /// The picture under the pages or the shelf, how much of it shows, and its size.
+    pub fn texture(&self, reading: bool) -> (&str, f32, &str) {
+        (
+            self.library_background_texture_id.as_deref().filter(|_| !reading).unwrap_or(&self.background_texture_id),
+            self.library_background_opacity.filter(|_| !reading).unwrap_or(self.background_opacity),
+            self.library_background_size.as_deref().filter(|_| !reading).unwrap_or(&self.background_size),
+        )
+    }
+}
+
 macro_rules! settings {
     ($($(#[$doc:meta])* $name:ident: $type:ty = $default:expr,)*) => {
         /// Settings under Readest's names, with its defaults.
@@ -440,6 +479,22 @@ settings! {
     theme_color: String = "default".into(),
     override_color: bool = false,
     invert_img_color_in_dark: bool = false,
+    transparent_image_background: bool = false,
+    /// The shelf's own, where the reader set one apart from the books'.
+    library_theme_mode: Option<String> = None,
+    library_theme_color: Option<String> = None,
+    /// A picture under the pages, `none`, one of Readest's or one of the reader's, and `cover`, `contain` or `auto`.
+    background_texture_id: String = "none".into(),
+    background_opacity: f32 = 0.6,
+    background_size: String = "cover".into(),
+    library_background_texture_id: Option<String> = None,
+    library_background_opacity: Option<f32> = None,
+    library_background_size: Option<String> = None,
+    custom_textures: Vec<CustomTexture> = Vec::new(),
+    /// Other colors for the five, their names, and colors of the reader's own.
+    custom_highlight_colors: HashMap<String, String> = HashMap::new(),
+    default_highlight_labels: HashMap<String, String> = HashMap::new(),
+    user_highlight_colors: Vec<UserColor> = Vec::new(),
     apply_theme_to_p_d_f: bool = false,
     highlight_opacity: f32 = 0.4,
     /// The style picked last, and the color picked last for each.
@@ -516,6 +571,7 @@ settings! {
     tts_highlight_granularity: String = "word".into(),
     tts_highlight_style: String = "highlight".into(),
     tts_highlight_color: String = "#808080".into(),
+    custom_tts_highlight_colors: Vec<String> = Vec::new(),
     /// `full` or `minimal`.
     tts_player_style: String = "full".into(),
     tts_pause_after_sentence: bool = false,
@@ -541,7 +597,7 @@ const VIEW: &[&str] = &[
     "compactMarginBottomPx", "compactMarginLeftPx", "compactMarginRightPx", "gapPercent", "columnGapPx", "maxColumnCount", "maxInlineSize",
     "maxBlockSize", "showHeader", "showFooter", "showRemainingTime", "showRemainingPages", "showProgressInfo", "progressStyle",
     "showStickyProgressBar", "solidScrolledFooter", "showCurrentTime", "use24HourClock", "showCurrentBatteryStatus", "showBatteryPercentage",
-    "headerFooterFontSize", "headerFooterTextColor", "headerFooterBackground", "headerFooterBgOpacity", "overrideColor", "invertImgColorInDark",
+    "headerFooterFontSize", "headerFooterTextColor", "headerFooterBackground", "headerFooterBgOpacity", "overrideColor", "invertImgColorInDark", "transparentImageBackground", "backgroundTextureId", "backgroundOpacity", "backgroundSize",
     "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "fullscreenClickArea",
     "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
     "showInstantDrawButton", "copyWithCitation", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
@@ -749,6 +805,30 @@ impl Library {
         self.remove_fonts(|f| f.id == font.id);
         self.set(|s| s.custom_fonts.push(font.clone()));
         Ok(font)
+    }
+
+    /// Copies a picture into the library, for pages to lie on.
+    pub fn add_texture(&mut self, path: &Path) -> Result<CustomTexture> {
+        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        image::image_dimensions(path).map_err(|e| format!("{file} isn't a picture this app can use: {e}"))?;
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let bundle = id();
+        let to = self.dir.join("Images").join(&bundle);
+        let byte_size = fs::create_dir_all(&to).and_then(|()| fs::copy(path, to.join(&file))).map_err(|e| format!("Can't keep {file}: {e}"))?;
+        let texture = CustomTexture { id: group_id(&name), name, path: format!("{bundle}/{file}"), bundle_dir: bundle, byte_size, ..Default::default() };
+        self.remove_texture(&texture.id);
+        self.set(|s| s.custom_textures.push(texture.clone()));
+        Ok(texture)
+    }
+
+    pub fn remove_texture(&mut self, id: &str) {
+        for t in self.settings.custom_textures.iter().filter(|t| t.id == id) {
+            // Its own folder, whose name is of this app's making.
+            if !t.bundle_dir.is_empty() && t.bundle_dir.chars().all(|c| c.is_ascii_alphanumeric()) {
+                let _ = fs::remove_dir_all(self.dir.join("Images").join(&t.bundle_dir));
+            }
+        }
+        self.set(|s| s.custom_textures.retain(|t| t.id != id));
     }
 
     pub fn remove_fonts(&mut self, which: impl Fn(&CustomFont) -> bool) {

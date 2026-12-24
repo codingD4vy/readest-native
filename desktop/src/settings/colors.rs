@@ -1,0 +1,333 @@
+//! Settings: Theme.
+
+use super::options;
+use crate::{
+    Readest,
+    color::hex,
+    field::{Field, Typed},
+    texture::{self, GIVEN},
+    theme::{self, COLORS, THEMES, Theme},
+    ui::{self, Raised, card, heading, icon, row},
+};
+use gpui::{Context, Div, FontWeight, PathPromptOptions, SharedString, Stateful, canvas, div, prelude::*, px};
+use readest_core::library::{UserColor, lock};
+
+/// The most colors of their own a reader can add.
+const OWN: usize = 10;
+
+/// What the parts of a choice between a few lie on.
+pub fn track(t: &Theme) -> Div {
+    div().flex().items_center().rounded_full().p(px(2.)).bg(t.base200).lined(t)
+}
+
+pub fn segment(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
+    let text = t.text;
+    div()
+        .id(label)
+        .role(gpui::Role::RadioButton)
+        .aria_label(label)
+        .h_9()
+        .px_3()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .text_size(px(11.9))
+        .font_weight(FontWeight::MEDIUM)
+        .when(on, |el| if t.eink { el.bg(t.text).text_color(t.base100) } else { el.bg(t.base300).raised(t, 1., 2., 0.05) })
+        .when(!on, |el| el.text_color(t.faint(0.6)).hover(move |s| s.text_color(text)))
+}
+
+impl Readest {
+    /// A part of the page that is about the shelf or about the books.
+    fn scoped(&self, label: &'static str, shelf: bool, cx: &mut Context<Self>, set: fn(&mut Self, bool)) -> Div {
+        let t = &self.theme;
+        let sides = [("Library", true), ("Reader", false)].map(|(name, to)| {
+            segment(name, shelf == to, t).child(name).on_click(cx.listener(move |this, _, _, cx| {
+                set(this, to);
+                cx.notify();
+            }))
+        });
+        div().flex().items_center().justify_between().child(heading(label, t).my_0()).child(track(t).children(sides))
+    }
+
+    pub fn theme_tab(&self, window: &gpui::Window, cx: &mut Context<Self>) -> Div {
+        let (t, s) = (self.theme, &self.settings);
+        let pdf = self.reader.as_ref().is_some_and(|r| r.fixed);
+        let shelf = self.of_shelf.0;
+        let (now_mode, now_color) = s.theme(!shelf);
+        // In the light or the dark that the shelf, or the books, are in.
+        let dark = match now_mode {
+            "light" => false,
+            "dark" => true,
+            _ => matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark),
+        };
+        let modes = [("auto", "TbSunMoon", "Auto Mode"), ("light", "PiSun", "Light Mode"), ("dark", "PiMoon", "Dark Mode")].map(|(mode, name, label)| {
+            let on = now_mode == mode;
+            segment(label, on, &t).tooltip(ui::tip(label, &t)).min_w(px(44.)).child(icon(name, 18., if on { t.text } else { t.faint(0.6) })).on_click(cx.listener(move |this, _, _, cx| {
+                this.set(|s| if shelf { s.library_theme_mode = Some(mode.into()) } else { s.theme_mode = mode.into() });
+                cx.notify();
+            }))
+        });
+        let own = s.replicas.themes();
+        let given = THEMES.iter().map(|t| (t.0.to_owned(), t.1.to_owned(), None));
+        let all = given.chain(own.iter().map(|o| (o.name.clone(), o.label.clone(), Some(o.clone()))));
+        let colors: Vec<_> = all.map(|(name, label, custom)| {
+            let c = Theme::new(theme::colors(&name, &own), dark);
+            let on = now_color == name;
+            let label = SharedString::from(label);
+            let edit = custom.filter(|_| on).map(|custom| {
+                let el = div().id("edit-theme").role(gpui::Role::Button).aria_label("Edit Theme").absolute().top_2().right_2().child(icon("BiPencil", 16., c.text));
+                el.on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.edit_theme(Some(&custom), cx);
+                }))
+            });
+            div()
+                .id(SharedString::from(name.clone()))
+                .role(gpui::Role::Button)
+                .aria_label(label.clone())
+                .relative()
+                .w(px(146.))
+                .h(px(80.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .rounded_lg()
+                .bg(c.base100)
+                .text_color(c.text)
+                .raised(&t, 1., 3., 0.12)
+                .border_2()
+                .border_color(if on { c.text } else { gpui::transparent_black() })
+                .cursor_pointer()
+                .child(div().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child("Aa"))
+                .child(div().max_w_full().px_2().truncate().font_weight(FontWeight::SEMIBOLD).child(label))
+                .children(edit)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|s| if shelf { s.library_theme_color = Some(name.clone()) } else { s.theme_color = name.clone() });
+                    cx.notify();
+                }))
+        }).collect();
+        let new = div()
+            .id("new-theme")
+            .role(gpui::Role::Button)
+            .aria_label("Custom")
+            .w(px(146.))
+            .h(px(80.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .rounded_lg()
+            .border_1()
+            .border_dashed()
+            .border_color(t.text)
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.base300.opacity(0.4)))
+            .child(icon("PiPlus", 24., t.text))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Custom"))
+            .on_click(cx.listener(|this, _, _, cx| this.edit_theme(None, cx)));
+        div()
+            .child(self.scoped("Theme", self.of_shelf.0, cx, |this, shelf| this.of_shelf.0 = shelf).mt_4())
+            .child(div().mt_4().px_4().child(row("Theme Mode", track(&t).children(modes))))
+            .child(heading("Theme Color", &t))
+            .child(div().flex().flex_wrap().gap_4().children(colors).child(new))
+            .child(div().mt_6().px_4().child(self.toggle_if(t.dark, "Invert Image In Dark Mode", s.invert_img_color_in_dark, cx, |s, on| s.invert_img_color_in_dark = on)))
+            .child(div().mt_6().px_4().child(self.toggle_if(!pdf, "Transparent Image Background", s.transparent_image_background, cx, |s, on| s.transparent_image_background = on)))
+            .child(div().mt_6().px_4().child(self.toggle("Override Book Color", s.override_color, cx, |s, on| s.override_color = on)))
+            .child(self.background_part(cx))
+            .child(self.highlight_part(cx))
+    }
+
+    fn import_textures(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import Image".into()) });
+        cx.spawn(async move |this, cx| {
+            let result = chosen.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => {
+                    for path in paths {
+                        let added = lock(&this.library).add_texture(&path);
+                        if let Err(e) = added {
+                            this.say(e, true, cx);
+                        }
+                    }
+                    this.set(|_| ());
+                    cx.notify();
+                }
+                Ok(Err(e)) => this.say(format!("Can't show the file picker: {e}."), true, cx),
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    fn background_part(&self, cx: &mut Context<Self>) -> Div {
+        let (t, s, shelf) = (self.theme, &self.settings, self.of_shelf.1);
+        let (now, opacity, fit) = s.texture(!shelf);
+        let given = std::iter::once("none").chain(GIVEN.iter().map(|g| g.0)).map(|id| (SharedString::from(id), false));
+        let own = s.custom_textures.iter().map(|c| (SharedString::from(c.id.clone()), true));
+        let cards: Vec<_> = given.chain(own).map(|(id, own)| {
+            // On white, at full strength: the picture itself.
+            let picture = (id != "none").then(|| self.texture((id.to_string(), 0xffffff, 100, false), cx)).flatten();
+            let (on, choose, gone) = (id == now, id.clone(), id.clone());
+            div()
+                .id(id.clone())
+                .role(gpui::Role::Button)
+                .aria_label(id)
+                .relative()
+                .w(px(146.))
+                .h(px(80.))
+                .rounded_lg()
+                .overflow_hidden()
+                .bg(t.base100)
+                .raised(&t, 1., 3., 0.12)
+                .cursor_pointer()
+                .children(picture.map(|p| canvas(|_, _, _| (), move |b, _, window, _| texture::lay(&p, "cover", b, window)).absolute().inset_0()))
+                .child(div().absolute().inset_0().rounded_lg().border_2().border_color(if on { t.text } else { t.base300 }))
+                .when(own, |el| {
+                    let close = div().id("delete").role(gpui::Role::Button).aria_label("Delete").tooltip(ui::tip("Delete", &t));
+                    el.child(close.absolute().left_2().top_2().p_1().rounded_full().bg(theme::hsla(0xef4444)).child(icon("MdClose", 16., gpui::white())).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        lock(&this.library).remove_texture(&gone);
+                        this.set(|s| {
+                            if s.background_texture_id == *gone {
+                                s.background_texture_id = "none".into();
+                            }
+                            if s.library_background_texture_id.as_deref() == Some(&*gone) {
+                                s.library_background_texture_id = Some("none".into());
+                            }
+                        });
+                        cx.notify();
+                    })))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|s| if shelf { s.library_background_texture_id = Some(choose.to_string()) } else { s.background_texture_id = choose.to_string() });
+                    cx.notify();
+                }))
+        }).collect();
+        let import = div()
+            .id("Import Image")
+            .role(gpui::Role::Button)
+            .aria_label("Import Image")
+            .w(px(146.))
+            .h(px(80.))
+            .p_3()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_end()
+            .gap_1()
+            .rounded_lg()
+            .border_1()
+            .border_dashed()
+            .border_color(t.text)
+            .cursor_pointer()
+            .child(icon("PiPlus", 24., t.text))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Import Image"))
+            .on_click(cx.listener(|this, _, _, cx| this.import_textures(cx)));
+        let more = (now != "none").then(|| {
+            let slider = self.slider("background-opacity", opacity, 0.05, cx, move |this, v| {
+                this.set(|s| if shelf { s.library_background_opacity = Some(v) } else { s.background_opacity = v });
+            });
+            let number = div().w_12().text_right().text_color(t.faint(0.7)).child(format!("{:.0}%", opacity * 100.));
+            card([
+                row("Opacity", div().flex().items_center().gap_2().child(slider).child(number)),
+                self.choice("Size", fit, options([("auto", "Auto"), ("cover", "Cover"), ("contain", "Contain")]), cx, move |s, v| {
+                    if shelf { s.library_background_size = Some(v) } else { s.background_size = v }
+                }),
+            ], &t).mt_4()
+        });
+        div()
+            .mt_6()
+            .child(self.scoped("Background Image", shelf, cx, |this, shelf| this.of_shelf.1 = shelf).mb_2())
+            .child(div().flex().flex_wrap().gap_4().children(cards).child(import))
+            .children(more)
+    }
+
+    /// A color's name, to be written another.
+    fn named(&self, id: SharedString, name: String, plain: &'static str, cx: &mut Context<Self>, set: impl Fn(&mut Self, String) + Clone + 'static) -> Div {
+        let t = self.theme;
+        let field = self.label.as_ref().filter(|l| l.0 == id).map(|l| {
+            div().absolute().top(px(-34.)).left_1_2().ml(px(-52.)).w(px(104.)).h(px(26.)).px_1().py(px(4.)).line_height(px(16.)).rounded_md().border_1().border_color(t.base300).bg(t.base100).raised(&t, 4., 10., 0.15).text_xs().child(l.1.clone())
+        });
+        let (shown, color) = if name.is_empty() { (plain.to_owned(), t.faint(0.4)) } else { (name.clone(), t.faint(0.75)) };
+        let button = div().id(id.clone()).role(gpui::Role::Button).aria_label(shown.clone()).max_w_full().truncate().text_xs().text_color(color).cursor_pointer().child(shown);
+        div().relative().w_full().flex().justify_center().child(button.on_click(cx.listener(move |this, _, window, cx| {
+            let field = cx.new(|cx| Field::new("Name", cx));
+            field.update(cx, |f, cx| f.set(name.clone(), cx));
+            let set = set.clone();
+            cx.subscribe_in(&field, window, move |this, field, typed: &Typed, window, cx| {
+                match typed {
+                    Typed::Enter => {
+                        let text: String = field.read(cx).text().trim().chars().take(20).collect();
+                        set(this, text);
+                    }
+                    Typed::Escape => {}
+                    _ => return,
+                }
+                this.label = None;
+                this.focus.focus(window, cx);
+                cx.notify();
+            })
+            .detach();
+            gpui::Focusable::focus_handle(field.read(cx), cx).focus(window, cx);
+            this.label = Some((id.clone(), field));
+            cx.notify();
+        }))).children(field)
+    }
+
+    fn highlight_part(&self, cx: &mut Context<Self>) -> Div {
+        let (t, s) = (self.theme, &self.settings);
+        let cell = || div().w(px(82.)).flex().flex_col().items_center().gap(px(6.));
+        let five = COLORS.map(|(name, given)| {
+            let color = s.custom_highlight_colors.get(name).and_then(|c| theme::read(c)).unwrap_or(given);
+            let plain = match name { "red" => "Red", "yellow" => "Yellow", "green" => "Green", "blue" => "Blue", _ => "Violet" };
+            let label = s.default_highlight_labels.get(name).cloned().unwrap_or_default();
+            cell()
+                .child(self.color_input(format!("highlight-{name}"), "Edit color", color, false, cx, move |this, color, _| this.set(|s| drop(s.custom_highlight_colors.insert(name.into(), hex(color))))))
+                .child(self.named(format!("label-{name}").into(), label, plain, cx, move |this, text| {
+                    this.set(|s| drop(if text.is_empty() { s.default_highlight_labels.remove(name) } else { s.default_highlight_labels.insert(name.into(), text) }));
+                }))
+        });
+        let count = s.user_highlight_colors.len();
+        let add = self.color_adder("add-color", "Add custom color", 0x808080, cx, |this, color, _| {
+            let color = hex(color);
+            if this.settings.user_highlight_colors.len() < OWN && !this.settings.user_highlight_colors.iter().any(|c| c.hex == color) {
+                this.set(|s| s.user_highlight_colors.push(UserColor { hex: color, label: None }));
+            }
+        });
+        let own: Vec<_> = s.user_highlight_colors.iter().enumerate().map(|(i, c)| {
+            let gone = c.hex.clone();
+            let delete = div().id(("delete", i)).role(gpui::Role::Button).aria_label("Delete").absolute().top(px(-4.)).right(px(18.)).p(px(2.)).rounded_full().bg(theme::hsla(0xef4444)).cursor_pointer().child(icon("MdClose", 12., gpui::white()));
+            cell()
+                .id(("own", i))
+                .group("own")
+                .relative()
+                .child(self.color_input(format!("own-{i}"), "Edit color", theme::read(&c.hex).unwrap_or(0x808080), false, cx, move |this, color, _| {
+                    let color = hex(color);
+                    // Two of the same would be one.
+                    if !this.settings.user_highlight_colors.iter().any(|c| c.hex == color) {
+                        this.set(|s| s.user_highlight_colors[i].hex = color);
+                    }
+                }))
+                .child(self.named(format!("own-label-{i}").into(), c.label.clone().unwrap_or_default(), "Add label", cx, move |this, text| {
+                    this.set(|s| s.user_highlight_colors[i].label = Some(text).filter(|t| !t.is_empty()));
+                }))
+                .child(delete.invisible().group_hover("own", |s| s.visible()).on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|s| s.user_highlight_colors.retain(|c| c.hex != gone));
+                    cx.notify();
+                })))
+        }).collect();
+        div().child(heading("Highlight Colors", &t)).child(card([
+            div().w_full().py_4().flex().justify_between().children(five).into_any_element(),
+            div().w_full().py_4()
+                .child(div().flex().items_center().justify_between().child(format!("Custom Colors ({count}/{OWN})")).child(add))
+                .when(count > 0, |el| el.child(div().mt_4().flex().flex_wrap().gap_3().children(own)))
+                .into_any_element(),
+            self.number("Opacity", s.highlight_opacity, 0.1, (0.1, 1.), cx, |s, v| s.highlight_opacity = v),
+        ], &t))
+    }
+}

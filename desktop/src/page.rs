@@ -186,13 +186,14 @@ impl Readest {
             negatives: r.negatives.clone(),
         };
         let lines = r.drawing.as_ref().map(|d| d.over(&self.settings, r.style.width).0).unwrap_or_default();
+        let below = px(readest_core::style::Geometry::band_below(&r.style.settings));
         canvas(|_, _, _| (), move |bounds, _, window, _| {
             area.set(bounds);
             let Some(page) = &page else { return };
             let origin = bounds.origin;
-            // A strip goes under the line above it.
+            // A strip goes under the line above it, and the one below if that has its own room.
             let top = px(page.strip.unwrap_or(0.));
-            let seen = Bounds::new(origin + point(px(0.), top), size(bounds.size.width, bounds.size.height - top));
+            let seen = Bounds::new(origin + point(px(0.), top), size(bounds.size.width, bounds.size.height - top - if page.strip.is_some() { below } else { px(0.) }));
             within(seen, window, |window| {
                 let last = page.tiles.len().saturating_sub(1);
                 for (i, tile) in page.tiles.iter().enumerate() {
@@ -524,7 +525,7 @@ impl Readest {
                 .on_click(cx.listener(move |this, _, _, cx| this.restyle(name, &own, cx)))
         });
         let style = style.to_owned();
-        let colors = COLORS.map(|(name, value)| {
+        let colors = COLORS.map(|(name, _)| {
             let (on, style) = (name == color, style.clone());
             div()
                 .id(name)
@@ -535,18 +536,26 @@ impl Readest {
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .bg(theme::hsla(value))
+                .bg(theme::highlight(name))
                 .cursor_pointer()
                 .when(on, |el| el.child(icon("FaCheck", 9., theme::hsla(0x171717))))
                 .on_click(cx.listener(move |this, _, _, cx| this.restyle(&style, name, cx)))
         });
+        let own = self.settings.user_highlight_colors.iter().enumerate().map(|(i, c)| {
+            let (on, style, hex) = (c.hex == color, style.clone(), c.hex.clone());
+            let el = div().id(("own", i)).role(gpui::Role::Button).aria_label(c.label.clone().unwrap_or_else(|| hex.clone()));
+            el.size_4().flex_none().flex().items_center().justify_center().rounded_full().bg(theme::highlight(&hex)).cursor_pointer()
+                .when(on, |el| el.child(icon("FaCheck", 9., theme::hsla(0x171717))))
+                .on_click(cx.listener(move |this, _, _, cx| this.restyle(&style, &hex, cx)))
+        });
+        let own: Vec<_> = own.collect();
         div()
             .occlude()
             .flex()
             .items_center()
             .justify_between()
             .child(div().flex().gap_2().children(styles))
-            .child(div().h(px(30.)).px_2().flex().items_center().gap(px(6.)).rounded_full().border_1().border_color(line).bg(back).children(colors))
+            .child(div().h(px(30.)).px_2().flex().items_center().gap(px(6.)).rounded_full().border_1().border_color(line).bg(back).id("colors").max_w(px(178.)).overflow_x_scroll().children(colors).children(own))
     }
 }
 
