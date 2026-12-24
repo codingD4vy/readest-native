@@ -4,6 +4,7 @@
 use crate::{
     Result,
     cfi::{self, Place},
+    dom::Dom,
     epub::{self, Book},
     footnote::{self, Reference},
     style::{self, Geometry, PageStyle},
@@ -505,6 +506,96 @@ impl Section {
             }
             stack.extend(n.children.iter().rev());
         }
+        out
+    }
+
+    /// What is at a point of a tile, for ink to be tied to: a letter, or a picture or table as one.
+    pub fn content_at(&self, tile: usize, x: f32, y: f32) -> Option<(Place, Place)> {
+        const WHOLE: [&str; 7] = ["img", "svg", "image", "video", "canvas", "math", "table"];
+        // Beside the column is another one's text.
+        let (x, y) = self.in_chapter(tile, x.clamp(0.0, self.width - 0.1), y);
+        if let Some(hit) = self.doc.hit(x, y).filter(|h| Dom(&self.doc).is(h.node_id, &WHOLE)) {
+            let place = Place { node: hit.node_id, offset: 0 };
+            return Some((place, place));
+        }
+        let (node, offset) = self.doc.caret_position_from_point(x, y)?;
+        self.letter(Place { node, offset })
+    }
+
+    /// The letter at a place, or the last one before it.
+    fn letter(&self, at: Place) -> Option<(Place, Place)> {
+        let content = self.text(at.node)?;
+        let (from, letter) = content.char_indices().take_while(|(i, _)| *i <= at.offset).last()?;
+        Some((Place { offset: from, ..at }, Place { offset: from + letter.len_utf8(), ..at }))
+    }
+
+    pub fn is_letter(&self, (a, b): (Place, Place)) -> bool {
+        a.node == b.node && self.text(a.node).and_then(|t| t.get(a.offset..b.offset)).is_some_and(|t| t.chars().count() == 1)
+    }
+
+    /// The letter before one that has no place of its own, as a space at a line's end has none.
+    pub fn letter_before(&self, (a, _): (Place, Place)) -> Option<(Place, Place)> {
+        let before = self.text(a.node)?.get(..a.offset)?.char_indices().last()?.0;
+        self.letter(Place { offset: before, ..a })
+    }
+
+    /// The words a range begins and ends in, whole.
+    pub fn whole_words(&self, (a, b): (Place, Place)) -> (Place, Place) {
+        let word = |p: Place, inside: usize| {
+            let words = self.text(p.node)?.split_word_bound_indices();
+            words.map(|(i, w)| (i, i + w.len(), w)).find(|w| w.0 <= inside && inside < w.1 && w.2.chars().any(char::is_alphanumeric))
+        };
+        let first = word(a, a.offset).map_or(a, |w| Place { offset: w.0, ..a });
+        let last = b.offset.checked_sub(1).and_then(|inside| word(b, inside)).map_or(b, |w| Place { offset: w.1, ..b });
+        (first, last)
+    }
+
+    /// The text nodes' numbers in reading order.
+    pub fn reading_order(&self) -> HashMap<NodeId, usize> {
+        let dom = Dom(&self.doc);
+        dom.inside(self.doc.root_element().id).into_iter().flat_map(|n| [n].into_iter().chain(dom.nodes(n).iter().copied())).enumerate().fold(HashMap::new(), |mut all, (i, n)| {
+            all.entry(n).or_insert(i);
+            all
+        })
+    }
+
+    /// The boxes of a range in the chapter, as a browser gives them: of the text it begins and
+    /// ends in, and of the elements between as wholes.
+    pub fn boxes(&mut self, a: Place, b: Place) -> Vec<Rect> {
+        self.scroll_to(0);
+        let rect = |r: blitz_dom::BoundingRect| Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 };
+        let text = |n: NodeId, from: usize, to: usize| self.doc.text_rects(n, from, to).into_iter().map(rect).filter(|r| r.width > 0.0).collect::<Vec<_>>();
+        if a.node == b.node {
+            return match self.text(a.node) {
+                Some(_) => text(a.node, a.offset.min(b.offset), a.offset.max(b.offset)),
+                None => self.doc.get_client_bounding_rect(a.node).map(rect).into_iter().collect(),
+            };
+        }
+        let dom = Dom(&self.doc);
+        let (a, b) = self.in_order(a, b);
+        let ends: Vec<NodeId> = [a, b].iter().flat_map(|p| std::iter::successors(Some(p.node), |&n| self.doc.get_node(n)?.parent)).collect();
+        let (mut out, mut stack, mut begun) = (Vec::new(), vec![self.doc.root_element().id], false);
+        while let Some(n) = stack.pop() {
+            if n == a.node {
+                begun = true;
+                match self.text(n) {
+                    Some(t) => out.extend(text(n, a.offset, t.len())),
+                    None => stack.extend(dom.nodes(n).iter().rev()),
+                }
+            } else if n == b.node {
+                out.extend(text(n, 0, b.offset));
+                break;
+            } else if ends.contains(&n) {
+                stack.extend(dom.nodes(n).iter().rev());
+            } else if begun {
+                match (self.text(n), self.doc.inline_fragment_rects(n)) {
+                    (Some(t), _) => out.extend(text(n, 0, t.len())),
+                    (_, Some(parts)) => out.extend(parts.into_iter().map(rect)),
+                    _ => out.extend(self.doc.get_client_bounding_rect(n).map(rect)),
+                }
+            }
+        }
+        out.retain(|r| r.width > 0.0 && r.height > 0.0);
         out
     }
 

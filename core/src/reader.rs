@@ -10,6 +10,7 @@ use crate::{
     Result,
     cfi::{self, Place},
     epub::{Book, TocItem},
+    ink::Dot,
     library::{Config, Note, Open, now},
     pdf::{Painter, Pdf, Text, take_out_paper},
     section::{Image, Link, Noted, Rect, Section},
@@ -25,7 +26,9 @@ use std::{
     time::Duration,
 };
 
+mod ink;
 mod note;
+pub use ink::Picked;
 pub use note::Popup;
 
 pub enum Ask {
@@ -68,6 +71,19 @@ pub enum Ask {
     Remove(String),
     /// Bookmarks the page, or takes its bookmark off.
     Bookmark,
+    /// A line drawn on the page: its dots, whether a marker drew it, in which color, and how broad
+    /// that is set, as a part of the page's width.
+    Draw(Vec<Dot>, bool, String, f64),
+    /// Takes away the lines that this way comes within so many px of.
+    Erase(Vec<Dot>, f64),
+    UndoInk,
+    RedoInk,
+    /// What is drawn from now on is a note of its own.
+    NewDrawing,
+    /// Picks the lines in a box, or none; and gives them a color, or takes them away.
+    PickInk(Option<Rect>),
+    ColorInk(String),
+    RemoveInk,
     /// Another device's place in the book, further on than this one was when it was asked for.
     Synced(Box<Config>),
     SyncedFraction(f64),
@@ -133,6 +149,11 @@ pub struct Page<P> {
     pub reached: Vec<Rect>,
     /// The note over the page.
     pub note: Option<Popup<P>>,
+    /// What is drawn on the page, and where that picture goes; and what is picked of it.
+    pub ink: Option<(P, Rect)>,
+    pub picked: Option<Picked>,
+    /// How many lines were drawn since the book was opened.
+    pub drawn: u32,
     pub bookmarked: bool,
     /// The contents entry `Back` leads to, if it leads anywhere.
     pub back: Option<Option<usize>>,
@@ -345,6 +366,7 @@ struct Reader<'a, P> {
     over_page: Option<note::Over<P>>,
     under: Under,
     shown: Vec<Shown>,
+    ink: ink::Drawing,
     numbered: bool,
     picture: &'a dyn Fn(Image) -> P,
     tell: &'a dyn Fn(Tell<P>),
@@ -361,7 +383,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts(), style, look, sections: HashMap::new(), pictures: HashMap::new(),
             marks: HashMap::new(), at: (0, 0), zoom: 1.0, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0,
-            run: None, moving: false, selected: None, found: None, reached: None, over_page: None, under: Under::Nothing, shown: Vec::new(), numbered: false, picture, tell,
+            run: None, moving: false, selected: None, found: None, reached: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false, picture, tell,
         };
         let location = reader.open.config().location.clone();
         let shown = location.map_or(Ok(()), |l| reader.go_to_cfi(&l)).and_then(|()| reader.show());
@@ -528,6 +550,17 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Annotate(id, text) => self.change(&id, |n| n.note = text),
             Ask::Remove(id) => self.change(&id, |n| n.delete()),
             Ask::Bookmark => self.bookmark(),
+            Ask::Draw(dots, marker, color, width) => self.draw(dots, marker, color, width),
+            Ask::Erase(way, radius) => self.erase(&way, radius),
+            Ask::UndoInk => self.redo_ink(false),
+            Ask::RedoInk => self.redo_ink(true),
+            Ask::NewDrawing => {
+                self.new_drawing();
+                Ok(())
+            }
+            Ask::PickInk(room) => self.pick_ink(room),
+            Ask::ColorInk(color) => self.color_picked(&color),
+            Ask::RemoveInk => self.remove_picked(),
             Ask::Synced(theirs) => {
                 let here = self.open.config().location.clone();
                 let Some(location) = theirs.location.clone().filter(|l| crate::library::is_ahead(l, here.as_deref())) else { return Ok(()) };
@@ -548,6 +581,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             }
             Ask::NotesChanged => {
                 self.marks.clear();
+                self.forget_ink();
                 self.tell_notes();
                 self.show()
             }
@@ -579,6 +613,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
         self.look = look;
         self.sections.clear();
+        self.untie_ink();
         self.pictures.clear();
         self.marks.clear();
         (self.selected, self.found, self.over_page) = (None, None, None);
@@ -1292,6 +1327,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn noted(&mut self) -> Result<()> {
         self.unsaved = true;
         self.marks.clear();
+        self.forget_ink();
         self.tell_notes();
         let progress = (self.number()? as f64, self.numbers() as f64);
         (self.tell)(Tell::Moved(progress.0, progress.1));
@@ -1554,8 +1590,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             let section = cfi::section(&cfi).unwrap_or(0);
             self.toc().iter().rposition(|t| t.section <= section)
         });
+        let (ink, picked) = self.inked()?;
         let page = Page {
-            tiles, number, numbers, progress, found, reached, back,
+            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, progress, found, reached, back,
             note: self.popup(),
             contents: self.contents_entry(),
             highlights: self.shown.clone(),

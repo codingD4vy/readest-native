@@ -207,6 +207,10 @@ impl Readest {
                     within(part, window, |window| drop(window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false)));
                     marks.paint(tile, true, origin, window);
                 }
+                if let Some((ink, rect)) = &page.ink {
+                    let place = quad(rect, origin);
+                    let _ = window.paint_image(place, place, Corners::default(), ink.clone(), 0, false);
+                }
             });
             crate::times::shown();
         })
