@@ -1230,13 +1230,13 @@ fn a_library_is_backed_up_moved_and_cleaned() {
     let mut file = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
     let mut names: Vec<_> = file.file_names().map(|n| n.unwrap().into_owned()).collect();
     names.sort();
-    assert_eq!(names, ["Alice", "config", "cover", "library", "settings"].map(|n| match n {
+    assert_eq!(names, ["Alice", "config", "cover", "library", "settings", "statistics"].map(|n| match n {
         "Alice" => format!("{hash}/Alice's Adventures in Wonderland.epub"),
         "config" => format!("{hash}/config.json"),
         "cover" => format!("{hash}/cover.png"),
         _ => format!("{n}.json"),
     }));
-    let settings: Value = serde_json::from_reader(file.by_name("settings.json", "statistics.json").unwrap()).unwrap();
+    let settings: Value = serde_json::from_reader(file.by_name("settings.json").unwrap()).unwrap();
     assert_eq!((&settings["globalViewSettings"]["defaultFontSize"], &settings["globalReadSettings"]["highlightStyle"]), (&json!(21.0), &json!("squiggly")));
     assert!(settings.get("replicas").is_none() && settings.get("pinCodeHash").is_none());
     drop(file); // Windows deletes no open files
