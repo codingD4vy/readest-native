@@ -5,7 +5,7 @@
 //!   settings.json
 //!   Books/HASH/    book.epub or .pdf, cover.png as the cloud has it, cover.jpg small, config.json
 
-use crate::{Result, cfi, epub, pdf};
+use crate::{Result, cfi, epub, fonts::CustomFont, pdf};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use crate::replica::Replicas;
@@ -378,6 +378,13 @@ settings! {
     minimum_font_size: f32 = 8.0,
     font_weight: f32 = 400.0,
     override_font: bool = false,
+    /// `serif`, `sans-serif`, `monospace`: a book's own font of that kind gives way to the reader's.
+    ignore_publisher_fonts: Vec<String> = Vec::new(),
+    default_c_j_k_font: String = "LXGW WenKai GB Screen".into(),
+    /// The reader's own font files.
+    custom_fonts: Vec<CustomFont> = Vec::new(),
+    /// These settings are for all books, or else for the one that is open.
+    is_global: bool = true,
     // Layout
     use_book_layout: bool = false,
     override_layout: bool = false,
@@ -392,16 +399,41 @@ settings! {
     margin_bottom_px: f32 = 44.0,
     margin_left_px: f32 = 16.0,
     margin_right_px: f32 = 16.0,
+    /// In place of those above where there is no header or footer: always at the sides.
+    compact_margin_top_px: f32 = 16.0,
+    compact_margin_bottom_px: f32 = 16.0,
+    compact_margin_left_px: f32 = 16.0,
+    compact_margin_right_px: f32 = 16.0,
     /// The gap between columns, in percent of the window.
     gap_percent: f32 = 5.0,
+    /// In place of that; 0 for none.
+    column_gap_px: f32 = 0.0,
+    remove_blank_lines: bool = false,
     max_column_count: usize = 2,
     /// The widest a column gets.
     max_inline_size: f32 = 720.0,
     max_block_size: f32 = 1440.0,
     show_header: bool = true,
     show_footer: bool = true,
-    /// `fraction` or `percentage`.
+    show_remaining_time: bool = false,
+    show_remaining_pages: bool = false,
+    show_progress_info: bool = true,
+    /// `fraction`, `percentage` or `reference`.
     progress_style: String = "fraction".into(),
+    /// The pages of the printed book, for one that doesn't say where they are.
+    reference_page_count: u64 = 0,
+    show_sticky_progress_bar: bool = false,
+    solid_scrolled_footer: bool = false,
+    show_current_time: bool = false,
+    use24_hour_clock: bool = false,
+    show_current_battery_status: bool = false,
+    show_battery_percentage: bool = true,
+    header_footer_font_size: f32 = 12.0,
+    /// A color, or nothing for the theme's.
+    header_footer_text_color: String = String::new(),
+    /// `auto`, `none` or a color.
+    header_footer_background: String = "auto".into(),
+    header_footer_bg_opacity: f32 = 0.85,
     // Color
     /// `auto`, `light` or `dark`.
     theme_mode: String = "auto".into(),
@@ -425,9 +457,24 @@ settings! {
     // Behavior
     /// A book is a strip to scroll through, not pages.
     scrolled: bool = false,
+    no_continuous_scroll: bool = false,
+    /// What of a fixed page stays when the strip moves on by a window, CSS px.
+    scrolling_overlap: f32 = 0.0,
+    hide_scrollbar: bool = false,
     disable_click: bool = false,
     fullscreen_click_area: bool = false,
     swap_click_area: bool = false,
+    disable_double_click: bool = false,
+    show_pagination_buttons: bool = false,
+    /// Pages are 1500 bytes of a book, or else this window's.
+    stable_page_numbers: bool = true,
+    enable_annotation_quick_actions: bool = true,
+    /// What happens to text once it is selected.
+    annotation_quick_action: Option<String> = None,
+    show_instant_draw_button: bool = true,
+    copy_with_citation: bool = false,
+    animated: bool = false,
+    page_turn_style: String = "push".into(),
     /// `fit-page` or `fit-width`, for PDFs, and for those scrolled through.
     zoom_mode: String = "fit-page".into(),
     scrolled_zoom_mode: String = "fit-width".into(),
@@ -454,7 +501,11 @@ settings! {
     /// `updated`, `created`, `title`, `author`, `series`, `format`.
     library_sort_by: String = "updated".into(),
     library_sort_ascending: bool = false,
-    hide_bookshelf_page_buttons: bool = false,
+    hide_bookshelf_page_buttons: bool = true,
+    // Device
+    screen_wake_lock: bool = false,
+    autohide_cursor: bool = true,
+    reverse_wheel_paging: bool = false,
     // Read Aloud
     tts_rate: f32 = 1.3,
     tts_sentence_gap: f32 = 0.15,
@@ -482,6 +533,32 @@ settings! {
     synced_at: u64 = 0,
 }
 
+/// Readest's `ViewSettings`: those a book may have of its own, under `viewSettings` in its config.
+const VIEW: &[&str] = &[
+    "defaultFont", "serifFont", "sansSerifFont", "monospaceFont", "defaultFontSize", "minimumFontSize", "fontWeight", "overrideFont",
+    "ignorePublisherFonts", "defaultCJKFont", "useBookLayout", "overrideLayout", "paragraphMargin", "lineHeight", "wordSpacing", "letterSpacing",
+    "textIndent", "fullJustification", "hyphenation", "marginTopPx", "marginBottomPx", "marginLeftPx", "marginRightPx", "compactMarginTopPx",
+    "compactMarginBottomPx", "compactMarginLeftPx", "compactMarginRightPx", "gapPercent", "columnGapPx", "maxColumnCount", "maxInlineSize",
+    "maxBlockSize", "showHeader", "showFooter", "showRemainingTime", "showRemainingPages", "showProgressInfo", "progressStyle",
+    "showStickyProgressBar", "solidScrolledFooter", "showCurrentTime", "use24HourClock", "showCurrentBatteryStatus", "showBatteryPercentage",
+    "headerFooterFontSize", "headerFooterTextColor", "headerFooterBackground", "headerFooterBgOpacity", "overrideColor", "invertImgColorInDark",
+    "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "fullscreenClickArea",
+    "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
+    "showInstantDrawButton", "copyWithCitation", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
+    "ttsPlayerStyle",
+];
+
+/// Those that are only ever the book's.
+const BOOK: &[&str] = &["isGlobal", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread"];
+
+const OWN: &str = "viewSettings";
+
+fn fields(settings: &Settings) -> Map<String, Value> {
+    // By way of text, so that 0.6 is 0.6.
+    let text = serde_json::to_string(&Settings { replicas: Replicas::default(), ..settings.clone() });
+    text.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
 /// The shelf in memory. A thread writes it to disk, so that no call waits for that; `flush`
 /// before the app ends.
 pub struct Library {
@@ -496,6 +573,7 @@ pub struct Library {
 enum Save {
     Books(Vec<Book>),
     Settings(Settings),
+    Config(Open),
 }
 
 /// The library as the app's threads share it.
@@ -524,21 +602,32 @@ impl Library {
             Some(books) => serde_json::from_value(books).map_err(|e| format!("{} is damaged: {e}", books_path.display()))?,
             None => Vec::new(),
         };
-        let settings = load(&settings_path)?.unwrap_or_default();
+        let mut settings: Settings = load(&settings_path)?.unwrap_or_default();
+        // What is only ever a book's was everyone's in early versions.
+        let (mut all, fresh) = (fields(&settings), fields(&Settings::default()));
+        for key in BOOK {
+            all.insert((*key).into(), fresh[*key].clone());
+        }
+        if let Ok(s) = serde_json::from_value::<Settings>(Value::Object(all)) {
+            settings = Settings { replicas: settings.replicas, ..s };
+        }
         let (sender, saves) = mpsc::channel::<Save>();
         let failed = Arc::new(Mutex::new(None));
         let failure = failed.clone();
         let writer = thread::spawn(move || {
             while let Ok(save) = saves.recv() {
-                let (mut books, mut settings) = (None, None);
+                let (mut books, mut settings, mut configs) = (None, None, Vec::<Open>::new());
                 for save in [save].into_iter().chain(saves.try_iter()) {
                     match save {
                         Save::Books(b) => books = Some(b),
                         Save::Settings(s) => settings = Some(s),
+                        Save::Config(open) => configs.push(open),
                     }
                 }
+                configs.dedup_by(|a, b| a.hash == b.hash);
                 let saved = books.map_or(Ok(()), |b| store(&books_path, &b))
-                    .and(settings.map_or(Ok(()), |s| store(&settings_path, &s)));
+                    .and(settings.map_or(Ok(()), |s| store(&settings_path, &s)))
+                    .and(configs.iter().try_for_each(Open::save));
                 *failure.lock().unwrap() = saved.err();
             }
         });
@@ -595,6 +684,85 @@ impl Library {
         if self.settings != before {
             self.save(Save::Settings(self.settings.clone()));
         }
+    }
+
+    /// The settings in force while a book is open: its own, and for the rest everyone's.
+    pub fn settings_in(&self, hash: Option<&str>) -> Settings {
+        let own = hash.and_then(|h| self.open.get(h)).and_then(|o| o.config().rest.get(OWN).and_then(Value::as_object).cloned());
+        let Some(own) = own.filter(|o| !o.is_empty()) else { return self.settings.clone() };
+        let (mut all, mut settings) = (fields(&self.settings), None);
+        for (key, value) in own.into_iter().filter(|(k, _)| VIEW.contains(&k.as_str()) || BOOK.contains(&k.as_str())) {
+            let before = all.insert(key.clone(), value);
+            match serde_json::from_value::<Settings>(Value::Object(all.clone())) {
+                Ok(s) => settings = Some(s),
+                // Not a value for it: as if there was none.
+                Err(_) => drop(before.map(|b| all.insert(key, b))),
+            }
+        }
+        settings.map_or_else(|| self.settings.clone(), |s| Settings { replicas: self.settings.replicas.clone(), ..s })
+    }
+
+    /// Changes settings while a book is open: for all books, or for that one if the reader said so
+    /// or if it is a thing of one book, as its zoom.
+    pub fn set_in(&mut self, hash: Option<&str>, change: impl FnOnce(&mut Settings)) {
+        let Some(open) = hash.and_then(|h| self.open.get(h)).cloned() else { return self.set(change) };
+        let before = self.settings_in(hash);
+        let mut after = before.clone();
+        change(&mut after);
+        if after == before {
+            return;
+        }
+        let (was, mut all) = (fields(&before), fields(&self.settings));
+        let mut config = open.config();
+        let mut own = config.rest.get(OWN).and_then(Value::as_object).cloned().unwrap_or_default();
+        for (key, value) in fields(&after).into_iter().filter(|(k, v)| was.get(k) != Some(v)) {
+            if !BOOK.contains(&key.as_str()) && (before.is_global || !VIEW.contains(&key.as_str())) {
+                all.insert(key.clone(), value.clone());
+            }
+            own.insert(key, value);
+        }
+        // Only what is different is the book's.
+        own.retain(|key, value| all.get(key) != Some(value));
+        config.rest.insert(OWN.into(), Value::Object(own));
+        drop(config);
+        self.save(Save::Config(open));
+        if let Ok(settings) = serde_json::from_value::<Settings>(Value::Object(all)) {
+            self.set(|s| *s = Settings { replicas: after.replicas, ..settings });
+        }
+    }
+
+    /// Copies a font file into the library, for pages to be set in it.
+    pub fn add_font(&mut self, path: &Path) -> Result<CustomFont> {
+        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let family = crate::fonts::add(path)?;
+        let bundle = id();
+        let to = self.dir.join("Fonts").join(&bundle);
+        let byte_size = fs::create_dir_all(&to).and_then(|()| fs::copy(path, to.join(&file))).map_err(|e| format!("Can't keep {file}: {e}"))?;
+        let content_id = {
+            let mut md5 = Md5::new();
+            md5.update(format!("{}|{byte_size}|{file}", hash(path).map_err(|e| e.to_string())?));
+            hex(md5)
+        };
+        let font = CustomFont { id: group_id(&name), name, path: format!("{bundle}/{file}"), family, bundle_dir: bundle, byte_size, content_id, ..Default::default() };
+        // The same file again takes the place of the one there was.
+        self.remove_fonts(|f| f.id == font.id);
+        self.set(|s| s.custom_fonts.push(font.clone()));
+        Ok(font)
+    }
+
+    pub fn remove_fonts(&mut self, which: impl Fn(&CustomFont) -> bool) {
+        for f in self.settings.custom_fonts.iter().filter(|f| which(f)) {
+            // Its own folder, whose name is of this app's making.
+            if !f.bundle_dir.is_empty() && f.bundle_dir.chars().all(|c| c.is_ascii_alphanumeric()) {
+                let _ = fs::remove_dir_all(self.dir.join("Fonts").join(&f.bundle_dir));
+            }
+        }
+        self.set(|s| s.custom_fonts.retain(|f| !which(f)));
+    }
+
+    pub fn font_paths(&self) -> Vec<PathBuf> {
+        self.settings.custom_fonts.iter().map(|f| self.dir.join("Fonts").join(&f.path)).collect()
     }
 
     pub fn dir(&self) -> &Path {

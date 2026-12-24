@@ -1,0 +1,71 @@
+//! What the footer says of the device: the time and the battery. And what keeps its screen on.
+
+/// The time as the reader has it: 09:05, or 09:05 AM.
+pub fn clock(whole_day: bool) -> String {
+    jiff::Zoned::now().strftime(if whole_day { "%H:%M" } else { "%I:%M %p" }).to_string()
+}
+
+/// How full the battery is, in percent. None where there is no battery.
+#[cfg(target_os = "linux")]
+pub fn battery() -> Option<u32> {
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).ok().map(|s| s.trim().to_owned());
+    let batteries = std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().map(|e| e.path());
+    // Not the one of a mouse or a headset.
+    let own = batteries.filter(|p| read(p.join("type")).as_deref() == Some("Battery") && read(p.join("scope")).as_deref() != Some("Device"));
+    own.filter_map(|p| read(p.join("capacity"))?.parse::<u32>().ok()).next().map(|c| c.min(100))
+}
+
+#[cfg(windows)]
+pub fn battery() -> Option<u32> {
+    // SYSTEM_POWER_STATUS: 12 bytes, the percentage in the third, 255 when unknown.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemPowerStatus(status: *mut [u32; 3]) -> i32;
+    }
+    let mut status = [0u32; 3];
+    let known = unsafe { GetSystemPowerStatus(&mut status) } != 0;
+    let percent = status[0].to_le_bytes()[2];
+    (known && percent <= 100).then_some(percent.into())
+}
+
+/// The screen stays on while there is one of these.
+pub struct Awake {
+    /// The desktop lets go of the screen when this ends.
+    #[cfg(target_os = "linux")]
+    _bus: zbus::blocking::Connection,
+}
+
+impl Awake {
+    #[cfg(target_os = "linux")]
+    pub fn new() -> Result<Self, String> {
+        let ask = || {
+            let bus = zbus::blocking::Connection::session()?;
+            bus.call_method(Some("org.freedesktop.ScreenSaver"), "/org/freedesktop/ScreenSaver", Some("org.freedesktop.ScreenSaver"), "Inhibit", &("Readest", "Reading"))?;
+            Ok::<_, zbus::Error>(Self { _bus: bus })
+        };
+        ask().map_err(|e| format!("Can't keep the screen awake: {e}"))
+    }
+
+    #[cfg(windows)]
+    pub fn new() -> Result<Self, String> {
+        execution_state(0x8000_0003); // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+        Ok(Self {})
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Awake {
+    fn drop(&mut self) {
+        execution_state(0x8000_0000);
+    }
+}
+
+/// Holds for the thread that calls it, which is the app's own.
+#[cfg(windows)]
+fn execution_state(flags: u32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetThreadExecutionState(flags: u32) -> u32;
+    }
+    unsafe { SetThreadExecutionState(flags) };
+}

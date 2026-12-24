@@ -63,10 +63,30 @@ fn is_share(width: &style::values::computed::Size) -> bool {
     matches!(width, style::values::computed::Size::LengthPercentage(v) if v.0.has_percentage())
 }
 
+/// Empty paragraphs, and line breaks after another or where a paragraph starts or has ended: the
+/// lines Readest's Remove Blank Lines hides (blankLines.ts). One with an id stays, links lead there.
+fn blank_lines(doc: &HtmlDocument) -> Vec<NodeId> {
+    const BLOCKS: [&str; 19] =
+        ["p", "div", "body", "section", "article", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table", "figure", "hr", "br"];
+    let (dom, plain) = (Dom(doc), |n: NodeId| Dom(doc).attr(n, "id").is_none());
+    let empty = |n: NodeId| plain(n) && !says(dom, n) && dom.inside(n).iter().all(|&n| dom.tag(n).is_empty() || ["br", "span"].contains(&dom.tag(n)) && plain(n));
+    let spare = |n: NodeId| plain(n) && dom.place(n).is_some_and(|(parent, at)| {
+        let before = dom.nodes(parent)[..at].iter().rev().find(|&&n| !dom.tag(n).is_empty() || says(dom, n));
+        before.map_or(BLOCKS.contains(&dom.tag(parent)), |&n| BLOCKS.contains(&dom.tag(n)))
+    });
+    let found = |what: &str| doc.query_selector_all(what).unwrap_or_default().to_vec();
+    found("p, div").into_iter().filter(|&n| empty(n)).chain(found("br").into_iter().filter(|&n| spare(n))).collect()
+}
+
 /// Changes a chapter whose sheets are loaded. `width` and `height` are the text's on a page.
 pub fn prepare(doc: &mut HtmlDocument, style: &PageStyle, width: f32, height: f32) {
     let all = |doc: &HtmlDocument, what: &str| doc.query_selector_all(what).unwrap_or_default().to_vec();
     let (pictures, aligns) = (all(doc, "img, svg"), style.settings.override_layout && !style.settings.use_book_layout);
+    if style.settings.remove_blank_lines {
+        for line in blank_lines(doc) {
+            set(doc, line, "data-blank", "");
+        }
+    }
     if pictures.is_empty() && !aligns {
         return;
     }

@@ -27,7 +27,7 @@ fn style() -> PageStyle {
 
 fn alice() -> (Arc<Book>, impl Fn(usize) -> Section) {
     let book = Arc::new(Book::open(Path::new(ALICE)).unwrap());
-    let (b, fonts) = (book.clone(), reader::fonts());
+    let (b, fonts) = (book.clone(), readest_core::fonts::of(&Settings::default()));
     (book, move |i| Section::load(&b, i, &style(), &fonts).unwrap())
 }
 
@@ -135,7 +135,7 @@ fn a_point_on_text_gives_the_word_painted_there() {
 fn a_book_that_paints_its_own_page_keeps_it() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/sample-table-layout.epub");
     let book = Arc::new(Book::open(Path::new(path)).unwrap());
-    let page = Section::load(&book, 1, &style(), &reader::fonts()).unwrap().paint(0);
+    let page = Section::load(&book, 1, &style(), &readest_core::fonts::of(&Settings::default())).unwrap().paint(0);
     // White text on a black page.
     assert!(page.opaque && page.pixels[..4] == [0, 0, 0, 255] && page.pixels.chunks(4).any(|p| p[0] > 200), "{:?}", &page.pixels[..4]);
 }
@@ -269,6 +269,15 @@ fn open(shelf: &mut Library, hash: &str, style: PageStyle) -> Ui {
     let path = shelf.book_path(shelf.book(hash).unwrap());
     let open = shelf.open_book(hash).unwrap();
     Ui(reader::open(path, open, style, Arc::new, move |t| drop(tell.send(t))), told)
+}
+
+/// Opens a book in a library of its own.
+fn opened(path: &str, style: PageStyle) -> (Ui, PathBuf) {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(path)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    (open(&mut shelf, &hash, style), dir)
 }
 
 impl Ui {
@@ -621,6 +630,11 @@ fn a_book_scrolls_as_one_strip() {
 
 /// A book of these chapters (their bodies), with a picture 40 px across beside them.
 fn made(chapters: &[&str], css: &str) -> PathBuf {
+    made_with(chapters, css, None)
+}
+
+/// With a navigation document of these lists.
+fn made_with(chapters: &[&str], css: &str, nav: Option<&str>) -> PathBuf {
     use std::io::Write;
     let (dir, _) = library();
     let path = dir.join("made.epub");
@@ -638,6 +652,10 @@ fn made(chapters: &[&str], css: &str) -> PathBuf {
             r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title/><style>{css}</style></head><body>{body}</body></html>"#
         );
         add(&format!("c{i}.xhtml"), page.as_bytes());
+    }
+    if let Some(nav) = nav {
+        items += r#"<item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>"#;
+        add("nav.xhtml", format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title/></head><body>{nav}</body></html>"#).as_bytes());
     }
     add("c.opf", format!(
         r#"<package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Made</dc:title><dc:language>en</dc:language></metadata><manifest>{items}</manifest><spine>{refs}</spine></package>"#
@@ -660,7 +678,7 @@ fn links_to_notes_show_the_note_alone() {
         <p>It goes on.</p><ol><li>Not this.</li><li id="n4"><p>The fourth. <a href="c0.xhtml#r4">↩</a></p></li></ol>
         <dl><dt id="g">Word</dt><dd>What it means.</dd><dt>Other</dt><dd>Something else.</dd></dl>"##;
     let book = Arc::new(Book::open(&made(&[text, notes], "")).unwrap());
-    let (style, fonts) = (style(), reader::fonts());
+    let (style, fonts) = (style(), readest_core::fonts::of(&Settings::default()));
     let mut page = Section::load(&book, 0, &style, &fonts).unwrap();
     let mut says = |id: &str| {
         let at = page.point_of_fragment(id).unwrap();
@@ -692,12 +710,12 @@ fn a_page_the_book_has_begin_anew_begins_the_screen() {
     let text = r#"<p>First.</p><h2 class="new">Second</h2><p>Text.</p><p class="new">Third.</p><p>A picture <img src="p.png"/> in a line.</p>"#;
     let path = made(&[text], ".new { page-break-before: always }");
     let book = Arc::new(Book::open(&path).unwrap());
-    let section = Section::load(&book, 0, &style(), &reader::fonts()).unwrap();
+    let section = Section::load(&book, 0, &style(), &readest_core::fonts::of(&Settings::default())).unwrap();
     assert_eq!((0..section.tiles()).map(|t| section.begins(t)).collect::<Vec<_>>(), [false, true, true]);
     // A picture in a line is as high as the letters: the line is no higher than the others.
     let mut scrolled = style();
     scrolled.settings.scrolled = true;
-    let line = |body: &str| Section::load(&Arc::new(Book::open(&made(&[body], "")).unwrap()), 0, &scrolled, &reader::fonts()).unwrap().strip().0;
+    let line = |body: &str| Section::load(&Arc::new(Book::open(&made(&[body], "")).unwrap()), 0, &scrolled, &readest_core::fonts::of(&Settings::default())).unwrap().strip().0;
     assert!(line(r#"<p>A picture <img src="p.png"/> in a line.</p>"#) < line("<p>One line.</p>") + 4.0);
 
     // Two columns: each of the three is a screen of its own, there and back.
@@ -885,7 +903,7 @@ fn pictures_are_inverted_in_the_dark() {
     let painted = |change: fn(&mut PageStyle)| {
         let mut style = PageStyle { dark: true, paper: [34; 3], ink: [224; 3], ..style() };
         change(&mut style);
-        Section::load(&book, 0, &style, &reader::fonts()).unwrap().paint(0).pixels
+        Section::load(&book, 0, &style, &readest_core::fonts::of(&Settings::default())).unwrap().paint(0).pixels
     };
     // The most colorful pixel there is.
     let middle = |change| painted(change).chunks(4).max_by_key(|p| p[0].abs_diff(p[1])).unwrap().to_vec();
@@ -920,4 +938,163 @@ fn a_pdf_is_inverted_in_the_dark() {
     ui.close();
     drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_book_has_settings_of_its_own() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = Some(book.hash.clone());
+    let hash = hash.as_deref();
+    shelf.add(book.clone());
+    let open = shelf.open_book(&book.hash).unwrap();
+    // For all books, until the reader says otherwise; but a zoom is one book's.
+    shelf.set_in(hash, |s| (s.default_font_size, s.zoom_mode) = (20.0, "fit-width".into()));
+    assert_eq!((shelf.settings().default_font_size, shelf.settings().zoom_mode.as_str()), (20.0, "fit-page"));
+    shelf.set_in(hash, |s| s.is_global = false);
+    shelf.set_in(hash, |s| (s.default_font_size, s.line_height, s.theme_mode) = (24.0, 1.6, "dark".into()));
+    let (all, own) = (shelf.settings().clone(), shelf.settings_in(hash));
+    assert_eq!((all.default_font_size, all.line_height, all.theme_mode.as_str(), all.is_global), (20.0, 1.4, "dark", true));
+    assert_eq!((own.default_font_size, own.line_height, own.zoom_mode.as_str(), own.is_global), (24.0, 1.6, "fit-width", false));
+    // As Readest writes it: what is different, and no more. What is the same again is everyone's.
+    shelf.set_in(hash, |s| s.default_font_size = 20.0);
+    let kept = open.config().rest["viewSettings"].clone();
+    assert_eq!(kept, json!({ "isGlobal": false, "lineHeight": 1.6, "zoomMode": "fit-width" }));
+    drop(open);
+    drop(shelf);
+    let mut shelf = Library::open(dir.clone()).unwrap();
+    // Something of a newer Readest's, or that is no value for it, does no harm.
+    let path = dir.join("Books").join(&book.hash).join("config.json");
+    let text = std::fs::read_to_string(&path).unwrap().replace("\"isGlobal\"", "\"gapPercent\": \"wide\", \"newer\": 1, \"isGlobal\"");
+    std::fs::write(&path, text).unwrap();
+    shelf.open_book(&book.hash).unwrap();
+    let own = shelf.settings_in(hash);
+    assert_eq!((own.line_height, own.default_font_size, own.gap_percent), (1.6, 20.0, 5.0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn columns_have_a_gap_and_a_height_of_their_own() {
+    let wide = PageStyle { width: 1400.0, height: 900.0, ..style() };
+    let g = |change: fn(&mut Settings)| {
+        let mut style = wide.clone();
+        change(&mut style.settings);
+        readest_core::style::Geometry::new(&style)
+    };
+    let (plain, gap) = (g(|_| ()), g(|s| s.column_gap_px = 60.0));
+    let between = |g: &readest_core::style::Geometry| g.tile - g.text_width;
+    assert!((between(&gap) - 60.0).abs() < 1.0 && between(&plain) < 50.0, "{} {}", between(&gap), between(&plain));
+    // The text's outer edges stay about where they were.
+    assert!((gap.beside.0 - plain.beside.0).abs() < 4.0 && (gap.beside.1 - plain.beside.1).abs() < 4.0, "{gap:?} {plain:?}");
+    let low = g(|s| s.max_block_size = 500.0);
+    assert_eq!((low.text_height, low.text_top), (500.0, 200.0));
+    let bare = g(|s| (s.show_header, s.show_footer, s.compact_margin_top_px, s.compact_margin_bottom_px) = (false, false, 0.0, 8.0));
+    assert_eq!((bare.text_top, bare.text_height), (0.0, 892.0));
+}
+
+#[test]
+fn the_footer_counts_what_is_left() {
+    let mut own = style();
+    own.settings.show_remaining_time = true;
+    let (reader, dir) = opened(ALICE, own.clone());
+    let first = reader.page();
+    let ticks = reader.until(|t| if let Tell::Numbers { ticks, contents } = t { Some((ticks, contents)) } else { None });
+    // The page again, now that the time left is known.
+    reader.page();
+    assert!(ticks.0.len() > 5 && ticks.0.is_sorted() && ticks.0.iter().all(|t| *t > 0.0 && *t < 1.0));
+    let page = (1..9).map(|i| reader.ask(Ask::Contents(i))).find(|p| p.left.0 > 3).unwrap();
+    let mut left = page.left;
+    assert!(left.0 > 3 && left.1 >= 3, "{left:?}");
+    // One page less with each turn, down to the chapter's last.
+    for _ in 1..left.0 {
+        let next = reader.ask(Ask::Turn(1));
+        assert_eq!(next.contents, page.contents);
+        assert!(next.left.0 + 1 == left.0 && next.left.1 <= left.1, "{:?} after {left:?}", next.left);
+        left = next.left;
+    }
+    assert_eq!((left.0, left.1), (1, 1));
+    assert_ne!(reader.ask(Ask::Turn(1)).contents, page.contents);
+    // Pages of the window's: the total follows from how long the chapters seen are.
+    own.settings.stable_page_numbers = false;
+    let screens = reader.ask(Ask::Style(Box::new(own.clone())));
+    let next = reader.ask(Ask::Turn(1));
+    assert_eq!((next.number, next.numbers), (screens.number + 1, screens.numbers));
+    assert_ne!(screens.numbers, first.numbers);
+    let there = reader.ask(Ask::Number(next.number + 2));
+    assert_eq!(there.number, next.number + 2);
+    // Of the printed book's, by how many the reader says it has.
+    (own.settings.progress_style, own.settings.reference_page_count) = ("reference".into(), 200);
+    let printed = reader.ask(Ask::Style(Box::new(own))).printed.unwrap();
+    assert!(printed.1 == 200 && (1..200).contains(&printed.0.parse::<u64>().unwrap()), "{printed:?}");
+    reader.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_printed_books_pages_are_read_from_its_list() {
+    let nav = r##"<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc"><ol><li><a href="c0.xhtml">One</a></li></ol></nav>
+        <nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="page-list"><ol><li><a href="c0.xhtml">ix</a></li><li><a href="c0.xhtml#p12">12</a></li><li><a href="c1.xhtml">13</a></li></ol></nav>"##;
+    let long = format!("<p>One</p>{}<p id=\"p12\">Twelve</p>{0}", "<p>Some words that fill the page.</p>".repeat(60));
+    let path = made_with(&[&long, "<p>Two</p>"], "", Some(nav));
+    let (reader, dir) = opened(path.to_str().unwrap(), style());
+    assert_eq!(reader.page().printed, Some(("ix".into(), 13)));
+    let mut labels = Vec::new();
+    for _ in 0..12 {
+        labels.push(reader.ask(Ask::Turn(1)).printed.unwrap().0);
+        if labels.last().unwrap() == "13" {
+            break;
+        }
+    }
+    labels.dedup();
+    assert_eq!(labels.iter().filter(|l| *l != "ix").collect::<Vec<_>>(), ["12", "13"]);
+    reader.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn chapters_can_scroll_one_by_one() {
+    let long = "<p>Some words that fill the page.</p>".repeat(60);
+    let path = made(&[&long, &long], "");
+    let mut own = style();
+    (own.settings.scrolled, own.settings.no_continuous_scroll) = (true, true);
+    let (reader, dir) = opened(path.to_str().unwrap(), own);
+    let first = reader.page();
+    let end = reader.ask(Ask::Scroll(0.0, 1e6));
+    assert!(end.progress > 0.2 && end.progress < 0.5, "{}", end.progress);
+    let next = reader.ask(Ask::Turn(1));
+    assert!(next.progress >= 0.5 && next.tiles[0].rect.y == first.tiles[0].rect.y, "{} {:?}", next.progress, next.tiles[0].rect);
+    assert_eq!(reader.ask(Ask::Turn(-1)).progress, end.progress);
+    reader.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn blank_lines_and_publishers_fonts_give_way() {
+    let body = "<p>One</p><p> \u{a0} </p><div><br/></div><p>Two<br/><br/><br/>Three</p><p id=\"here\"></p>";
+    let high = |change: fn(&mut Settings)| {
+        let mut own = style();
+        own.settings.scrolled = true;
+        change(&mut own.settings);
+        let book = Arc::new(Book::open(&made(&[body], "")).unwrap());
+        Section::load(&book, 0, &own, &readest_core::fonts::of(&own.settings)).unwrap().strip().0
+    };
+    let (with, without) = (high(|_| ()), high(|s| s.remove_blank_lines = true));
+    // Two empty paragraphs and two line breaks.
+    assert!(with - without > 3.0 * 16.0 * 1.4, "{with} {without}");
+    let mut own = style();
+    let css = "p { font-family: Palatino, serif !important } code { font-family: Monaco, monospace }";
+    assert!(readest_core::style::adapt(css, &own, 500.0).contains("Palatino"));
+    own.settings.ignore_publisher_fonts = vec!["serif".into()];
+    let css = readest_core::style::adapt(css, &own, 500.0);
+    assert!(!css.contains("Palatino") && css.contains("var(--serif) !important") && css.contains("Monaco"), "{css}");
+}
+
+#[test]
+fn the_fonts_on_offer_are_there() {
+    use readest_core::fonts;
+    let mut own = Settings::default();
+    for name in ["Bitter", "Literata", "Merriweather", "Roboto Slab", "Vollkorn", "PT Serif", "Roboto", "Noto Sans", "Open Sans", "PT Sans", "Fira Code", "PT Mono"] {
+        own.serif_font = name.into();
+        assert!(fonts::has(name) && fonts::of(&own).collection.family_id(name).is_some(), "{name}");
+    }
 }

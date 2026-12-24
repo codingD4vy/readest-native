@@ -7,6 +7,7 @@
 //! starts the screen at its target.
 
 use crate::{
+    fonts,
     Result,
     cfi::{self, Place},
     epub::{Book, TocItem},
@@ -21,12 +22,13 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     path::PathBuf,
-    sync::{Arc, LazyLock, Mutex, mpsc},
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
 mod aloud;
+mod count;
 mod ink;
 mod note;
 pub use aloud::{Aloud, Heard, Timer, Voicing};
@@ -115,9 +117,10 @@ pub enum Under {
 }
 
 pub enum Tell<P> {
-    Opened { contents: Vec<TocItem>, fixed: bool },
-    /// The page number of each contents entry.
-    Numbers(Vec<u64>),
+    /// `printed`: it says itself where the pages of the printed book are.
+    Opened { contents: Vec<TocItem>, fixed: bool, printed: bool, languages: Vec<String> },
+    /// The page number of each contents entry, and how far through the book chapters start.
+    Numbers { contents: Vec<u64>, ticks: Vec<f64> },
     Page(Box<Page<P>>),
     Selection(Option<Selection>),
     /// A tap on this highlight.
@@ -143,9 +146,13 @@ pub enum Tell<P> {
 #[derive(Clone)]
 pub struct Page<P> {
     pub tiles: Vec<Tile<P>>,
-    /// As in Readest: 1500 bytes of a book, or a PDF's page.
+    /// As in Readest: 1500 bytes of a book, or this window's pages, or a PDF's page.
     pub number: u64,
     pub numbers: u64,
+    /// The printed book's page, and how many it has.
+    pub printed: Option<(String, u64)>,
+    /// Pages and minutes left in the chapter, or of a PDF.
+    pub left: (u64, u64),
     /// 0 to 1 through the book.
     pub progress: f64,
     /// The contents entry this page is under.
@@ -287,27 +294,6 @@ pub fn open<P: Clone + 'static>(
     sender
 }
 
-/// The fonts of the system, which take tens of ms to list, and those that come with the app; once
-/// for all books. Ask for them as the app starts, on some thread, and the first book opens faster.
-pub fn fonts() -> FontContext {
-    static FONTS: LazyLock<Mutex<FontContext>> = LazyLock::new(|| {
-        let mut fonts = FontContext::default();
-        for font in [&include_bytes!("../fonts/Bitter.ttf")[..], &include_bytes!("../fonts/Bitter-Italic.ttf")[..]] {
-            fonts.collection.register_fonts(font.to_vec().into(), None);
-        }
-        Mutex::new(fonts)
-    });
-    FONTS.lock().unwrap().clone()
-}
-
-/// The names of the fonts there are, in order. The bundled Bitter also goes by its lightest weight.
-pub fn font_names() -> Vec<String> {
-    let mut names: Vec<_> = fonts().collection.family_names().filter(|n| !n.starts_with('.') && *n != "Bitter Thin").map(str::to_owned).collect();
-    names.sort_by_key(|n| n.to_lowercase());
-    names.dedup();
-    names
-}
-
 /// A section, and a tile in it.
 type At = (usize, usize);
 
@@ -380,22 +366,28 @@ struct Reader<'a, P> {
     shown: Vec<Shown>,
     ink: ink::Drawing,
     numbered: bool,
+    /// Where the contents entries are: chapter and part of it, and Readest's page number.
+    parts_of_contents: Vec<(usize, f64)>,
+    places_of_contents: Vec<u64>,
+    screens: count::Screens,
+    /// The last wheel turn at the end of a chapter that is scrolled by itself.
+    pulled: Option<Instant>,
     picture: &'a dyn Fn(Image) -> P,
     tell: &'a dyn Fn(Tell<P>),
 }
 
 impl<'a, P: Clone> Reader<'a, P> {
     fn new(doc: Doc<'a>, open: Open, style: PageStyle, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
-        let (contents, fixed) = match &doc {
-            Doc::Epub(book) => (book.toc.clone(), false),
-            Doc::Pdf { pdf, .. } => (pdf.toc.clone(), true),
-        };
-        tell(Tell::Opened { contents, fixed });
+        tell(match &doc {
+            Doc::Epub(book) => Tell::Opened { contents: book.toc.clone(), fixed: false, printed: !book.pages.is_empty(), languages: book.metadata.languages.clone() },
+            Doc::Pdf { pdf, .. } => Tell::Opened { contents: pdf.toc.clone(), fixed: true, printed: true, languages: Vec::new() },
+        });
         let look = Self::look(&doc, &style);
         let mut reader = Self {
-            doc, open, unsaved: false, fonts: fonts(), style, look, sections: HashMap::new(), pictures: HashMap::new(),
+            doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(),
             marks: HashMap::new(), at: (0, 0), zoom: 1.0, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0,
-            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, aloud: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false, picture, tell,
+            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, aloud: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
+            parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
         let shown = location.map_or(Ok(()), |l| reader.go_to_cfi(&l)).and_then(|()| reader.show());
@@ -503,16 +495,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Number(n) => {
                 self.jumps += 1;
                 self.remember();
-                let of = self.numbers();
-                let n = n.clamp(1, of);
-                match &self.doc {
-                    Doc::Pdf { .. } => self.go_to_place(n as usize - 1, None)?,
-                    // To the middle of what the number stands for, which no rounding misses.
-                    Doc::Epub(book) => {
-                        let bytes: u64 = book.spine.iter().map(|s| s.size).sum();
-                        self.go_to_fraction((n as f64 - 0.5) * 1500.0 / bytes.max(1) as f64)?;
-                    }
-                }
+                self.go_to_number(n)?;
                 self.moved()
             }
             Ask::Back => self.through_history(true),
@@ -523,8 +506,11 @@ impl<'a, P: Clone> Reader<'a, P> {
                 if self.flows() { self.scroll(y)? } else { self.over.1 += y }
                 self.keep_over()?;
                 if (self.at, self.over) == before {
-                    return Ok(());
+                    // At the end of a chapter scrolled by itself: wheeling on, after letting go of it there, turns to the next.
+                    let rested = self.pulled.replace(Instant::now()).is_some_and(|p| p.elapsed() > SETTLED);
+                    return if self.by_chapter() && rested && y != 0.0 { self.turn_chapter(y > 0.0) } else { Ok(()) };
                 }
+                self.pulled = Some(Instant::now());
                 self.moving |= self.flows();
                 self.show()
             }
@@ -616,7 +602,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let g = Geometry::new(style);
                 let sheet = style::sheet(style, &g);
                 // What its pictures are drawn with is in no sheet.
-                let colors = (style.paper, style.ink, s.invert_img_color_in_dark, s.override_color);
+                let colors = (style.paper, style.ink, s.invert_img_color_in_dark, s.override_color, s.remove_blank_lines, &s.ignore_publisher_fonts);
                 format!("{g:?} {} {} {} {} {} {colors:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
             }
             Doc::Pdf { .. } => format!(
@@ -629,12 +615,16 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     fn restyle(&mut self, style: PageStyle) -> Result<()> {
         let look = Self::look(&self.doc, &style);
+        self.numbered &= self.style.settings.stable_page_numbers == style.settings.stable_page_numbers;
         self.style = style;
         if self.look == look {
             self.over_page = None;
             return self.show();
         }
         self.look = look;
+        self.fonts = fonts::of(&self.style.settings);
+        self.screens = Default::default();
+        self.numbered = false;
         self.sections.clear();
         self.spoken = None;
         if let Some(r) = &mut self.aloud {
@@ -784,8 +774,31 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// Where the window on the strip starts in the page area, and how high it is.
     fn window(&self) -> (f32, f32) {
-        let top = if matches!(self.doc, Doc::Pdf { .. }) { 0.0 } else { Geometry::band(&self.style.settings) };
-        (top, self.style.height - top)
+        let s = &self.style.settings;
+        let top = if matches!(self.doc, Doc::Pdf { .. }) { 0.0 } else { Geometry::band(s) };
+        (top, self.style.height - top - Geometry::band_below(s))
+    }
+
+    /// Whether each chapter is a strip of its own.
+    fn by_chapter(&self) -> bool {
+        self.flows() && self.style.settings.no_continuous_scroll && matches!(self.doc, Doc::Epub(_))
+    }
+
+    /// What follows a tile on its strip.
+    fn next_on_strip(&mut self, at: At, by: isize) -> Result<Option<At>> {
+        let next = self.after(at, by)?;
+        Ok(next.filter(|n| n.0 == at.0 || !self.by_chapter()))
+    }
+
+    fn turn_chapter(&mut self, forward: bool) -> Result<()> {
+        let to = if forward { Some(self.at.0 + 1).filter(|i| *i < self.sections_of_book()) } else { self.at.0.checked_sub(1) };
+        let Some(to) = to else { return Ok(()) };
+        self.pulled = None;
+        // Back into a chapter is to its end.
+        self.at = (to, if forward { 0 } else { self.tiles(to)? - 1 });
+        self.over = (0.0, if forward { 0.0 } else { self.height_of(self.at)? });
+        self.scroll(0.0)?;
+        self.moved()
     }
 
     /// How large a page of a PDF is in a strip.
@@ -808,7 +821,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let room = self.window().1;
         let (mut out, mut end) = (vec![at], self.height_of(at)? - past);
         while end < room {
-            let Some(next) = self.after(*out.last().unwrap(), 1)? else { break };
+            let Some(next) = self.next_on_strip(*out.last().unwrap(), 1)? else { break };
             out.push(next);
             end += self.height_of(next)?;
         }
@@ -822,7 +835,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let room = self.window().1;
         let (mut at, mut left) = (self.at, self.height_of(self.at)? - self.over.1);
         while left < room {
-            let Some(next) = self.after(at, 1)? else { return self.scroll_on(left - room) };
+            let Some(next) = self.next_on_strip(at, 1)? else { return self.scroll_on(left - room) };
             at = next;
             left += self.height_of(at)?;
         }
@@ -832,7 +845,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn scroll_on(&mut self, by: f32) -> Result<()> {
         let mut y = self.over.1 + by;
         while y < 0.0 {
-            match self.after(self.at, -1)? {
+            match self.next_on_strip(self.at, -1)? {
                 Some(before) if before != self.at => {
                     self.at = before;
                     y += self.height_of(before)?;
@@ -845,7 +858,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             if y < height {
                 break;
             }
-            let Some(next) = self.after(self.at, 1)? else { break };
+            let Some(next) = self.next_on_strip(self.at, 1)? else { break };
             self.at = next;
             y -= height;
         }
@@ -886,7 +899,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             return Ok(false);
         }
         let end = self.places(&screen).last().map_or(0.0, |p| p.0.y + p.0.height);
-        Ok(if self.flows() { end <= self.style.height + 2.0 } else { matches!(self.doc, Doc::Epub(_)) })
+        Ok(if self.flows() { end <= self.window().0 + self.window().1 + 2.0 } else { matches!(self.doc, Doc::Epub(_)) })
     }
 
     /// Goes to a place in a chapter: its page, or in a strip a little above it, as in Readest.
@@ -940,9 +953,11 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     fn turn(&mut self, by: isize) -> Result<()> {
         if self.flows() {
-            let far = self.window_of_lines(by > 0)?;
+            let before = (self.at, self.over);
+            let kept = if matches!(self.doc, Doc::Pdf { .. }) { self.style.settings.scrolling_overlap } else { 0.0 };
+            let far = (self.window_of_lines(by > 0)? - kept).max(20.0);
             self.scroll(far * by as f32)?;
-            return self.moved();
+            return if self.by_chapter() && (self.at, self.over) == before { self.turn_chapter(by > 0) } else { self.moved() };
         }
         // First to the rest of a page that is higher than the window.
         let (before, room) = (self.over, self.style.height * 0.9);
@@ -1608,11 +1623,12 @@ impl<'a, P: Clone> Reader<'a, P> {
         let marked = [self.found.clone(), self.reached.clone(), self.spoken.clone()].map(|part| part.map_or(Ok(Vec::new()), |part| self.rects(&part)));
         let [found, reached, spoken] = marked;
         let (found, reached, spoken) = (found?, reached?, spoken?);
-        let (number, numbers) = (self.number()?, self.numbers());
+        let ((number, numbers), printed, contents) = (self.told_number()?, self.printed()?, self.contents_entry());
+        let left = self.left(contents)?;
         let (i, part) = self.progress()?;
         let progress = match &self.doc {
             Doc::Epub(book) => book.progress(i, part),
-            Doc::Pdf { .. } => number as f64 / numbers as f64,
+            Doc::Pdf { pdf, .. } => (i + 1) as f64 / pdf.pages() as f64,
         };
         let back = self.back.last().cloned().map(|cfi| {
             let section = cfi::section(&cfi).unwrap_or(0);
@@ -1620,9 +1636,9 @@ impl<'a, P: Clone> Reader<'a, P> {
         });
         let (ink, picked) = self.inked()?;
         let page = Page {
-            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, progress, found, reached, spoken, back,
+            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, printed, left, progress, found, reached, spoken, back,
             note: self.popup(),
-            contents: self.contents_entry(),
+            contents,
             highlights: self.shown.clone(),
             bookmarked: !self.marks_here("bookmark")?.is_empty(),
             can_go_forward: !self.forward.is_empty(),
@@ -1636,23 +1652,18 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// The last contents entry at or before the page shown.
     fn contents_entry(&mut self) -> Option<usize> {
-        let (i, before) = self.stand().ok()?;
-        let (flows, above) = (self.flows(), self.above());
-        let toc: Vec<(usize, Option<String>)> = self.toc().iter().map(|t| (t.section, t.fragment.clone())).collect();
-        (0..toc.len()).rev().find(|&k| match &toc[k] {
-            (section, _) if *section != i => *section < i,
-            (_, None) => true,
-            (_, Some(f)) => self.section(i).ok().and_then(|s| s.point_of_fragment(f).map(|at| {
-                if flows { at.1 <= before + above + 1.0 } else { s.tile_of(at) as f32 <= before }
-            })).unwrap_or(true),
-        })
+        let list: Vec<_> = self.toc().iter().map(|t| (t.section, t.fragment.clone())).collect();
+        self.last_before(&list)
     }
 
     /// Paints a tile of one of the screens around this one that isn't yet. False when they all are.
     fn paint_ahead(&mut self) -> bool {
         // A chapter that fails to load says so when the reader gets to it.
         let mut around: Vec<At> = self.screen(self.at).unwrap_or_default();
-        if self.flows() {
+        // Pages zoomed far in take a hundred MB and more each: only those seen are kept then.
+        let window = self.style.width * self.style.height;
+        if self.places(&around).iter().any(|(r, _)| self.zoom > 1.0 && r.width * r.height > 4.0 * window) {
+        } else if self.flows() {
             // Tiles of a strip are about as high as the window.
             for (from, by) in [(around.last(), 1), (around.first(), -1), (around.last(), 2)].map(|(at, by)| (at.copied(), by)) {
                 around.extend(from.and_then(|at| self.after(at, by).ok().flatten()));
@@ -1672,19 +1683,6 @@ impl<'a, P: Clone> Reader<'a, P> {
             Some(at) => self.painted(at).is_ok(),
             None => false,
         }
-    }
-
-    /// Works out the page numbers in the contents, once.
-    fn number_contents(&mut self) -> bool {
-        if std::mem::replace(&mut self.numbered, true) {
-            return false;
-        }
-        let numbers = match &self.doc {
-            Doc::Pdf { pdf, .. } => pdf.toc.iter().map(|t| t.section as u64 + 1).collect(),
-            Doc::Epub(book) => book.toc.iter().map(|t| book.location(t.section, t.fragment.as_deref().map_or(0.0, |f| book.fragment_at(t.section, f)))).collect(),
-        };
-        (self.tell)(Tell::Numbers(numbers));
-        true
     }
 
     /// False when there was nothing to save.

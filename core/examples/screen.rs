@@ -21,7 +21,7 @@ fn main() {
     let style = PageStyle { width, height, scale, paper, ink, link: [0, 0x66, 0xcc], dark, settings };
 
     let t = Instant::now();
-    reader::fonts();
+    readest_core::fonts::warm();
     println!("fonts {:?}", t.elapsed());
     let dir = std::env::temp_dir().join(format!("readest-screen-{}", std::process::id()));
     let mut library = Library::open(dir.clone()).unwrap();

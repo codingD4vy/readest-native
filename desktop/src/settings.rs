@@ -1,13 +1,19 @@
-//! The settings dialog: Font, Layout, Theme, Behavior and Custom, as in Readest.
+//! The settings dialog, as in Readest: its frame, and the rows its pages are made of.
+
+mod behavior;
+mod font;
+mod layout;
+pub use behavior::QUICK;
+pub use font::FontList;
 
 use crate::{
     Menu, Readest,
     dialogs::Dialog,
     theme::{self, THEMES, Theme},
-    ui::{self, Raised, card, heading, icon, row, switch},
+    ui::{self, Raised, card, heading, icon, noted, row, switch},
 };
 use gpui::{Anchor, AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, uniform_list};
-use readest_core::{library::Settings, reader};
+use readest_core::library::Settings;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tab {
@@ -17,6 +23,20 @@ pub enum Tab {
     Behavior,
     Voice,
     Custom,
+}
+
+/// A page behind a row of one of those.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sub {
+    /// Whether they are being deleted.
+    Fonts(bool),
+}
+
+/// The lines of a list to choose from.
+pub type Options = Vec<(SharedString, SharedString)>;
+
+pub fn options<const N: usize>(all: [(&'static str, &'static str); N]) -> Options {
+    all.map(|(value, label)| (value.into(), label.into())).to_vec()
 }
 
 const TABS: [(Tab, &str, &str); 6] = [
@@ -36,12 +56,18 @@ impl Tab {
             ($($name:ident)*) => {{ $(s.$name = d.$name;)* }};
         }
         match self {
-            Tab::Font => back!(default_font serif_font sans_serif_font monospace_font default_font_size minimum_font_size font_weight override_font),
+            Tab::Font => back!(default_font serif_font sans_serif_font monospace_font default_font_size minimum_font_size font_weight override_font
+                ignore_publisher_fonts default_c_j_k_font),
             Tab::Layout => back!(use_book_layout override_layout paragraph_margin line_height word_spacing letter_spacing text_indent
-                full_justification hyphenation margin_top_px margin_bottom_px margin_left_px margin_right_px gap_percent max_column_count
-                max_inline_size show_header show_footer progress_style),
+                full_justification hyphenation remove_blank_lines margin_top_px margin_bottom_px margin_left_px margin_right_px compact_margin_top_px
+                compact_margin_bottom_px compact_margin_left_px compact_margin_right_px gap_percent column_gap_px max_column_count max_inline_size
+                max_block_size show_header show_footer show_remaining_time show_remaining_pages show_progress_info progress_style reference_page_count
+                show_sticky_progress_bar solid_scrolled_footer show_current_time use24_hour_clock show_current_battery_status show_battery_percentage
+                header_footer_font_size header_footer_text_color header_footer_background header_footer_bg_opacity),
             Tab::Theme => back!(theme_mode theme_color override_color invert_img_color_in_dark highlight_opacity tts_highlight_granularity tts_highlight_style),
-            Tab::Behavior => back!(scrolled disable_click fullscreen_click_area swap_click_area is_eink is_color_eink hide_bookshelf_page_buttons),
+            Tab::Behavior => back!(scrolled no_continuous_scroll scrolling_overlap hide_scrollbar disable_click fullscreen_click_area swap_click_area
+                disable_double_click show_pagination_buttons stable_page_numbers enable_annotation_quick_actions show_instant_draw_button copy_with_citation
+                is_eink),
             Tab::Voice => back!(tts_player_style),
             Tab::Custom => back!(user_stylesheet),
         }
@@ -52,37 +78,139 @@ impl Readest {
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         let css = self.settings.user_stylesheet.clone();
         self.css.update(cx, |f, cx| f.set(css, cx));
-        self.menu = None;
+        (self.menu, self.sub) = (None, None);
+        self.show_fonts(cx);
         self.dialog = Some(Dialog::Settings(self.tab));
     }
 
     /// A setting that is on or off.
     fn toggle(&self, label: &'static str, on: bool, cx: &mut Context<Self>, set: fn(&mut Settings, bool)) -> AnyElement {
-        row(label, switch(label, on, &self.theme).on_click(cx.listener(move |this, _, _, cx| {
-            this.set(|s| set(s, !on));
-            cx.notify();
-        })))
+        self.toggle_if(true, label, on, cx, set)
     }
 
     /// One that means something only while another is on.
-    fn toggle_if(&self, on: bool, label: &'static str, is: bool, cx: &mut Context<Self>, set: fn(&mut Settings, bool)) -> AnyElement {
-        if on { self.toggle(label, is, cx, set) } else { div().w_full().opacity(0.4).child(row(label, switch(label, is, &self.theme).cursor_default())).into_any_element() }
+    fn toggle_if(&self, can: bool, label: &'static str, on: bool, cx: &mut Context<Self>, set: fn(&mut Settings, bool)) -> AnyElement {
+        self.toggle_noted(can, label, "", on, cx, move |s, on| set(s, on))
+    }
+
+    /// One that says more of itself.
+    fn toggle_noted(&self, can: bool, label: &'static str, note: &'static str, on: bool, cx: &mut Context<Self>, set: impl Fn(&mut Settings, bool) + 'static) -> AnyElement {
+        let knob = switch(label, on, &self.theme);
+        let knob = if can {
+            knob.on_click(cx.listener(move |this, _, _, cx| {
+                this.set(|s| set(s, !on));
+                cx.notify();
+            }))
+        } else {
+            knob.cursor_default()
+        };
+        dim(can, noted(label, note, knob, &self.theme))
     }
 
     fn number(&self, label: &'static str, value: f32, step: f32, range: (f32, f32), cx: &mut Context<Self>, set: fn(&mut Settings, f32)) -> AnyElement {
-        row(label, self.stepper(label, value, step, range, cx, move |this, value, _| this.set(|s| set(s, value))))
+        self.number_if(true, label, value, step, range, cx, set)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn number_if(
+        &self, can: bool, label: &'static str, value: f32, step: f32, range: (f32, f32), cx: &mut Context<Self>, set: impl Fn(&mut Settings, f32) + Clone + 'static,
+    ) -> AnyElement {
+        let range = if can { range } else { (value, value) };
+        dim(can, row(label, self.stepper(label, value, step, range, cx, move |this, value, _| this.set(|s| set(s, value)))))
     }
 
     /// A setting that is one of several.
-    fn choice(
-        &self, label: &'static str, now: &str, options: Vec<(SharedString, SharedString)>, cx: &mut Context<Self>, set: fn(&mut Settings, String),
+    fn choice(&self, label: &'static str, now: &str, options: Options, cx: &mut Context<Self>, set: impl Fn(&mut Settings, String) + Clone + 'static) -> AnyElement {
+        self.choice_if(true, label, now, options, cx, set)
+    }
+
+    fn choice_if(
+        &self, can: bool, label: &'static str, now: &str, options: Options, cx: &mut Context<Self>, set: impl Fn(&mut Settings, String) + Clone + 'static,
     ) -> AnyElement {
-        row(label, self.select(label, now, options, false, cx, move |this, value, _| this.set(|s| set(s, value))))
+        dim(can, row(label, div().max_w(gpui::relative(0.6)).child(self.value(can, label, now, options, cx, move |this, value, _| this.set(|s| set(s, value))))))
+    }
+
+    /// The value something has, which opens the others.
+    fn value(
+        &self, can: bool, id: impl Into<SharedString>, now: &str, options: Options, cx: &mut Context<Self>,
+        set: impl Fn(&mut Self, String, &mut Context<Self>) + Clone + 'static,
+    ) -> Div {
+        let (t, id) = (self.theme, id.into());
+        let open = self.menu == Some(Menu::Choice(id.clone()));
+        let shown = options.iter().find(|o| o.0 == now).map_or_else(|| SharedString::from(now.to_owned()), |o| o.1.clone());
+        let button = div()
+            .id(id.clone())
+            .role(gpui::Role::ComboBox)
+            .aria_label(id.clone())
+            .h_9()
+            .pl_2()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .child(div().min_w_0().truncate().child(shown))
+            .child(icon("MdArrowDropDown", 20., t.faint(0.55)))
+            .when(can, |el| {
+                el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = Some(Menu::Choice(id.clone()));
+                    cx.notify();
+                }))
+            });
+        let lines = open.then(|| {
+            let lines = options.into_iter().map(|(value, label)| {
+                let (on, set) = (value == now, set.clone());
+                self.pick(label, ui::check(on), cx, move |this, _, cx| set(this, value.to_string(), cx)).py(px(6.)).pr_3()
+            });
+            ui::drop_down(Anchor::TopRight, ui::menu(&t).min_w(px(140.)).p(px(6.)).children(lines.collect::<Vec<_>>()))
+        });
+        div().relative().child(button).children(lines)
+    }
+
+    /// A row that leads to a page of its own.
+    fn leads(&self, title: &'static str, status: impl Into<SharedString>, cx: &mut Context<Self>, to: Sub) -> AnyElement {
+        let (t, status) = (&self.theme, status.into());
+        div()
+            .id(title)
+            .role(gpui::Role::Button)
+            .aria_label(title)
+            .w_full()
+            .py(px(16.))
+            .flex()
+            .items_center()
+            .gap_3()
+            .cursor_pointer()
+            .child(
+                div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).when(!status.is_empty(), |el| {
+                    el.child(div().truncate().text_size(px(11.9)).line_height(px(17.)).text_color(t.faint(0.65)).child(status))
+                }),
+            )
+            .child(icon("MdChevronRight", 20., t.faint(0.5)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sub = Some(to);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// Above such a page: the one it belongs to, to go back to, and its name.
+    fn trail(&self, from: &'static str, title: &'static str, cx: &mut Context<Self>) -> Div {
+        div()
+            .mt_4()
+            .mb_6()
+            .h_8()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().font_weight(FontWeight::SEMIBOLD).child(from).on_click(cx.listener(|this, _, _, cx| {
+                this.sub = None;
+                cx.notify();
+            })))
+            .child(icon("MdChevronRight", 16., self.theme.faint(0.5)))
+            .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title))
     }
 
     /// One of several, on a button that opens them.
     pub fn select(
-        &self, id: impl Into<SharedString>, now: &str, options: Vec<(SharedString, SharedString)>, boxed: bool, cx: &mut Context<Self>,
+        &self, id: impl Into<SharedString>, now: &str, options: Options, boxed: bool, cx: &mut Context<Self>,
         set: impl Fn(&mut Self, String, &mut Context<Self>) + Clone + 'static,
     ) -> Div {
         let (t, id) = (self.theme, id.into());
@@ -151,7 +279,7 @@ impl Readest {
                 .when(on, |el| el.bg(t.base300).child(icon(name, 20., t.text)).child(label))
                 .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.6))).child(icon(name, 20., t.text)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    (this.tab, this.theme_editor) = (to, None);
+                    (this.tab, this.theme_editor, this.sub) = (to, None, None);
                     this.dialog = Some(Dialog::Settings(to));
                     cx.notify();
                 }))
@@ -180,7 +308,20 @@ impl Readest {
                                 this.css.update(cx, |f, cx| f.set("", cx));
                             }
                         });
-                        el.child(ui::drop_down(Anchor::TopRight, ui::menu(&t).child(reset)))
+                        let (book, all) = (self.reader.is_some(), self.settings.is_global);
+                        let scope = |label: &'static str, on: bool, to: bool, cx: &mut Context<Self>| match book {
+                            true => self.pick(label, ui::check(on), cx, move |this, _, _| this.set(|s| s.is_global = to)),
+                            false => ui::item(label, ui::check(on), &t).opacity(0.5).cursor_default(),
+                        };
+                        let menu = ui::menu(&t).child(scope("Apply to All Books", !book || all, true, cx)).child(scope("Apply to This Book", book && !all, false, cx)).child(reset);
+                        let menu = menu.when(tab == Tab::Font, |el| {
+                            el.child(self.pick("Clear Custom Fonts", "", cx, |this, _, _| {
+                                readest_core::library::lock(&this.library).remove_fonts(|_| true);
+                                this.set(|_| ());
+                            }))
+                            .child(self.pick("Manage Custom Fonts", "", cx, |this, _, _| this.sub = Some(Sub::Fonts(false))))
+                        });
+                        el.child(ui::drop_down(Anchor::TopRight, menu))
                     }),
             )
             .child(ui::round("MdClose", 24., 16., "Close", &t).bg(t.base300.opacity(0.65)).ml_2().mr_2().on_click(cx.listener(|this, _, window, cx| {
@@ -188,6 +329,7 @@ impl Readest {
                 cx.notify();
             })));
         let page = match tab {
+            Tab::Font if let Some(Sub::Fonts(deleting)) = self.sub => self.fonts_page(deleting, cx),
             Tab::Font => self.font_tab(cx),
             Tab::Layout => self.layout_tab(cx),
             Tab::Theme => match &self.theme_editor {
@@ -211,71 +353,10 @@ impl Readest {
                     .bg(t.base200)
                     .h(px(533.))
                     .child(bar)
-                    .child(ui::scrolls(div().flex_1(), div().id(("tab", tab as usize + if self.theme_editor.is_some() { 10 } else { 0 })).px(px(59.)).pb_6().child(page)).pages())
+                    .child(ui::scrolls(div().flex_1(), div().id(("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 } else { 0 })).px(px(59.)).pb_6().child(page)).pages())
                     .children(self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx))),
             )
             .into_any_element()
-    }
-
-    fn font_tab(&self, cx: &mut Context<Self>) -> Div {
-        let (t, s) = (&self.theme, &self.settings);
-        let fonts: Vec<(SharedString, SharedString)> = reader::font_names().into_iter().map(|f| (f.clone().into(), f.into())).collect();
-        let kinds = [("Serif", "Serif Font"), ("Sans-serif", "Sans-Serif Font")].map(|(v, l)| (v.into(), l.into())).to_vec();
-        div()
-            .child(div().px_4().py_3().child(self.toggle("Override Book Font", s.override_font, cx, |s, on| s.override_font = on)))
-            .child(heading("Font Size", t).mt_2())
-            .child(card([
-                self.number("Default Font Size", s.default_font_size, 1., (s.minimum_font_size, 120.), cx, |s, v| s.default_font_size = v),
-                self.number("Minimum Font Size", s.minimum_font_size, 1., (1., 120.), cx, |s, v| {
-                    (s.minimum_font_size, s.default_font_size) = (v, s.default_font_size.max(v));
-                }),
-            ], t))
-            .child(heading("Font Weight", t))
-            .child(card([self.number("Font Weight", s.font_weight, 100., (100., 900.), cx, |s, v| s.font_weight = v)], t))
-            .child(heading("Preferred Font", t))
-            .child(card([
-                self.choice("Font Category", &s.default_font, kinds, cx, |s, v| s.default_font = v),
-                self.choice("Serif Font", &s.serif_font, fonts.clone(), cx, |s, v| s.serif_font = v),
-                self.choice("Sans-Serif Font", &s.sans_serif_font, fonts.clone(), cx, |s, v| s.sans_serif_font = v),
-                self.choice("Monospace Font", &s.monospace_font, fonts, cx, |s, v| s.monospace_font = v),
-            ], t))
-    }
-
-    fn layout_tab(&self, cx: &mut Context<Self>) -> Div {
-        let (t, s) = (&self.theme, &self.settings);
-        let mut paragraph = vec![self.toggle("Use Book Layout", s.use_book_layout, cx, |s, on| s.use_book_layout = on)];
-        if !s.use_book_layout {
-            paragraph.extend([
-                self.number("Paragraph Margin", s.paragraph_margin, 0.1, (0., 4.), cx, |s, v| s.paragraph_margin = v),
-                self.number("Line Spacing", s.line_height, 0.1, (1., 3.), cx, |s, v| s.line_height = v),
-                self.number("Word Spacing", s.word_spacing, 0.5, (-4., 8.), cx, |s, v| s.word_spacing = v),
-                self.number("Letter Spacing", s.letter_spacing, 0.5, (-2., 4.), cx, |s, v| s.letter_spacing = v),
-                self.number("Text Indent", s.text_indent, 1., (-2., 4.), cx, |s, v| s.text_indent = v),
-                self.toggle("Full Justification", s.full_justification, cx, |s, on| s.full_justification = on),
-                self.toggle("Hyphenation", s.hyphenation, cx, |s, on| s.hyphenation = on),
-            ]);
-        }
-        let styles = [("fraction", "Page Number"), ("percentage", "Percentage")].map(|(v, l)| (v.into(), l.into())).to_vec();
-        div()
-            .child(div().px_4().py_3().child(self.toggle("Override Book Layout", s.override_layout, cx, |s, on| s.override_layout = on)))
-            .child(heading("Paragraph", t).mt_2())
-            .child(card(paragraph, t))
-            .child(heading("Page", t))
-            .child(card([
-                self.number("Top Margin (px)", s.margin_top_px, 4., (16., 144.), cx, |s, v| s.margin_top_px = v),
-                self.number("Bottom Margin (px)", s.margin_bottom_px, 4., (16., 144.), cx, |s, v| s.margin_bottom_px = v),
-                self.number("Left Margin (px)", s.margin_left_px, 4., (0., 144.), cx, |s, v| s.margin_left_px = v),
-                self.number("Right Margin (px)", s.margin_right_px, 4., (0., 144.), cx, |s, v| s.margin_right_px = v),
-                self.number("Additional Margin (%)", s.gap_percent, 1., (0., 30.), cx, |s, v| s.gap_percent = v),
-                self.number("Maximum Number of Columns", s.max_column_count as f32, 1., (1., 4.), cx, |s, v| s.max_column_count = v as usize),
-                self.number("Maximum Column Width", s.max_inline_size, 50., (200., 9999.), cx, |s, v| s.max_inline_size = v),
-            ], t))
-            .child(heading("Header & Footer", t))
-            .child(card([
-                self.toggle("Show Header", s.show_header, cx, |s, on| s.show_header = on),
-                self.toggle("Show Footer", s.show_footer, cx, |s, on| s.show_footer = on),
-                self.choice("Reading Progress Style", &s.progress_style, styles, cx, |s, v| s.progress_style = v),
-            ], t))
     }
 
     fn theme_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -375,7 +456,7 @@ impl Readest {
                 self.choice(
                     "Style",
                     &s.tts_highlight_style,
-                    [("highlight", "Highlighter"), ("underline", "Underline"), ("strikethrough", "Strikethrough"), ("squiggly", "Squiggly"), ("outline", "Outline")].map(|(v, l)| (v.into(), l.into())).to_vec(),
+                    options([("highlight", "Highlighter"), ("underline", "Underline"), ("strikethrough", "Strikethrough"), ("squiggly", "Squiggly"), ("outline", "Outline")]),
                     cx,
                     |s, v| s.tts_highlight_style = v,
                 ),
@@ -384,29 +465,10 @@ impl Readest {
 
     fn voice_tab(&self, cx: &mut Context<Self>) -> Div {
         let (t, s) = (&self.theme, &self.settings);
-        let styles = [("full", "Full"), ("minimal", "Minimal")].map(|(v, l)| (v.into(), l.into())).to_vec();
+        let styles = options([("full", "Full"), ("minimal", "Minimal")]);
         div()
             .child(heading("Media Info", t).mt_3())
             .child(card([self.choice("Player Style", &s.tts_player_style, styles, cx, |s, v| s.tts_player_style = v)], t))
-    }
-
-    fn behavior_tab(&self, cx: &mut Context<Self>) -> Div {
-        let (t, s) = (&self.theme, &self.settings);
-        div()
-            .child(heading("Scroll", t).mt_3())
-            .child(card([self.toggle("Scrolled Mode", s.scrolled, cx, |s, on| s.scrolled = on)], t))
-            .child(heading("Pagination", t))
-            .child(card([
-                self.toggle("Click to Paginate", !s.disable_click, cx, |s, on| s.disable_click = !on),
-                self.toggle("Click Both Sides", s.fullscreen_click_area, cx, |s, on| s.fullscreen_click_area = on),
-                self.toggle("Swap Click Sides", s.swap_click_area, cx, |s, on| s.swap_click_area = on),
-            ], t))
-            .child(heading("Device", t))
-            .child(card([
-                self.toggle("E-Ink Mode", s.is_eink, cx, |s, on| s.is_eink = on),
-                self.toggle_if(s.is_eink, "Color E-Ink Mode", s.is_color_eink, cx, |s, on| s.is_color_eink = on),
-                self.toggle_if(s.is_eink, "Hide Bookshelf Buttons", s.hide_bookshelf_page_buttons, cx, |s, on| s.hide_bookshelf_page_buttons = on),
-            ], t))
     }
 
     fn custom_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -442,4 +504,9 @@ impl Readest {
             div().relative().h(px(200.)).p_4().rounded(px(16.)).bg(t.base100).child(self.css.clone()).when(changed, |el| el.child(apply)),
         )
     }
+}
+
+/// A row that can't be used now is seen to be so.
+fn dim(can: bool, row: AnyElement) -> AnyElement {
+    if can { row } else { div().w_full().opacity(0.5).child(row).into_any_element() }
 }

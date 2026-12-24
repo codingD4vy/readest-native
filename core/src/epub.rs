@@ -19,6 +19,8 @@ pub struct Book {
     pub metadata: Metadata,
     pub spine: Vec<SpineItem>,
     pub toc: Vec<TocItem>,
+    /// Where the pages of the printed book are, if it says so.
+    pub pages: Vec<TocItem>,
     pub cover: Option<String>,
     zip: Mutex<ZipArchive<BufReader<File>>>,
 }
@@ -133,23 +135,29 @@ impl Book {
         }
         let sections: HashMap<&str, usize> =
             book.0.iter().enumerate().map(|(i, s)| (s.path.as_str(), i)).collect();
-        let mut toc = Vec::new();
+        let (mut toc, mut pages) = (Vec::new(), Vec::new());
         if let Some(nav) = nav
             && let Ok(text) = read(&mut zip, &nav) {
-                let _ = xml(&text, |d| nav_toc(d, &nav, &sections, &mut toc));
+                let _ = xml(&text, |d| {
+                    nav_toc(d, "toc", &nav, &sections, &mut toc);
+                    nav_toc(d, "page-list", &nav, &sections, &mut pages);
+                });
             }
-        if let (true, Some(ncx)) = (toc.is_empty(), ncx)
+        if let (true, Some(ncx)) = (toc.is_empty() || pages.is_empty(), ncx)
             && let Ok(text) = read(&mut zip, &ncx) {
                 let _ = xml(&text, |d| {
-                    if let Some(map) = find(d.root(), "navMap") {
-                        ncx_toc(map, &ncx, &sections, 0, &mut toc);
+                    if let (true, Some(map)) = (toc.is_empty(), find(d.root(), "navMap")) {
+                        ncx_toc(map, "navPoint", &ncx, &sections, 0, &mut toc);
+                    }
+                    if let (true, Some(list)) = (pages.is_empty(), find(d.root(), "pageList")) {
+                        ncx_toc(list, "pageTarget", &ncx, &sections, 0, &mut pages);
                     }
                 });
             }
         let (spine, metadata, cover) = book;
         let title = metadata.title.clone();
         let author = list_names(&metadata.authors, metadata.languages.first().map_or("en", |l| l));
-        Ok(Self { title, author, metadata, spine, toc, cover, zip: Mutex::new(zip) })
+        Ok(Self { title, author, metadata, spine, toc, pages, cover, zip: Mutex::new(zip) })
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
@@ -327,12 +335,13 @@ fn texts(n: Node) -> String {
     n.descendants().filter(Node::is_text).filter_map(|t| t.text()).collect()
 }
 
-fn nav_toc(d: &Document, from: &str, sections: &HashMap<&str, usize>, out: &mut Vec<TocItem>) {
+fn nav_toc(d: &Document, what: &str, from: &str, sections: &HashMap<&str, usize>, out: &mut Vec<TocItem>) {
     let is_toc = |n: &Node| {
-        n.attributes().any(|a| a.name() == "type" && a.value().split_whitespace().any(|t| t == "toc"))
+        n.attributes().any(|a| a.name() == "type" && a.value().split_whitespace().any(|t| t == what))
     };
     let navs: Vec<_> = all(d.root(), "nav").collect();
-    let Some(nav) = navs.iter().find(|n| is_toc(n)).or(navs.first()) else { return };
+    let first = navs.first().filter(|_| what == "toc");
+    let Some(nav) = navs.iter().find(|n| is_toc(n)).or(first) else { return };
     for a in all(*nav, "a") {
         let depth = a.ancestors().take_while(|n| n != nav).filter(|n| n.tag_name().name() == "ol").count();
         if let Some(href) = a.attribute("href") {
@@ -341,13 +350,13 @@ fn nav_toc(d: &Document, from: &str, sections: &HashMap<&str, usize>, out: &mut 
     }
 }
 
-fn ncx_toc(n: Node, from: &str, sections: &HashMap<&str, usize>, depth: usize, out: &mut Vec<TocItem>) {
-    for point in n.children().filter(|c| c.tag_name().name() == "navPoint") {
+fn ncx_toc(n: Node, kind: &str, from: &str, sections: &HashMap<&str, usize>, depth: usize, out: &mut Vec<TocItem>) {
+    for point in n.children().filter(|c| c.tag_name().name() == kind) {
         let child = |name| point.children().find(|c| c.tag_name().name() == name);
         if let (Some(label), Some(src)) = (child("navLabel"), child("content").and_then(|c| c.attribute("src"))) {
             out.extend(entry(texts(label), src, from, sections, depth));
         }
-        ncx_toc(point, from, sections, depth + 1, out);
+        ncx_toc(point, kind, from, sections, depth + 1, out);
     }
 }
 

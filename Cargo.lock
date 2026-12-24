@@ -5162,6 +5162,7 @@ dependencies = [
  "kurbo",
  "md-5 0.10.6",
  "memmap2",
+ "parley",
  "peniko",
  "percent-encoding",
  "regex",
@@ -5191,6 +5192,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "unicode-segmentation",
+ "zbus 5.19.0",
 ]
 
 [[package]]

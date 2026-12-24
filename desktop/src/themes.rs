@@ -1,15 +1,13 @@
 //! The editor of the reader's own themes: six colors and a name, as in Readest.
 
 use crate::{
-    Menu, Readest,
+    Readest,
+    color::hex,
     field::{Field, Typed},
     theme::{self, Theme},
     ui::{self, Raised},
 };
-use gpui::{
-    AnyElement, Bounds, Context, Div, DispatchPhase, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Subscription,
-    canvas, div, fill, hsla, linear_color_stop, linear_gradient, point, prelude::*, px, size,
-};
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, Subscription, div, prelude::*, px};
 use readest_core::{
     library::now,
     replica::{Colors, CustomTheme, Modes},
@@ -28,35 +26,7 @@ const TEMPLATES: [Six; 3] = [
 pub struct Editor {
     name: Entity<Field>,
     colors: Six,
-    /// Hue, saturation and value of the color being picked. Black has a hue here.
-    hsv: [f32; 3],
-    hex: Entity<Field>,
-    _heard: [Subscription; 2],
-}
-
-fn to_hsv(color: u32) -> [f32; 3] {
-    let [r, g, b] = theme::bytes(color).map(|c| f32::from(c) / 255.);
-    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
-    let d = most - least;
-    let hue = match () {
-        _ if d == 0. => 0.,
-        _ if most == r => ((g - b) / d).rem_euclid(6.),
-        _ if most == g => (b - r) / d + 2.,
-        _ => (r - g) / d + 4.,
-    };
-    [hue / 6., if most == 0. { 0. } else { d / most }, most]
-}
-
-fn from_hsv([h, s, v]: [f32; 3]) -> u32 {
-    let part = |n: f32| {
-        let k = (n + h * 6.) % 6.;
-        ((v - v * s * k.min(4. - k).clamp(0., 1.)) * 255.).round() as u32
-    };
-    part(5.) << 16 | part(3.) << 8 | part(1.)
-}
-
-fn hex(color: u32) -> String {
-    format!("#{color:06x}")
+    _named: Subscription,
 }
 
 impl Readest {
@@ -70,97 +40,9 @@ impl Readest {
         let name = cx.new(|cx| Field::new("Custom Theme", cx));
         let label = theme.map_or("Custom", |t| &t.label).to_owned();
         name.update(cx, |f, cx| f.set(label, cx));
-        let code = cx.new(|cx| Field::new("#", cx));
         let named = cx.subscribe(&name, |_, _, _: &Typed, cx| cx.notify());
-        let coded = cx.subscribe(&code, |this, field, typed: &Typed, cx| {
-            let read = theme::read(field.read(cx).text());
-            if let (Typed::Changed, Some(color), Some(Menu::Color(i))) = (typed, read, this.menu.clone()) && let Some(e) = &mut this.theme_editor && e.colors[i] != color {
-                (e.colors[i], e.hsv) = (color, to_hsv(color));
-                cx.notify();
-            }
-        });
-        self.theme_editor = Some(Editor { name, colors, hsv: [0.; 3], hex: code, _heard: [named, coded] });
+        self.theme_editor = Some(Editor { name, colors, _named: named });
         cx.notify();
-    }
-
-    fn pick_color(&mut self, i: usize, hsv: [f32; 3], cx: &mut Context<Self>) {
-        let Some(e) = &mut self.theme_editor else { return };
-        (e.hsv, e.colors[i]) = (hsv, from_hsv(hsv));
-        let (field, text) = (e.hex.clone(), hex(e.colors[i]));
-        field.update(cx, |f, cx| f.set(text, cx));
-        cx.notify();
-    }
-
-    /// The square and the bar to pick a color on.
-    fn render_color(&self, e: &Editor, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let [h, s, v] = e.hsv;
-        let this = cx.entity().downgrade();
-        let ring = move |at: gpui::Point<Pixels>, color: Hsla, window: &mut gpui::Window| {
-            let place = Bounds::new(at - point(px(10.), px(10.)), size(px(20.), px(20.)));
-            window.paint_quad(fill(place, color).corner_radii(px(10.)).border_widths(px(2.)).border_color(gpui::white()));
-        };
-        // Held once pressed, it follows the pointer past its edges too.
-        let area = move |id: &'static str, paint: fn(Bounds<Pixels>, f32, &mut gpui::Window), at: (f32, f32), color: Hsla, to: fn([f32; 3], f32, f32) -> [f32; 3]| {
-            let this = this.clone();
-            canvas(|_, _, _| (), move |b, _, window, cx| {
-                let held = window.use_keyed_state(id, cx, |_, _| false);
-                paint(b, h, window);
-                ring(b.origin + point(b.size.width * at.0, b.size.height * at.1), color, window);
-                let go = move |p: gpui::Point<Pixels>, cx: &mut gpui::App| {
-                    let part = |v: Pixels, of: Pixels| (v / of).clamp(0., 1.);
-                    let (x, y) = (part(p.x - b.origin.x, b.size.width), part(p.y - b.origin.y, b.size.height));
-                    let _ = this.update(cx, |this, cx| this.pick_color(i, to([h, s, v], x, y), cx));
-                };
-                let (press, drag, moved) = (held.clone(), held.clone(), go.clone());
-                window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture && e.button == MouseButton::Left && b.contains(&e.position) {
-                        press.update(cx, |held, _| *held = true);
-                        go(e.position, cx);
-                    }
-                });
-                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture && *drag.read(cx) {
-                        moved(e.position, cx);
-                    }
-                });
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture && *held.read(cx) {
-                        held.update(cx, |held, _| *held = false);
-                    }
-                });
-            })
-        };
-        let shades = area(
-            "shades",
-            |b, h, window| {
-                let clear = |c: Hsla| c.opacity(0.);
-                window.paint_quad(fill(b, hsla(h, 1., 0.5, 1.)));
-                window.paint_quad(fill(b, linear_gradient(90., linear_color_stop(gpui::white(), 0.), linear_color_stop(clear(gpui::white()), 1.))));
-                window.paint_quad(fill(b, linear_gradient(0., linear_color_stop(gpui::black(), 0.), linear_color_stop(clear(gpui::black()), 1.))));
-            },
-            (s, 1. - v),
-            theme::hsla(e.colors[i]),
-            |[h, ..], x, y| [h, x, 1. - y],
-        );
-        let hues = area(
-            "hues",
-            |b, _, window| {
-                for n in 0..6 {
-                    let part = Bounds::new(b.origin + point(b.size.width * (n as f32 / 6.), px(0.)), size(b.size.width / 6. + px(0.5), b.size.height));
-                    let color = |n: i32| hsla(n as f32 / 6., 1., 0.5, 1.);
-                    window.paint_quad(fill(part, linear_gradient(90., linear_color_stop(color(n), 0.), linear_color_stop(color(n + 1), 1.))));
-                }
-            },
-            (h, 0.5),
-            hsla(h, 1., 0.5, 1.),
-            |[_, s, v], x, _| [x.min(0.9999), s, v],
-        );
-        ui::menu(&t)
-            .w(px(220.))
-            .child(shades.w_full().h(px(150.)))
-            .child(hues.mt(px(10.)).w_full().h(px(20.)))
-            .child(div().mt(px(10.)).child(ui::input(&e.hex, &t).h_9().py(px(7.))))
     }
 
     pub fn render_theme_editor(&self, e: &Editor, cx: &mut Context<Self>) -> Div {
@@ -169,27 +51,12 @@ impl Readest {
             let [ink, paper, link] = [0, 1, 2].map(|n| theme::hsla(e.colors[from + n]));
             let rows = ["Text Color", "Background Color", "Link Color"].into_iter().enumerate().map(|(n, label)| {
                 let i = from + n;
-                let color = e.colors[i];
-                let swatch = div()
-                    .id(("color", i))
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("{title}: {label}"))
-                    .size_8()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(t.faint(0.2))
-                    .bg(theme::hsla(color))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = Some(Menu::Color(i));
-                        this.pick_color(i, to_hsv(color), cx);
-                    }));
-                let open = self.menu == Some(Menu::Color(i));
-                div().flex().items_center().justify_between().gap_2().child(div().flex_1().min_w_0().truncate().child(label)).child(
-                    div().relative().child(swatch).when(open, |el| {
-                        el.child(ui::drop_down(if from == 0 { gpui::Anchor::TopCenter } else { gpui::Anchor::TopRight }, self.render_color(e, i, cx)))
-                    }),
-                )
+                let swatch = self.color_input(format!("color-{i}"), format!("{title}: {label}"), e.colors[i], true, cx, move |this, color, _| {
+                    if let Some(e) = &mut this.theme_editor {
+                        e.colors[i] = color;
+                    }
+                });
+                div().flex().items_center().justify_between().gap_2().child(div().flex_1().min_w_0().truncate().child(label)).child(swatch)
             });
             let rows: Vec<_> = rows.collect();
             div().flex_1().min_w_0().p_3().rounded_lg().bg(t.base100).lined(&t).child(div().mb_3().text_center().font_weight(FontWeight::MEDIUM).child(title)).child(
@@ -256,10 +123,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colors_come_back_the_same() {
-        for c in TEMPLATES.into_iter().flatten().chain([0x000000, 0xffffff, 0xff0000, 0x00ff00, 0x0000ff, 0xff00ff, 0x123456]) {
-            assert_eq!((hex(from_hsv(to_hsv(c))), theme::read(&hex(c))), (hex(c), Some(c)));
-        }
+    fn colors_are_read() {
         assert_eq!((theme::read("#fa0"), theme::read("red"), theme::read("#12345")), (Some(0xffaa00), None, None));
     }
 }

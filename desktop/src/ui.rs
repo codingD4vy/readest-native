@@ -220,6 +220,14 @@ pub fn row(label: impl Into<SharedString>, control: impl IntoElement) -> AnyElem
     div().w_full().flex().items_center().gap_4().child(div().flex_1().min_w_0().child(label.into())).child(control).into_any_element()
 }
 
+/// One that says more of itself in a second line.
+pub fn noted(label: impl Into<SharedString>, note: &'static str, control: impl IntoElement, t: &Theme) -> AnyElement {
+    let words = div().flex_1().min_w_0().child(label.into()).when(!note.is_empty(), |el| {
+        el.child(div().truncate().text_size(px(11.2)).line_height(px(15.4)).text_color(t.faint(0.65)).child(note))
+    });
+    div().w_full().flex().items_center().gap_4().child(words).child(control).into_any_element()
+}
+
 pub fn heading(label: impl Into<SharedString>, t: &Theme) -> Div {
     div().mt_6().mb_2().pl_4().text_size(px(11.2)).line_height(px(16.8)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label.into())
 }

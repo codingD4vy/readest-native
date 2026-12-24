@@ -7,13 +7,15 @@ use crate::{
     dialogs::Dialog,
     drags_window,
     field::{Field, Typed},
+    settings::QUICK,
     sidebar::{Side, Tab},
+    status,
     theme::{self, Theme, bytes},
     ui::{self, Raised, icon, item, rule, shadow},
 };
 use futures::{StreamExt, channel::mpsc as news};
 use gpui::{
-    Anchor, Bounds, ClipboardItem, Context, CursorStyle, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    Anchor, AnyElement, Bounds, ClipboardItem, Context, CursorStyle, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, SharedString, Stateful, Task,
     Window, canvas, div, fill, point, prelude::*, px, size,
 };
@@ -46,14 +48,25 @@ struct Way {
     _until: Task<()>,
 }
 
+#[derive(Clone, Copy)]
+enum Did {
+    Bars,
+    Turn(isize),
+}
+
 pub struct Reader {
     pub book: Book,
     pub path: PathBuf,
     asks: mpsc::Sender<Ask>,
     pub contents: Arc<Vec<TocItem>>,
     pub numbers: Arc<Vec<u64>>,
+    /// Where chapters start, 0 to 1 through the book.
+    ticks: Arc<Vec<f64>>,
     /// A PDF: pages of a fixed size.
     pub fixed: bool,
+    /// It says where the pages of the printed book are.
+    pub printed: bool,
+    pub languages: Vec<String>,
     pub notes: Arc<Vec<Note>>,
     pub page: Option<Arc<Shot>>,
     pub style: PageStyle,
@@ -84,6 +97,14 @@ pub struct Reader {
     near: bool,
     pub bars: bool,
     hint: Option<(SharedString, Task<()>)>,
+    /// What the last click did, which a second one right after takes back.
+    did: Option<Did>,
+    /// The text being selected is for the quick action.
+    quick: bool,
+    /// Until the pointer goes away, for lying still.
+    idle: Option<Task<()>>,
+    /// Turns the clock.
+    _clock: Task<()>,
     /// The way back from a jump, and then on again, offered for a while.
     way: Option<Way>,
     slide: Option<f32>,
@@ -129,10 +150,21 @@ impl Reader {
                 }
             }
         });
+        let clock = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(10)).await;
+            let told = this.update(cx, |this, cx| {
+                if this.settings.show_footer && (this.settings.show_current_time || this.settings.show_current_battery_status) {
+                    cx.notify();
+                }
+            });
+            if told.is_err() {
+                break;
+            }
+        });
         Ok(Self {
-            book, path, asks, contents: Arc::default(), numbers: Arc::default(), fixed: false, notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
+            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, way: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(cx), drawing: None, negatives: Default::default(), _news: news,
+            bars: false, hint: None, did: None, quick: false, idle: None, _clock: clock, way: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(cx), drawing: None, negatives: Default::default(), _news: news,
         })
     }
 
@@ -185,9 +217,38 @@ impl Reader {
         (f32::from(p.x - o.x), f32::from(p.y - o.y))
     }
 
+    /// Where the text is from: author, title and year, the chapters down to it, and the printed page.
+    fn citation(&self) -> String {
+        let metadata = |key: &str| self.book.metadata.as_ref().and_then(|m| m.get(key)).and_then(|v| v.as_str()).map(str::to_owned);
+        // Only a plausible year: calibre writes 0101 for a book with no date.
+        let year = metadata("published").and_then(|p| p.split(|c: char| !c.is_ascii_digit()).find(|y| y.len() == 4 && ["1", "2"].iter().any(|c| y.starts_with(c))).map(str::to_owned));
+        let source = year.map_or_else(|| self.book.title.clone(), |y| format!("{} ({y})", self.book.title));
+        let page = self.page.as_ref();
+        let (mut path, mut depth) = (Vec::new(), usize::MAX);
+        for item in page.and_then(|p| p.contents).into_iter().flat_map(|i| self.contents[..=i].iter().rev()) {
+            if item.depth < depth {
+                (depth, path) = (item.depth, [vec![item.label.trim().to_owned()], path].concat());
+            }
+        }
+        path.retain(|l| !l.is_empty());
+        let number = page.and_then(|p| if self.fixed { Some(p.number.to_string()) } else { p.printed.as_ref().filter(|_| self.printed).map(|p| p.0.clone()) });
+        let parts = [self.book.author.clone(), source, path.join(" \u{203a} "), number.map(|n| format!("p. {n}")).unwrap_or_default()];
+        format!("\u{2014} {}", parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", "))
+    }
+
     pub fn chapter(&self, i: Option<usize>) -> String {
         i.and_then(|i| self.contents.get(i)).map(|c| c.label.clone()).unwrap_or_default()
     }
+}
+
+/// The pointer goes until it is moved, as it does for typing.
+fn hide_pointer(window: &mut Window, cx: &mut gpui::App) {
+    // ponytail: GPUI hides it only for a key with a letter; this one is no key's, and nothing hears it.
+    let keystroke = gpui::Keystroke { modifiers: Default::default(), key: "pointer-idle".into(), key_char: Some(String::new()), ..Default::default() };
+    // Once nothing is being changed: the app hears of it as of any key.
+    window.defer(cx, move |window, cx| {
+        window.dispatch_event(gpui::PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }), cx);
+    });
 }
 
 impl Readest {
@@ -226,11 +287,11 @@ impl Readest {
     fn told(&mut self, tell: Tell<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
         match tell {
-            Tell::Opened { contents, fixed } => {
+            Tell::Opened { contents, fixed, printed, languages } => {
                 r.side.list.reset(contents.len());
-                (r.contents, r.fixed) = (Arc::new(contents), fixed);
+                (r.contents, r.fixed, r.printed, r.languages) = (Arc::new(contents), fixed, printed, languages);
             }
-            Tell::Numbers(numbers) => r.numbers = Arc::new(numbers),
+            Tell::Numbers { contents, ticks } => (r.numbers, r.ticks) = (Arc::new(contents), Arc::new(ticks)),
             Tell::Page(page) => {
                 crate::times::arrived();
                 let here = r.page.as_ref().map(|p| (p.contents, p.number));
@@ -267,6 +328,9 @@ impl Readest {
                     (r.chosen, r.reading, r.writing) = (None, false, None);
                 }
                 r.selection = selection;
+                if std::mem::take(&mut r.quick) && r.selection.is_some() {
+                    self.quick_action(window, cx);
+                }
             }
             Tell::Spoken(rects) => r.listening.spoken = rects,
             Tell::Aloud(heard) => {
@@ -322,11 +386,13 @@ impl Readest {
         let Some(r) = &mut self.reader else { return };
         let across = x / r.style.width;
         if s.disable_click || (0.375..=0.625).contains(&across) {
-            r.bars = !r.bars;
+            (r.bars, r.did) = (!r.bars, Some(Did::Bars));
         } else if r.bars {
-            r.bars = false;
+            (r.bars, r.did) = (false, Some(Did::Bars));
         } else {
-            r.ask(Ask::Turn(if s.fullscreen_click_area || (across > 0.5) != s.swap_click_area { 1 } else { -1 }));
+            let by = if s.fullscreen_click_area || (across > 0.5) != s.swap_click_area { 1 } else { -1 };
+            r.did = Some(Did::Turn(by));
+            r.ask(Ask::Turn(by));
         }
     }
 
@@ -425,10 +491,32 @@ impl Readest {
 
     pub fn copy(&mut self, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
-        if let Some(text) = r.selection.as_ref().map(|s| s.text.clone()).or(r.shown().map(|h| h.text.clone())) {
+        if let Some(mut text) = r.selection.as_ref().map(|s| s.text.clone()).or(r.shown().map(|h| h.text.clone())) {
+            if self.settings.copy_with_citation {
+                text += &format!("\n\n{}", r.citation());
+            }
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             r.close_popups();
             self.say("Copied to clipboard", false, cx);
+        }
+    }
+
+    /// Does to what is selected what the reader set to be done at once.
+    fn quick_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = &self.settings;
+        let Some(action) = s.annotation_quick_action.clone().filter(|_| s.enable_annotation_quick_actions) else { return };
+        let Some(r) = self.reader.as_mut().filter(|r| r.selection.is_some()) else { return };
+        match action.as_str() {
+            "copy" => self.copy(cx),
+            "highlight" => {
+                r.silent = true;
+                let style = self.settings.highlight_style.clone();
+                self.highlight(&style, cx);
+            }
+            "search" => self.search_selection(window, cx),
+            "tts" => self.speak(true, cx),
+            // Another device's, which this app can't do yet: the tools are there.
+            _ => {}
         }
     }
 
@@ -444,11 +532,19 @@ impl Readest {
             r.press = None;
             r.close_popups();
             r.ask(Ask::CloseNote);
-        } else if e.click_count == 2 {
+        } else if e.click_count == 2 && !r.style.settings.disable_double_click {
+            // Readest waits a quarter of a second to see whether a click stays alone. Here it counts
+            // at once, and a second takes back what it did.
+            match r.did.take() {
+                Some(Did::Bars) => r.bars = !r.bars,
+                Some(Did::Turn(by)) => r.ask(Ask::Turn(-by)),
+                None => {}
+            }
             r.press = None;
+            r.quick = true;
             r.ask(Ask::SelectWord(at.0, at.1));
         } else {
-            r.press = Some((at, false));
+            (r.press, r.did, r.quick) = (Some((at, false)), None, false);
         }
         cx.notify();
     }
@@ -461,8 +557,20 @@ impl Readest {
         }
     }
 
-    fn moved(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn moved(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let hides = self.settings.autohide_cursor;
         let Some(r) = &mut self.reader else { return };
+        r.idle = hides.then(|| {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    // What is selected is still aimed at.
+                    if this.dialog.is_none() && this.menu.is_none() && this.reader.as_ref().is_some_and(|r| r.selection.is_none() && !r.near && !r.bars && r.drawing.is_none()) {
+                        hide_pointer(window, cx);
+                    }
+                });
+            })
+        });
         let to = r.at(e.position);
         if let Some(from) = r.hand {
             // Let go of outside of the window.
@@ -513,7 +621,7 @@ impl Readest {
         }
     }
 
-    fn release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn release(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
         if r.hand.take().is_some() {
             return cx.notify();
@@ -521,7 +629,16 @@ impl Readest {
         if r.drawing.is_some() {
             return self.draw_done(cx);
         }
-        if let Some((at, false)) = r.press.take() {
+        let press = r.press.take();
+        if let Some((_, true)) = press {
+            // The last of what was selected is on its way.
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(40)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.quick_action(window, cx));
+            })
+            .detach();
+        }
+        if let Some((at, false)) = press {
             if r.selection.is_some() || r.chosen.is_some() {
                 r.close_popups();
             } else {
@@ -563,7 +680,7 @@ impl Readest {
             return r.ask(Ask::Scroll(-x, -y));
         }
         // A touchpad sends a stream: one page per 40 px, and no more than eight pages a second.
-        let by = x + y;
+        let by = if r.style.settings.reverse_wheel_paging && !command { -(x + y) } else { x + y };
         let (sum, last) = &mut r.wheel;
         *sum = if sum.signum() == by.signum() { *sum + by } else { by };
         if sum.abs() >= 40. && last.is_none_or(|l| l.elapsed() > Duration::from_millis(120)) {
@@ -633,7 +750,7 @@ impl Readest {
             .when(!drawing, |el| el.children(self.render_way_back(cx)))
             .children(self.render_dock(cx))
             .when(shown > 0., |el| {
-                el.child(div().absolute().inset_0().opacity(shown).child(self.render_header(window, cx)).child(self.render_footer(window, cx)))
+                el.child(div().absolute().inset_0().opacity(shown).child(self.render_header(window, cx)).child(self.render_footer(window, cx)).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
             })
             .children(self.render_back_to_voice(cx))
             .children(card);
@@ -658,36 +775,168 @@ impl Readest {
         })
     }
 
-    /// The chapter's title over the page, and the page's number under it.
-    fn render_around(&self, bars: bool) -> Vec<Div> {
-        let (t, s) = (&self.theme, &self.settings);
+    /// The chapter's title over the page, and under it where the reader is.
+    fn render_around(&self, bars: bool) -> Vec<AnyElement> {
+        let (t, s) = (self.theme, &self.settings);
         let r = self.reader.as_ref().expect("an open book");
         let Some(page) = r.page.as_ref().filter(|_| !bars) else { return Vec::new() };
         let g = Geometry::new(&r.style);
         let (left, right) = if r.fixed { (24., 24.) } else { g.beside };
+        let size = if s.header_footer_font_size > 0. { s.header_footer_font_size } else { 12. };
+        // A color of the reader's own; or over a PDF's page, which has its own, a gray.
+        let own = theme::read(&s.header_footer_text_color).filter(|_| !t.eink).map(theme::hsla);
+        let color = own.unwrap_or(if r.fixed && !(s.scrolled && s.footer_band()) { theme::hsla(0x808080) } else { t.text });
         let line = |top: bool, height: f32| {
-            let line = div().absolute().left(px(left)).right(px(right)).h(px(height)).flex().items_center().text_xs().line_height(px(18.)).font_weight(FontWeight::LIGHT);
-            // Over a PDF's own page.
-            let line = if r.fixed { line.text_color(theme::hsla(0x808080)) } else { line.text_color(t.text) };
+            let line = div().absolute().left(px(left)).right(px(right)).h(px(height)).flex().items_center().text_size(px(size)).line_height(px(size * 1.5)).text_color(color);
+            let line = line.font_weight(if t.eink { FontWeight::NORMAL } else { FontWeight::LIGHT });
             if top { line.top_0() } else { line.bottom_0() }
         };
-        let place = match s.progress_style.as_str() {
-            "percentage" => format!("{:.0}%", page.progress * 100.),
-            _ => format!("{} / {}", page.number, page.numbers),
+        // Paper under each part: where it is over text, or where the reader wants it.
+        let floats = s.scrolled && !s.footer_band();
+        let back = match s.header_footer_background.as_str() {
+            "none" => None,
+            custom => match theme::read(custom) {
+                Some(_) if t.eink => Some(t.base100),
+                Some(c) => Some(theme::hsla(c).opacity(s.header_footer_bg_opacity)),
+                None => None,
+            },
         };
+        let auto = back.is_none() && s.header_footer_background != "none" && floats;
+        let under = if auto { Some(t.base100.opacity(0.85)) } else { back };
+        let pill = |el: Div, back: Option<gpui::Hsla>| el.when_some(back, |el, back| el.px(px(6.)).rounded_md().bg(back).when(t.eink, |el| el.border_1().border_color(t.text)));
         let mut lines = Vec::new();
         if s.show_header && !r.fixed {
-            lines.push(line(true, s.margin_top_px.max(18.)).child(div().flex_1().truncate().child(r.chapter(page.contents))));
+            let title = r.chapter(page.contents);
+            lines.push(line(true, s.margin_top_px.max(18.)).when(!title.is_empty(), |el| el.child(pill(div().min_w_0().truncate(), back).child(title))).into_any_element());
         }
         if let Some((hint, _)) = &r.hint {
-            lines.push(line(true, s.margin_top_px.max(18.)).justify_end().child(div().px_2().rounded_md().bg(t.base100).child(hint.clone())));
+            lines.push(line(true, s.margin_top_px.max(18.)).justify_end().child(div().px_2().rounded_md().bg(t.base100).child(hint.clone())).into_any_element());
         }
-        if s.show_footer && r.drawing.is_none() {
-            // Over the text of a strip, on some paper of its own.
-            let place = div().child(place).when(page.strip.is_some(), |el| el.px(px(6.)).rounded_md().bg(t.base100.opacity(0.85)));
-            lines.push(line(false, s.margin_bottom_px.max(18.)).justify_end().child(place));
+        if !s.show_footer || r.drawing.is_some() {
+            return lines;
         }
+        let high = s.margin_bottom_px.max(18.);
+        if s.scrolled && s.footer_band() {
+            // The strip ends above it.
+            lines.push(div().absolute().left_0().right_0().bottom_0().h(px(s.margin_bottom_px)).bg(theme::hsla(t.paper)).into_any_element());
+        }
+        let bar = s.show_sticky_progress_bar.then(|| {
+            let (ticks, done) = (r.ticks.clone(), page.progress as f32);
+            let (edge, fill, tick) = if t.eink { (color, color, color) } else { (color.opacity(0.4), color.opacity(0.5), color.opacity(0.4)) };
+            let track = div().absolute().inset_0().rounded_full().overflow_hidden().border_1().border_color(edge);
+            let track = track.child(div().absolute().top_0().bottom_0().left_0().w(gpui::relative(done.clamp(0., 1.))).rounded_full().bg(fill));
+            div().flex_1().h_2().relative().child(track.children(ticks.iter().map(|at| div().absolute().top_0().bottom_0().left(gpui::relative(*at as f32)).w(px(1.)).bg(tick)).collect::<Vec<_>>()))
+        });
+        let whole = bar.is_some();
+        // With a bar the rest is packed at its end; without, there are three zones.
+        let zone = |el: Div| if whole { el.flex_none() } else { el.flex_1().min_w_0() };
+        let (pages, minutes) = page.left;
+        let what = if r.fixed { "book" } else { "chapter" };
+        let time = match (minutes / 60, minutes % 60) {
+            (0, m) => format!("{m}m"),
+            (h, 0) => format!("{h}h"),
+            (h, m) => format!("{h}h {m}m"),
+        };
+        let some = if pages == 1 { "page" } else { "pages" };
+        let left = match (s.show_remaining_time, s.show_remaining_pages) {
+            (true, true) => Some(format!("{time} and {pages} {some} left in {what}")),
+            (true, false) => Some(format!("{time} left in {what}")),
+            (false, true) => Some(format!("{pages} {some} left in {what}")),
+            _ => None,
+        };
+        let status = {
+            let clock = s.show_current_time.then(|| status::clock(s.use24_hour_clock));
+            let battery = s.show_current_battery_status.then(status::battery).flatten();
+            (clock.is_some() || battery.is_some()).then(|| {
+                pill(div().flex().flex_none().items_center().gap_2(), under).children(clock).children(battery.map(|level| self.battery(level, color, s.show_battery_percentage)))
+            })
+        };
+        let digits = usize::from(page.numbers > 100);
+        let percent = || match page.number >= page.numbers {
+            true => "100%".to_owned(),
+            false => format!("{:.digits$}%", (page.progress * 100.).min(100. - 0.1f64.powi(digits as i32))),
+        };
+        let place = s.show_progress_info.then(|| match (s.progress_style.as_str(), &page.printed) {
+            ("fraction", _) => format!("{} / {}", page.number, page.numbers),
+            ("reference", Some((label, of))) => format!("{label} / {of}"),
+            _ => percent(),
+        });
+        let line = line(false, high)
+            .gap(px(if whole { 12. } else { 8. }))
+            .children(bar)
+            .when_some(left, |el, left| el.child(zone(div()).flex().child(pill(div().min_w_0().truncate(), under).child(left))))
+            .children(status)
+            .child(zone(div()).flex().justify_end().children(place.map(|place| pill(div(), under).child(place))));
+        lines.push(line.into_any_element());
         lines
+    }
+
+    /// The outline of a battery, as full as it is.
+    fn battery(&self, level: u32, color: gpui::Hsla, number: bool) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let line = color.opacity(if t.eink { 1. } else { 0.75 });
+        let fill = color.opacity(if t.eink { 1. } else { 0.3 });
+        let digits = |color: gpui::Hsla| div().absolute().left_0().top_0().w(px(22.)).h(px(12.)).flex().items_center().justify_center().text_size(px(8.)).line_height(px(12.)).font_weight(FontWeight::MEDIUM).text_color(color).child(level.to_string());
+        div()
+            .relative()
+            .w(px(25.))
+            .h(px(12.))
+            .child(div().absolute().left_0().top_0().w(px(22.)).h(px(12.)).rounded(px(2.)).border_1().border_color(line))
+            .child(div().absolute().right_0().top(px(4.)).w(px(1.5)).h(px(4.)).rounded_r(px(1.)).bg(line))
+            .when(number, |el| el.child(digits(color)))
+            .child(
+                // On ink the part of the number over the full part is the paper's color.
+                div().absolute().left(px(0.5)).top(px(0.5)).w(px(21. * level as f32 / 100.)).h(px(11.)).rounded(px(1.)).overflow_hidden().bg(fill).when(number && t.eink, |el| el.child(digits(t.base100).left(px(-0.5)).top(px(-0.5)))),
+            )
+    }
+
+    /// Large buttons at the sides, with the bars: to the page before or after, or the chapter.
+    fn side_buttons(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let button = |name: &'static str, label: &'static str, ask: fn() -> Ask, cx: &mut Context<Self>| {
+            div().id(label).role(gpui::Role::Button).aria_label(label).occlude().size(px(80.)).flex().items_center().justify_center().cursor_pointer()
+                .child(div().size_12().rounded_full().bg(t.base100.opacity(0.9)).raised(&t, 10., 15., 0.1).flex().items_center().justify_center().child(ui::icon(name, 24., t.text)))
+                .on_click(cx.listener(move |this, _, _, _| this.ask(ask())))
+        };
+        let side = || div().absolute().top_1_2().mt(px(-40.)).flex().items_center().gap_1();
+        div().absolute().inset_0()
+            .child(side().left_2().child(button("RiArrowLeftDoubleLine", "Previous Section", || Ask::Section(-1), cx)).child(button("IoChevronBack", "Previous Page", || Ask::Turn(-1), cx)))
+            .child(side().right_2().child(button("IoChevronForward", "Next Page", || Ask::Turn(1), cx)).child(button("RiArrowRightDoubleLine", "Next Section", || Ask::Section(1), cx)))
+    }
+
+    /// The button for what is done to text as it is selected, and its menu.
+    fn quick_button(&self, cx: &mut Context<Self>) -> Div {
+        let (t, now) = (self.theme, self.settings.annotation_quick_action.clone());
+        let chosen = QUICK.iter().find(|q| Some(q.0) == now.as_deref());
+        let label = if chosen.is_some() { "Disable Quick Action" } else { "Enable Quick Action on Selection" };
+        let button = ui::mute_button("HighlighterBody", 0., label.into(), &t).occlude().when(chosen.is_some(), |el| el.bg(t.base300.opacity(0.5)));
+        let button = match chosen {
+            Some(q) if q.0 != "highlight" => button.child(ui::icon(q.2, 18., t.text)),
+            _ => {
+                let style = &self.settings.highlight_style;
+                let tip = chosen.map_or(theme::hsla(0x8f8f8f).opacity(0.5), |_| theme::highlight(self.settings.highlight_styles.get(style).map_or("yellow", |c| c)).opacity(0.8));
+                button.child(div().relative().size(px(18.)).child(div().absolute().inset_0().child(ui::icon("HighlighterTip", 18., tip))).child(div().absolute().inset_0().child(ui::icon("HighlighterBody", 18., t.text))))
+            }
+        };
+        let open = self.menu == Some(Menu::Quick);
+        div()
+            .relative()
+            .child(button.on_click(cx.listener(|this, _, _, cx| {
+                this.menu = Some(Menu::Quick);
+                cx.notify();
+            })))
+            .when(open, |el| {
+                let lines = QUICK.map(|(name, label, icon, tip)| {
+                    let on = now.as_deref() == Some(name);
+                    self.pick(format!("Instant {label}"), icon, cx, move |this, _, cx| {
+                        this.set(|s| s.annotation_quick_action = (!on).then(|| name.into()));
+                        this.say(if on { format!("Instant {label} Disabled") } else { tip.into() }, false, cx);
+                    })
+                    .when(on, |el| el.bg(t.base300.opacity(0.85)))
+                });
+                let draw = self.pick("Instant Draw", "PiScribbleLoop", cx, |this, _, cx| this.toggle_drawing(cx));
+                el.child(ui::drop_down(Anchor::TopLeft, ui::menu(&t).bg(t.base200).children(lines).child(draw)))
+            })
     }
 
     fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -739,7 +988,8 @@ impl Readest {
                         act(if marked { "RiBookmarkFill" } else { "RiBookmarkLine" }, 18., if marked { "Remove Bookmark" } else { "Add Bookmark" })
                             .on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark))),
                     )
-                    .child(act("PiScribbleLoop", 18., "Draw").on_click(cx.listener(|this, _, _, cx| this.toggle_drawing(cx)))),
+                    .when(self.settings.show_instant_draw_button, |el| el.child(act("PiScribbleLoop", 18., "Instant Draw").on_click(cx.listener(|this, _, _, cx| this.toggle_drawing(cx)))))
+                    .when(self.settings.enable_annotation_quick_actions, |el| el.child(self.quick_button(cx))),
             )
             .child(div().flex_1())
             .child(

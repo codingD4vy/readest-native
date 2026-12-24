@@ -45,12 +45,12 @@ impl Geometry {
     pub fn new(style: &PageStyle) -> Self {
         let s = &style.settings;
         // Without the line above or below the page, that margin is small.
-        let top = if s.show_header { s.margin_top_px } else { 16.0 };
-        let bottom = if s.show_footer { s.margin_bottom_px } else { 16.0 };
-        let (left, right) = (s.margin_left_px, s.margin_right_px);
+        let top = if s.show_header { s.margin_top_px.max(16.0) } else { s.compact_margin_top_px };
+        let bottom = if s.show_footer { s.margin_bottom_px } else { s.compact_margin_bottom_px };
+        let (left, right) = (s.compact_margin_left_px, s.compact_margin_right_px);
         let width = style.width.floor();
+        let gap = (s.gap_percent / 100.0).clamp(0.0, 0.9);
         if s.scrolled {
-            let gap = (s.gap_percent / 100.0).clamp(0.0, 0.9);
             let all = (width - left - right).min(s.max_inline_size * s.max_column_count as f32 - gap * width).max(50.0) + left + right;
             let gap = gap / (1.0 - gap) * all;
             let room = (all - left / 2.0 - right / 2.0 - gap).max(50.0);
@@ -63,20 +63,27 @@ impl Geometry {
         let wide = (width / s.max_inline_size.max(100.0)).ceil().max(1.0) as usize;
         let columns = wide.min(s.max_column_count.max(1));
         let n = columns as f32;
-        let gap = (s.gap_percent / 100.0).clamp(0.0, 0.9);
-        // Room beside the columns, at least as much as a gap between two takes on each side.
-        let outer = |margin: f32| (n - 1.0) * (margin / 4.0 + gap * width / 4.0);
-        let most = s.max_inline_size * s.max_column_count as f32 - gap * width;
+        let own_gap = Some(s.column_gap_px).filter(|g| *g > 0.0 && columns > 1);
+        let quarter = |margin: f32| margin / 4.0 + gap * width / 4.0;
+        // Room beside the columns, at least as much as a gap between two takes on each side. With a
+        // gap of its own, the text's outer edges stay where they are (foliate-js's getColumnGapHostTracks).
+        let outer = |margin: f32| own_gap.map_or((n - 1.0) * quarter(margin), |own| (2.0 * quarter(margin) - own / 2.0).max(0.0));
+        let more = own_gap.map_or(0.0, |own| own - quarter(left) - quarter(right));
+        let most = s.max_inline_size * s.max_column_count as f32 - gap * width + more;
         let middle = (width - left - right - outer(left) - outer(right)).min(most).max(50.0);
         let all = left + middle + right;
         let spare = ((width - all - outer(left) - outer(right)) / 2.0).max(0.0);
         let gap = gap / (1.0 - gap) * all;
-        let side = |margin: f32| if columns > 1 { margin / 4.0 + gap / 4.0 } else { margin / 2.0 + gap / 2.0 };
+        let side = |margin: f32| own_gap.map_or(if columns > 1 { margin / 4.0 + gap / 4.0 } else { margin / 2.0 + gap / 2.0 }, |own| own / 2.0);
         // On whole device pixels, or the letters of two tiles would be drawn differently.
         let snap = |v: f32| (v * style.scale).round() / style.scale;
         let tile = snap(all / n);
         let first = snap(outer(left) + spare);
         let text_width = (tile - side(left) - side(right)).max(50.0);
+        // Text no higher than the reader wants is in the middle, as far as the margins let it.
+        let room = (style.height - top - bottom).max(50.0);
+        let text_height = room.min(s.max_block_size.max(100.0));
+        let text_top = snap(((style.height - text_height) / 2.0).clamp(top, top + room - text_height));
         Self {
             scrolled: false,
             note: false,
@@ -85,10 +92,22 @@ impl Geometry {
             tile,
             text_left: side(left),
             text_width,
-            text_top: top,
-            text_height: (style.height - top - bottom).max(50.0),
+            text_top,
+            text_height,
             beside: (first + side(left), style.width - first - tile * (n - 1.0) - side(left) - text_width),
         }
+    }
+}
+
+impl Settings {
+    /// Whether the line below the page says anything.
+    pub fn footer_says(&self) -> bool {
+        self.show_remaining_time || self.show_remaining_pages || self.show_progress_info || self.show_current_time || self.show_current_battery_status
+    }
+
+    /// Whether that line has room of its own, and isn't over the text of a strip.
+    pub fn footer_band(&self) -> bool {
+        self.show_footer && (self.show_sticky_progress_bar || (!self.scrolled || self.solid_scrolled_footer) && self.footer_says())
     }
 }
 
@@ -101,6 +120,11 @@ impl Geometry {
     /// How high the line above a strip is, which the strip goes under.
     pub fn band(s: &Settings) -> f32 {
         if s.show_header { s.margin_top_px.max(16.0) } else { 0.0 }
+    }
+
+    /// How high the line below a strip is, which the strip ends above: 0 when it is over the strip.
+    pub fn band_below(s: &Settings) -> f32 {
+        if s.footer_band() { s.margin_bottom_px } else { 0.0 }
     }
 }
 
@@ -115,10 +139,12 @@ fn families(s: &Settings) -> [(&'static str, String); 3] {
         let names = [first].into_iter().chain(rest.iter().copied().filter(|r| *r != first));
         names.map(quoted).chain([generic.to_owned()]).collect::<Vec<_>>().join(", ")
     };
+    // Readest's lists: the reader's font, then the one for Chinese, Japanese and Korean, then its others.
+    let cjk = s.default_c_j_k_font.as_str();
     [
-        ("serif", list(&s.serif_font, &["Bitter", "Literata", "Merriweather", "Noto Serif", "Georgia", "Times New Roman"], "serif")),
-        ("sans-serif", list(&s.sans_serif_font, &["Roboto", "Noto Sans", "Open Sans", "Segoe UI", "Helvetica"], "sans-serif")),
-        ("monospace", list(&s.monospace_font, &["Consolas", "Fira Code", "Cascadia Mono", "DejaVu Sans Mono", "Courier New"], "monospace")),
+        ("serif", list(&s.serif_font, &[cjk, "Bitter", "Literata", "Merriweather", "Roboto Slab", "Vollkorn", "PT Serif", "Source Han Serif CN", "Noto Serif", "Georgia", "Times New Roman"], "serif")),
+        ("sans-serif", list(&s.sans_serif_font, &[cjk, "Roboto", "Noto Sans", "Open Sans", "PT Sans", "Helvetica", "Noto Sans SC", "Noto Sans TC", "Segoe UI"], "sans-serif")),
+        ("monospace", list(&s.monospace_font, &["Fira Code", "Consolas", "Courier New", "Lucida Console", "PT Mono", "Cascadia Mono", "DejaVu Sans Mono"], "monospace")),
     ]
 }
 
@@ -197,6 +223,7 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
             [epub\\:type~=\"endnote\"], [epub\\:type~=\"footnote\"], [epub\\:type~=\"note\"], [epub\\:type~=\"rearnote\"]),
         .duokan-footnote-content, .duokan-footnote-item {{ display: {hidden}; }}
         .duokan-footnote img:not([class]) {{ width: 0.8em; height: 0.8em; }}
+        [data-blank] {{ display: none !important; }}
         img[data-in-line] {{ height: 1em; }} img[data-in-line=\"baseline\"] {{ vertical-align: baseline; }}
         p[data-picture-first] {{ text-indent: initial !important; }}
         :has(> [data-alone]), :has([data-alone]) {{ margin-block-start: 0 !important; }}
@@ -372,6 +399,11 @@ pub fn adapt(css: &str, style: &PageStyle, width: f32) -> String {
     });
     let css = FONT_FAMILY.replace_all(&css, |c: &Captures| {
         let (list, important) = c[3].split_once('!').map_or((&c[3], ""), |(l, _)| (l, " !important"));
+        // A kind of font the reader wants theirs for, whatever names the book gives before it.
+        let kinds = list.split(',').map(|n| n.trim().to_lowercase());
+        if let Some(kind) = kinds.into_iter().find(|k| !s.override_font && s.ignore_publisher_fonts.contains(k)) {
+            return format!("{}{}var(--{kind}){important}", &c[1], &c[2]);
+        }
         let names = list.split(',').map(|name| match name.trim().to_lowercase().as_str() {
             generic @ ("serif" | "sans-serif" | "monospace") => format!("var(--{generic})"),
             _ => name.to_owned(),

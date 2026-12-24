@@ -9,6 +9,7 @@ mod account;
 mod aloud;
 mod assets;
 mod bookshelves;
+mod color;
 mod dialogs;
 mod drawing;
 mod field;
@@ -18,6 +19,7 @@ mod reader;
 mod settings;
 mod shelf;
 mod sidebar;
+mod status;
 mod stream;
 mod theme;
 mod themes;
@@ -59,8 +61,10 @@ pub enum Menu {
     Delete,
     More,
     Choice(SharedString),
-    /// One of the six of the theme being made.
-    Color(usize),
+    /// A color to pick, by what it is of.
+    Color(SharedString),
+    /// What is done to text as it is selected.
+    Quick,
     OnBook(String, Point<Pixels>),
     OnGroup(Vec<String>, Point<Pixels>),
 }
@@ -92,6 +96,13 @@ pub struct Readest {
     pub tab: settings::Tab,
     pub css: Entity<field::Field>,
     pub theme_editor: Option<themes::Editor>,
+    pub picker: Option<color::Picker>,
+    /// A page of the settings behind one of their rows.
+    pub sub: Option<settings::Sub>,
+    awake: Option<status::Awake>,
+    pub fonts: Option<settings::FontList>,
+    /// The interface has the fonts there are to choose from.
+    pub faces: bool,
     /// Between the shelf and a book.
     pass: Option<motion::Pass>,
     /// Since when the dialog is there, and the one that is going.
@@ -144,6 +155,11 @@ impl Readest {
             unfolded: HashSet::new(), dialog: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).lines()),
             theme_editor: None,
+            picker: None,
+            sub: None,
+            awake: None,
+            fonts: None,
+            faces: false,
             pass: None,
             came: None,
             going: None,
@@ -158,11 +174,18 @@ impl Readest {
         Ok(this)
     }
 
+    /// Changes settings. Those of a book that is open change for it alone if the reader wants that.
     pub fn set(&mut self, change: impl FnOnce(&mut Settings)) {
+        let hash = self.reader.as_ref().map(|r| r.book.hash.as_str());
         let mut library = lock(&self.library);
-        library.set(change);
-        self.settings = library.settings().clone();
+        library.set_in(hash, change);
+        self.settings = library.settings_in(hash);
         self.shelf.stale = true;
+    }
+
+    /// Takes over what else changed them.
+    fn reset(&mut self) {
+        self.settings = lock(&self.library).settings_in(self.reader.as_ref().map(|r| r.book.hash.as_str()));
     }
 
     /// A message for a few seconds; a failure stays longer.
@@ -189,7 +212,7 @@ impl Readest {
                 }
                 self.account = account;
                 // Signing out starts the sync over: what the settings say of it changed.
-                self.settings = lock(&self.library).settings().clone();
+                self.reset();
             }
             News::Code(code) => self.told_code(code, cx),
             News::TooManyDevices(devices) => self.told_devices(devices, cx),
@@ -197,10 +220,10 @@ impl Readest {
             News::Syncing(on) => self.syncing = on,
             News::Shelf => {
                 self.shelf.changed(&self.library, cx);
-                self.settings = lock(&self.library).settings().clone();
+                self.reset();
             }
             News::Cover(hash) => self.shelf.cover(&self.library, hash, cx),
-            News::Synced(_) => self.settings = lock(&self.library).settings().clone(),
+            News::Synced(_) => self.reset(),
             News::Transfer { hash, done } => match self.transfers.iter_mut().find(|t| t.hash == hash && t.failed.is_none()) {
                 Some(t) => {
                     t.done = done.unwrap_or(1.);
@@ -352,6 +375,12 @@ impl Readest {
         }
         self.dialog = None;
         self.menu = None;
+        {
+            // Its own settings come first.
+            let mut library = lock(&self.library);
+            let opened = library.open_book(hash);
+            self.settings = library.settings_in(opened.as_ref().ok().map(|o| o.hash.as_str()));
+        }
         match reader::Reader::open(self, book, window, cx) {
             Ok(reader) => {
                 self.reader = Some(reader);
@@ -362,7 +391,10 @@ impl Readest {
                     s.is_side_bar_visible = s.is_side_bar_pinned;
                 });
             }
-            Err(e) => self.say(e, true, cx),
+            Err(e) => {
+                self.reset();
+                self.say(e, true, cx);
+            }
         }
         self.focus.focus(window, cx);
         cx.notify();
@@ -388,7 +420,7 @@ impl Readest {
             }
             self.going = Some((dialog, std::time::Instant::now()));
         }
-        (self.menu, self.theme_editor) = (None, None);
+        (self.menu, self.theme_editor, self.sub) = (None, None, None);
         self.focus.focus(window, cx);
     }
 
@@ -417,6 +449,7 @@ impl Readest {
             "f11" => window.toggle_fullscreen(),
             "escape" if self.menu.is_some() => self.menu = None,
             "escape" if self.theme_editor.is_some() => self.theme_editor = None,
+            "escape" if self.sub.is_some() => self.sub = None,
             "escape" if self.dialog.is_some() => self.close_dialog(window, cx),
             "q" if command => cx.quit(),
             "," if command => self.open_settings(cx),
@@ -610,6 +643,16 @@ impl Render for Readest {
         if let Some(e) = lock(&self.library).failure() {
             self.toast = Some((e.into(), true, Task::ready(())));
         }
+        // While a book is open, if the reader wants that.
+        if (self.settings.screen_wake_lock && self.reader.is_some()) != self.awake.is_some() {
+            self.awake = match self.awake.take() {
+                Some(_) => None,
+                None => status::Awake::new().map_err(|e| {
+                    self.set(|s| s.screen_wake_lock = false);
+                    self.say(e, true, cx);
+                }).ok(),
+            };
+        }
         let frame = Self::frame(window);
         window.set_client_inset(px(SHADOW));
         let screen = self.render_screen(window, cx);
@@ -678,12 +721,17 @@ impl Render for Readest {
 
 fn main() {
     times::asked();
-    std::thread::spawn(readest_core::reader::fonts);
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let dir = std::env::var_os("READEST_NATIVE_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(dirs::data_dir()?.join("readest-native")));
     let library = dir.ok_or_else(|| "This system names no folder for app data".to_owned()).and_then(Library::open);
+    let own = library.as_ref().map(Library::font_paths).unwrap_or_default();
+    std::thread::spawn(move || {
+        readest_core::fonts::warm();
+        // One that went missing is only missing.
+        own.iter().for_each(|f| drop(readest_core::fonts::add(f)));
+    });
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         // A library that can't be read is left as it is, and this says why.
         let give_up = |e: String| -> ! {
