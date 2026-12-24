@@ -296,6 +296,7 @@ pub fn open(bytes: &[u8]) -> Result<Made> {
         subjects: all("genre").map(text).collect(),
         series: series.0,
         series_index: series.1,
+        ..Metadata::default()
     };
     let cover = about.and_then(|n| child(n, "coverpage")).and_then(|c| child(c, "image")).map(|n| writer.picture(n)).filter(|p| files.contains_key(p));
     let read = move |path: &str| {

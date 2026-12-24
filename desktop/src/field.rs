@@ -97,6 +97,11 @@ impl Field {
     }
 
     /// So that typing replaces what is there.
+    /// Shows its beginning, however long it is.
+    pub fn to_start(&mut self) {
+        (self.selected, self.over, self.follows) = (0..0, Point::default(), false);
+    }
+
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         (self.selected, self.reversed) = (0..self.text.len(), false);
         cx.notify();

@@ -57,7 +57,7 @@ pub struct Form {
     _typed: Vec<gpui::Subscription>,
 }
 
-fn decoded(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+pub fn decoded(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let mut picture = image::load_from_memory(bytes).ok()?.thumbnail(480, 720).into_rgba8();
     picture.pixels_mut().for_each(|p| p.0.swap(0, 2));
     Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(picture)])))

@@ -153,8 +153,8 @@ impl Readest {
     /// Reckons anew what is shown, if something is.
     pub fn stats_changed(&mut self, cx: &mut Context<Self>) {
         let all = lock(&self.library).stats.clone();
-        if let Some(Dialog::Details(book, _)) = &self.dialog {
-            let hash = book.hash.clone();
+        if let Some(d) = &self.details {
+            let hash = d.book.hash.clone();
             self.total = lock(&all).totals().into_iter().find(|t| t.hash == hash);
         }
         let Some(s) = &self.stats else { return cx.notify() };

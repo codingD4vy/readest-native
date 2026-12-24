@@ -94,7 +94,7 @@ impl Fade {
 /// ponytail: those boxes also grow from 95 % meanwhile, which needs elements GPUI could scale.
 fn kept(dialog: &Dialog) -> Option<bool> {
     match dialog {
-        Dialog::Settings(_) | Dialog::Details(..) | Dialog::Listen(_) => Some(false),
+        Dialog::Settings(_) | Dialog::Details | Dialog::Listen(_) => Some(false),
         Dialog::About | Dialog::Bookshelves(_) => Some(true),
         _ => None,
     }

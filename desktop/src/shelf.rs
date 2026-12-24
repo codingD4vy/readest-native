@@ -115,6 +115,21 @@ impl Shelf {
         self.covers.insert(hash, path);
     }
 
+    pub fn first_book(&self) -> Option<String> {
+        self.items().find_map(|i| match i {
+            Item::Book(b) => Some(b.hash.clone()),
+            Item::Group { books, .. } => books.first().map(|b| b.hash.clone()),
+        })
+    }
+
+    /// Opens a group of the library itself.
+    pub fn show_group(&mut self, by: &str, name: &str, cx: &mut App) {
+        self.set_text("", cx);
+        self.open = Some(Open { shelf: String::new(), by: by.to_owned(), name: name.to_owned(), from: vec![px(0.)] });
+        self.stale = true;
+        self.scroll.set_offset(Point::default());
+    }
+
     /// The folder new books go in: the one that is open.
     pub fn folder(&self) -> Option<String> {
         self.open.as_ref().filter(|o| o.by == "group").map(|o| o.name.clone())
@@ -235,6 +250,7 @@ impl Readest {
 
     pub fn render_shelf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.shelf.arrange(&self.library, &self.settings, cx);
+        let pinned = self.pins_details(window, cx);
         crate::times::arrived();
         window.on_next_frame(|_, _| crate::times::shown());
         let t = self.theme;
@@ -253,8 +269,10 @@ impl Readest {
             self.render_stream("shelf", &self.shelf.sections, &rows, &scroll, (high, cell), false, cx).into_any_element()
         };
         let searching = !self.shelf.search.read(cx).text().trim().is_empty();
-        div()
-            .size_full()
+        let shelf = div()
+            .h_full()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .bg(if t.eink { t.base100 } else { t.base200 })
@@ -269,7 +287,8 @@ impl Readest {
                 Some(Menu::OnBook(hash, at)) => self.book_menu(&hash, cx).map(|m| ui::menu_at(at, m).into_any_element()),
                 Some(Menu::OnGroup(books, at)) => Some(ui::menu_at(at, self.group_menu(books, cx)).into_any_element()),
                 _ => None,
-            })
+            });
+        div().size_full().flex().child(shelf).children(pinned.map(|wide| self.render_details(Some(wide), cx)))
     }
 
     fn render_shelf_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -418,7 +437,7 @@ impl Readest {
             .py(low)
         };
         let list = s.library_view_mode == "list";
-        let columns = self.columns(f32::from(Self::room(window).width));
+        let columns = self.columns(self.shelf_width(window));
         let sorts = {
             // The one in use is first, as in Readest's list.
             let mut sorts = shelf::SORTS.to_vec();
@@ -634,9 +653,15 @@ impl Readest {
 
     /// How high the window is; how wide a tile; and how many are in a row.
     pub fn cells(&self, window: &Window) -> (f32, f32, usize) {
-        let room = Self::room(window);
-        let columns = self.columns(f32::from(room.width));
-        (f32::from(room.height), ((f32::from(room.width) - 16.) / columns as f32).floor(), columns)
+        let width = self.shelf_width(window);
+        let columns = self.columns(width);
+        (f32::from(Self::room(window).height), ((width - 16.) / columns as f32).floor(), columns)
+    }
+
+    fn shelf_width(&self, window: &Window) -> f32 {
+        let all = f32::from(Self::room(window).width);
+        let pinned = self.can_pin && self.settings.library_book_details_pinned && self.reader.is_none();
+        if pinned { all - self.settings.library_book_details_width.min(all - crate::details::SHELF).max(crate::details::LEAST) } else { all }
     }
 
     pub fn shown_books(&self) -> Vec<String> {
@@ -702,6 +727,9 @@ impl Readest {
                     open.from.push(at);
                     this.shelf.stale = true;
                     this.shelf.scroll.set_offset(Point::default());
+                } else if this.can_pin && this.settings.library_book_details_pinned && e.click_count() < 2 {
+                    // Beside the shelf, one press shows the book there, and a second opens it.
+                    this.show_details(&left[0], cx);
                 } else {
                     this.open_book(&left[0], window, cx);
                 }
@@ -744,7 +772,7 @@ impl Readest {
         let tile = tile
             .child(div().mt_2().truncate().text_xs().line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(label))
             .child(match item {
-                Item::Book(b) => self.render_status(b, look, cx).into_any_element(),
+                Item::Book(b) => self.render_status(b, look, false, cx).into_any_element(),
                 Item::Group { .. } => div().h(px(15.)).into_any_element(),
             });
         self.pressed(tile, item, on, cx)
@@ -765,6 +793,11 @@ impl Readest {
     }
 
     /// A cover off the shelves.
+    /// What stands for a cover, whether there is one or not.
+    pub fn render_bare_cover(&self, book: &Book, width: f32) -> AnyElement {
+        div().w(px(width)).h(px(width * COVER)).rounded(px(4.)).overflow_hidden().child(fallback(book, width, None, &self.theme).draw()).into_any_element()
+    }
+
     pub fn render_cover(&self, book: &Book, width: f32) -> AnyElement {
         self.cover(book, width, true, Look { fit: false, ..self.shelf.look })
     }
@@ -837,7 +870,7 @@ impl Readest {
     }
 
     /// What is under a title: how far it is read, and its buttons.
-    fn render_status(&self, book: &Arc<Book>, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_status(&self, book: &Arc<Book>, look: Look, line: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let badge = |text: &'static str, light: [u32; 3], dark: [u32; 3]| {
             let [back, line, front] = if t.eink { [t.base100, t.text, t.text] } else { if t.dark { dark } else { light }.map(theme::hsla) };
@@ -866,7 +899,13 @@ impl Readest {
             .h(px(15.))
             .flex()
             .items_center()
-            .child(div().flex_1().min_w_0().flex().gap_2().children(read).children(pages))
+            .child(div().flex_1().min_w_0().flex().items_center().gap_2().children(read).children(pages).when(line, |el| {
+                // The tags have what room is left.
+                let tags = book.tags.iter().flatten().filter(|t| !t.trim().is_empty()).map(|tag| {
+                    div().h(px(14.)).flex_none().flex().items_center().px_1().rounded(px(2.)).border_1().border_color(if t.eink { t.text } else { t.faint(0.15) }).text_color(t.tint(t.quiet, 0.7)).text_size(px(10.)).line_height(px(10.)).child(tag.trim().to_owned())
+                });
+                el.child(div().flex_1().min_w_0().mr_2().flex().items_center().gap(px(6.)).overflow_hidden().children(tags))
+            }))
             .child(
                 div()
                     .flex()
@@ -906,7 +945,7 @@ impl Readest {
                     .child(div().truncate().child(b.author.clone()))
                     .children(series.map(|s| div().truncate().child(s)))
                     .child(div().flex_1().min_h_0().child(div().truncate().child(SharedString::from(about.lines().next().unwrap_or_default().to_owned()))))
-                    .child(self.render_status(b, look, cx));
+                    .child(self.render_status(b, look, true, cx));
                 (b.hash.clone(), div().flex().gap_4().child(self.cover(b, 80., false, look)).child(words))
             }
             Item::Group { name, label, books } => {
@@ -1021,6 +1060,7 @@ impl Readest {
                     this.open_book(&picked[0], window, cx);
                 }))
                 .child(act("LuFolderPlus", "Group", any, cx, |this, picked, window, cx| this.group_books(picked, window, cx)))
+                .child(act("MdLabelOutline", "Tag", any, cx, |this, picked, _, cx| this.tag_books(picked, cx)))
                 .child(act("MdCheckCircleOutline", "Status", any, cx, |this, picked, _, _| this.dialog = Some(Dialog::Status(picked))))
                 .child(act("MdInfoOutline", "Details", one, cx, |this, picked, _, cx| this.show_details(&picked[0], cx)))
                 .child(act("MdOutlineCloudDownload", "Download", away, cx, |this, picked, window, cx| {

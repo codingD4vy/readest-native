@@ -85,7 +85,12 @@ pub struct SpineItem {
 pub struct Metadata {
     pub title: String,
     pub authors: Vec<String>,
+    /// The one that is the book's, if it says which.
+    pub identifier: String,
     pub identifiers: Vec<Identifier>,
+    pub subtitle: String,
+    /// Calibre's own columns, as foliate-js reads them.
+    pub columns: Vec<Value>,
     pub languages: Vec<String>,
     pub publisher: String,
     pub published: String,
@@ -123,6 +128,7 @@ impl Metadata {
             _ => Some(Value::from(all)),
         };
         let texts = |all: &[String]| list(all.iter().map(|s| Value::from(s.as_str())).collect());
+        let own = if self.identifier.is_empty() { self.identifiers.first().map_or("", |i| &i.value) } else { &self.identifier };
         let ids = self.identifiers.iter().map(|id| match &id.scheme {
             Some(scheme) => json!({ "scheme": scheme, "value": id.value }),
             None => Value::from(id.value.as_str()),
@@ -134,13 +140,16 @@ impl Metadata {
         let fields = [
             ("title", some(&self.title)),
             ("author", texts(&self.authors)),
-            ("identifier", list(ids.collect())),
+            ("subtitle", some(&self.subtitle)),
+            ("identifier", some(own)),
+            ("altIdentifier", list(ids.collect()).filter(|ids| ids.as_str() != Some(own))),
             ("language", texts(&self.languages)),
             ("publisher", some(&self.publisher)),
             ("published", some(&self.published)),
             ("description", some(&self.description)),
             ("subject", texts(&self.subjects)),
             ("belongsTo", series),
+            ("calibreColumns", (!self.columns.is_empty()).then(|| self.columns.clone().into())),
         ];
         fields.into_iter().filter_map(|(k, v)| Some((k.to_owned(), v?))).collect::<Map<_, _>>().into()
     }
@@ -262,6 +271,30 @@ fn squeeze(s: &str) -> String {
     s.split(['\t', '\n', '\x0C', '\r', ' ']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+/// What Calibre's own columns say of a book: in one element for all in EPUB 3, or one for each. Those that are empty are left out.
+fn columns(node: Node) -> Vec<Value> {
+    let plain = |v: &Value| if v["__class__"] == "datetime.datetime" { v["__value__"].clone() } else { v.clone() };
+    let column = |key: &str, of: &Value| {
+        let (label, kind, value) = (key.strip_prefix('#')?, of["datatype"].as_str().unwrap_or("text"), plain(&of["#value#"]));
+        let is_empty = value.is_null() || value == "" || value.as_array().is_some_and(Vec::is_empty) || kind == "datetime" && value.as_str().is_some_and(|v| v.starts_with("0101-01-01")) || kind == "rating" && value.as_f64() == Some(0.0);
+        let mut out = json!({ "label": label, "name": of["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(label), "datatype": kind, "value": value });
+        let extra = plain(&of["#extra#"]);
+        if !extra.is_null() {
+            out["extra"] = extra;
+        }
+        (!is_empty).then_some(out)
+    };
+    let read = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_default();
+    let new: Vec<Value> = all(node, "meta").filter(|m| m.attribute("property").is_some_and(|p| p.eq_ignore_ascii_case("calibre:user_metadata"))).flat_map(|m| match read(&texts(m)) {
+        Value::Object(each) => each.iter().filter_map(|(k, v)| column(k, v)).collect(),
+        _ => Vec::new(),
+    }).collect();
+    if !new.is_empty() {
+        return new;
+    }
+    all(node, "meta").filter_map(|m| column(m.attribute("name")?.strip_prefix("calibre:user_metadata:")?, &read(m.attribute("content")?))).collect()
+}
+
 fn metadata(root: Node) -> Metadata {
     const DC: &str = "http://purl.org/dc/elements/1.1/";
     const OPF: &str = "http://www.idpf.org/2007/opf";
@@ -307,12 +340,18 @@ fn metadata(root: Node) -> Metadata {
         Some(c) => (text(&c), refined(&c, "group-position").unwrap_or_default()),
         None => (squeeze(named("calibre:series").unwrap_or_default()), named("calibre:series_index").unwrap_or_default().to_owned()),
     };
+    let unique = root.attribute("unique-identifier");
+    let ids = dc("identifier");
+    let identifier = ids.iter().find(|n| unique.is_some() && n.attribute("id") == unique).or(ids.first()).map(text).unwrap_or_default();
     let dates = dc("date");
     let published = dates.iter().find(|d| d.attribute((OPF, "event")) == Some("publication")).or(dates.first());
     Metadata {
         title: title.map(text).unwrap_or_default(),
         authors: creators.chain(contributors).map(|n| text(&n)).filter(|n| !n.is_empty()).collect(),
+        identifier,
         identifiers,
+        subtitle: titles.iter().find(|t| refined(t, "title-type").as_deref() == Some("subtitle")).map(text).unwrap_or_default(),
+        columns: columns(node),
         languages: dc("language").iter().map(text).filter(|l| !l.is_empty()).collect(),
         publisher: first("publisher"),
         published: published.map(text).unwrap_or_default(),

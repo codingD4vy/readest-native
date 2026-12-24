@@ -27,6 +27,7 @@ pub fn open(source: &str, name: &str, zip: Option<(Zip, String)>) -> Made {
         subjects: get(&["subject", "tags", "keywords"]),
         series: one(&["series"]),
         series_index: one(&["seriesindex"]),
+        ..Metadata::default()
     };
     let cover = one(&["cover", "coverimage", "image"]);
     let cover = data_url::DataUrl::process(&cover).ok().and_then(|u| u.decode_to_vec().ok()).map(|(bytes, _)| bytes);

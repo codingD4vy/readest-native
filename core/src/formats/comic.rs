@@ -245,7 +245,7 @@ fn by_file(xml: &str) -> Found {
     Found {
         metadata: Metadata {
             title: get("Title"), authors: list(get("Writer")), identifiers: list(get("Web")).into_iter().map(|value| Identifier { scheme: None, value }).collect(), languages: list(get("LanguageISO")),
-            publisher: get("Publisher"), published: published.unwrap_or_default(), description: get("Summary"), subjects, series: get("Series"), series_index: get("Number"),
+            publisher: get("Publisher"), published: published.unwrap_or_default(), description: get("Summary"), subjects, series: get("Series"), series_index: get("Number"), ..Metadata::default()
         },
         rtl: get("Manga") == "YesAndRightToLeft",
         cover,

@@ -258,7 +258,7 @@ impl Readest {
         if pressed == ESCAPE && self.step_back(window, cx) {
             return cx.notify();
         }
-        if self.menu.is_none() && self.dialog.is_none() && self.viewer_key(&pressed, window, cx) {
+        if (self.cover.is_some() || self.menu.is_none() && self.dialog.is_none()) && self.viewer_key(&pressed, window, cx) {
             return cx.notify();
         }
         if self.menu.is_none() && self.dialog.is_none() && self.focus.is_focused(window) && self.solo_key(&pressed, event, cx) {

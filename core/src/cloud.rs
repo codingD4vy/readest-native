@@ -569,6 +569,23 @@ impl Cloud {
         }
     }
 
+    /// What others know of a book, by its title, author, ISBN and language.
+    pub fn find_metadata(&self, title: &str, author: &str, isbn: Option<&str>, language: &str) -> Answer<Vec<crate::edits::Source>> {
+        let mut ask = json!({ "title": title, "author": author, "language": language });
+        if let Some(isbn) = isbn {
+            ask["isbn"] = isbn.into();
+        }
+        let mut answer = self.call("POST", "metadata/search", Some(&ask))?;
+        if answer["success"] != true {
+            return Err(Error::Other(answer["error"].as_str().unwrap_or("Search failed").into()));
+        }
+        Ok(serde_json::from_value(answer["data"].take()).unwrap_or_default())
+    }
+
+    pub fn upload_cover(&self, hash: &str, dir: &Path) -> Answer<()> {
+        self.upload(&Self::cover(hash), &dir.join("cover.png"), hash, &|_, _| {})
+    }
+
     /// Puts a book's file and cover in the cloud, for the other devices.
     pub fn upload_book(&self, book: &Book, dir: &Path, progress: &dyn Fn(u64, u64)) -> Answer<()> {
         let cover = dir.join("cover.png");

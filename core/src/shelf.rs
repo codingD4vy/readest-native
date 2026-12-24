@@ -315,6 +315,16 @@ pub fn sections<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, 
     if definitions.iter().all(|d| !d.enabled) {
         definitions.iter_mut().filter(|d| d.id == bookshelves::DEFAULT).for_each(|d| d.enabled = true);
     }
+    // A group that was opened from a book's details is of the whole library.
+    if let Some(("", group)) = open {
+        let of = shelves.iter().zip(&definitions).find(|(s, _)| s.definition.id == bookshelves::DEFAULT);
+        let whole = |(s, d): (&Shelf, &Definition)| {
+            let mut d = d.clone();
+            (d.use_global_grouping, d.group_by) = (None, None);
+            section(s, d, Found { matching: books.len(), books: books.clone() }, settings, group)
+        };
+        return of.map(whole).filter(|s| !s.items.is_empty()).into_iter().collect();
+    }
     let found = bookshelves::share(&books, &definitions);
     let shown = shelves.iter().zip(definitions).zip(found).filter(|((_, d), _)| d.enabled && open.is_none_or(|o| o.0 == d.id));
     shown.map(|((s, d), found)| section(s, d, found, settings, open.map_or("", |o| o.1))).filter(|s| !s.items.is_empty()).collect()

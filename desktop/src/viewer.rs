@@ -62,10 +62,43 @@ impl Viewer {
 
 impl Readest {
     fn viewer(&mut self) -> Option<&mut Viewer> {
-        self.reader.as_mut()?.viewer.as_mut()
+        self.cover.as_mut().or(self.reader.as_mut().and_then(|r| r.viewer.as_mut()))
+    }
+
+    fn end_viewer(&mut self) {
+        if self.cover.take().is_none() && let Some(r) = &mut self.reader {
+            r.viewer = None;
+        }
+    }
+
+    /// A book's cover, as large as it is.
+    pub fn view_cover(&mut self, book: &readest_core::library::Book, window: &Window, cx: &mut Context<Self>) {
+        let path = readest_core::library::lock(&self.library).book_dir(&book.hash).join("cover.png");
+        let Some((file, picture)) = std::fs::read(path).ok().and_then(|f| crate::catalogs::decoded(&f).map(|p| (f, p))) else { return };
+        let size = picture.size(0);
+        let kind = if file.starts_with(b"\x89PNG") { "png" } else { "jpg" };
+        let what = Picture { picture, size: (size.width.0 as u32, size.height.0 as u32), caption: String::new(), at: 0, of: 1, file: Arc::new(file), kind };
+        let viewer = self.pictured(Box::new(what), window, cx);
+        let waits = viewer.waits.is_some();
+        self.cover = Some(viewer);
+        if !waits {
+            self.viewer_label(cx);
+        }
     }
 
     pub fn view_picture(&mut self, p: Box<Picture<Arc<RenderImage>>>, window: &Window, cx: &mut Context<Self>) {
+        let viewer = self.pictured(p, window, cx);
+        let waits = viewer.waits.is_some();
+        if let Some(r) = &mut self.reader {
+            r.close_popups();
+            r.viewer = Some(viewer);
+        }
+        if !waits {
+            self.viewer_label(cx);
+        }
+    }
+
+    fn pictured(&self, p: Box<Picture<Arc<RenderImage>>>, window: &Window, cx: &mut Context<Self>) -> Viewer {
         let view = window.viewport_size();
         let dpr = window.scale_factor();
         let picture = p.picture.clone();
@@ -89,14 +122,7 @@ impl Readest {
                 });
             }));
         }
-        let waits = viewer.waits.is_some();
-        if let Some(r) = &mut self.reader {
-            r.close_popups();
-            r.viewer = Some(viewer);
-        }
-        if !waits {
-            self.viewer_label(cx);
-        }
+        viewer
     }
 
     pub fn view_table(&mut self, table: Table<Arc<RenderImage>>, cx: &mut Context<Self>) {
@@ -157,9 +183,7 @@ impl Readest {
         }
         match pressed {
             "Escape" => {
-                if let Some(r) = &mut self.reader {
-                    r.viewer = None;
-                }
+                self.end_viewer();
             }
             "ArrowLeft" => self.viewer_turn(-1),
             "ArrowRight" => self.viewer_turn(1),
@@ -215,7 +239,7 @@ impl Readest {
 
     pub fn render_viewer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
-        let v = self.reader.as_ref()?.viewer.as_ref()?;
+        let v = self.cover.as_ref().or(self.reader.as_ref().and_then(|r| r.viewer.as_ref()))?;
         let view = window.viewport_size();
         let view = (f32::from(view.width), f32::from(view.height));
         let ((w, h), exact) = v.fit(view, window.scale_factor());
@@ -296,11 +320,7 @@ impl Readest {
         let percent = if table { (v.scale * 20.).round() * 5. } else { (v.scale / exact * 100.).round() };
         let controls = v.bars.then(|| {
             div().absolute().right_4().top_2().flex().flex_col().gap_4()
-                .child(act(circle("IoClose", 40., 24., "Close"), cx, |this, _, _| {
-                    if let Some(r) = &mut this.reader {
-                        r.viewer = None;
-                    }
-                }))
+                .child(act(circle("IoClose", 40., 24., "Close"), cx, |this, _, _| this.end_viewer()))
                 .when(!table, |el| el.child(act(circle("IoDownloadOutline", 40., 24., "Save Image"), cx, |this, _, cx| {
                     if let Some(Viewer { what: What::Picture(p), .. }) = this.viewer() {
                         let (file, kind) = (p.file.clone(), p.kind);
@@ -319,11 +339,10 @@ impl Readest {
         Some(
             div().id("viewer").absolute().inset_0().occlude().overflow_hidden().bg(if t.eink { t.base100 } else { shade(0.5) }).font_weight(FontWeight::NORMAL)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let Some(r) = &mut this.reader else { return };
-                    if r.viewer.as_mut().is_some_and(|v| std::mem::take(&mut v.moved)) {
+                    if this.viewer().is_some_and(|v| std::mem::take(&mut v.moved)) {
                         return;
                     }
-                    r.viewer = None;
+                    this.end_viewer();
                     cx.notify();
                 }))
                 .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {

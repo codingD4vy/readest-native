@@ -1,14 +1,14 @@
 //! The library's dialogs: a book's details, its group, its status, its end, and the files on their way.
 
 use crate::{
-    Menu, Readest,
+    Readest,
     account::SignIn,
     field::{Field, Typed},
     settings::Tab,
     theme,
     ui::{self, icon},
 };
-use gpui::{Anchor, AnyElement, Context, Div, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px, relative};
+use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px, relative};
 use readest_core::{
     library::{Book, lock},
     shelf,
@@ -17,9 +17,10 @@ use readest_core::{
 
 pub enum Dialog {
     SignIn(SignIn),
-    /// A book, and the size of its file.
-    Details(Box<Book>, Option<u64>),
+    /// Those of `Readest::details`.
+    Details,
     Groups(Groups),
+    Tags(Box<crate::tags::Tagging>),
     Status(Vec<String>),
     /// These books, and whether only from this device.
     Delete(Vec<String>, bool),
@@ -93,7 +94,7 @@ pub fn goodreads(book: &Book) -> String {
     format!("https://www.goodreads.com/search?q={coded}")
 }
 
-fn date(ms: u64) -> String {
+pub fn date(ms: u64) -> String {
     let time = jiff::Timestamp::from_millisecond(ms as i64).map(|t| t.to_zoned(jiff::tz::TimeZone::system()));
     time.map(|t| t.strftime("%B %-d, %Y").to_string()).unwrap_or_default()
 }
@@ -130,15 +131,6 @@ pub fn language(code: &str) -> String {
 }
 
 impl Readest {
-    pub fn show_details(&mut self, hash: &str, cx: &mut Context<Self>) {
-        let library = lock(&self.library);
-        let Some(book) = library.book(hash).cloned() else { return };
-        let size = std::fs::metadata(library.book_path(&book)).ok().map(|m| m.len());
-        drop(library);
-        self.dialog = Some(Dialog::Details(Box::new(book), size));
-        self.stats_changed(cx);
-    }
-
     pub fn group_books(&mut self, books: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let library = lock(&self.library);
         let all = shelf::folders(library.books());
@@ -199,7 +191,8 @@ impl Readest {
         self.write_export(window, cx);
         Some(match self.dialog.as_ref()? {
             Dialog::SignIn(form) => self.render_sign_in(form, cx),
-            Dialog::Details(book, size) => self.render_details(book, *size, cx),
+            Dialog::Details => return Some(self.render_details(None, cx)),
+            Dialog::Tags(g) => self.render_tags(g, cx),
             Dialog::Groups(g) => self.render_groups(g, cx),
             Dialog::Status(books) => self.render_set_status(books, cx),
             Dialog::Delete(books, device_only) => self.render_delete(books, *device_only, cx),
@@ -223,133 +216,6 @@ impl Readest {
             Dialog::Catalog => self.render_catalog_form(cx)?,
             Dialog::Shortcuts => self.render_shortcuts(cx),
         })
-    }
-
-    fn render_details(&self, book: &Book, size: Option<u64>, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        // One of something may be a list, or have its text inside.
-        let meta = |key: &str| {
-            let one = |v: &'_ serde_json::Value| v.get("value").and_then(|v| v.as_str()).or(v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
-            book.meta(key).and_then(|v| one(v.get(0).unwrap_or(v)))
-        };
-        let or = |s: Option<String>| s.unwrap_or_else(|| "Unknown".into());
-        let cell = |name: &'static str, value: String| {
-            div().w(relative(0.333)).pr_4().mb_4().overflow_hidden().child(div().font_weight(FontWeight::BOLD).child(name)).child(div().truncate().text_color(t.quiet).child(value))
-        };
-        let chips = |name: &'static str, values: Vec<String>| {
-            let none = values.is_empty();
-            div().w_full().mb_4().child(div().font_weight(FontWeight::BOLD).child(name)).child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .when(!none, |el| el.mt_1())
-                    .children(values.into_iter().map(|v| div().px_2().py(px(3.)).rounded_full().border_1().border_color(t.text).text_xs().line_height(px(18.)).child(v)))
-                    .when(none, |el| el.text_color(t.quiet).child("Unknown")),
-            )
-        };
-        let part = |name: &'static str| div().w_full().mt_2().mb_3().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(t.tint(t.quiet, 0.85)).child(name);
-        let subjects = match book.meta("subject") {
-            Some(v) if v.is_array() => v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_owned())).collect(),
-            Some(v) => v.as_str().into_iter().flat_map(|s| s.split(',')).map(|s| s.trim().to_owned()).collect(),
-            None => Vec::new(),
-        };
-        let (series, place) = book.series().map_or((None, None), |(s, n)| (Some(s), n));
-        let (here, there) = (book.downloaded_at.is_some(), book.uploaded_at.is_some());
-        let (moved, query, hash) = (book.clone(), goodreads(book), book.hash.clone());
-        let delete = self.menu == Some(Menu::Delete);
-        let more = self.menu == Some(Menu::More);
-        let act = |name: &'static str, label: &'static str| ui::button(name, 20., label, &t);
-        let removal = |label: &'static str, on: bool, device: bool, cx: &mut Context<Self>| {
-            let hash = hash.clone();
-            let line = self.pick(label, "", cx, move |this, _, _| this.dialog = Some(Dialog::Delete(vec![hash.clone()], device)));
-            if on { line } else { ui::item(label, "", &t).opacity(0.4).cursor_default() }
-        };
-        let body = div()
-            .id("details")
-            .px_6()
-            .pb_6()
-            .child(
-                div().h(px(128.)).mb_6().flex().gap_10().child(self.render_cover(book, 87.4)).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().line_clamp(2).text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child(book.title.clone()))
-                        .child(div().mt_2().truncate().text_color(t.quiet).child(if book.author.is_empty() { "Unknown".into() } else { book.author.clone() }))
-                        .child(div().flex_1())
-                        .child(
-                            div()
-                                .flex()
-                                .ml(px(-6.))
-                                .gap_2()
-                                .children((there && !here).then(|| ("MdOutlineCloudDownload", "Download from Cloud")).or((here).then_some(("MdOutlineCloudUpload", "Upload to Cloud"))).map(
-                                    |(name, label)| {
-                                        act(name, label).on_click(cx.listener(move |this, _, window, cx| {
-                                            this.dialog = None;
-                                            this.transfer(&moved, window, cx);
-                                        }))
-                                    },
-                                ))
-                                .child(
-                                    div()
-                                        .relative()
-                                        .child(ui::button("MdOutlineDelete", 20., "Delete Book Options", &theme::Theme { text: theme::hsla(0xef4444), ..t }).on_click(cx.listener(
-                                            |this, _, _, cx| {
-                                                this.menu = Some(Menu::Delete);
-                                                cx.notify();
-                                            },
-                                        )))
-                                        .when(delete, |el| {
-                                            let menu = ui::menu(&t)
-                                                .bg(t.base200)
-                                                .child(removal("Remove from Cloud & Device", true, false, cx))
-                                                .child(removal("Remove from Device Only", here && there, true, cx));
-                                            el.child(ui::drop_down(Anchor::TopCenter, menu))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .relative()
-                                        .child(act("MdMenu", "More Actions").on_click(cx.listener(|this, _, _, cx| {
-                                            this.menu = Some(Menu::More);
-                                            cx.notify();
-                                        })))
-                                        .when(more, |el| {
-                                            let menu = ui::menu(&t).bg(t.base200).child(self.pick("Search on Goodreads", "", cx, move |_, _, cx| cx.open_url(&query)));
-                                            el.child(ui::drop_down(Anchor::TopCenter, menu))
-                                        }),
-                                ),
-                        ),
-                ),
-            )
-            .child(
-                div()
-                    .px_4()
-                    .flex()
-                    .flex_wrap()
-                    .child(part("Metadata"))
-                    .child(cell("Publisher", or(meta("publisher"))))
-                    .child(cell("Published", or(meta("published").map(|p| published(&p)))))
-                    .child(cell("Updated", date(book.updated_at)))
-                    .child(cell("Added", date(book.created_at)))
-                    .child(cell("Language", or(meta("language").map(|l| language(&l)))))
-                    .child(cell("Format", book.format.clone()))
-                    .child(cell("File Size", or(size.map(bytes))))
-                    .child(cell("Pages", or(shelf::pages(book).map(|n| n.to_string()))))
-                    .child(cell("Identifier", or(meta("identifier"))))
-                    .child(chips(if shelf::authors(book).len() > 1 { "Authors" } else { "Author" }, shelf::authors(book)))
-                    .child(chips("Subjects", subjects))
-                    .child(chips("Tags", book.tags.clone().unwrap_or_default()))
-                    .child(part("Series"))
-                    .child(cell("Series", or(series)))
-                    .child(cell("Series Index", or(place)))
-                    .child(self.render_book_stats(book, cx))
-                    .child(part("Description"))
-                    .child(div().w_full().text_color(t.quiet).child(meta("description").map_or("No description available".into(), |d| plain(&d)))),
-            );
-        self.panel("Book Details", 590., ui::scrolls(div().flex_1(), body), cx)
     }
 
     fn render_groups(&self, g: &Groups, cx: &mut Context<Self>) -> AnyElement {

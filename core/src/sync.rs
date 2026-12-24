@@ -44,6 +44,8 @@ pub enum Do {
     Changed,
     Upload(String),
     Download(String),
+    /// A book of the cloud has another cover.
+    Cover(String),
     /// Takes a book out of the cloud: its file, and its row if the book was deleted.
     Remove(String),
     /// What was read on other devices, now.
@@ -271,6 +273,15 @@ impl Worker {
             Do::Changed => {
                 let first = *self.changed.get_or_insert(Instant::now());
                 self.push_at = Some((Instant::now() + SETTLE).min(first + UNSETTLED));
+            }
+            Do::Cover(hash) => {
+                let dir = lock(&self.library).book_dir(&hash);
+                let sent = self.cloud.upload_cover(&hash, &dir);
+                if sent.is_ok() && let Ok(cover) = crate::library::hash(&dir.join("cover.png")) {
+                    lock(&self.library).update(&hash, |b| (b.cover_hash, b.cover_updated_at) = (Some(cover), Some(crate::library::now())));
+                }
+                let pushed = sent.and_then(|()| self.push());
+                self.settle(pushed, false);
             }
             // `Sync::ask` sees to them.
             Do::Upload(_) | Do::Download(_) => {}

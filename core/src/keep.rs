@@ -365,29 +365,12 @@ pub fn refresh(library: &Shared, told: Told) -> usize {
         if !book.can_open() || !path.is_file() {
             continue;
         }
-        let mut fresh = Book { format: book.format.clone(), original_filename: book.original_filename.clone(), ..Book::default() };
-        if about(&mut fresh, path, book.original_filename.as_deref().unwrap_or_default()).is_err() {
+        let mut fresh = book.clone();
+        if crate::edits::reread(&mut fresh, path).is_err() {
             continue;
         }
         read += 1;
-        lock(library).update(&book.hash, |b| {
-            // What the file doesn't say, and the reader's own changes, stay.
-            let mut all = b.metadata.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
-            let edited: Vec<String> = all.get("original").and_then(Value::as_object).map(|o| o.keys().cloned().collect()).unwrap_or_default();
-            for (key, value) in fresh.metadata.as_ref().and_then(Value::as_object).into_iter().flatten() {
-                if edited.contains(key) {
-                    all["original"][key] = value.clone();
-                } else {
-                    all.insert(key.clone(), value.clone());
-                }
-            }
-            b.metadata = Some(all.into());
-            b.page_count = fresh.page_count.or(b.page_count);
-            // That of a PDF is made of its first name, too, which only Readest may know.
-            if !["PDF", "HTML"].contains(&&*b.format) || b.meta_hash.is_none() {
-                b.meta_hash = fresh.meta_hash.clone();
-            }
-        });
+        lock(library).update(&book.hash, |b| (b.title, b.author, b.metadata, b.page_count, b.meta_hash) = (fresh.title, fresh.author, fresh.metadata, fresh.page_count, fresh.meta_hash));
     }
     read
 }

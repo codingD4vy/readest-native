@@ -632,6 +632,9 @@ settings! {
     sorted_t_o_c: bool = false,
     /// Words replaced in every book.
     proofread_rules: Vec<crate::proofread::Rule> = Vec::new(),
+    cover_search_engines: Vec<CoverEngine> = Vec::new(),
+    library_book_details_pinned: bool = false,
+    library_book_details_width: f32 = 480.0,
     note_export_config: crate::passing::Export = crate::passing::Export::default(),
     /// How many times the book's letters those of a paragraph seen by itself are.
     paragraph_font_scale: f32 = 1.0,
@@ -663,11 +666,23 @@ settings! {
     /// Of what syncs: the books.
     sync_books: bool = true,
     sync_stats: bool = true,
+    metadata_series_collapsed: bool = false,
+    metadata_others_collapsed: bool = false,
+    metadata_description_collapsed: bool = false,
     metadata_stats_collapsed: bool = false,
     /// The end of the cloud's changes this device has.
     last_synced_at_books: u64 = 0,
     /// When a sync last went through.
     synced_at: u64 = 0,
+}
+
+/// Where covers are looked for, besides those that are always there.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CoverEngine {
+    pub id: String,
+    pub name: String,
+    pub url_template: String,
 }
 
 /// Readest's `ViewSettings`: those a book may have of its own, under `viewSettings` in its config.

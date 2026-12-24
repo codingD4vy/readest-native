@@ -5,6 +5,7 @@ pub mod cfi;
 pub mod cloud;
 pub mod dictionary;
 mod dom;
+pub mod edits;
 pub mod epub;
 pub mod flash;
 pub mod fonts;

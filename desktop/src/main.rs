@@ -11,6 +11,7 @@ mod assets;
 mod bookshelves;
 mod catalogs;
 mod color;
+mod details;
 mod dialogs;
 mod drawing;
 mod field;
@@ -34,6 +35,7 @@ mod solo;
 mod stats;
 mod status;
 mod stream;
+mod tags;
 mod texture;
 mod theme;
 mod themes;
@@ -95,6 +97,7 @@ pub enum Menu {
 pub enum Pull {
     Side,
     Notebook,
+    Details,
     /// A popup: its corner or its title, from where, and where it was.
     Popup { grip: bool, from: (gpui::Point<Pixels>, readest_core::section::Rect) },
     /// The reading ruler: where the pointer was, and where it was.
@@ -133,6 +136,11 @@ pub struct Readest {
     pub menu: Option<Menu>,
     pub unfolded: HashSet<&'static str>,
     pub dialog: Option<Dialog>,
+    /// The book whose details are shown, in a dialog or beside the shelf, and whether there is room for them there.
+    pub details: Option<details::Details>,
+    pub can_pin: bool,
+    /// A cover by itself, over everything.
+    pub cover: Option<viewer::Viewer>,
     /// The settings dialog's last tab, and its style sheet.
     pub tab: settings::Tab,
     pub css: Entity<field::Field>,
@@ -232,7 +240,7 @@ impl Readest {
             shelf,
             account: sync.cloud.account(),
             library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, reader: None, menu: None,
-            unfolded: HashSet::new(), dialog: None, toast: None, adding: 0, tab: settings::Tab::Font,
+            unfolded: HashSet::new(), dialog: None, details: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).lines()),
             theme_editor: None,
             stats: None,
@@ -802,6 +810,8 @@ impl Render for Readest {
             .line_height(px(20.))
             .child(screen)
             .children(self.render_dialogs(window, cx))
+            .children(self.render_over_details(cx))
+            .children(self.cover.is_some().then(|| self.render_viewer(window, cx)).flatten())
             .children(self.render_replacing(cx))
             // A press beside an open menu closes it, and does nothing else.
             .when(self.menu.is_some(), |el| {
@@ -814,7 +824,7 @@ impl Render for Readest {
             // Over all, so that nothing else hears of the pointer.
             .when_some(self.pull, |el, pull| {
                 el.child(
-                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side | Pull::Notebook => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } => CursorStyle::ClosedHand, Pull::Ruler(..) => CursorStyle::ResizeUpDown })
+                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side | Pull::Notebook | Pull::Details => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } => CursorStyle::ClosedHand, Pull::Ruler(..) => CursorStyle::ResizeUpDown })
                         .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
                             if e.pressed_button != Some(MouseButton::Left) {
                                 this.pull = None;
@@ -826,6 +836,12 @@ impl Render for Readest {
                             }
                             if let Pull::Popup { grip, from } = pull {
                                 this.pull_popup(grip, from, e.position);
+                                return cx.notify();
+                            }
+                            if pull == Pull::Details {
+                                let all = f32::from(Self::room(window).width);
+                                let wide = (all - f32::from(e.position.x)).min(all - details::SHELF).max(details::LEAST).round();
+                                this.set(|s| s.library_book_details_width = wide);
                                 return cx.notify();
                             }
                             let part = f32::from(e.position.x - px(f32::from(Self::frame(window).left))) / f32::from(Self::room(window).width);
