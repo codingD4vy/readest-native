@@ -1,0 +1,320 @@
+diff -ruN blitz/packages/blitz-dom/src/config.rs blitz/packages/blitz-dom/src/config.rs
+--- blitz/packages/blitz-dom/src/config.rs	2026-12-24 01:26:22.848359985 +0000
++++ blitz/packages/blitz-dom/src/config.rs	2026-12-24 01:33:32.310185572 +0000
+@@ -7,6 +7,9 @@
+     shell::{ShellProvider, Viewport},
+ };
+ use parley::FontContext;
++
++/// The byte offsets in a word at which it may be cut.
++pub type Hyphenate = std::sync::Arc<dyn Fn(&str) -> Vec<usize> + Send + Sync>;
+ use std::sync::Arc;
+ use style::media_queries::MediaType;
+ 
+@@ -30,6 +33,8 @@
+ 
+ /// Options used when constructing a [`BaseDocument`](crate::BaseDocument)
+ pub struct DocumentConfig {
++    /// Where words in paragraphs may be cut at a line's end.
++    pub hyphenate: Option<Hyphenate>,
+     /// The initial `Viewport`
+     pub viewport: Option<Viewport>,
+     /// The base url which relative URLs are resolved against
+@@ -76,6 +81,7 @@
+ impl Default for DocumentConfig {
+     fn default() -> Self {
+         Self {
++            hyphenate: None,
+             viewport: None,
+             base_url: None,
+             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
+diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/document.rs
+--- blitz/packages/blitz-dom/src/document.rs	2026-12-24 01:26:22.848026844 +0000
++++ blitz/packages/blitz-dom/src/document.rs	2026-12-24 01:26:22.896265012 +0000
+@@ -307,6 +307,7 @@
+     pub(crate) incremental_layout: bool,
+     /// How deeply this document is nested within other documents
+     /// (0 for a root document). Used to limit `<iframe>` nesting depth.
++    pub(crate) hyphenate: Option<crate::config::Hyphenate>,
+     pub(crate) subdocument_depth: usize,
+ 
+     // Events
+@@ -574,6 +575,7 @@
+             pending_device_changes: DeviceChanges::empty(),
+             style_threading: config.style_threading,
+             incremental_layout: config.incremental.unwrap_or(true),
++            hyphenate: config.hyphenate,
+             subdocument_depth: config.subdocument_depth,
+             devtool_settings: DevtoolSettings::default(),
+             url: base_url,
+@@ -3855,6 +3857,7 @@
+         if i >= offset {
+             break;
+         }
++        li += added_hyphen(c, &laid[li..]);
+         let next = laid[li..].chars().next();
+         if collapse && space(c) {
+             if !in_space && next.is_some_and(space) {
+@@ -3869,6 +3872,12 @@
+     from + li
+ }
+ 
++/// The length of a soft hyphen layout put before `c` (see `DocumentConfig::hyphenate`), which
++/// the text node hasn't got.
++fn added_hyphen(c: char, laid: &str) -> usize {
++    if c != '\u{ad}' && laid.starts_with('\u{ad}') { 2 } else { 0 }
++}
++
+ /// The inverse of `laid_out_offset`: the last byte offset in `content` laid out at or before
+ /// `at`, so a caret after a run of collapsed white space is after all of it.
+ fn dom_offset(content: &str, at: usize, text: &str, from: usize, collapse: bool) -> usize {
+@@ -3885,6 +3894,7 @@
+             return last;
+         }
+         last = i;
++        li += added_hyphen(c, &laid[li..]);
+         let next = laid[li..].chars().next();
+         if collapse && space(c) {
+             if !in_space && next.is_some_and(space) {
+diff -ruN blitz/packages/blitz-dom/src/iframe.rs blitz/packages/blitz-dom/src/iframe.rs
+--- blitz/packages/blitz-dom/src/iframe.rs	2026-12-24 01:26:22.849180973 +0000
++++ blitz/packages/blitz-dom/src/iframe.rs	2026-12-24 01:33:32.310604609 +0000
+@@ -55,6 +55,7 @@
+         abort_signal: AbortSignal,
+     ) -> DocumentConfig {
+         DocumentConfig {
++            hyphenate: None,
+             viewport: None,
+             base_url,
+             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
+diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/blitz-dom/src/layout/inline/build.rs
+--- blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-24 01:26:22.849457421 +0000
++++ blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-24 01:26:22.898619680 +0000
+@@ -14,6 +14,7 @@
+ 
+ use crate::{
+     NodeData,
++    config::Hyphenate,
+     layout::list::BULLET_FONT_FAMILY,
+     layout::replaced::is_inline_box_element,
+     layout::text_transform::{CaseTransform, TextTransformer},
+@@ -28,6 +29,7 @@
+     text_layout: &mut TextLayout,
+     scale: f32,
+     inline_context_root_node_id: NodeId,
++    hyphenate: Option<&Hyphenate>,
+ ) {
+     // Get the inline context's root node's text styles
+     let root_node = &nodes[inline_context_root_node_id];
+@@ -87,6 +89,14 @@
+     let mut text_transformer = TextTransformer::default();
+     text_transformer.word_break(&builder);
+     let mut text_nodes = Vec::new();
++    // Paragraphs, not headings, tables or code.
++    let tag = std::iter::successors(Some(root_node), |n| n.parent.map(|p| &nodes[p]))
++        .find_map(|n| match &n.data {
++            NodeData::Element(e) => Some(&*e.name.local),
++            _ => None,
++        });
++    let hyphenate =
++        hyphenate.filter(|_| matches!(tag, Some("p" | "li" | "blockquote" | "dd" | "div")));
+ 
+     if let Some(before_id) = root_node.before() {
+         build_inline_layout_recursive(
+@@ -97,6 +107,7 @@
+             before_id,
+             &text_transform,
+             scale,
++            hyphenate,
+         );
+     }
+     for child_id in root_node.children.iter().copied() {
+@@ -108,6 +119,7 @@
+             child_id,
+             &text_transform,
+             scale,
++            hyphenate,
+         );
+     }
+     if let Some(after_id) = root_node.after() {
+@@ -119,6 +131,7 @@
+             after_id,
+             &text_transform,
+             scale,
++            hyphenate,
+         );
+     }
+ 
+@@ -134,6 +147,7 @@
+         node_id: NodeId,
+         parent_text_transform: &CaseTransform,
+         scale: f32,
++        hyphenate: Option<&Hyphenate>,
+     ) {
+         let node = &nodes[node_id];
+ 
+@@ -198,6 +212,7 @@
+                                 child_id,
+                                 &text_transform,
+                                 scale,
++                                hyphenate,
+                             );
+                         }
+                         builder.pop_style_span();
+@@ -260,6 +275,7 @@
+                                     before_id,
+                                     &text_transform,
+                                     scale,
++                                    hyphenate,
+                                 );
+                             }
+ 
+@@ -272,6 +288,7 @@
+                                     child_id,
+                                     &text_transform,
+                                     scale,
++                                    hyphenate,
+                                 );
+                             }
+                             if let Some(after_id) = node.after() {
+@@ -283,6 +300,7 @@
+                                     after_id,
+                                     &text_transform,
+                                     scale,
++                                    hyphenate,
+                                 );
+                             }
+                             text_nodes.push((node_id, start, builder.text().len()));
+@@ -329,12 +347,13 @@
+                         letter_box,
+                         parent_text_transform,
+                         scale,
++                        hyphenate,
+                     );
+                     let text = text_transformer.transform(&data.content[r.end..], parent_text_transform, builder);
+                     builder.push_text(text);
+                 } else {
+                     let text = text_transformer.transform(&data.content, parent_text_transform, builder);
+-                    builder.push_text(text);
++                    builder.push_text(&hyphenated(text, hyphenate));
+                 }
+                 text_nodes.push((node_id, start, builder.text().len()));
+             }
+@@ -367,3 +386,27 @@
+     }
+     None
+ }
++
++/// `text` with soft hyphens where its words may be cut. A text with some already is left as it is.
++fn hyphenated<'a>(text: &'a str, hyphenate: Option<&Hyphenate>) -> std::borrow::Cow<'a, str> {
++    let Some(hyphenate) = hyphenate.filter(|_| !text.contains('\u{ad}')) else {
++        return text.into();
++    };
++    let mut out = String::with_capacity(text.len() * 5 / 4);
++    let mut rest = text;
++    while let Some(start) = rest.find(char::is_alphabetic) {
++        let word = &rest[start..];
++        let word = &word[..word.find(|c: char| !c.is_alphabetic()).unwrap_or(word.len())];
++        out.push_str(&rest[..start]);
++        let mut from = 0;
++        for at in hyphenate(word) {
++            out.push_str(&word[from..at]);
++            out.push('\u{ad}');
++            from = at;
++        }
++        out.push_str(&word[from..]);
++        rest = &rest[start + word.len()..];
++    }
++    out.push_str(rest);
++    out.into()
++}
+diff -ruN blitz/packages/blitz-dom/src/lib.rs blitz/packages/blitz-dom/src/lib.rs
+--- blitz/packages/blitz-dom/src/lib.rs	2026-12-24 01:26:22.850634807 +0000
++++ blitz/packages/blitz-dom/src/lib.rs	2026-12-24 01:26:22.898788315 +0000
+@@ -96,6 +96,7 @@
+ pub use blitz_traits::node_id::NodeId;
+ // Re-export taffy: it is part of blitz-dom's public API (e.g. `Node::style`,
+ // `Node::final_layout`)
++pub use config::Hyphenate;
+ pub use config::{DocumentConfig, StyleThreading};
+ pub use document::{
+     BaseDocument, BoundingRect, DocGuard, DocGuardMut, Document, PlainDocument, UserAgentStylesheet,
+diff -ruN blitz/packages/blitz-dom/src/resolve.rs blitz/packages/blitz-dom/src/resolve.rs
+--- blitz/packages/blitz-dom/src/resolve.rs	2026-12-24 01:26:22.851828307 +0000
++++ blitz/packages/blitz-dom/src/resolve.rs	2026-12-24 01:26:22.897917232 +0000
+@@ -495,6 +495,7 @@
+                         &mut layout,
+                         self.viewport.scale(),
+                         task.node_id,
++                        self.hyphenate.as_ref(),
+                     );
+ 
+                     #[cfg(feature = "parallel-construct")]
+diff -ruN blitz/packages/blitz-paint/src/text.rs blitz/packages/blitz-paint/src/text.rs
+--- blitz/packages/blitz-paint/src/text.rs	2026-12-24 01:26:22.854243358 +0000
++++ blitz/packages/blitz-paint/src/text.rs	2026-12-24 01:33:51.361783577 +0000
+@@ -620,8 +620,15 @@
+         // draws one decoration per box rather than one stepped segment per differently-sized
+         // run. Clearing preserves the allocation for the next line and inline context.
+         deco_boxes.clear();
++        // A word cut at a soft hyphen shows one, past the line's end: the text stays flush.
++        let cut = doc
++            .get_node(inline_root_id)
++            .and_then(|n| n.element_data()?.inline_layout_data.as_ref())
++            .and_then(|l| l.text.get(..line.text_range().end))
++            .is_some_and(|t| t.ends_with('\u{ad}'));
++        let mut items = line.items().peekable();
+ 
+-        for item in line.items() {
++        while let Some(item) = items.next() {
+             if let PositionedLayoutItem::GlyphRun(glyph_run) = item {
+                 let run = glyph_run.run();
+                 let font = run.font();
+@@ -698,6 +705,29 @@
+                             y: glyph.y,
+                         }),
+                     );
++                    if cut && items.peek().is_none() {
++                        use skrifa::MetadataProvider as _;
++                        let id = skrifa::raw::FontRef::from_index(font.data.as_ref(), font.index)
++                            .ok()
++                            .and_then(|f| f.charmap().map('-'));
++                        scene.draw_glyphs(
++                            font,
++                            font_size,
++                            !FONT_EMBOLDEN_ENABLED,
++                            normalized_coords,
++                            embolden,
++                            Fill::NonZero,
++                            &anyrender::Paint::from(fill_color),
++                            1.0,
++                            transform,
++                            glyph_xform,
++                            id.into_iter().map(|id| anyrender::Glyph {
++                                id: id.to_u32() as _,
++                                x: glyph_run.offset() + glyph_run.advance(),
++                                y: glyph_run.baseline(),
++                            }),
++                        );
++                    }
+                 }
+ 
+                 // Accumulate this run's contribution to each decorating box on its ancestor
+diff -ruN blitz/packages/blitz-dom/src/layout/inline/layout.rs blitz/packages/blitz-dom/src/layout/inline/layout.rs
+--- blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-24 03:09:38.121437322 +0000
++++ blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-24 03:08:59.015442301 +0000
+@@ -615,8 +615,12 @@
+                 // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
+                 // we need to store both a min-content and max-content size on each box.
+                 let content_sizes = inline_layout.layout.calculate_content_widths();
+-                let min_content_width = content_sizes.min;
+-                let max_content_width = content_sizes.max;
++                // Up to the next 1/64 px, as in browsers: padding and scale are added and taken off
++                // again before lines are broken, and a width that lost its last bit on the way
++                // breaks the widest word.
++                let up = |width: f32| ((width * 64.0).floor() + 1.0) / 64.0;
++                let min_content_width = up(content_sizes.min);
++                let max_content_width = up(content_sizes.max);
+ 
+                 #[cfg(feature = "floats")]
+                 let float_width = match available_space.width {
