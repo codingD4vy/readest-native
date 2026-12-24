@@ -37,6 +37,9 @@ pub enum Dialog {
     Shortcuts,
     /// A dictionary's name, or a page to look words up on.
     Naming,
+    /// The catalogs on the web, and one of them being written.
+    Catalogs,
+    Catalog,
     /// Which of two places a book is at.
     Conflict,
 }
@@ -90,7 +93,7 @@ pub fn when(ms: u64) -> String {
 }
 
 /// A date from a book's metadata, or what is there of it.
-fn published(text: &str) -> String {
+pub fn published(text: &str) -> String {
     let day = text.get(..10).and_then(|d| d.parse::<jiff::civil::Date>().ok());
     day.map(|d| d.strftime("%B %-d, %Y").to_string()).unwrap_or_else(|| text.to_owned())
 }
@@ -103,7 +106,7 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
-fn language(code: &str) -> String {
+pub fn language(code: &str) -> String {
     const NAMES: [(&str, &str); 24] = [
         ("en", "English"), ("zh", "Chinese"), ("es", "Spanish"), ("fr", "French"), ("de", "German"), ("it", "Italian"),
         ("pt", "Portuguese"), ("ru", "Russian"), ("ja", "Japanese"), ("ko", "Korean"), ("nl", "Dutch"), ("sv", "Swedish"),
@@ -194,6 +197,8 @@ impl Readest {
             Dialog::Keep(k) => self.render_keep(k, window, cx),
             Dialog::Naming => self.render_naming(cx)?,
             Dialog::Conflict => self.render_conflict(cx)?,
+            Dialog::Catalogs => self.render_catalogs(cx),
+            Dialog::Catalog => self.render_catalog_form(cx)?,
             Dialog::Shortcuts => self.render_shortcuts(cx),
         })
     }

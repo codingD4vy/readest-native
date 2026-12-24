@@ -16,7 +16,9 @@ anyrender = { git = "https://github.com/DioxusLabs/anyrender", branch = "main" }
 anyrender_vello_cpu = { git = "https://github.com/DioxusLabs/anyrender", branch = "main", default-features = false }
 aws-lc-rs = { version = "1", default-features = false }
 cpal = "0.18"
+base64 = "0.22"
 data-url = "0.3"
+url = "2"
 fastrand = "2"
 hayro = "0.10"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }

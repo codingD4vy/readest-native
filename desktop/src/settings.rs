@@ -43,6 +43,7 @@ pub enum Sub {
     Toolbar,
     Kosync,
     Readwise,
+    Catalogs,
 }
 
 /// The lines of a list to choose from.
@@ -372,6 +373,7 @@ impl Readest {
             Tab::Language => self.language_tab(cx),
             Tab::Integrations if self.sub == Some(Sub::Kosync) => self.kosync_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Readwise) => self.readwise_page(cx),
+            Tab::Integrations if self.sub == Some(Sub::Catalogs) => self.catalogs_page(cx),
             Tab::Integrations => self.integrations_tab(cx),
             Tab::Voice => self.voice_tab(cx),
             Tab::Custom => self.custom_tab(cx),

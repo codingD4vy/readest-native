@@ -13,6 +13,7 @@ pub mod keep;
 pub mod kosync;
 pub mod library;
 pub mod marked;
+pub mod opds;
 pub mod pdf;
 mod prepare;
 pub mod reader;

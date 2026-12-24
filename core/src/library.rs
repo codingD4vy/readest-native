@@ -621,6 +621,9 @@ settings! {
     reading_ruler_line_thickness: f32 = 2.0,
     kosync: crate::kosync::Kosync = Default::default(),
     readwise: crate::readwise::Readwise = Default::default(),
+    opds_catalogs: Vec<crate::opds::Catalog> = Vec::new(),
+    /// `grid` or `list`.
+    opds_view_mode: String = "grid".into(),
     dictionary_settings: Dictionaries = Dictionaries::default(),
     custom_dictionaries: Vec<Imported> = Vec::new(),
     /// When the system is told what is read: `sentence`, `paragraph` or `chapter`.
@@ -707,7 +710,7 @@ pub fn now() -> u64 {
 }
 
 /// Seven letters and digits, as Readest makes them.
-fn id() -> String {
+pub fn id() -> String {
     (0..7).map(|_| fastrand::char(if fastrand::bool() { 'a'..='z' } else { '0'..='9' })).collect()
 }
 

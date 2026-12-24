@@ -1,0 +1,724 @@
+//! Catalogs of books on the web: those that are kept, and their pages, as in Readest's app/opds.
+
+use crate::{
+    Readest,
+    dialogs::{Dialog, plain},
+    field::{Field, Typed},
+    integrations::apart,
+    theme,
+    ui::{self, Raised, icon},
+};
+use futures::StreamExt;
+use gpui::{Anchor, AnyElement, Context, Div, Entity, FontWeight, ObjectFit, RenderImage, Role, ScrollHandle, SharedString, Stateful, Task, Window, div, img, prelude::*, px};
+use readest_core::{
+    library::lock,
+    opds::{self, Catalog, Feed, Group, Link, Nav, POPULAR, Page, Publication},
+    web,
+};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+/// A page that was gone to.
+struct Stop {
+    address: String,
+    page: Option<Arc<Result<Page, String>>>,
+    /// Of a feed, the book that is looked at.
+    book: Option<(usize, usize)>,
+    scroll: ScrollHandle,
+}
+
+pub struct Browser {
+    catalog: Catalog,
+    stops: Vec<Stop>,
+    at: usize,
+    search: Entity<Field>,
+    /// What is searched for goes on a while after the last letter.
+    waits: Option<Task<()>>,
+    _typed: gpui::Subscription,
+    covers: HashMap<String, Option<Arc<RenderImage>>>,
+    _covers: Option<Task<()>>,
+    /// How much of a book is here.
+    getting: Option<f32>,
+    /// The books that came from an address: a title may be another in the file.
+    got: HashMap<String, String>,
+    /// The first feed: it says how the catalog is searched, where others don't.
+    first: Option<Arc<Result<Page, String>>>,
+}
+
+/// A catalog's fields, as they are typed.
+pub struct Form {
+    id: Option<String>,
+    /// Name, address, user, password, headers, and what it is.
+    fields: [Entity<Field>; 6],
+    self_signed: bool,
+    busy: bool,
+    error: Option<SharedString>,
+    /// Where it was asked for.
+    back: Option<Dialog>,
+    _typed: Vec<gpui::Subscription>,
+}
+
+fn decoded(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let mut picture = image::load_from_memory(bytes).ok()?.thumbnail(480, 720).into_rgba8();
+    picture.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(picture)])))
+}
+
+impl Browser {
+    fn stop(&self) -> &Stop {
+        &self.stops[self.at]
+    }
+
+    fn feed(&self) -> Option<&Feed> {
+        match self.stop().page.as_deref() {
+            Some(Ok(Page::Feed(feed))) => Some(feed),
+            _ => None,
+        }
+    }
+
+    /// The book that is shown, of a feed or by itself.
+    fn book(&self) -> Option<&Publication> {
+        match self.stop().page.as_deref()?.as_ref().ok()? {
+            Page::Book(book) => Some(book),
+            Page::Feed(feed) => self.stop().book.and_then(|(g, i)| feed.groups.get(g)?.publications.get(i)),
+        }
+    }
+
+    fn searches(&self) -> Option<Feed> {
+        let first = self.first.as_deref().and_then(|p| match p { Ok(Page::Feed(feed)) => Some(feed), _ => None });
+        self.feed().filter(|f| f.can_search()).or(first.filter(|f| f.can_search())).cloned()
+    }
+}
+
+impl Readest {
+    // Those that are kept.
+
+    /// The catalogs, in Settings or in a dialog of their own.
+    pub fn catalogs(&self, wide: f32, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let own = &self.settings.opds_catalogs;
+        let small = |label: &'static str| div().text_size(px(11.2)).line_height(px(16.8)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label);
+        let add = div().id("add-catalog").role(Role::Button).aria_label("Add Catalog").h_8().px_3().flex().items_center().gap(px(6.)).rounded_lg().border_1().border_color(if t.eink { t.text } else { t.base300 }).bg(t.base100).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200))
+            .child(icon("IoAdd", 16., t.text)).child("Add Catalog").on_click(cx.listener(|this, _, _, cx| this.edit_catalog(None, cx)));
+        let half = (wide - 12.) / 2.;
+        let card = || div().w(px(half)).flex_none().flex().flex_col().rounded(px(16.)).bg(t.base100).border_1().border_color(if t.eink { t.text } else { t.base200 });
+        let name = |c: &Catalog| {
+            div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_sm().font_weight(FontWeight::SEMIBOLD)
+                .children(c.icon.clone().map(|i| div().flex_none().child(i))).child(div().truncate().child(c.name.clone()))
+        };
+        let cards: Vec<AnyElement> = own.iter().enumerate().map(|(i, c)| {
+            let menu = self.menu == Some(crate::Menu::Choice(c.id.clone().into()));
+            let (id, edited, removed, opened) = (c.id.clone(), c.id.clone(), c.id.clone(), c.clone());
+            card().id(("catalog", i)).p_4().gap(px(10.)).cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.6)))
+                .child(
+                    div().flex().items_center().gap_2().child(name(c)).child(
+                        div().relative().occlude().mr(px(-6.))
+                            .child(ui::button("IoEllipsisVertical", 16., "Catalog actions", &t).size_7().on_click(cx.listener(move |this, _, _, cx| {
+                                this.menu = Some(crate::Menu::Choice(id.clone().into()));
+                                cx.notify();
+                            })))
+                            .when(menu, |el| {
+                                el.child(ui::drop_down(Anchor::TopRight, ui::menu(&t).min_w(px(128.))
+                                    .child(self.pick("Edit", "", cx, move |this, _, cx| this.edit_catalog(Some(&edited), cx)))
+                                    .child(self.pick("Remove", "", cx, move |this, _, _| this.set(|s| s.opds_catalogs.retain(|c| c.id != removed))))))
+                            }),
+                    ),
+                )
+                .children(c.description.clone().filter(|d| !d.is_empty()).map(|d| div().truncate().text_xs().text_color(t.faint(0.7)).child(d)))
+                .child(div().truncate().text_size(px(11.)).line_height(px(16.)).text_color(t.faint(0.55)).child(c.url.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| this.browse(opened.clone(), window, cx)))
+                .into_any_element()
+        }).collect();
+        let known: Vec<AnyElement> = POPULAR.iter().filter(|p| !own.iter().any(|c| c.url.trim().eq_ignore_ascii_case(p.1))).map(|p| {
+            let c = Catalog { name: p.0.into(), url: p.1.into(), description: Some(p.2.into()), icon: Some(p.3.into()), ..Default::default() };
+            let act = |label: &'static str| div().id(SharedString::from(format!("{label} {}", p.0))).role(Role::Button).aria_label(format!("{label} {}", p.0)).px_2().py_1().flex().items_center().gap_1().rounded_md().text_xs().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200));
+            let (added, opened) = (c.clone(), c.clone());
+            card().p_4().gap(px(10.))
+                .child(name(&c))
+                .child(div().line_clamp(2).text_xs().line_height(px(19.5)).text_color(t.faint(0.7)).child(p.2))
+                .child(div().flex_1())
+                .child(
+                    div().pt_3().border_t_1().border_color(t.base200).flex().justify_end().gap_1()
+                        .child(act("Add").child(icon("IoAdd", 16., t.text)).child("Add").on_click(cx.listener(move |this, _, _, cx| {
+                            this.keep_catalog(added.clone());
+                            cx.notify();
+                        })))
+                        .child(act("Browse").child("Browse").child(icon("MdChevronRight", 16., t.text)).on_click(cx.listener(move |this, _, window, cx| this.browse(opened.clone(), window, cx)))),
+                )
+                .into_any_element()
+        }).collect();
+        let none = own.is_empty().then(|| {
+            div().p_12().rounded_lg().border_2().border_dashed().border_color(t.base300).flex().flex_col().items_center()
+                .child(icon("IoBook", 48., t.faint(0.4)))
+                .child(div().mt_4().mb_2().font_weight(FontWeight::SEMIBOLD).child("No catalogs yet"))
+                .child(div().mb_4().text_sm().text_center().text_color(t.faint(0.7)).child("Add your first OPDS catalog to start browsing books"))
+                .child(ui::plate("Add Your First Catalog", t.primary, t.base100, &t).h_8().on_click(cx.listener(|this, _, _, cx| this.edit_catalog(None, cx))))
+        });
+        div()
+            .child(div().mb_3().pl_4().flex().items_center().justify_between().child(small("My Catalogs")).child(add))
+            .children(none)
+            .child(div().flex().flex_wrap().gap_3().children(cards))
+            .when(!known.is_empty(), |el| el.child(div().mt_10().mb_3().pl_4().child(small("Popular Catalogs"))).child(div().flex().flex_wrap().gap_3().children(known)))
+    }
+
+    pub fn show_catalogs(&mut self) {
+        (self.menu, self.dialog) = (None, Some(Dialog::Catalogs));
+    }
+
+    pub fn render_catalogs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let head = div().mb_8().child(div().mb(px(6.)).text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("OPDS Catalogs"))
+            .child(div().text_sm().line_height(px(22.)).text_color(t.faint(0.7)).child("Browse and download books from online catalogs"));
+        let all = div().px_6().pb_6().child(head).child(self.catalogs(592., cx));
+        self.panel("Online Library", 640., div().h(px(560.)).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("catalogs").pt_4().child(all)).pages()), cx)
+    }
+
+    fn keep_catalog(&mut self, mut catalog: Catalog) {
+        if catalog.id.is_empty() {
+            catalog.id = readest_core::library::id();
+        }
+        self.set(|s| match s.opds_catalogs.iter_mut().find(|c| c.id == catalog.id) {
+            Some(c) => *c = catalog,
+            None => s.opds_catalogs.insert(0, catalog),
+        });
+    }
+
+    fn edit_catalog(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        let c = self.settings.opds_catalogs.iter().find(|c| Some(c.id.as_str()) == id).cloned().unwrap_or_default();
+        self.show_catalog_form(c, id.map(str::to_owned), cx);
+    }
+
+    fn show_catalog_form(&mut self, c: Catalog, id: Option<String>, cx: &mut Context<Self>) {
+        let mut field = |hint: &'static str, text: String, kind: u8| {
+            cx.new(|cx| {
+                let mut f = Field::new(hint, cx);
+                f.set(text, cx);
+                match kind { 1 => f.secret(), 2 => f.lines(), _ => f }
+            })
+        };
+        let some = Option::unwrap_or_default;
+        let fields = [
+            field("My Calibre Library", c.name, 0), field("https://example.com/opds", c.url, 0), field("Username", some(c.username), 0), field("Password", some(c.password), 1),
+            field("CF-Access-Client-Id: your-client-id\nCF-Access-Client-Secret: your-client-secret", web::typed(&c.custom_headers), 2), field("A brief description of this catalog", some(c.description), 0),
+        ];
+        Field::ring(&fields, cx);
+        let _typed = fields.iter().map(|f| cx.subscribe(f, |this, _, typed: &Typed, cx| if let Typed::Enter = typed { this.save_catalog(cx) })).collect();
+        self.form = Some(Form { id, fields, self_signed: c.allow_self_signed_cert, busy: false, error: None, back: self.dialog.take(), _typed });
+        self.dialog = Some(Dialog::Catalog);
+        cx.notify();
+    }
+
+    pub fn end_catalog(&mut self) {
+        if let Some(form) = self.form.take() {
+            self.dialog = form.back;
+        }
+    }
+
+    /// Keeps what is typed, if there is a catalog there.
+    fn save_catalog(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.form.as_mut().filter(|f| !f.busy) else { return };
+        let text: Vec<String> = form.fields.iter().map(|f| f.read(cx).text().trim().to_owned()).collect();
+        let headers = match web::headers(&text[4]) {
+            Ok(headers) => headers,
+            Err(e) => {
+                form.error = Some(e.into());
+                return cx.notify();
+            }
+        };
+        if text[0].is_empty() || text[1].is_empty() {
+            return;
+        }
+        let old = self.settings.opds_catalogs.iter().find(|c| Some(&c.id) == form.id.as_ref()).cloned().unwrap_or_default();
+        let some = |s: &str| Some(s.to_owned()).filter(|s| !s.is_empty());
+        let catalog = Catalog {
+            name: text[0].clone(), url: text[1].clone(), username: some(&text[2]), password: some(form.fields[3].read(cx).text()), custom_headers: headers, description: some(&text[5]), allow_self_signed_cert: form.self_signed, ..old
+        };
+        (form.busy, form.error) = (true, None);
+        let asked = catalog.clone();
+        let found = apart(move || opds::open(&asked, &asked.url).map(|_| ()));
+        cx.spawn(async move |this, cx| {
+            let found = found.await.unwrap_or_else(|_| Err(String::new()));
+            let _ = this.update(cx, |this, cx| {
+                match found {
+                    Ok(()) if this.form.is_some() => {
+                        this.keep_catalog(catalog);
+                        this.end_catalog();
+                    }
+                    Err(e) => if let Some(form) = &mut this.form {
+                        (form.busy, form.error) = (false, Some(e.into()));
+                    },
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn render_catalog_form(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (t, form) = (self.theme, self.form.as_ref()?);
+        let field = |label: &'static str, i: usize| {
+            div().flex().flex_col().gap_2().child(div().px_1().text_sm().child(label)).child(ui::input(&form.fields[i], &t).when(i == 4, |el| el.h(px(96.))))
+        };
+        let on = form.self_signed;
+        let trust = div().flex().items_center().gap_3()
+            .child(ui::switch("Allow Self-Signed Certificate", on, &t).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(form) = &mut this.form {
+                    form.self_signed = !on;
+                }
+                cx.notify();
+            })))
+            .child(div().flex_1().min_w_0().child(div().text_sm().child("Allow Self-Signed Certificate")).child(div().text_xs().line_height(px(16.)).text_color(t.faint(0.6)).child("Skips certificate checks for this server. Turn it off if the server has a valid certificate")));
+        let body = div().px_6().pb_6().flex().flex_col().gap_4()
+            .child(field("Catalog Name *", 0))
+            .child(field("OPDS URL *", 1).children(form.error.clone().map(|e| div().px_1().text_xs().text_color(theme::hsla(0xef4444)).child(e))))
+            .child(trust).child(field("Username (optional)", 2)).child(field("Password (optional)", 3))
+            .child(field("Custom Headers (optional)", 4).child(div().px_1().text_xs().text_color(t.faint(0.6)).child("Add one header per line using \"Header-Name: value\".")))
+            .child(field("Description (optional)", 5))
+            .child(
+                div().mt_2().flex().justify_end().gap_2()
+                    .child(ui::plate("Cancel", t.base200, t.text, &t).on_click(cx.listener(|this, _, _, cx| {
+                        this.end_catalog();
+                        cx.notify();
+                    })))
+                    .child(ui::plate(if form.busy { "Validating..." } else if form.id.is_some() { "Save" } else { "Add Catalog" }, t.primary, t.base100, &t).when(form.busy, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| this.save_catalog(cx)))),
+            );
+        let title = if form.id.is_some() { "Edit OPDS Catalog" } else { "Add OPDS Catalog" };
+        Some(self.panel(title, 640., div().h(px(560.)).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("catalog-form").child(body)).pages()), cx))
+    }
+
+    // Their pages.
+
+    /// Opens a catalog where the shelf is.
+    pub fn browse(&mut self, catalog: Catalog, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reader.is_some() {
+            // Its pages take the shelf's place.
+            self.leave_book(true, window, cx);
+        }
+        (self.dialog, self.menu, self.sub) = (None, None, None);
+        let search = cx.new(|cx| Field::new("Search in OPDS Catalog...", cx));
+        let _typed = cx.subscribe(&search, |this, _, _: &Typed, cx| {
+            let Some(b) = &mut this.browser else { return };
+            b.waits = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = this.update(cx, |this, cx| this.search_catalog(cx));
+            }));
+        });
+        let address = catalog.url.clone();
+        self.browser = Some(Browser { catalog, stops: Vec::new(), at: 0, search, waits: None, _typed, covers: HashMap::new(), _covers: None, getting: None, got: HashMap::new(), first: None });
+        self.visit(address, cx);
+        self.focus.focus(window, cx);
+    }
+
+    fn visit(&mut self, address: String, cx: &mut Context<Self>) {
+        let Some(b) = &mut self.browser else { return };
+        let (catalog, asked) = (b.catalog.clone(), address.clone());
+        self.arrive(address, apart(move || opds::open(&catalog, &asked)), cx);
+    }
+
+    fn search_catalog(&mut self, cx: &mut Context<Self>) {
+        let Some(b) = &self.browser else { return };
+        let query = b.search.read(cx).text().trim().to_owned();
+        let Some(feed) = b.searches().filter(|_| !query.is_empty()) else { return };
+        let (catalog, asked) = (b.catalog.clone(), query.clone());
+        self.arrive(format!("search:{query}"), apart(move || opds::search(&catalog, &feed, &asked)), cx);
+    }
+
+    /// A new page, once it is there.
+    fn arrive(&mut self, address: String, page: futures::channel::oneshot::Receiver<Result<Page, String>>, cx: &mut Context<Self>) {
+        let Some(b) = &mut self.browser else { return };
+        b.stops.truncate(b.at + 1);
+        // One search after another is one page to go back from.
+        if address.starts_with("search:") && b.stops.last().is_some_and(|s| s.address.starts_with("search:")) {
+            b.stops.pop();
+        }
+        b.stops.push(Stop { address: address.clone(), page: None, book: None, scroll: ScrollHandle::new() });
+        b.at = b.stops.len() - 1;
+        let at = b.at;
+        cx.spawn(async move |this, cx| {
+            let page = Arc::new(page.await.unwrap_or_else(|_| Err("An error occurred".into())));
+            let _ = this.update(cx, |this, cx| {
+                if let Some(b) = &mut this.browser {
+                    if at == 0 {
+                        b.first = Some(page.clone());
+                    }
+                    if let Some(stop) = b.stops.get_mut(at).filter(|s| s.address == address) {
+                        stop.page = Some(page);
+                    }
+                }
+                this.get_covers(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The covers of the page that is shown, a few at a time.
+    fn get_covers(&mut self, cx: &mut Context<Self>) {
+        let Some(b) = &mut self.browser else { return };
+        let Some(feed) = b.feed() else {
+            let one = b.book().and_then(|p| p.covers.first()).cloned();
+            return self.get_pictures(one.into_iter().collect(), cx);
+        };
+        // The small one will do, where there is one.
+        let wanted: Vec<String> = feed.groups.iter().flat_map(|g| &g.publications).filter_map(|p| p.covers.last()).filter(|c| !b.covers.contains_key(*c)).cloned().collect();
+        self.get_pictures(wanted, cx);
+    }
+
+    fn get_pictures(&mut self, wanted: Vec<String>, cx: &mut Context<Self>) {
+        let Some(b) = self.browser.as_mut().filter(|_| !wanted.is_empty()) else { return };
+        let catalog = b.catalog.clone();
+        b._covers = Some(cx.spawn(async move |this, cx| {
+            let mut found = futures::stream::iter(wanted)
+                .map(|address| {
+                    let (catalog, asked) = (catalog.clone(), address.clone());
+                    let got = apart(move || opds::picture(&catalog, &asked).ok().and_then(|bytes| decoded(&bytes)));
+                    async move { (address, got.await.ok().flatten()) }
+                })
+                .buffer_unordered(6);
+            while let Some((address, picture)) = found.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(b) = &mut this.browser {
+                        b.covers.insert(address, picture);
+                    }
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    pub fn end_browsing(&mut self, cx: &mut Context<Self>) {
+        self.browser = None;
+        cx.notify();
+    }
+
+    fn step_in_catalog(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(b) = &mut self.browser else { return };
+        if by < 0 && b.stops[b.at].book.take().is_some() {
+            return cx.notify();
+        }
+        if let Some(at) = b.at.checked_add_signed(by).filter(|at| *at < b.stops.len()) {
+            b.at = at;
+        }
+        self.get_covers(cx);
+        cx.notify();
+    }
+
+    fn get_book(&mut self, link: Link, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.browser.as_mut().filter(|b| b.getting.is_none()) else { return };
+        // A shop's page, or one to borrow at, is for the browser.
+        if link.format().is_empty() && link.kind.starts_with("text/html") {
+            return cx.open_url(&link.href);
+        }
+        b.getting = Some(0.);
+        let catalog = b.catalog.clone();
+        let to = std::env::temp_dir().join(format!("readest-{}", readest_core::library::id()));
+        let (tell, mut told) = futures::channel::mpsc::unbounded();
+        let folder = to.clone();
+        let from = link.href.clone();
+        let done = apart(move || {
+            let path = opds::download(&catalog, &link, &title, &folder, |part| drop(tell.unbounded_send(part)))?;
+            let hash = readest_core::library::hash(&path).map_err(|e| e.to_string())?;
+            Ok::<_, String>((path, hash))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(part) = told.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(b) = &mut this.browser {
+                        b.getting = Some(part);
+                    }
+                    cx.notify();
+                });
+            }
+            let done = done.await.unwrap_or_else(|_| Err("Download failed".into()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(b) = &mut this.browser {
+                    b.getting = None;
+                }
+                match done {
+                    Ok((path, hash)) => {
+                        if let Some(b) = &mut this.browser {
+                            b.got.insert(from, hash);
+                        }
+                        this.add(vec![path], false, window, cx);
+                    }
+                    Err(e) => this.say(e, true, cx),
+                }
+                cx.notify();
+            });
+            // The library has a copy of its own by then, or can't have one.
+            cx.background_executor().timer(Duration::from_secs(60)).await;
+            let _ = std::fs::remove_dir_all(to);
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn render_browser(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let Some(b) = &self.browser else { return div().into_any_element() };
+        let stop = b.stop();
+        let room = f32::from(Self::room(window).width);
+        let book = b.book();
+        let body = match stop.page.as_deref() {
+            None => self.middle(div().child(ui::turning("PiSpinner", 32., t.faint(0.7), window, &t)).child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("Loading..."))),
+            Some(Err(e)) => {
+                let address = stop.address.clone();
+                self.middle(
+                    div().max_w(px(448.)).child(div().mb_4().text_xl().font_weight(FontWeight::BOLD).text_color(theme::hsla(0xef4444)).child("Cannot Load Page"))
+                        .child(div().mb_4().text_center().text_color(t.faint(0.7)).child(if e.is_empty() { "An error occurred".to_owned() } else { e.clone() }))
+                        .child(ui::plate("Reload Page", t.primary, t.base100, &t).on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(b) = &mut this.browser {
+                                b.stops.truncate(b.at + 1);
+                                b.stops.pop();
+                                b.at = b.stops.len().saturating_sub(1);
+                            }
+                            match address.strip_prefix("search:") {
+                                Some(_) => this.search_catalog(cx),
+                                None => this.visit(address.clone(), cx),
+                            }
+                        }))),
+                )
+            }
+            _ if let Some(book) = book => self.render_publication(b, book, cx),
+            _ => self.render_feed(b, b.feed().expect("a feed"), room, cx),
+        };
+        div().size_full().flex().flex_col().bg(t.base100).text_color(t.text)
+            .child(self.render_browser_bar(b, book.is_none(), window, cx))
+            .child(ui::scrolls(div().flex_1().min_h_0(), div().id(("catalog-page", b.at * 2 + usize::from(book.is_some()))).track_scroll(&stop.scroll).child(body)))
+            .into_any_element()
+    }
+
+    fn middle(&self, inside: Div) -> AnyElement {
+        div().w_full().pt(px(220.)).flex().justify_center().child(inside.flex().flex_col().items_center()).into_any_element()
+    }
+
+    fn render_browser_bar(&self, b: &Browser, lists: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let act = |name: &'static str, label: &'static str, size: f32, can: bool| ui::button(name, size, label, &t).occlude().when(!can, |el| el.opacity(0.4).cursor_default());
+        let (back, on) = (b.at > 0 || b.stop().book.is_some(), b.at + 1 < b.stops.len());
+        let typed = !b.search.read(cx).text().is_empty();
+        let can_search = b.searches().is_some();
+        let list = self.settings.opds_view_mode == "list";
+        let kept = self.settings.opds_catalogs.iter().any(|c| c.url == b.catalog.url);
+        let home = cx.listener(|this, _, _, cx| {
+            if let Some(b) = &mut this.browser {
+                b.search.update(cx, |f, cx| f.set("", cx));
+                b.at = 0;
+                b.stops[0].book = None;
+            }
+            cx.notify();
+        });
+        let clear = cx.listener(|this, _, _, cx| {
+            if let Some(b) = &mut this.browser {
+                b.search.update(cx, |f, cx| f.set("", cx));
+                (b.waits, b.at) = (None, 0);
+            }
+            cx.notify();
+        });
+        crate::drags_window(div().id("catalog-bar")).h_12().flex_none().px_2().flex().items_center()
+            .child(act("IoChevronBack", "Back", 24., back).on_click(cx.listener(|this, _, _, cx| this.step_in_catalog(-1, cx))))
+            .child(act("IoChevronForward", "Forward", 24., on).on_click(cx.listener(|this, _, _, cx| this.step_in_catalog(1, cx))))
+            .child(act("IoHome", "Home", 20., true).ml_2().on_click(home))
+            .child(
+                div().flex_1().mx_5().occlude().h_7().pl_3().pr_2().flex().items_center().gap_3().rounded_full().map(|el| if t.eink { el.lined(&t) } else { el.bg(t.base300.opacity(0.45)) }).when(!can_search, |el| el.opacity(0.5))
+                    .child(icon("FaSearch", 14., t.faint(0.5)))
+                    .child(div().flex_1().min_w_0().h_5().text_sm().font_weight(FontWeight::LIGHT).when(can_search, |el| el.child(b.search.clone())).when(!can_search, |el| el.text_color(t.faint(0.5)).child("Search in OPDS Catalog...")))
+                    .when(typed, |el| el.child(div().id("clear-catalog").role(Role::Button).aria_label("Clear Search").cursor_pointer().child(icon("IoMdCloseCircle", 16., t.faint(0.5))).on_click(clear))),
+            )
+            .when(lists, |el| {
+                el.child(act(if list { "IoGridOutline" } else { "IoListOutline" }, if list { "Grid" } else { "List" }, 20., true).on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|s| s.opds_view_mode = if list { "grid" } else { "list" }.into());
+                    cx.notify();
+                })))
+            })
+            .when(!kept, |el| {
+                el.child(act("IoAdd", "Add to My Catalogs", 20., true).on_click(cx.listener(|this, _, _, cx| {
+                    let Some(c) = this.browser.as_ref().map(|b| b.catalog.clone()) else { return };
+                    this.keep_catalog(c);
+                    let kept = this.settings.opds_catalogs.first().cloned();
+                    if let (Some(b), Some(c)) = (&mut this.browser, kept) {
+                        b.catalog = c;
+                    }
+                    this.say("Catalog added successfully", false, cx);
+                })))
+            })
+            .child(act("MdClose", "Go to Library", 20., true).ml_1().on_click(cx.listener(|this, _, _, cx| this.end_browsing(cx))))
+            .children(self.window_buttons(window).map(|w| div().ml_2().child(w)))
+    }
+
+    fn cover_of(&self, b: &Browser, address: Option<&String>, title: &str) -> Div {
+        let t = self.theme;
+        let picture = address.and_then(|a| b.covers.get(a)).cloned().flatten();
+        div().bg(t.base200).overflow_hidden().flex().items_center().justify_center().map(|el| match picture {
+            Some(picture) => el.child(img(picture).size_full().object_fit(ObjectFit::Cover)),
+            None => el.child(div().p_2().text_xs().text_center().line_clamp(4).text_color(t.faint(0.5)).child(title.to_owned())),
+        })
+    }
+
+    fn render_feed(&self, b: &Browser, feed: &Feed, room: f32, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let sides = !feed.facets.is_empty() && room >= 1024.;
+        let wide = room - if sides { 280. } else { 0. } - 32.;
+        let list = self.settings.opds_view_mode == "list";
+        let columns = |steps: [usize; 4]| steps[if room < 640. { 0 } else if room < 1024. { 1 } else if room < 1280. { 2 } else { 3 }];
+        let cell = |n: usize| ((wide - 16. * (n - 1) as f32) / n as f32).floor();
+        let (nav, pubs) = (cell(columns([2, 3, 4, 5])), cell(columns([3, 4, 5, 6])));
+        let title = |text: &str| if text.is_empty() { "Untitled".to_owned() } else { text.to_owned() };
+        let goes = |item: &Nav, id: SharedString, cx: &mut Context<Self>| -> Stateful<Div> {
+            let to = item.href.clone();
+            div().id(id).role(Role::Button).aria_label(title(&item.title)).flex().items_center().gap_3().cursor_pointer()
+                .child(
+                    div().flex_1().min_w_0().child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title(&item.title)))
+                        .children(item.count.map(|n| div().text_xs().text_color(t.faint(0.6)).child(format!("{n} items"))))
+                        .when(!item.says.is_empty(), |el| el.child(div().mt_1().truncate().text_xs().text_color(t.faint(0.7)).child(item.says.replace('\n', " ")))),
+                )
+                .child(icon("IoChevronForward", 20., t.faint(0.4)))
+                .on_click(cx.listener(move |this, _, _, cx| this.visit(to.clone(), cx)))
+        };
+        let section = |g: usize, group: &Group, cx: &mut Context<Self>| {
+            let head = (!group.title.is_empty()).then(|| {
+                let all = group.all.clone();
+                div().px_4().pt_4().mb_4().flex().items_center().justify_between().child(div().text_size(px(if list { 18. } else { 24. })).line_height(px(32.)).font_weight(FontWeight::BOLD).child(group.title.clone()))
+                    .children(all.map(|all| ui::link("View All", t.text).id(("all", g)).on_click(cx.listener(move |this, _, _, cx| this.visit(all.clone(), cx)))))
+            });
+            let to: Vec<AnyElement> = group.navigation.iter().enumerate().map(|(i, item)| {
+                let el = goes(item, format!("nav-{g}-{i}").into(), cx);
+                if list { el.w_full().px_4().py_3().border_b_1().border_color(t.faint(0.15)).hover(move |s| s.bg(t.base200)) } else { el.w(px(nav)).flex_none().p_4().rounded_lg().border_1().border_color(if t.eink { t.text } else { t.base300 }).hover(move |s| s.bg(t.base200.opacity(0.5))) }.into_any_element()
+            }).collect();
+            let books: Vec<AnyElement> = group.publications.iter().enumerate().map(|(i, p)| {
+                let cover = self.cover_of(b, p.covers.last(), &p.title);
+                let el = div().id(SharedString::from(format!("book-{g}-{i}"))).role(Role::Button).aria_label(title(&p.title)).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(b) = &mut this.browser {
+                        let at = b.at;
+                        b.stops[at].book = Some((g, i));
+                    }
+                    let large = this.browser.as_ref().and_then(|b| b.book()?.covers.first().filter(|c| !b.covers.contains_key(*c)).cloned());
+                    this.get_pictures(large.into_iter().collect(), cx);
+                    cx.notify();
+                }));
+                if list {
+                    el.w_full().px_4().py_2().flex().items_center().gap_3().border_b_1().border_color(t.faint(0.15)).hover(move |s| s.bg(t.base200)).child(cover.h_12().w_8().flex_none().rounded(px(2.)))
+                        .child(div().flex_1().min_w_0().text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(title(&p.title))).child(div().text_xs().text_color(t.faint(0.7)).child(p.by())))
+                } else {
+                    el.w(px(pubs)).flex_none().child(cover.w_full().h(px(pubs * 41. / 28.)).rounded(px(2.)).raised(&t, 3., 6., 0.13))
+                        .child(div().py_3().child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title(&p.title))).child(div().truncate().text_xs().text_color(t.faint(0.7)).child(p.by())))
+                }.into_any_element()
+            }).collect();
+            let grid = |all: Vec<AnyElement>| div().when(!list, |el| el.px_4().pb_6().flex().flex_wrap().gap_4()).children(all);
+            div().children(head).when(!to.is_empty(), |el| el.child(grid(to))).when(!books.is_empty(), |el| el.child(grid(books)))
+        };
+        let groups: Vec<Div> = feed.groups.iter().enumerate().map(|(g, group)| section(g, group, cx)).collect();
+        let pages = [("First", "first"), ("Previous", "previous"), ("Next", "next"), ("Last", "last")].map(|(label, rel)| (label, feed.to(rel).map(str::to_owned)));
+        let turns = pages.iter().any(|p| p.1.is_some()).then(|| {
+            div().flex().justify_center().gap_2().py_4().children(pages.into_iter().map(|(label, to)| {
+                let can = to.is_some();
+                let sign = |name| icon(name, 16., t.text);
+                let el = ui::plate("", t.base200, t.text, &t).id(label).h_8().px_3().gap_1().aria_label(label).when(!can, |el| el.opacity(0.4).cursor_default());
+                match label {
+                    "First" => el.child(sign("MdKeyboardDoubleArrowLeft")),
+                    "Previous" => el.child(sign("IoChevronBack")).child("Previous"),
+                    "Next" => el.child("Next").child(sign("IoChevronForward")),
+                    _ => el.child(sign("MdKeyboardDoubleArrowRight")),
+                }
+                .on_click(cx.listener(move |this, _, _, cx| if let Some(to) = &to { this.visit(to.clone(), cx) }))
+            }))
+        });
+        let filters = sides.then(|| {
+            div().w(px(256.)).flex_none().px_4().child(div().mb_4().flex().items_center().gap_2().child(icon("IoFilter", 20., t.text)).child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Filters")))
+                .children(feed.facets.iter().enumerate().map(|(k, (name, links))| {
+                    div().mb_6().when(!name.is_empty(), |el| el.child(div().mb_2().text_sm().font_weight(FontWeight::MEDIUM).text_color(t.faint(0.7)).child(name.clone())))
+                        .children(links.iter().enumerate().map(|(i, l)| {
+                            let (on, to) = (l.is_on(), l.href.clone());
+                            div().id(("facet", k * 1000 + i)).role(Role::Button).mb_1().px_3().py(px(6.)).rounded(px(2.)).flex().justify_between().text_sm().cursor_pointer()
+                                .map(|el| if on { el.bg(t.primary).text_color(t.base100).font_weight(FontWeight::MEDIUM) } else { el.hover(move |s| s.bg(t.base200)) })
+                                .child(div().truncate().child(title(&l.title))).children(l.count.map(|n| div().ml_2().text_xs().opacity(0.7).child(n.to_string())))
+                                .on_click(cx.listener(move |this, _, _, cx| this.visit(to.clone(), cx)))
+                        }))
+                }))
+        });
+        div().child(div().px_4().pt_6().pb_4().when(!feed.title.is_empty(), |el| el.child(div().text_xl().font_weight(FontWeight::BOLD).child(feed.title.clone()))).when(!feed.subtitle.is_empty(), |el| el.child(div().mt_1().text_sm().text_color(t.faint(0.7)).child(feed.subtitle.clone()))))
+            .child(div().flex().gap_6().children(filters).child(div().flex_1().min_w_0().children(groups).children(turns)))
+            .into_any_element()
+    }
+
+    fn render_publication(&self, b: &Browser, p: &Publication, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let wanted = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let got: Vec<&String> = p.links.iter().filter_map(|l| b.got.get(&l.href)).collect();
+        let own = lock(&self.library).books().find(|b| b.deleted_at.is_none() && b.downloaded_at.is_some() && (got.contains(&&b.hash) || wanted(&b.title) == wanted(&p.title))).map(|b| b.hash.clone());
+        let busy = b.getting.is_some();
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        for (k, ways) in p.ways().into_iter().enumerate() {
+            let (best, title) = (ways[0].clone(), p.title.clone());
+            let id: SharedString = format!("more-formats-{k}").into();
+            let open = self.menu == Some(crate::Menu::Choice(id.clone()));
+            let more = ways.len() > 1;
+            let pill = |label: String, solid: bool| {
+                let (back, front) = if solid { (t.text, t.base100) } else { (t.base200, t.text) };
+                ui::plate(label.clone(), back, front, &t).id(SharedString::from(format!("{label}-{k}"))).min_w(px(80.)).when(busy, |el| el.opacity(0.5))
+            };
+            if let Some(hash) = own.clone() {
+                buttons.push(pill("Open & Read".into(), true).rounded(px(24.)).on_click(cx.listener(move |this, _, window, cx| {
+                    this.browser = None;
+                    this.open_book(&hash, window, cx);
+                })).into_any_element());
+            }
+            let label = if own.is_some() { "Download Again".into() } else { best.label() };
+            let get = pill(label, own.is_none()).on_click(cx.listener({
+                let title = title.clone();
+                move |this, _, window, cx| this.get_book(best.clone(), title.clone(), window, cx)
+            }));
+            let get = if more { get.rounded_l(px(24.)).rounded_r_none() } else { get.rounded(px(24.)) };
+            let arrow = more.then(|| {
+                let (back, front) = if own.is_none() { (t.text, t.base100) } else { (t.base200, t.text) };
+                let lines: Vec<_> = ways.iter().map(|l| {
+                    let label = if l.title.is_empty() { if l.format().is_empty() { "Download".into() } else { l.format().to_uppercase() } } else { l.title.clone() };
+                    let (link, title) = (l.clone(), title.clone());
+                    self.pick(label, "", cx, move |this, window, cx| this.get_book(link.clone(), title.clone(), window, cx))
+                }).collect();
+                div().relative().child(ui::plate("", back, front, &t).id(id.clone()).aria_label("More formats").w_10().px_0().rounded_l_none().rounded_r(px(24.)).child(icon("MdArrowDropDown", 20., front)).on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = Some(crate::Menu::Choice(id.clone()));
+                    cx.notify();
+                }))).when(open, |el| el.child(ui::drop_down(Anchor::TopRight, ui::menu(&t).children(lines))))
+            });
+            buttons.push(div().flex().gap(px(1.)).child(get).children(arrow).into_any_element());
+        }
+        let nothing = buttons.is_empty().then(|| div().text_sm().text_color(t.faint(0.6)).child("No downloadable format available"));
+        let by: Vec<AnyElement> = p.authors.iter().enumerate().flat_map(|(i, (name, to))| {
+            let own = div().id(("author", i)).child(name.clone()).when_some(to.clone(), |el, to| el.cursor_pointer().hover(|s| s.underline()).on_click(cx.listener(move |this, _, _, cx| this.visit(to.clone(), cx))));
+            [(i > 0).then(|| div().child(" & ").into_any_element()), Some(own.into_any_element())].into_iter().flatten()
+        }).collect();
+        let cover = self.cover_of(b, p.covers.iter().find(|c| b.covers.get(*c).is_some_and(Option::is_some)), &p.title).h(px(256.)).w(px(256. * 28. / 41.)).flex_none().raised(&t, 10., 15., 0.13);
+        let facts: Vec<Div> = [("Publisher", p.publisher.clone()), ("Published", crate::dialogs::published(&p.published)), ("Language", p.languages.iter().map(|l| crate::dialogs::language(l)).collect::<Vec<_>>().join(", ")), ("Identifier", p.identifier.clone())].into_iter().filter(|f| !f.1.is_empty()).map(|(name, value)| {
+            div().flex().py(px(10.)).border_b_1().border_color(t.base200).child(div().w_32().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(t.faint(0.6)).child(name)).child(div().flex_1().min_w_0().child(value))
+        }).collect();
+        let tags = p.subjects.iter().map(|tag| {
+            div().max_w_full().h_6().px_2().flex().items_center().gap_1().rounded_full().border_1().border_color(t.text).text_xs().child(icon("IoPricetag", 12., t.text)).child(div().truncate().child(tag.clone()))
+        }).collect::<Vec<_>>();
+        div().px_6().py_6().flex().flex_col()
+            .child(
+                div().mb_6().flex().items_start().gap_6().child(cover).child(
+                    div().min_h(px(256.)).flex_1().min_w_0().flex().flex_col().justify_between()
+                        .child(
+                            div().when(!p.subtitle.is_empty(), |el| el.child(div().mb_1().text_sm().text_color(t.faint(0.6)).child(p.subtitle.clone()))).child(div().mb_2().font_weight(FontWeight::BOLD).child(p.title.clone()))
+                                .child(div().flex().flex_wrap().text_sm().text_color(t.faint(0.7)).children(by)),
+                        )
+                        .children(nothing)
+                        .child(div().flex().flex_wrap().items_center().gap_2().children(buttons).children(b.getting.filter(|g| *g > 0.).map(|g| div().text_sm().child(format!("{:.0}%", g * 100.))))),
+                ),
+            )
+            .child(
+                div().max_w(px(576.)).flex().flex_col().gap_6()
+                    .when(!p.about.is_empty(), |el| el.child(div().text_sm().line_height(px(24.)).child(plain(&p.about))))
+                    .child(div().text_sm().children(facts))
+                    .when(!tags.is_empty(), |el| el.child(div().child(div().mb_3().text_sm().font_weight(FontWeight::SEMIBOLD).child("Tags")).child(div().flex().flex_wrap().gap_2().children(tags)))),
+            )
+            .into_any_element()
+    }
+
+    pub fn catalogs_page(&self, cx: &mut Context<Self>) -> Div {
+        div().child(self.trail("Integrations", "OPDS Catalogs", cx)).child(self.catalogs(472., cx))
+    }
+}

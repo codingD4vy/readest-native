@@ -23,6 +23,8 @@ pub struct Field {
     /// Shown as dots, and not copied.
     secret: bool,
     lines: bool,
+    /// In a form: the fields before and after it, where Tab goes. Escape is for the form then.
+    ring: Option<[FocusHandle; 2]>,
     /// A caret when empty; `reversed` when the caret is at its start.
     selected: Range<usize>,
     reversed: bool,
@@ -47,7 +49,7 @@ impl Focusable for Field {
 impl Field {
     pub fn new(hint: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
-            focus: cx.focus_handle(), text: String::new(), hint: hint.into(), secret: false, lines: false, selected: 0..0,
+            focus: cx.focus_handle(), text: String::new(), hint: hint.into(), secret: false, lines: false, ring: None, selected: 0..0,
             reversed: false, marked: None, dragging: false, over: Point::default(), laid: Vec::new(), bounds: Bounds::default(),
             line_height: px(20.),
         }
@@ -61,6 +63,15 @@ impl Field {
     pub fn lines(mut self) -> Self {
         self.lines = true;
         self
+    }
+
+    /// Makes a form of these.
+    pub fn ring(fields: &[gpui::Entity<Self>], cx: &mut App) {
+        let all: Vec<FocusHandle> = fields.iter().map(|f| f.read(cx).focus.clone()).collect();
+        for (i, f) in fields.iter().enumerate() {
+            let ring = [all[(i + all.len() - 1) % all.len()].clone(), all[(i + 1) % all.len()].clone()];
+            f.update(cx, |f, _| f.ring = Some(ring));
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -210,7 +221,9 @@ impl Field {
             }
             "enter" if self.lines && !command => self.replace(self.selected.clone(), "\n", window, cx),
             "enter" => cx.emit(Typed::Enter),
+            "escape" if self.ring.is_some() => return,
             "escape" => cx.emit(Typed::Escape),
+            "tab" if let Some(ring) = &self.ring => window.focus(&ring[usize::from(!select)], cx),
             "tab" => cx.emit(Typed::Next(select)),
             "a" if command => (self.selected, self.reversed) = (0..self.text.len(), false),
             "c" if command => drop(self.copy(cx)),

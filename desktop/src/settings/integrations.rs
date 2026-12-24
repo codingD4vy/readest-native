@@ -67,6 +67,8 @@ impl Readest {
                 self.service("RiBookOpenLine", "KOReader", status(s.kosync.enabled, &s.kosync.username), Sub::Kosync, cx),
                 self.service("RiBookReadLine", "Readwise", status(s.readwise.enabled, ""), Sub::Readwise, cx),
             ], &t))
+            .child(ui::heading("Content Sources", &t))
+            .child(card([self.service("RiRssLine", "OPDS Catalogs", match s.opds_catalogs.len() { 0 => "No catalogs".into(), 1 => "1 catalog".into(), n => format!("{n} catalogs") }, Sub::Catalogs, cx)], &t))
     }
 
     /// Opens the page of a service, with what is typed there.
@@ -93,7 +95,14 @@ impl Readest {
             _ => Vec::new(),
         };
         let connected = to == Sub::Kosync && !k.userkey.is_empty();
-        let _typed = if connected { fields.iter().map(|f| cx.subscribe(f, |this, _, _: &Typed, cx| this.keep_typed(cx))).collect() } else { Vec::new() };
+        if !fields.is_empty() {
+            Field::ring(&fields, cx);
+        }
+        let _typed = fields.iter().map(|f| cx.subscribe(f, move |this, _, typed: &Typed, cx| match typed {
+            _ if connected => this.keep_typed(cx),
+            Typed::Enter => this.connect(cx),
+            _ => cx.notify(),
+        })).collect();
         self.joining = Some(Joining { fields, self_signed: k.allow_self_signed_cert, busy: false, error: None, _typed });
         self.sub = Some(to);
     }

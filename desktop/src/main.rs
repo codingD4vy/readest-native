@@ -9,6 +9,7 @@ mod account;
 mod aloud;
 mod assets;
 mod bookshelves;
+mod catalogs;
 mod color;
 mod dialogs;
 mod drawing;
@@ -149,6 +150,9 @@ pub struct Readest {
     pub dictionaries: lookup::Opened,
     pub naming: Option<settings::Naming>,
     pub joining: Option<settings::Joining>,
+    /// A catalog on the web that is looked through, where the shelf is; and one that is written.
+    pub browser: Option<catalogs::Browser>,
+    pub form: Option<catalogs::Form>,
     pub learning: Option<keys::Learning>,
     /// The books' metadata is read again: how far that is.
     refreshing: Option<SharedString>,
@@ -191,7 +195,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, joining: None,
+            naming: None, joining: None, browser: None, form: None,
             learning: None,
             alone: book.is_some(),
             changed: false,
@@ -495,6 +499,10 @@ impl Readest {
         if self.is_keeping() {
             return;
         }
+        if self.form.is_some() {
+            self.end_catalog();
+            return cx.notify();
+        }
         if let Some(dialog) = self.dialog.take() {
             match dialog {
                 Dialog::SignIn(_) => self.sync.ask(Do::CancelSignIn),
@@ -651,7 +659,13 @@ impl Readest {
         let mut render = |this: &mut Self| {
             // The shelf and the books may have a theme each.
             this.theme = Theme::of(&this.settings, this.reader.is_some(), window);
-            if this.reader.is_some() { this.render_reader(window, cx).into_any_element() } else { this.render_shelf(window, cx).into_any_element() }
+            if this.reader.is_some() {
+                this.render_reader(window, cx).into_any_element()
+            } else if this.browser.is_some() {
+                this.render_browser(window, cx)
+            } else {
+                this.render_shelf(window, cx).into_any_element()
+            }
         };
         let Some((mut pass, shows)) = self.pass.take().filter(|_| !self.theme.eink).and_then(|mut p| { let now = p.now()?; Some((p, now)) }) else {
             return render(self);

@@ -5213,6 +5213,7 @@ dependencies = [
  "anyrender",
  "anyrender_vello_cpu",
  "aws-lc-rs",
+ "base64 0.22.1",
  "blitz-dom",
  "blitz-html",
  "blitz-paint",
@@ -5243,6 +5244,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "ureq",
+ "url",
  "uuid",
  "zip",
 ]
