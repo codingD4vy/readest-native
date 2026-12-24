@@ -388,7 +388,7 @@ impl Readest {
                             .rounded_md()
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.base300.opacity(0.75)))
-                            .child(div().flex_1().min_w_0().child(entry.label.clone()))
+                            .child(div().flex_1().min_w_0().mr(px(-3.)).child(entry.label.clone()))
                             .child(number(r.numbers.get(i).copied()))
                             .on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Contents(i)))),
                     )

@@ -106,6 +106,8 @@ impl Readest {
         })
         .detach();
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+        // What was typed in is gone: keys are for the app again.
+        cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)).detach();
         cx.observe_window_activation(window, |this, window, _| {
             if window.is_window_active() {
                 this.sync.ask(if this.reader.is_some() { Do::Book } else { Do::Library });
@@ -173,7 +175,10 @@ impl Readest {
             }
             News::Synced(_) => self.settings = lock(&self.library).settings().clone(),
             News::Transfer { hash, done } => match self.transfers.iter_mut().find(|t| t.hash == hash && t.failed.is_none()) {
-                Some(t) => t.done = done.unwrap_or(1.),
+                Some(t) => {
+                    t.done = done.unwrap_or(1.);
+                    self.shelf.stale |= done.is_none();
+                }
                 None => {
                     if let Some(done) = done {
                         let up = lock(&self.library).book(&hash).is_some_and(|b| b.downloaded_at.is_some());

@@ -130,7 +130,7 @@ impl Readest {
                     .left(px(first.x + first.width - 10.))
                     .top(px(first.y - 10.))
                     .cursor_pointer()
-                    .child(icon("MdComment", 20., theme::highlight(&h.color).opacity(0.85)))
+                    .child(icon("MdComment", 20., theme::hsla(0xfbbf24).opacity(0.9)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(r) = &mut this.reader {
                             r.close_popups();
@@ -202,9 +202,8 @@ impl Readest {
             Some(id) => r.ask(Ask::Annotate(id, note)),
             None if !note.is_empty() => {
                 r.ask(Ask::Highlight(style, color, note));
-                r.selection = None;
                 // The popup for it isn't wanted: the note was all.
-                r.ask(Ask::Deselect);
+                (r.selection, r.silent) = (None, true);
             }
             None => r.close_popups(),
         }

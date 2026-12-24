@@ -4991,6 +4991,7 @@ dependencies = [
  "image",
  "jiff",
  "readest-core",
+ "serde_json",
  "smallvec",
  "unicode-segmentation",
 ]

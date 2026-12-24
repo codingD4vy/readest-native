@@ -9,6 +9,7 @@ use crate::{
     reader::Ask,
 };
 use std::{
+    collections::HashSet,
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -84,7 +85,7 @@ impl Sync {
         let mut worker = Worker {
             library, cloud: cloud.clone(), tell, files, asks: asks.clone(), open: None,
             asked: None, waiting: Arc::default(), pending: Arc::default(), changed: None, push_at: None,
-            look_at: Instant::now(), failures: 0,
+            look_at: Instant::now(), failures: 0, covers: HashSet::new(),
         };
         let thread = thread::Builder::new().name("sync".into()).spawn(move || worker.run(inbox)).map_err(|e| e.to_string())?;
         Ok(Self { asks, thread: Some(thread), cloud })
@@ -129,6 +130,8 @@ struct Worker {
     push_at: Option<Instant>,
     look_at: Instant,
     failures: u32,
+    /// The covers asked for, and when each was changed.
+    covers: HashSet<(String, Option<u64>)>,
 }
 
 type Answer<T> = std::result::Result<T, Error>;
@@ -139,6 +142,7 @@ impl Worker {
             let next = self.push_at.unwrap_or(self.look_at).min(self.look_at);
             match asks.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(Do::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.give_up_sign_in();
                     if self.push_at.is_some() {
                         let _ = self.push();
                     }
@@ -165,10 +169,7 @@ impl Worker {
                 let signed_in = self.cloud.sign_in(&email, &password);
                 self.signed_in(signed_in);
             }
-            Do::CancelSignIn => {
-                self.waiting.store(false, Ordering::Relaxed);
-                *self.pending.lock().unwrap() = None;
-            }
+            Do::CancelSignIn => self.give_up_sign_in(),
             Do::SignOutDevice(id) => {
                 let account = self.pending.lock().unwrap().take();
                 if let Some(account) = account {
@@ -224,6 +225,14 @@ impl Worker {
         }
     }
 
+    fn give_up_sign_in(&mut self) {
+        self.waiting.store(false, Ordering::Relaxed);
+        let held = self.pending.lock().unwrap().take();
+        if let Some(account) = held {
+            self.cloud.end(&account);
+        }
+    }
+
     fn signed_in(&mut self, result: Answer<std::result::Result<(), (Account, Devices)>>) {
         match result {
             Ok(Ok(())) => {
@@ -268,6 +277,8 @@ impl Worker {
                         let _ = asks.send(Do::Library);
                         return;
                     }
+                    // Given up meanwhile.
+                    Ok(Some(Err((account, _)))) if !waiting.load(Ordering::Relaxed) => return cloud.end(&account),
                     Ok(Some(Err((account, devices)))) => {
                         *pending.lock().unwrap() = Some(account);
                         return tell(News::TooManyDevices(devices));
@@ -338,6 +349,14 @@ impl Worker {
             since = next;
         }
         self.push()?;
+        // Many books have no cover: each is asked for once, until it changes.
+        {
+            let library = lock(&self.library);
+            covers.retain(|hash| {
+                let changed = library.book(hash).and_then(|b| b.cover_updated_at);
+                self.covers.insert((hash.clone(), changed))
+            });
+        }
         let mut arrived = false;
         let covered = self.cloud.covers(&covers, |hash, bytes| {
             let mut library = lock(&self.library);
@@ -351,6 +370,9 @@ impl Worker {
         });
         if arrived {
             (self.tell)(News::Shelf);
+        }
+        if covered.is_err() {
+            self.covers.clear();
         }
         covered?;
         lock(&self.library).set(|s| s.synced_at = now());

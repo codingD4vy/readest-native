@@ -388,6 +388,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let here = self.open.config().location.clone();
                 let Some(location) = theirs.location.clone().filter(|l| crate::library::is_ahead(l, here.as_deref())) else { return Ok(()) };
                 self.remember();
+                // Back leads here still, but nobody asked to go.
+                self.jumped = false;
                 self.go_to_cfi(&location)?;
                 self.open.config().go(&theirs);
                 self.unsaved = true;
@@ -397,6 +399,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             }
             Ask::SyncedFraction(fraction) => {
                 self.remember();
+                self.jumped = false;
                 self.go_to_fraction(fraction)?;
                 (self.tell)(Tell::Synced);
                 self.moved()

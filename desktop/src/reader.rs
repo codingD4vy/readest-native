@@ -54,6 +54,8 @@ pub struct Reader {
     pub chosen: Option<String>,
     /// Its note being read, or one being written.
     pub reading: bool,
+    /// The next highlight made opens no popup.
+    pub silent: bool,
     pub writing: Option<Entity<Field>>,
     /// Where a press began, and whether it became a drag.
     press: Option<((f32, f32), bool)>,
@@ -105,7 +107,7 @@ impl Reader {
         });
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), fixed: false, notes: Arc::default(), page: None, style,
-            area: Rc::default(), selection: None, chosen: None, reading: false, writing: None, press: None, wheel: (0., None), near: false,
+            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, wheel: (0., None), near: false,
             bars: false, hint: None, waved: false, slide: None, number: None, side: Side::new(window, cx), _news: news,
         })
     }
@@ -188,6 +190,7 @@ impl Readest {
                 }
                 r.selection = selection;
             }
+            Tell::Highlight(_) if std::mem::take(&mut r.silent) => {}
             Tell::Highlight(id) => (r.chosen, r.reading, r.writing) = (Some(id), false, None),
             Tell::Blank(x) => self.clicked(x),
             Tell::Web(url) => cx.open_url(&url),

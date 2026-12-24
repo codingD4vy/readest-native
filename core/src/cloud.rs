@@ -172,17 +172,21 @@ impl Cloud {
     }
 
     fn keep(&self, account: Option<Account>) {
-        let kept = match &account {
-            Some(a) => library::store(&self.path, a),
-            None => fs::remove_file(&self.path).map_err(|e| e.to_string()),
-        };
-        // It holds the keys to the account: for this user's eyes only. (On Windows its folder is.)
-        #[cfg(unix)]
-        if kept.is_ok() && account.is_some() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600));
+        if let Some(account) = &account {
+            // It holds the keys to the account: for this user's eyes only, from before they are in
+            // it. (On Windows its folder is.)
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                let part = self.path.with_extension("part");
+                let _ = fs::remove_file(&part);
+                let _ = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(part);
+            }
+            // Not kept, the sign-in lasts until the app ends.
+            let _ = library::store(&self.path, account);
+        } else {
+            let _ = fs::remove_file(&self.path);
         }
-        let _ = kept;
         *self.account.lock().unwrap() = account;
     }
 
@@ -280,10 +284,15 @@ impl Cloud {
 
     pub fn sign_out(&self) {
         if let Some(account) = self.account() {
-            // This device's session only. Without a connection it runs out by itself.
-            let _ = self.auth("logout?scope=local", Some(&account.access_token), &json!({}));
+            self.end(&account);
         }
         self.keep(None);
+    }
+
+    /// Ends a sign-in, this one only: until then it counts as one of the account's devices.
+    pub fn end(&self, account: &Account) {
+        // Without a connection it runs out by itself.
+        let _ = self.auth("logout?scope=local", Some(&account.access_token), &json!({}));
     }
 
     /// A token that lasts a while yet.

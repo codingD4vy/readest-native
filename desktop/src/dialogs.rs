@@ -77,10 +77,9 @@ fn published(text: &str) -> String {
 }
 
 fn bytes(n: u64) -> String {
-    match n as f64 {
-        n if n >= 1e6 => format!("{:.2} MB", n / 1e6),
-        n if n >= 1e3 => format!("{:.2} kB", n / 1e3),
-        n => format!("{n} B"),
+    match n as f64 / 1024. {
+        k if k >= 1024. => format!("{:.2} MB", k / 1024.),
+        k => format!("{k:.2} kB"),
     }
 }
 
@@ -174,7 +173,11 @@ impl Readest {
 
     fn render_details(&self, book: &Book, size: Option<u64>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let meta = |key: &str| book.meta(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+        // One of something may be a list, or have its text inside.
+        let meta = |key: &str| {
+            let one = |v: &'_ serde_json::Value| v.get("value").and_then(|v| v.as_str()).or(v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+            book.meta(key).and_then(|v| one(v.get(0).unwrap_or(v)))
+        };
         let or = |s: Option<String>| s.unwrap_or_else(|| "Unknown".into());
         let cell = |name: &'static str, value: String| {
             div().w(relative(0.333)).pr_4().mb_4().overflow_hidden().child(div().font_weight(FontWeight::BOLD).child(name)).child(div().truncate().text_color(t.quiet).child(value))
@@ -465,7 +468,7 @@ impl Readest {
                     cx.notify();
                 }))
         };
-        let message = format!("Are you sure to delete {}? Its reading progress, highlights and notes go with it.", if n == 1 { "this book".into() } else { of(n) });
+        let message = format!("Are you sure to delete {}? Reading progress and notes come back if you add it again.", if n == 1 { "this book".into() } else { of(n) });
         let books = books.to_vec();
         let inside = ui::dialog_box(576., &t)
             .bg(t.base300)
@@ -636,7 +639,7 @@ mod tests {
         assert_eq!(plain("<p>One &amp; two</p><p>a<br/>b</p>"), "One & two\na\nb");
         assert_eq!(published("1897-01-01T00:00:00+00:00"), "January 1, 1897");
         assert_eq!(published("circa 1900"), "circa 1900");
-        assert_eq!(bytes(404_630), "404.63 kB");
+        assert_eq!(bytes(414_345), "404.63 kB");
         assert_eq!(language("en-US"), "English");
     }
 }

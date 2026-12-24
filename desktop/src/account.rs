@@ -138,7 +138,7 @@ impl Readest {
         } else if let Some(code) = &form.code {
             let again = code.clone();
             div()
-                .child(heading("Approve this sign-in", "Your browser shows a page of Readest's. Check that the code there is this one, and approve it.".into()))
+                .child(heading("Approve this sign-in", "Your browser shows Readest's page “Link a Reader”. Check that the code there is this one, and press Link Reader.".into()))
                 .child(div().py_3().text_center().rounded_lg().bg(t.base200).text_size(px(28.)).line_height(px(36.)).font_weight(FontWeight::BOLD).child(code.user_code.clone()))
                 .child(div().text_center().text_xs().text_color(t.text.opacity(0.7)).child(format!("Or open {} on any device signed in to Readest, and enter the code.", code.verification_uri)))
                 .child(quiet("Open the Page Again").on_click(cx.listener(move |_, _, _, cx| open_page(&again, cx))))
