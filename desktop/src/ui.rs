@@ -439,6 +439,8 @@ pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
         .occlude()
         // A press in it is not one on the shade.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .relative()
+        .top(px(t.below))
         .w(px(width))
         .max_w_full()
         .max_h_full()

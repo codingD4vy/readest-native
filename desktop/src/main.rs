@@ -11,6 +11,7 @@ mod bookshelves;
 mod dialogs;
 mod drawing;
 mod field;
+mod motion;
 mod page;
 mod reader;
 mod settings;
@@ -90,6 +91,11 @@ pub struct Readest {
     pub tab: settings::Tab,
     pub css: Entity<field::Field>,
     pub theme_editor: Option<themes::Editor>,
+    /// Between the shelf and a book.
+    pass: Option<motion::Pass>,
+    /// Since when the dialog is there, and the one that is going.
+    came: Option<std::time::Instant>,
+    going: Option<(Dialog, std::time::Instant)>,
     toast: Option<(SharedString, bool, Task<()>)>,
     adding: usize,
     pub focus: FocusHandle,
@@ -137,12 +143,17 @@ impl Readest {
             unfolded: HashSet::new(), dialog: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("p { color: teal; }", cx).lines()),
             theme_editor: None,
+            pass: None,
+            came: None,
+            going: None,
         };
         let last = this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty());
         if let Some(hash) = last {
             this.open_book(&hash, window, cx);
         }
         this.add(files, true, window, cx);
+        // It starts in the book.
+        this.pass = None;
         Ok(this)
     }
 
@@ -341,6 +352,7 @@ impl Readest {
         match reader::Reader::open(self, book, window, cx) {
             Ok(reader) => {
                 self.reader = Some(reader);
+                self.pass = Some(motion::Pass::into_book());
                 let hash = Some(hash.to_owned());
                 self.set(|s| {
                     s.last_open_book = hash;
@@ -355,7 +367,10 @@ impl Readest {
 
     /// Back to the shelf. The book's thread saves its place and notes, and ends.
     pub fn close_book(&mut self) {
-        if self.reader.take().is_some() {
+        if let Some(mut reader) = self.reader.take() {
+            // It is only seen to leave: its thread ends now.
+            reader.end();
+            self.pass = Some(motion::Pass::out_of(reader));
             self.sync.ask(Do::Closed);
             self.set(|s| s.last_open_book = None);
             self.menu = None;
@@ -363,8 +378,11 @@ impl Readest {
     }
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Dialog::SignIn(_)) = self.dialog.take() {
-            self.sync.ask(Do::CancelSignIn);
+        if let Some(dialog) = self.dialog.take() {
+            if let Dialog::SignIn(_) = dialog {
+                self.sync.ask(Do::CancelSignIn);
+            }
+            self.going = Some((dialog, std::time::Instant::now()));
         }
         (self.menu, self.theme_editor) = (None, None);
         self.focus.focus(window, cx);
@@ -525,6 +543,50 @@ pub fn drags_window<E: InteractiveElement>(bar: E) -> E {
     })
 }
 
+impl Readest {
+    /// The shelf or the open book; for a moment both, on the way from one to the other.
+    fn render_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut render = |this: &mut Self| {
+            if this.reader.is_some() { this.render_reader(window, cx).into_any_element() } else { this.render_shelf(window, cx).into_any_element() }
+        };
+        let still = self.theme.eink;
+        let Some((mut pass, [old, new])) = self.pass.take().filter(|_| !still).and_then(|mut p| { let now = p.now()?; Some((p, now)) }) else {
+            return render(self);
+        };
+        let screen = render(self);
+        let before = std::mem::replace(&mut self.reader, pass.book.take());
+        let left = render(self);
+        pass.book = std::mem::replace(&mut self.reader, before);
+        self.pass = Some(pass);
+        window.request_animation_frame();
+        let place = |(x, shows): (f32, f32), screen| div().absolute().top_0().left(px(x)).size_full().opacity(shows).child(screen);
+        div().size_full().relative().child(place(old, left)).child(place(new, screen).occlude()).into_any_element()
+    }
+
+    /// The dialog, as far as it has come, or as the last one goes.
+    fn render_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let still = self.theme.eink;
+        if self.dialog.is_none() {
+            self.came = None;
+            let (dialog, since) = self.going.take().filter(|_| !still)?;
+            let shows = motion::going(since)?;
+            self.dialog = Some(dialog);
+            let el = self.render_dialog(window, cx);
+            self.going = self.dialog.take().map(|d| (d, since));
+            window.request_animation_frame();
+            return el.map(|el| div().absolute().inset_0().opacity(shows).child(el).into_any_element());
+        }
+        self.going = None;
+        let coming = motion::coming(*self.came.get_or_insert_with(std::time::Instant::now)).filter(|_| !still);
+        let Some((shows, below)) = coming else { return self.render_dialog(window, cx) };
+        self.theme.below = below;
+        let el = self.render_dialog(window, cx);
+        self.theme.below = 0.;
+        window.request_animation_frame();
+        el.map(|el| div().absolute().inset_0().opacity(shows).child(el).into_any_element())
+    }
+}
+
 impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = Theme::of(&self.settings, window);
@@ -534,11 +596,7 @@ impl Render for Readest {
         }
         let frame = Self::frame(window);
         window.set_client_inset(px(SHADOW));
-        let screen = if self.reader.is_some() {
-            self.render_reader(window, cx).into_any_element()
-        } else {
-            self.render_shelf(window, cx).into_any_element()
-        };
+        let screen = self.render_screen(window, cx);
         let app = div()
             .id("app")
             .track_focus(&self.focus)
@@ -553,7 +611,7 @@ impl Render for Readest {
             .text_size(px(14.))
             .line_height(px(20.))
             .child(screen)
-            .children(self.render_dialog(window, cx))
+            .children(self.render_dialogs(window, cx))
             // A press beside an open menu closes it, and does nothing else.
             .when(self.menu.is_some(), |el| {
                 el.child(div().absolute().inset_0().occlude().on_any_mouse_down(cx.listener(|this, _, _, cx| {

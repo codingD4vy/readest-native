@@ -129,6 +129,12 @@ impl Reader {
         })
     }
 
+    /// Lets go of the book's thread, which then saves and ends, and hears no more of it.
+    pub fn end(&mut self) {
+        self.asks = mpsc::channel().0;
+        self._news = Task::ready(());
+    }
+
     pub fn ask(&self, ask: Ask) {
         let _ = self.asks.send(ask); // a book that failed to open has said so
     }
