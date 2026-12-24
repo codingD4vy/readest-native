@@ -6,6 +6,7 @@
 //!   READEST_NATIVE_HOME=DIR      keeps the library there
 
 mod account;
+mod aloud;
 mod assets;
 mod bookshelves;
 mod dialogs;
@@ -370,6 +371,7 @@ impl Readest {
     /// Back to the shelf. The book's thread saves its place and notes, and ends.
     pub fn close_book(&mut self) {
         if let Some(mut reader) = self.reader.take() {
+            reader.ask(readest_core::reader::Ask::Aloud(readest_core::reader::Aloud::Stop));
             // It is only seen to leave: its thread ends now.
             reader.end();
             self.pass = Some(motion::Pass::new(Some(reader)));

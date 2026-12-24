@@ -21,7 +21,7 @@ const HIGH: f32 = 44.;
 const EDITOR: f32 = 180.;
 
 /// A highlight as it is on the page.
-fn mark(style: &str, color: Hsla, opacity: f32, r: Bounds<Pixels>, window: &mut Window) {
+pub fn mark(style: &str, color: Hsla, opacity: f32, r: Bounds<Pixels>, window: &mut Window) {
     let bottom = r.origin.y + r.size.height;
     match style {
         "underline" => window.paint_quad(fill(Bounds::new(point(r.origin.x, bottom - px(1.)), size(r.size.width, px(2.))), color)),
@@ -90,6 +90,7 @@ struct Marks {
     selection: Vec<Rect>,
     found: Vec<Rect>,
     reached: Vec<Rect>,
+    spoken: (Vec<Rect>, String, Hsla),
     opacity: f32,
     t: Theme,
     negatives: Negatives,
@@ -118,6 +119,9 @@ impl Marks {
         }
         for r in self.reached.iter().filter(here) {
             window.paint_quad(fill(quad(r, origin), theme::hsla(0x808080).opacity(self.opacity)));
+        }
+        for r in self.spoken.0.iter().filter(here) {
+            crate::aloud::paint_spoken(&self.spoken.1, self.spoken.2, self.opacity, quad(r, origin), window);
         }
         for r in self.selection.iter().filter(here).filter(|_| !self.t.eink) {
             window.paint_quad(fill(quad(r, origin), self.t.text.opacity(0.25)));
@@ -176,6 +180,7 @@ impl Readest {
             selection: r.selection.as_ref().filter(|s| !s.in_note).map(|s| s.rects.clone()).unwrap_or_default(),
             found: page.as_ref().map(|p| p.found.clone()).unwrap_or_default(),
             reached: page.as_ref().filter(|_| r.reached.is_some()).map(|p| p.reached.clone()).unwrap_or_default(),
+            spoken: (r.listening.spoken.clone(), self.settings.tts_highlight_style.clone(), crate::aloud::color_of(&self.settings.tts_highlight_color)),
             opacity: self.settings.highlight_opacity,
             t,
             negatives: r.negatives.clone(),
@@ -231,6 +236,7 @@ impl Readest {
             selection: r.selection.as_ref().filter(|s| s.in_note).map(|s| s.rects.clone()).unwrap_or_default(),
             found: Vec::new(),
             reached: Vec::new(),
+            spoken: Default::default(),
             opacity: self.settings.highlight_opacity,
             t,
             negatives: r.negatives.clone(),
@@ -467,6 +473,7 @@ impl Readest {
                 })
                 .child(act("BsPencilSquare", "Annotate").on_click(cx.listener(|this, _, window, cx| this.write_note(window, cx))))
                 .child(act("FiSearch", "Search").on_click(cx.listener(|this, _, window, cx| this.search_selection(window, cx))))
+                .when(!marked, |el| el.child(act("FaHeadphones", "Speak").on_click(cx.listener(|this, _, _, cx| this.speak(true, cx)))))
         };
         let options = (r.writing.is_none() && reading.is_none()).then(|| {
             // For a new highlight, what was picked last.

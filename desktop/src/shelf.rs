@@ -45,7 +45,7 @@ pub struct Shelf {
     pub stale: bool,
     /// The books picked, in select mode.
     pub picked: Option<HashSet<String>>,
-    covers: HashMap<String, PathBuf>,
+    pub covers: HashMap<String, PathBuf>,
     count: usize,
     pub scroll: ScrollHandle,
     /// How far along the shelves in one row are.
@@ -248,7 +248,7 @@ impl Readest {
             .bg(if t.eink { t.base100 } else { t.base200 })
             .child(self.render_shelf_header(window, cx))
             .when(self.shelf.is_open() && !searching, |el| el.child(self.render_group_header(cx)))
-            .child(div().relative().flex_1().min_h_0().child(body).child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), false)))
+            .child(div().relative().flex_1().min_h_0().child(body).child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain)))
             .when(self.steps() && !empty, |el| el.child(self.render_turns(rows, f32::from(scroll.bounds().size.height), cx)))
             .when(self.shelf.picked.is_some() && self.dialog.is_none(), |el| el.child(self.render_pick_bar(cx)))
             .children(match self.menu.clone() {

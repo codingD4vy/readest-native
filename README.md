@@ -55,12 +55,13 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 ## Not there yet
 
 - An Android app. The core builds for it; its screens are to be written.
-- Scrolled mode, auto scroll, paragraph mode and speed reading
-- Read aloud, dictionaries, translation, proofreading
-- The notebook, statistics, tags, editing a book's details, custom shelves, OPDS catalogs
+- Auto scroll, paragraph mode and speed reading
+- Dictionaries, translation, proofreading
+- Of Read Aloud: voices without a connection, audio kept for offline use, voice previews and favorites
+- The notebook, statistics, editing a book's details, OPDS catalogs, the image viewer
 - MOBI, AZW3, FB2, CBZ, TXT and Markdown
 - Settings for one book: they are for all
-- Vertical and right-to-left books open, but are laid out wrong. Small kana stand beside their kanji, footnotes are jumped to instead of popping up, and tables wider than the page are cut off.
+- Vertical and right-to-left books open, but are laid out wrong. Small kana stand beside their kanji, and tables wider than the page are cut off.
 - KOReader doesn't follow the places read here
 
 ## For developers

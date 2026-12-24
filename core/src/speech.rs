@@ -39,6 +39,8 @@ pub type Say = Arc<dyn Fn(&str, &str, &str) -> Result<Said, Trouble> + Send + Sy
 pub struct Voice {
     pub id: &'static str,
     pub lang: &'static str,
+    /// Its language as one says it.
+    pub language: &'static str,
     pub female: Option<bool>,
 }
 
@@ -53,8 +55,9 @@ impl Voice {
 /// Readest's online voices, as it lists them.
 pub static VOICES: LazyLock<Vec<Voice>> = LazyLock::new(|| {
     include_str!("../data/voices.txt").lines().filter_map(|l| {
-        let mut words = l.split(' ');
-        Some(Voice { id: words.next()?, lang: words.next()?, female: match words.next()? { "female" => Some(true), "male" => Some(false), _ => None } })
+        let mut words = l.splitn(4, ' ');
+        let (id, lang, female) = (words.next()?, words.next()?, words.next()?);
+        Some(Voice { id, lang, language: words.next()?, female: match female { "female" => Some(true), "male" => Some(false), _ => None } })
     }).collect()
 });
 

@@ -44,8 +44,9 @@ pub enum Aloud {
     /// The start of what is to be repeated, its end, and no more of it.
     Repeat,
     Timer(Timer),
-    /// To this second of the chapter.
+    /// To this second of the chapter, or this sentence of it.
     Seek(f32),
+    Line(usize),
     /// Shows the page that is read.
     Back,
 }
@@ -68,6 +69,9 @@ pub struct Heard {
     pub repeat: u8,
     /// Another page is shown than the one that is read.
     pub away: bool,
+    /// The chapter's sentences, and which of them it is.
+    pub lines: Arc<Vec<String>>,
+    pub line: usize,
 }
 
 /// A reading that goes on.
@@ -82,6 +86,7 @@ pub(super) struct Reading {
     seen: Option<(usize, Option<Range<usize>>)>,
     place: (At, (f32, f32)),
     heard: Option<Heard>,
+    sheet: Option<(usize, Arc<Vec<String>>)>,
     told: bool,
     began: bool,
     timer: Timer,
@@ -182,6 +187,11 @@ impl<P: Clone> Reader<'_, P> {
                 r.player.go(chapter.start + k.unwrap_or(lengths.len() - 1), within);
                 r.follows = true;
             }
+            Aloud::Line(i) => {
+                let chapter = r.chapter(line);
+                r.player.go((chapter.start + i).min(chapter.end - 1), 0.0);
+                r.follows = true;
+            }
             Aloud::Step { on, sentence } => {
                 self.step(&mut r, line, on, sentence)?;
                 r.follows = true;
@@ -270,7 +280,7 @@ impl<P: Clone> Reader<'_, P> {
             self.select(None)?;
         }
         self.aloud = Some(Reading {
-            player, lines, next, by_word: v.by_word, follows: true, seen: None, place: (self.at, self.over), heard: None, told: false, began: false,
+            player, lines, next, by_word: v.by_word, follows: true, seen: None, place: (self.at, self.over), heard: None, sheet: None, told: false, began: false,
             timer: Timer::Off, until: None, chapter: None, repeat: None, stale: false,
         });
         self.hear()
@@ -342,13 +352,20 @@ impl<P: Clone> Reader<'_, P> {
         let lengths = r.player.lengths(chapter.clone());
         let before: f32 = lengths[..now.line - chapter.start].iter().map(|l| l.0).sum();
         let at = quarter(before + now.at);
-        if !same || r.heard.as_ref().is_some_and(|h| h.at != at) {
+        let index = now.line - chapter.start;
+        if !same || r.heard.as_ref().is_some_and(|h| h.at != at || h.line != index) {
+            let of = r.lines[now.line].section;
+            let sheet = match r.sheet.take().filter(|s| s.0 == of && s.1.len() == chapter.len()) {
+                Some(sheet) => sheet,
+                None => (of, Arc::new(r.lines[chapter.clone()].iter().map(|l| l.spoken()).collect())),
+            };
+            r.sheet = Some(sheet.clone());
             let lang = r.lines[now.line].lang.clone();
             let heard = Heard {
                 playing: now.playing, waits: now.waits, at, all: lengths.iter().map(|l| l.0).sum(),
                 ready: before + lengths[now.line - chapter.start..].iter().take_while(|l| l.1).map(|l| l.0).sum::<f32>(),
                 voice: r.player.voice(&lang), lang, timer: r.timer, seconds_left: left,
-                repeat: r.repeat.map_or(0, |(_, to)| 1 + to.is_some() as u8), away: !r.follows,
+                repeat: r.repeat.map_or(0, |(_, to)| 1 + to.is_some() as u8), away: !r.follows, lines: sheet.1, line: index,
             };
             (self.tell)(Tell::Aloud(Some(Box::new(heard.clone()))));
             r.heard = Some(heard);

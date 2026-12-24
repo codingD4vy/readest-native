@@ -302,10 +302,18 @@ fn roll_on(rolling: Entity<Rolling>, scroll: Scroll, window: &Window) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Bar {
+    Plain,
+    /// A press beside the handle goes a page that way.
+    Pages,
+    /// Only the wheel glides.
+    Unseen,
+}
+
 /// Readest's scroll bar over its parent, which is filled by what scrolls: it shows for a while after
 /// each move, and can be dragged. It makes the mouse wheel glide, too, as it does in a browser.
-/// With `pages`, a press beside the handle goes a page that way.
-pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, pages: bool) -> impl IntoElement {
+pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, kind: Bar) -> impl IntoElement {
     let id = id.into();
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -346,7 +354,7 @@ pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, pages: bool) -> impl
             if fades {
                 window.request_animation_frame();
             }
-            if shown > 0. {
+            if shown > 0. && kind != Bar::Unseen {
                 let strong = if held { 0.66 } else if over && handle.contains(&mouse) { 0.55 } else { 0.44 };
                 window.paint_quad(fill(handle, hsla(0., 0., 0., strong * shown)).corner_radii(px(3.)));
             }
@@ -375,7 +383,7 @@ pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, pages: bool) -> impl
                 }
                 cx.stop_propagation();
             });
-            if shown == 0. && !held {
+            if shown == 0. && !held || kind == Bar::Unseen {
                 return;
             }
             let (press, to) = (rolling.clone(), scroll.clone());
@@ -386,7 +394,7 @@ pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, pages: bool) -> impl
                 let on_handle = e.position.y >= handle.top() && e.position.y <= handle.bottom();
                 if on_handle {
                     press.update(cx, |r, _| (r.held, r.roll) = (Some(f32::from(e.position.y - handle.origin.y)), Roll::default()));
-                } else if pages {
+                } else if kind == Bar::Pages {
                     let by = if e.position.y < handle.top() { -shows } else { shows };
                     press.update(cx, |r, _| {
                         r.roll = Roll::default();
@@ -430,16 +438,16 @@ pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, pages: bool) -> impl
 pub struct Scrolls {
     around: Div,
     inside: Stateful<Div>,
-    pages: bool,
+    kind: Bar,
 }
 
 pub fn scrolls(around: Div, inside: Stateful<Div>) -> Scrolls {
-    Scrolls { around, inside, pages: false }
+    Scrolls { around, inside, kind: Bar::Plain }
 }
 
 impl Scrolls {
     pub fn pages(mut self) -> Self {
-        self.pages = true;
+        self.kind = Bar::Pages;
         self
     }
 }
@@ -454,7 +462,7 @@ impl RenderOnce for Scrolls {
             .flex()
             .flex_col()
             .child(self.inside.flex_auto().min_h_0().overflow_y_scroll().track_scroll(&handle))
-            .child(scroll_bar(ElementId::Name(format!("{id} bar").into()), Scroll::Area(handle), self.pages))
+            .child(scroll_bar(ElementId::Name(format!("{id} bar").into()), Scroll::Area(handle), self.kind))
     }
 }
 

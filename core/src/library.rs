@@ -455,6 +455,19 @@ settings! {
     library_sort_by: String = "updated".into(),
     library_sort_ascending: bool = false,
     hide_bookshelf_page_buttons: bool = false,
+    // Read Aloud
+    tts_rate: f32 = 1.3,
+    tts_sentence_gap: f32 = 0.15,
+    tts_paragraph_gap: f32 = 0.3,
+    /// By language, as `en`.
+    tts_preferred_voices: std::collections::BTreeMap<String, String> = Default::default(),
+    /// `word` or `sentence`.
+    tts_highlight_granularity: String = "word".into(),
+    tts_highlight_style: String = "highlight".into(),
+    tts_highlight_color: String = "#808080".into(),
+    /// `full` or `minimal`.
+    tts_player_style: String = "full".into(),
+    tts_pause_after_sentence: bool = false,
     /// The shelves and custom themes, and what of them the cloud hasn't got.
     replicas: Replicas = Replicas::default(),
     open_last_books: bool = false,

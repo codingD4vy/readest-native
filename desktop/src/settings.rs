@@ -15,14 +15,16 @@ pub enum Tab {
     Layout,
     Theme,
     Behavior,
+    Voice,
     Custom,
 }
 
-const TABS: [(Tab, &str, &str); 5] = [
+const TABS: [(Tab, &str, &str); 6] = [
     (Tab::Font, "RiFontSize", "Font"),
     (Tab::Layout, "RiDashboardLine", "Layout"),
     (Tab::Theme, "VscSymbolColor", "Theme"),
     (Tab::Behavior, "LiaHandPointerSolid", "Behavior"),
+    (Tab::Voice, "PiSpeakerHigh", "TTS"),
     (Tab::Custom, "IoAccessibilityOutline", "Custom"),
 ];
 
@@ -38,8 +40,9 @@ impl Tab {
             Tab::Layout => back!(use_book_layout override_layout paragraph_margin line_height word_spacing letter_spacing text_indent
                 full_justification hyphenation margin_top_px margin_bottom_px margin_left_px margin_right_px gap_percent max_column_count
                 max_inline_size show_header show_footer progress_style),
-            Tab::Theme => back!(theme_mode theme_color override_color invert_img_color_in_dark highlight_opacity),
+            Tab::Theme => back!(theme_mode theme_color override_color invert_img_color_in_dark highlight_opacity tts_highlight_granularity tts_highlight_style),
             Tab::Behavior => back!(scrolled disable_click fullscreen_click_area swap_click_area is_eink is_color_eink hide_bookshelf_page_buttons),
+            Tab::Voice => back!(tts_player_style),
             Tab::Custom => back!(user_stylesheet),
         }
     }
@@ -192,6 +195,7 @@ impl Readest {
                 None => self.theme_tab(cx),
             },
             Tab::Behavior => self.behavior_tab(cx),
+            Tab::Voice => self.voice_tab(cx),
             Tab::Custom => self.custom_tab(cx),
         };
         // In a book, what a setting does shows behind.
@@ -365,6 +369,25 @@ impl Readest {
             .child(div().mt_6().px_4().child(self.toggle("Override Book Color", s.override_color, cx, |s, on| s.override_color = on)))
             .child(heading("Highlight Colors", &t))
             .child(card([self.number("Opacity", s.highlight_opacity, 0.1, (0.1, 1.), cx, |s, v| s.highlight_opacity = v)], &t))
+            .child(heading("TTS Highlighting", &t))
+            .child(card([
+                self.choice("Granularity", &s.tts_highlight_granularity, [("word", "Word"), ("sentence", "Sentence")].map(|(v, l)| (v.into(), l.into())).to_vec(), cx, |s, v| s.tts_highlight_granularity = v),
+                self.choice(
+                    "Style",
+                    &s.tts_highlight_style,
+                    [("highlight", "Highlighter"), ("underline", "Underline"), ("strikethrough", "Strikethrough"), ("squiggly", "Squiggly"), ("outline", "Outline")].map(|(v, l)| (v.into(), l.into())).to_vec(),
+                    cx,
+                    |s, v| s.tts_highlight_style = v,
+                ),
+            ], &t))
+    }
+
+    fn voice_tab(&self, cx: &mut Context<Self>) -> Div {
+        let (t, s) = (&self.theme, &self.settings);
+        let styles = [("full", "Full"), ("minimal", "Minimal")].map(|(v, l)| (v.into(), l.into())).to_vec();
+        div()
+            .child(heading("Media Info", t).mt_3())
+            .child(card([self.choice("Player Style", &s.tts_player_style, styles, cx, |s, v| s.tts_player_style = v)], t))
     }
 
     fn behavior_tab(&self, cx: &mut Context<Self>) -> Div {

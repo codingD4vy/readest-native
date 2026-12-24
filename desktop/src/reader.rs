@@ -1,6 +1,7 @@
 //! An open book: its page, Readest's bars over it, and what keys, clicks and menus do in it.
 
 use crate::{
+    aloud::Listening,
     motion::{Fade, NOTCH, Roll},
     Menu, Readest,
     dialogs::Dialog,
@@ -89,6 +90,7 @@ pub struct Reader {
     number: Option<Entity<Field>>,
     pub side: Side,
     /// While the reader draws.
+    pub listening: Listening,
     pub drawing: Option<crate::drawing::Drawing>,
     pub negatives: crate::page::Negatives,
     _news: Task<()>,
@@ -130,7 +132,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), fixed: false, notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, way: None, slide: None, number: None, side: Side::new(window, cx), drawing: None, negatives: Default::default(), _news: news,
+            bars: false, hint: None, way: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(cx), drawing: None, negatives: Default::default(), _news: news,
         })
     }
 
@@ -148,6 +150,10 @@ impl Reader {
             r.x < -1. || r.y < -1. || r.x + r.width > self.style.width + 1. || r.y + r.height > self.style.height + 1.
         };
         page.strip.is_some() || self.fixed && page.tiles.iter().any(out)
+    }
+
+    pub fn hide_bars(&mut self) {
+        (self.near, self.bars) = (false, false);
     }
 
     pub fn ask(&self, ask: Ask) {
@@ -199,6 +205,10 @@ impl Readest {
             // The text makes room for the tools.
             settings.margin_bottom_px = settings.margin_bottom_px.max(FOOTER + 8.);
         }
+        if settings.tts_player_style == "minimal" && self.listens().is_some() {
+            // That card stays, so the text keeps clear of it.
+            settings.margin_bottom_px = if settings.show_footer { settings.margin_bottom_px.max(16.) } else { 16. } + 56.;
+        }
         PageStyle {
             width: (f32::from(room.width) - self.beside()).max(120.),
             // A PDF's page is whole above the tools.
@@ -246,6 +256,7 @@ impl Readest {
                 }
                 let kept = |id: &gpui::ImageId| page.tiles.iter().chain(page.note.iter().flat_map(|n| &n.tiles)).any(|t| t.image.id == *id);
                 r.negatives.borrow_mut().retain(|id, _| kept(id));
+                r.listening.spoken = page.spoken.clone();
                 r.page = Some(Arc::from(page));
                 if r.chosen.is_some() && r.shown().is_none() {
                     (r.chosen, r.reading, r.writing) = (None, false, None);
@@ -256,6 +267,14 @@ impl Readest {
                     (r.chosen, r.reading, r.writing) = (None, false, None);
                 }
                 r.selection = selection;
+            }
+            Tell::Spoken(rects) => r.listening.spoken = rects,
+            Tell::Aloud(heard) => {
+                let over = heard.is_none();
+                r.listening.hears(heard);
+                if over && matches!(self.dialog, Some(Dialog::Listen(_))) {
+                    self.close_dialog(window, cx);
+                }
             }
             Tell::Highlight(_) if std::mem::take(&mut r.silent) => {}
             Tell::Highlight(id) => (r.chosen, r.reading, r.writing) = (Some(id), false, None),
@@ -349,6 +368,9 @@ impl Readest {
             "=" | "+" if command || shift => self.larger(1),
             "-" | "_" if command || shift => self.larger(-1),
             "0" if command => self.larger(0),
+            "r" if some => self.speak(true, cx),
+            "]" | "[" if r.listening.heard.is_some() => r.ask(Ask::Aloud(readest_core::reader::Aloud::Step { on: key == "]", sentence: true })),
+            "}" | "{" if r.listening.heard.is_some() => r.ask(Ask::Aloud(readest_core::reader::Aloud::Step { on: key == "}", sentence: false })),
             _ if command => {}
             "j" if shift => self.set(|s| s.scrolled = !s.scrolled),
             "d" if strip => r.ask(Ask::Scroll(0., r.style.height / 2.)),
@@ -359,9 +381,11 @@ impl Readest {
             }
             "right" | "down" | "pagedown" | "l" | "j" => r.ask(Ask::Turn(1)),
             "left" | "up" | "pageup" | "h" | "k" => r.ask(Ask::Turn(-1)),
+            "space" if r.listening.heard.is_some() && !shift => r.ask(Ask::Aloud(readest_core::reader::Aloud::Toggle)),
             "space" => r.ask(Ask::Turn(if shift { -1 } else { 1 })),
             "home" => r.ask(Ask::Fraction(0.)),
             "end" => r.ask(Ask::Fraction(1.)),
+            "t" => self.speak(false, cx),
             "s" => self.set(|s| s.is_side_bar_visible = !s.is_side_bar_visible),
             "enter" => r.bars = !r.bars,
             "escape" if any => r.close_popups(),
@@ -576,6 +600,7 @@ impl Readest {
             window.request_animation_frame();
         }
         let shown = if t.eink { if bars { 1. } else { 0. } } else { shown };
+        let card = self.render_card(shown, window, cx).filter(|_| !drawing);
         let r = self.reader.as_ref().expect("an open book");
         let s = &self.settings;
         let beside = self.beside();
@@ -609,7 +634,9 @@ impl Readest {
             .children(self.render_dock(cx))
             .when(shown > 0., |el| {
                 el.child(div().absolute().inset_0().opacity(shown).child(self.render_header(window, cx)).child(self.render_footer(window, cx)))
-            });
+            })
+            .children(self.render_back_to_voice(cx))
+            .children(card);
         let side = s.is_side_bar_visible.then(|| self.render_side(window, cx).into_any_element());
         div().size_full().relative().flex().bg(t.base100).map(|el| {
             if beside > 0. {
@@ -901,6 +928,7 @@ impl Readest {
                     .into_any_element(),
             })
             .child(self.render_slider(cx))
+            .child(ui::mute_button("FaHeadphones", 20., "Speak".into(), &Theme { text: if r.listening.heard.is_some() { theme::hsla(0x3b82f6) } else { t.text }, ..t }).tooltip(ui::tip("Speak", &t)).on_click(cx.listener(|this, _, _, cx| this.speak(false, cx))))
             .child(act("RiArrowRightSLine", "Next Page", true, || Ask::Turn(1), cx))
             .when(roomy, |el| el.child(act("RiArrowRightDoubleLine", "Next Section", true, || Ask::Section(1), cx)))
     }

@@ -27,6 +27,8 @@ pub enum Dialog {
     About,
     /// What syncs.
     Sync,
+    /// The Read Aloud player.
+    Listen(crate::aloud::View),
     Settings(Tab),
     Bookshelves(Box<crate::bookshelves::Manager>),
 }
@@ -171,6 +173,7 @@ impl Readest {
             Dialog::Transfers => self.render_transfers(cx),
             Dialog::About => self.render_about(cx),
             Dialog::Sync => self.render_sync(cx),
+            &Dialog::Listen(view) => return Some(self.render_listen(view, window, cx)),
             Dialog::Settings(tab) => self.render_settings(*tab, window, cx),
             Dialog::Bookshelves(m) => self.render_bookshelves(m, window, cx),
         })

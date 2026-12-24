@@ -413,7 +413,7 @@ impl Readest {
                 line.into_any_element()
             }),
         );
-        div().size_full().child(lines.size_full()).child(ui::scroll_bar("contents-bar", Scroll::List(state), false))
+        div().size_full().child(lines.size_full()).child(ui::scroll_bar("contents-bar", Scroll::List(state), ui::Bar::Plain))
     }
 
     fn render_rows(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -444,7 +444,7 @@ impl Readest {
             .when(notes, |el| {
                 el.child(div().h_10().flex_none().px_3().flex().items_center().text_xs().text_color(t.faint(0.6)).child(if count == 1 { "1 Annotation".into() } else { format!("{count} Annotations") }))
             })
-            .child(div().relative().flex_1().min_h_0().child(lines.size_full()).child(ui::scroll_bar("rows-bar", Scroll::List(state), false)))
+            .child(div().relative().flex_1().min_h_0().child(lines.size_full()).child(ui::scroll_bar("rows-bar", Scroll::List(state), ui::Bar::Plain)))
     }
 
     fn render_nothing(&self, cx: &mut Context<Self>) -> AnyElement {
