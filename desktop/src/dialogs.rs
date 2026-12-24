@@ -6,7 +6,7 @@ use crate::{
     field::{Field, Typed},
     settings::Tab,
     theme,
-    ui::{self, icon, row},
+    ui::{self, icon},
 };
 use gpui::{Anchor, AnyElement, Context, Div, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px, relative};
 use readest_core::{
@@ -25,6 +25,8 @@ pub enum Dialog {
     Delete(Vec<String>, bool),
     Transfers,
     About,
+    /// What syncs.
+    Sync,
     Settings(Tab),
     Bookshelves(Box<crate::bookshelves::Manager>),
 }
@@ -168,6 +170,7 @@ impl Readest {
             Dialog::Delete(books, device_only) => self.render_delete(books, *device_only, cx),
             Dialog::Transfers => self.render_transfers(cx),
             Dialog::About => self.render_about(cx),
+            Dialog::Sync => self.render_sync(cx),
             Dialog::Settings(tab) => self.render_settings(*tab, window, cx),
             Dialog::Bookshelves(m) => self.render_bookshelves(m, window, cx),
         })
@@ -215,9 +218,6 @@ impl Readest {
         };
         let body = div()
             .id("details")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
             .px_6()
             .pb_6()
             .child(
@@ -299,7 +299,7 @@ impl Readest {
                     .child(part("Description"))
                     .child(div().w_full().text_color(t.quiet).child(meta("description").map_or("No description available".into(), |d| plain(&d)))),
             );
-        self.panel("Book Details", 590., body, cx)
+        self.panel("Book Details", 590., ui::scrolls(div().flex_1(), body), cx)
     }
 
     fn render_groups(&self, g: &Groups, cx: &mut Context<Self>) -> AnyElement {
@@ -316,7 +316,6 @@ impl Readest {
         let picked = g.group.is_some();
         let body = div()
             .id("groups")
-            .overflow_y_scroll()
             .p_6()
             .pt_0()
             .child(
@@ -382,7 +381,7 @@ impl Readest {
                         }))
                     })),
             );
-        self.panel("Group Books", 440., body, cx)
+        self.panel("Group Books", 440., ui::scrolls(div(), body), cx)
     }
 
     fn put_in_group(&mut self, group: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -575,23 +574,47 @@ impl Readest {
                     .children(all("MdCloudUpload", "Upload All", up, true, cx))
                     .children(all("MdCloudDownload", "Download All", down, false, cx)),
             )
+            .child(ui::scrolls(
+                div().h(px(400.)),
+                div().id("transfers").p_2().children(lines).when(self.transfers.is_empty(), |el| {
+                    el.child(div().pt_16().text_center().text_color(t.faint(0.6)).child(none))
+                }),
+            ))
+;
+        self.panel("Cloud File Transfers", 512., body, cx)
+    }
+
+    /// Readest's Manage Sync, with what can be turned off here.
+    fn render_sync(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let row = div()
+            .min_h(px(56.))
+            .px_4()
+            .py_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
             .child(
                 div()
-                    .id("transfers")
-                    .h(px(400.))
-                    .overflow_y_scroll()
-                    .p_2()
-                    .children(lines)
-                    .when(self.transfers.is_empty(), |el| el.child(div().pt_16().text_center().text_color(t.faint(0.6)).child(none))),
+                    .flex_1()
+                    .child(div().font_weight(FontWeight::MEDIUM).child("Books"))
+                    .child(div().text_xs().text_color(t.faint(0.6)).child("Imported book files and library metadata")),
             )
-            .child(div().px_4().border_t_1().border_color(t.base300).min_h(px(56.)).flex().items_center().child(row(
-                "Upload books when they are added",
-                ui::switch("Auto Upload", self.settings.auto_upload, &t).on_click(cx.listener(|this, _, _, cx| {
-                    this.set(|s| s.auto_upload = !s.auto_upload);
-                    cx.notify();
-                })),
-            )));
-        self.panel("Cloud File Transfers", 512., body, cx)
+            .child(ui::switch("Books", self.settings.sync_books, &t).on_click(cx.listener(|this, _, _, cx| {
+                this.set(|s| s.sync_books = !s.sync_books);
+                this.sync.ask(Do::Changed);
+                cx.notify();
+            })));
+        let body = div()
+            .px_6()
+            .pb_6()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Library & Media"))
+            .child(div().rounded(px(8.)).border_1().border_color(t.base300).bg(t.base100).child(row));
+        self.panel("Manage Sync", 512., body, cx)
     }
 
     fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {

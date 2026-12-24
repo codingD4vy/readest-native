@@ -3,10 +3,10 @@
 use crate::{
     Menu, Readest,
     dialogs::Dialog,
-    theme::{self, THEMES, Theme, hsla},
+    theme::{self, THEMES, Theme},
     ui::{self, Raised, card, heading, icon, row, switch},
 };
-use gpui::{Anchor, AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, uniform_list};
+use gpui::{Anchor, AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, uniform_list};
 use readest_core::{library::Settings, reader};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,7 +23,7 @@ const TABS: [(Tab, &str, &str); 5] = [
     (Tab::Layout, "RiDashboardLine", "Layout"),
     (Tab::Theme, "VscSymbolColor", "Theme"),
     (Tab::Behavior, "LiaHandPointerSolid", "Behavior"),
-    (Tab::Custom, "IoIosBuild", "Custom"),
+    (Tab::Custom, "IoAccessibilityOutline", "Custom"),
 ];
 
 impl Tab {
@@ -38,7 +38,7 @@ impl Tab {
             Tab::Layout => back!(use_book_layout override_layout paragraph_margin line_height word_spacing letter_spacing text_indent
                 full_justification hyphenation margin_top_px margin_bottom_px margin_left_px margin_right_px gap_percent max_column_count
                 max_inline_size show_header show_footer progress_style),
-            Tab::Theme => back!(theme_mode theme_color override_color invert_img_color_in_dark apply_theme_to_p_d_f highlight_opacity),
+            Tab::Theme => back!(theme_mode theme_color override_color invert_img_color_in_dark highlight_opacity),
             Tab::Behavior => back!(scrolled disable_click fullscreen_click_area swap_click_area is_eink is_color_eink hide_bookshelf_page_buttons),
             Tab::Custom => back!(user_stylesheet),
         }
@@ -171,7 +171,7 @@ impl Readest {
                         cx.notify();
                     })))
                     .when(more, |el| {
-                        let reset = self.pick("Reset These Settings", "", cx, move |this, _, cx| {
+                        let reset = self.pick(format!("Reset {}", TABS.iter().find(|t| t.0 == tab).map_or("Settings", |t| t.2)), "", cx, move |this, _, cx| {
                             this.set(|s| tab.reset(s));
                             if tab == Tab::Custom {
                                 this.css.update(cx, |f, cx| f.set("", cx));
@@ -207,7 +207,7 @@ impl Readest {
                     .bg(t.base200)
                     .h(px(533.))
                     .child(bar)
-                    .child(div().id(("tab", tab as usize + if self.theme_editor.is_some() { 10 } else { 0 })).flex_1().min_h_0().overflow_y_scroll().px(px(59.)).pb_6().child(page))
+                    .child(ui::scrolls(div().flex_1(), div().id(("tab", tab as usize + if self.theme_editor.is_some() { 10 } else { 0 })).px(px(59.)).pb_6().child(page)).pages())
                     .children(self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx))),
             )
             .into_any_element()
@@ -361,13 +361,10 @@ impl Readest {
             .child(div().px_4().py_3().child(row("Theme Mode", div().flex().children(modes))))
             .child(heading("Theme Color", &t).mt_2())
             .child(div().flex().flex_wrap().gap_4().children(colors).child(new))
-            .child(heading("Color", &t))
-            .child(card([
-                self.toggle("Override Book Color", s.override_color, cx, |s, on| s.override_color = on),
-                self.toggle("Invert Image In Dark Mode", s.invert_img_color_in_dark, cx, |s, on| s.invert_img_color_in_dark = on),
-                self.toggle("Apply Theme Colors to PDFs", s.apply_theme_to_p_d_f, cx, |s, on| s.apply_theme_to_p_d_f = on),
-                self.number("Highlight Opacity", s.highlight_opacity, 0.1, (0.1, 1.), cx, |s, v| s.highlight_opacity = v),
-            ], &t))
+            .child(div().mt_6().px_4().child(self.toggle_if(t.dark, "Invert Image In Dark Mode", s.invert_img_color_in_dark, cx, |s, on| s.invert_img_color_in_dark = on)))
+            .child(div().mt_6().px_4().child(self.toggle("Override Book Color", s.override_color, cx, |s, on| s.override_color = on)))
+            .child(heading("Highlight Colors", &t))
+            .child(card([self.number("Opacity", s.highlight_opacity, 0.1, (0.1, 1.), cx, |s, v| s.highlight_opacity = v)], &t))
     }
 
     fn behavior_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -387,34 +384,39 @@ impl Readest {
                 self.toggle_if(s.is_eink, "Color E-Ink Mode", s.is_color_eink, cx, |s, on| s.is_color_eink = on),
                 self.toggle_if(s.is_eink, "Hide Bookshelf Buttons", s.hide_bookshelf_page_buttons, cx, |s, on| s.hide_bookshelf_page_buttons = on),
             ], t))
-            .child(heading("Startup", t))
-            .child(card([self.toggle("Open Last Book on Start", s.open_last_books, cx, |s, on| s.open_last_books = on)], t))
-            .child(heading("Sync", t))
-            .child(card([self.toggle("Upload Books When Added", s.auto_upload, cx, |s, on| s.auto_upload = on)], t))
     }
 
     fn custom_tab(&self, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
         let changed = self.css.read(cx).text() != self.settings.user_stylesheet;
-        let apply: Stateful<Div> = ui::plate("Apply", t.text, t.base100, &t).h_8().px_3();
-        div()
-            .child(heading("Custom Content CSS", t).mt_3())
-            .child(
-                div()
-                    .h(px(300.))
-                    .p_4()
-                    .rounded(px(16.))
-                    .bg(t.base100)
-                    .font_family(if cfg!(windows) { "Consolas" } else { "monospace" })
-                    .child(self.css.clone()),
-            )
-            .child(div().mt_3().flex().justify_end().child(apply.when(!changed, |b| b.opacity(0.5)).when(changed, |b| {
-                b.on_click(cx.listener(|this, _, _, cx| {
-                    let css = this.css.read(cx).text().to_owned();
-                    this.set(|s| s.user_stylesheet = css);
-                    cx.notify();
-                }))
-            })))
-            .child(div().mt_3().px_4().text_xs().text_color(hsla(0x808080)).child("Rules here go over the book's own."))
+        let apply = div()
+            .id("apply")
+            .role(gpui::Role::Button)
+            .aria_label("Apply")
+            .absolute()
+            .bottom_2()
+            .right_4()
+            .h_8()
+            .px_3()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .bg(t.base200)
+            .hover({
+                let over = t.base300;
+                move |s| s.bg(over)
+            })
+            .cursor_pointer()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .child("Apply")
+            .on_click(cx.listener(|this, _, _, cx| {
+                let css = this.css.read(cx).text().to_owned();
+                this.set(|s| s.user_stylesheet = css);
+                cx.notify();
+            }));
+        div().child(heading("Custom Content CSS", t).mt_3()).child(
+            div().relative().h(px(200.)).p_4().rounded(px(16.)).bg(t.base100).child(self.css.clone()).when(changed, |el| el.child(apply)),
+        )
     }
 }

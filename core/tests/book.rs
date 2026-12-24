@@ -2,11 +2,12 @@
 use readest_core::{
     cfi,
     epub::Book,
+    ink::Dot,
     library::{self, Config, Library, Note, Settings},
     pdf::{self, Pdf},
     reader::{self, Ask, Page, Spot, Tell},
     search,
-    section::{Image, Link, Noted, Section},
+    section::{Image, Link, Noted, Rect, Section},
     style::PageStyle,
 };
 use serde_json::{Value, json};
@@ -365,6 +366,73 @@ fn a_book_reopens_where_it_was_with_its_highlights() {
     let notes = &open.config().booknotes;
     assert!(notes.len() == 2 && notes.iter().all(|n| !n.is_shown()));
     drop(shelf); // it saves
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_drawing_stays_with_its_words() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, style());
+    ui.page();
+    ui.ask(Ask::Contents(4));
+    ui.ask(Ask::Turn(1));
+    // A highlight shows where the words are, before and after.
+    ui.select((110.0, 60.0), (180.0, 60.0));
+    let page = ui.ask(Ask::Highlight("highlight".into(), "yellow".into(), String::new()));
+    let words = page.highlights[0].rects[0];
+    let under = |r: Rect| (0..20).map(|i| Dot { x: (r.x + 2.0 + (r.width - 4.0) * i as f32 / 19.0) as f64, y: (r.y + r.height) as f64, force: None }).collect::<Vec<_>>();
+    let line = under(words);
+    let close = |page: &Page<Arc<Image>>| {
+        let (at, ink) = (page.highlights[0].rects[0], page.ink.as_ref().expect("ink").1);
+        assert!(ink.x < at.x + 8.0 && ink.x + ink.width > at.x + at.width - 8.0, "{at:?} {ink:?}");
+        assert!(ink.y < at.y + at.height + 4.0 && ink.y + ink.height > at.y + at.height - 6.0, "{at:?} {ink:?}");
+    };
+    close(&ui.ask(Ask::Draw(line.clone(), false, "#ff0000".into(), 0.005)));
+
+    let mut large = style();
+    large.settings.default_font_size *= 1.5;
+    let page = ui.ask(Ask::Style(Box::new(large.clone())));
+    assert!(page.highlights[0].rects[0].width > words.width * 1.2);
+    close(&page);
+    large.settings.scrolled = true;
+    close(&ui.ask(Ask::Style(Box::new(large))));
+    ui.ask(Ask::Style(Box::new(style())));
+
+    assert!(ui.ask(Ask::UndoInk).ink.is_none());
+    close(&ui.ask(Ask::RedoInk));
+    ui.close();
+    // It is kept as Readest keeps it, and is there again.
+    let notes = shelf.open_book(&hash).unwrap().config().booknotes.clone();
+    let ink = notes.iter().find(|n| n.kind == "ink").unwrap();
+    let stroke = &ink.rest["ink"][0];
+    assert_eq!((stroke["shape"].as_str(), stroke["color"].as_str()), (Some("flow"), Some("#ff0000")));
+    let ui = open(&mut shelf, &hash, style());
+    close(&ui.page());
+    assert!(ui.ask(Ask::Erase(vec![line[0].clone(), line[10].clone()], 6.0)).ink.is_none());
+    ui.close();
+    assert!(shelf.open_book(&hash).unwrap().config().booknotes.iter().filter(|n| n.kind == "ink").all(|n| !n.is_shown()));
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_only_opened_stays_out_of_the_library() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add_passing(book.clone());
+    assert!(shelf.books().next().is_none() && !shelf.rows()[0].needs_push());
+    let ui = open(&mut shelf, &hash, style());
+    ui.page();
+    ui.close();
+    // Added for good, it is there; opened once more, it stays.
+    shelf.add(book.clone());
+    shelf.add_passing(book);
+    assert_eq!(shelf.books().count(), 1);
+    drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

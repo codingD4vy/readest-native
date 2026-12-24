@@ -1,20 +1,16 @@
-//! How screens and dialogs come and go, with Readest's times and curves. Nothing waits for it: what
-//! was asked for is there from the first frame, and only shows more and more.
+//! How things come, go and scroll, with the times and curves measured in Readest as it runs
+//! (its stylesheet has a slide between books and the shelf that no browser ever plays).
 
-use crate::reader::Reader;
+use crate::{dialogs::Dialog, reader::Reader};
 use std::time::{Duration, Instant};
 
-/// From one screen to another.
-const PASS: Duration = Duration::from_millis(300);
-/// How far, in px, a screen slides meanwhile.
-const SLIDE: f32 = 30.;
-const COME: Duration = Duration::from_millis(200);
-const GO: Duration = Duration::from_millis(150);
-/// How far a dialog comes up. (A browser grows it a little instead, which can't be done here.)
-const RISE: f32 = 10.;
+type Bezier = (f32, f32, f32, f32);
+const EASE_OUT: Bezier = (0., 0., 0.58, 1.);
+/// Tailwind's own.
+const TAILWIND: Bezier = (0.4, 0., 0.2, 1.);
 
 /// CSS's `cubic-bezier`, at a part of the time.
-fn curve((x1, y1, x2, y2): (f32, f32, f32, f32), part: f32) -> f32 {
+fn curve((x1, y1, x2, y2): Bezier, part: f32) -> f32 {
     let at = |a: f32, b: f32, t: f32| 3. * a * t * (1. - t) * (1. - t) + 3. * b * t * t * (1. - t) + t * t * t;
     let (mut low, mut high) = (0., 1.);
     for _ in 0..16 {
@@ -24,11 +20,12 @@ fn curve((x1, y1, x2, y2): (f32, f32, f32, f32), part: f32) -> f32 {
     at(y1, y2, (low + high) / 2.)
 }
 
-fn part(since: Instant, of: Duration) -> f32 {
-    (since.elapsed().as_secs_f32() / of.as_secs_f32()).min(1.)
+/// The part of a time that is over, after a delay; both in ms.
+fn part(since: Instant, delay: f32, lasts: f32) -> f32 {
+    ((since.elapsed().as_secs_f32() * 1000. - delay) / lasts).clamp(0., 1.)
 }
 
-/// On the way into a book, or out of the one that is kept here to be seen leaving.
+/// On the way into a book, or out of the one that is kept here to be seen leaving: one fades over the other.
 pub struct Pass {
     pub book: Option<Reader>,
     /// From the first frame on, so that none of it is missed.
@@ -36,46 +33,174 @@ pub struct Pass {
 }
 
 impl Pass {
-    pub fn into_book() -> Self {
-        Self { book: None, begun: None }
+    pub fn new(book: Option<Reader>) -> Self {
+        Self { book, begun: None }
     }
 
-    pub fn out_of(book: Reader) -> Self {
-        Self { book: Some(book), begun: None }
-    }
-
-    /// Where the old screen and the new one are, and how much they show; none when it is over.
-    pub fn now(&mut self) -> Option<[(f32, f32); 2]> {
-        let t = part(*self.begun.get_or_insert_with(Instant::now), PASS);
-        let k = curve((0.4, 0., 0.2, 1.), t);
-        let way = if self.book.is_none() { -SLIDE } else { SLIDE };
-        (t < 1.).then_some([(way * k, 1. - k), (-way * (1. - k), k)])
+    /// How much of the new screen shows; none when it is all there.
+    pub fn now(&mut self) -> Option<f32> {
+        let t = part(*self.begun.get_or_insert_with(Instant::now), 0., 300.);
+        (t < 1.).then(|| curve(TAILWIND, t))
     }
 }
 
-/// How much a dialog that came then shows, and how far it is below its place.
-pub fn coming(since: Instant) -> Option<(f32, f32)> {
-    let t = part(since, COME);
-    let k = curve((0., 0., 0.58, 1.), t);
-    (t < 1.).then_some((k, RISE * (1. - k)))
+/// Something that fades in and out where it is, and turns back halfway if it must.
+pub struct Fade {
+    from: f32,
+    on: bool,
+    since: Option<Instant>,
+    lasts: f32,
 }
 
-/// How much one that was closed then still shows.
-pub fn going(since: Instant) -> Option<f32> {
-    let t = part(since, GO);
-    (t < 1.).then(|| 1. - curve((0., 0., 0.58, 1.), t))
+impl Fade {
+    pub fn new(lasts: f32) -> Self {
+        Self { from: 0., on: false, since: None, lasts }
+    }
+
+    /// How much it shows, and whether that changes still.
+    pub fn show(&mut self, on: bool) -> (f32, bool) {
+        if on != self.on {
+            (self.from, self.on, self.since) = (self.now().0, on, Some(Instant::now()));
+        }
+        self.now()
+    }
+
+    pub fn show_now(&self) -> f32 {
+        self.now().0
+    }
+
+    fn now(&self) -> (f32, bool) {
+        let to = if self.on { 1. } else { 0. };
+        // As in CSS, what has only part of the way takes only part of the time.
+        let lasts = self.lasts * (to - self.from).abs();
+        match self.since.map(|s| part(s, 0., lasts.max(1.))) {
+            Some(t) if t < 1. => (self.from + (to - self.from) * curve(TAILWIND, t), true),
+            _ => (to, false),
+        }
+    }
 }
+
+/// Readest makes some of its dialogs as they open: those fade in whole, and are gone at once. Others
+/// are always there: their shade is at once as it stays, and the box fades in, and out again.
+/// The rest just appear.
+/// ponytail: those boxes also grow from 95 % meanwhile, which needs elements GPUI could scale.
+fn kept(dialog: &Dialog) -> Option<bool> {
+    match dialog {
+        Dialog::Settings(_) | Dialog::Details(..) => Some(false),
+        Dialog::About | Dialog::Bookshelves(_) => Some(true),
+        _ => None,
+    }
+}
+
+/// How much a dialog that came then shows, and its box; none when it is all there.
+pub fn coming(dialog: &Dialog, since: Instant) -> Option<(f32, f32)> {
+    let kept = kept(dialog)?;
+    let t = if kept { part(since, 50., 200.) } else { part(since, 0., 100.) };
+    let k = curve(EASE_OUT, t);
+    (t < 1.).then_some(if kept { (1., k) } else { (k, 1.) })
+}
+
+/// How much the box of one that was closed then still shows; none when nothing of it does.
+pub fn going(dialog: &Dialog, since: Instant) -> Option<f32> {
+    (kept(dialog) == Some(true) && part(since, 0., 300.) < 1.).then(|| 1. - curve(EASE_OUT, part(since, 50., 200.)))
+}
+
+/// A mouse wheel's way, as Chromium goes it: 120 px in 0.2 s, and what comes meanwhile is joined on
+/// without a jolt (its `ScrollOffsetAnimationCurve`).
+pub struct Roll {
+    way: f32,
+    /// How much of the way was handed out.
+    done: f32,
+    begun: Instant,
+    lasts: f32,
+    curve: Bezier,
+}
+
+impl Default for Roll {
+    fn default() -> Self {
+        Self { way: 0., done: 0., begun: Instant::now(), lasts: 0., curve: TAILWIND }
+    }
+}
+
+impl Roll {
+    fn at(&self, seconds: f32) -> f32 {
+        if seconds >= self.lasts { self.way } else { self.way * curve(self.curve, seconds / self.lasts) }
+    }
+
+    pub fn rolls(&self) -> bool {
+        self.way != self.done
+    }
+
+    /// How far it has still to go.
+    pub fn left(&self) -> f32 {
+        self.way - self.done
+    }
+
+    pub fn push(&mut self, by: f32) {
+        self.push_at(by, self.begun.elapsed().as_secs_f32());
+    }
+
+    fn push_at(&mut self, by: f32, t: f32) {
+        let here = self.at(t);
+        let speed = if self.rolls() { (self.at(t + 0.001) - here) / 0.001 } else { 0. };
+        let way = self.way - here + by;
+        let mut lasts = (12. - (way.abs() - 120.) / 60.).clamp(6., 12.) / 60.;
+        if speed * way > 0. {
+            lasts = lasts.min(way / speed * 2.5);
+        }
+        let slope = if way == 0. { 0. } else { (speed * lasts / way).clamp(-1000., 1000.) };
+        *self = Self { way, done: self.done - here, begun: Instant::now(), lasts, curve: (0.42, 0.42 * slope, 0.58, 1.) };
+    }
+
+    /// How far to go now.
+    pub fn step(&mut self) -> f32 {
+        let at = self.at(self.begun.elapsed().as_secs_f32());
+        at - std::mem::replace(&mut self.done, at)
+    }
+}
+
+/// How far a wheel's line goes; a notch is three.
+pub const NOTCH: f32 = 40.;
+
+/// For how long a scroll bar stays after the last move.
+pub const BAR: Duration = Duration::from_millis(1300);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn curves_are_the_browsers() {
-        // As Chrome's own `cubic-bezier(0.4, 0, 0.2, 1)` and `ease-out` are at these times.
-        for (t, ease, out) in [(0., 0., 0.), (0.25, 0.1296, 0.3778), (0.5, 0.7756, 0.6846), (0.75, 0.9685, 0.9065), (1., 1., 1.)] {
-            let (a, b) = (curve((0.4, 0., 0.2, 1.), t), curve((0., 0., 0.58, 1.), t));
-            assert!((a - ease).abs() < 0.01 && (b - out).abs() < 0.01, "{t}: {a} {b}");
+    fn a_wheel_rolls_as_in_chrome() {
+        // Seen in Chrome 143: ms after the notch, and px gone.
+        let mut roll = Roll::default();
+        roll.push_at(120., 0.);
+        for (ms, px) in [(36., 7.), (69., 30.), (102., 64.), (136., 96.), (169., 115.), (202., 120.)] {
+            assert!((roll.at(ms / 1000.) - px).abs() < 3., "{ms} ms: {} px", roll.at(ms / 1000.));
         }
+        // Two more notches, 65 and 131 ms after the first began. Each goes on from where the last one was.
+        let mut gone = roll.at(0.065);
+        roll.push_at(120., 0.065);
+        for (ms, px) in [(21., 45.), (38., 68.), (55., 95.)] {
+            assert!((gone + roll.at(ms / 1000.) - px).abs() < 9., "{ms} ms: {} px, not {px}", gone + roll.at(ms / 1000.));
+        }
+        gone += roll.at(0.066);
+        roll.push_at(120., 0.066);
+        for (ms, px) in [(22., 159.), (41., 196.), (56., 233.), (89., 303.), (122., 346.), (170., 360.)] {
+            assert!((gone + roll.at(ms / 1000.) - px).abs() < 12., "{ms} ms: {} px, not {px}", gone + roll.at(ms / 1000.));
+        }
+    }
+
+    #[test]
+    fn a_fade_turns_back_where_it_is() {
+        let mut fade = Fade::new(300.);
+        assert_eq!(fade.show(false), (0., false));
+        fade.show(true);
+        fade.since = Some(Instant::now() - Duration::from_millis(150));
+        let (half, _) = fade.show(true);
+        assert!((half - 0.775).abs() < 0.05, "{half}");
+        let (now, moves) = fade.show(false);
+        assert!(moves && (now - half).abs() < 0.05, "{now}");
+        fade.since = Some(Instant::now() - Duration::from_millis(400));
+        assert_eq!(fade.show(false), (0., false));
     }
 }

@@ -251,7 +251,7 @@ impl Readest {
             .overflow_y_scroll()
             .track_scroll(&m.settings)
             .child(div().pr_4().pb_2().flex().flex_col().gap_4().child(self.render_shelf_settings(now, &all, window, cx)));
-        let left = div().relative().flex_1().min_w_0().min_h_0().child(left).child(ui::scroll_bar("shelf-settings-bar", ui::Scroll::Area(m.settings.clone()), &t));
+        let left = div().relative().flex_1().min_w_0().min_h_0().child(left).child(ui::scroll_bar("shelf-settings-bar", ui::Scroll::Area(m.settings.clone()), true));
         let across = f32::from(room.width) - 48.;
         let pane = if wide { ((across - 24.) / 2.).floor() } else { across };
         let body = div().flex_1().min_h_0().px_6().pb_6().pt_2().flex().map(|el| if wide { el.gap_6() } else { el.flex_col().gap_4() }).child(left).child(self.render_preview(m, now, pane, room.height.into(), cx));
@@ -616,7 +616,7 @@ impl Readest {
                     div().mt_1().text_color(t.faint(0.7)).child(format!("{books} displayed · {matching} matching · {} excluded", matching - books.min(matching))),
                 ),
             )
-            .child(div().relative().flex_1().min_h_0().child(body).child(ui::scroll_bar("preview-bar", ui::Scroll::Area(m.preview.clone()), &t)))
+            .child(div().relative().flex_1().min_h_0().child(body).child(ui::scroll_bar("preview-bar", ui::Scroll::Area(m.preview.clone()), true)))
     }
 
     fn render_ask(&self, delete: bool, now: &Shelf, cx: &mut Context<Self>) -> impl IntoElement + use<> {

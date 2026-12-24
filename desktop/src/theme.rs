@@ -17,8 +17,8 @@ pub struct Theme {
     /// unless it has colors.
     pub eink: bool,
     pub negative: bool,
-    /// How far a dialog that is on its way is below its place.
-    pub below: f32,
+    /// How much of a dialog's box shows, while it comes or goes.
+    pub boxes: f32,
     pub paper: u32,
     pub ink: u32,
     pub link: u32,
@@ -84,7 +84,7 @@ impl Theme {
             dark,
             eink: false,
             negative: false,
-            below: 0.,
+            boxes: 1.,
             paper,
             ink,
             link,

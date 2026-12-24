@@ -248,7 +248,7 @@ impl Readest {
             .bg(if t.eink { t.base100 } else { t.base200 })
             .child(self.render_shelf_header(window, cx))
             .when(self.shelf.is_open() && !searching, |el| el.child(self.render_group_header(cx)))
-            .child(div().relative().flex_1().min_h_0().child(body).child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), &t)))
+            .child(div().relative().flex_1().min_h_0().child(body).child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), false)))
             .when(self.steps() && !empty, |el| el.child(self.render_turns(rows, f32::from(scroll.bounds().size.height), cx)))
             .when(self.shelf.picked.is_some() && self.dialog.is_none(), |el| el.child(self.render_pick_bar(cx)))
             .children(match self.menu.clone() {
@@ -452,6 +452,7 @@ impl Readest {
         let (mode, mode_icon) = self.theme_mode();
         let moving = self.transfers.iter().filter(|t| t.done < 1. && t.failed.is_none()).count();
         let last = self.settings.open_last_books;
+        let import = self.settings.auto_import_books_on_open;
         ui::menu(&t)
             .min_w(px(215.))
             .map(|el| match &self.account {
@@ -475,6 +476,7 @@ impl Readest {
                                 this.sync.ask(Do::SignOut);
                                 this.say("Logged out", false, cx);
                             }))
+                            .child(self.pick("Sync Settings", "", cx, |this, _, _| this.dialog = Some(Dialog::Sync)))
                     })
                 }
                 None => el.child(self.pick("Sign In", "PiUserCircle", cx, |this, window, cx| this.sign_in(window, cx))),
@@ -482,6 +484,7 @@ impl Readest {
             .child(self.pick("Cloud File Transfers", "MdCloudSync", cx, |this, _, _| this.dialog = Some(Dialog::Transfers)).when(moving > 0, |el| {
                 el.child(div().text_xs().text_color(t.quiet).child(moving.to_string()))
             }))
+            .child(self.pick("Auto Import on File Open", ui::check(import), cx, move |this, _, _| this.set(|s| s.auto_import_books_on_open = !import)))
             .child(self.pick("Open Last Book on Start", ui::check(last), cx, move |this, _, _| this.set(|s| s.open_last_books = !last)))
             .child(rule(&t))
             .child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()))

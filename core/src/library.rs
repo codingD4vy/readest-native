@@ -459,7 +459,10 @@ settings! {
     replicas: Replicas = Replicas::default(),
     open_last_books: bool = false,
     last_open_book: Option<String> = None,
-    auto_upload: bool = true,
+    /// A book opened as a file goes into the library.
+    auto_import_books_on_open: bool = false,
+    /// Of what syncs: the books.
+    sync_books: bool = true,
     /// The end of the cloud's changes this device has.
     last_synced_at_books: u64 = 0,
     /// When a sync last went through.
@@ -621,6 +624,19 @@ impl Library {
                 book.synced = 0;
                 self.books.push(book);
             }
+        }
+        self.save_books();
+    }
+
+    /// Puts a book there to be read, but in no library, as Readest does with a file that is only opened.
+    pub fn add_passing(&mut self, mut book: Book) {
+        // One that is there stays as it is, in the library or not.
+        if let Some(here) = self.books.iter_mut().find(|b| b.hash == book.hash) {
+            here.downloaded_at = book.downloaded_at;
+        } else {
+            book.deleted_at = Some(now());
+            book.synced = book.changed_at();
+            self.books.push(book);
         }
         self.save_books();
     }

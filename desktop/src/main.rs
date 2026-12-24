@@ -94,7 +94,7 @@ pub struct Readest {
     /// Between the shelf and a book.
     pass: Option<motion::Pass>,
     /// Since when the dialog is there, and the one that is going.
-    came: Option<std::time::Instant>,
+    came: Option<(std::mem::Discriminant<Dialog>, std::time::Instant)>,
     going: Option<(Dialog, std::time::Instant)>,
     toast: Option<(SharedString, bool, Task<()>)>,
     adding: usize,
@@ -141,7 +141,7 @@ impl Readest {
             account: sync.cloud.account(),
             library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, reader: None, menu: None,
             unfolded: HashSet::new(), dialog: None, toast: None, adding: 0, tab: settings::Tab::Font,
-            css: cx.new(|cx| field::Field::new("p { color: teal; }", cx).lines()),
+            css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).lines()),
             theme_editor: None,
             pass: None,
             came: None,
@@ -237,6 +237,8 @@ impl Readest {
             return;
         }
         self.adding += files.len();
+        // Only opened files come with `open`; they stay out of the library unless the reader wants them in.
+        let passing = open && !self.settings.auto_import_books_on_open;
         let dir = lock(&self.library).dir().to_owned();
         let folder = self.shelf.folder();
         let (sender, mut added) = mpsc::unbounded();
@@ -257,15 +259,15 @@ impl Readest {
                             let hash = book.hash.clone();
                             {
                                 let mut library = lock(&this.library);
-                                library.add(book);
+                                if passing { library.add_passing(book) } else { library.add(book) }
                                 if folder.is_some() {
                                     library.set_group(std::slice::from_ref(&hash), folder.as_deref());
                                 }
                             }
                             this.shelf.changed(&this.library, cx);
-                            if this.account.is_some() {
+                            if this.account.is_some() && !passing {
                                 this.sync.ask(Do::Changed);
-                                if this.settings.auto_upload {
+                                if this.settings.sync_books {
                                     this.sync.ask(Do::Upload(hash.clone()));
                                 }
                             }
@@ -352,7 +354,7 @@ impl Readest {
         match reader::Reader::open(self, book, window, cx) {
             Ok(reader) => {
                 self.reader = Some(reader);
-                self.pass = Some(motion::Pass::into_book());
+                self.pass = Some(motion::Pass::new(None));
                 let hash = Some(hash.to_owned());
                 self.set(|s| {
                     s.last_open_book = hash;
@@ -370,7 +372,7 @@ impl Readest {
         if let Some(mut reader) = self.reader.take() {
             // It is only seen to leave: its thread ends now.
             reader.end();
-            self.pass = Some(motion::Pass::out_of(reader));
+            self.pass = Some(motion::Pass::new(Some(reader)));
             self.sync.ask(Do::Closed);
             self.set(|s| s.last_open_book = None);
             self.menu = None;
@@ -549,41 +551,53 @@ impl Readest {
         let mut render = |this: &mut Self| {
             if this.reader.is_some() { this.render_reader(window, cx).into_any_element() } else { this.render_shelf(window, cx).into_any_element() }
         };
-        let still = self.theme.eink;
-        let Some((mut pass, [old, new])) = self.pass.take().filter(|_| !still).and_then(|mut p| { let now = p.now()?; Some((p, now)) }) else {
+        let Some((mut pass, shows)) = self.pass.take().filter(|_| !self.theme.eink).and_then(|mut p| { let now = p.now()?; Some((p, now)) }) else {
             return render(self);
         };
-        let screen = render(self);
+        let new = render(self);
         let before = std::mem::replace(&mut self.reader, pass.book.take());
-        let left = render(self);
+        let old = render(self);
         pass.book = std::mem::replace(&mut self.reader, before);
         self.pass = Some(pass);
         window.request_animation_frame();
-        let place = |(x, shows): (f32, f32), screen| div().absolute().top_0().left(px(x)).size_full().opacity(shows).child(screen);
-        div().size_full().relative().child(place(old, left)).child(place(new, screen).occlude()).into_any_element()
+        let place = |screen| div().absolute().inset_0().child(screen);
+        div().size_full().relative().child(place(old)).child(place(new).opacity(shows).occlude()).into_any_element()
     }
 
     /// The dialog, as far as it has come, or as the last one goes.
     fn render_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let still = self.theme.eink;
-        if self.dialog.is_none() {
-            self.came = None;
-            let (dialog, since) = self.going.take().filter(|_| !still)?;
-            let shows = motion::going(since)?;
-            self.dialog = Some(dialog);
-            let el = self.render_dialog(window, cx);
-            self.going = self.dialog.take().map(|d| (d, since));
-            window.request_animation_frame();
-            return el.map(|el| div().absolute().inset_0().opacity(shows).child(el).into_any_element());
-        }
-        self.going = None;
-        let coming = motion::coming(*self.came.get_or_insert_with(std::time::Instant::now)).filter(|_| !still);
-        let Some((shows, below)) = coming else { return self.render_dialog(window, cx) };
-        self.theme.below = below;
-        let el = self.render_dialog(window, cx);
-        self.theme.below = 0.;
+        let (all, boxed) = match &self.dialog {
+            Some(dialog) => {
+                self.going = None;
+                let kind = std::mem::discriminant(dialog);
+                let since = self.came.filter(|c| c.0 == kind).get_or_insert_with(|| (kind, std::time::Instant::now())).1;
+                self.came = Some((kind, since));
+                match motion::coming(dialog, since).filter(|_| !still) {
+                    Some(shows) => shows,
+                    None => return self.render_dialog(window, cx),
+                }
+            }
+            None => {
+                self.came = None;
+                let (dialog, since) = self.going.take().filter(|_| !still)?;
+                let shows = motion::going(&dialog, since)?;
+                self.going = Some((dialog, since));
+                (1., shows)
+            }
+        };
         window.request_animation_frame();
-        el.map(|el| div().absolute().inset_0().opacity(shows).child(el).into_any_element())
+        let goes = self.going.take().map(|(dialog, since)| {
+            self.dialog = Some(dialog);
+            since
+        });
+        self.theme.boxes = boxed;
+        let el = self.render_dialog(window, cx);
+        self.theme.boxes = 1.;
+        if let Some(since) = goes {
+            self.going = self.dialog.take().map(|d| (d, since));
+        }
+        el.map(|el| div().absolute().inset_0().opacity(all).child(el).into_any_element())
     }
 }
 

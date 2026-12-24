@@ -1,6 +1,7 @@
 //! An open book: its page, Readest's bars over it, and what keys, clicks and menus do in it.
 
 use crate::{
+    motion::{Fade, NOTCH, Roll},
     Menu, Readest,
     dialogs::Dialog,
     drags_window,
@@ -73,7 +74,9 @@ pub struct Reader {
     press: Option<((f32, f32), bool)>,
     wheel: (f32, Option<Instant>),
     /// How far the wheel is still to move the strip, and when it last did: it glides, as in a browser.
-    glide: (f32, Instant),
+    glide: Roll,
+    /// The bars, as they fade in and out.
+    shown: Fade,
     /// The bars show while the pointer is where they are, or after a click in the middle.
     near: bool,
     pub bars: bool,
@@ -124,7 +127,7 @@ impl Reader {
         });
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), fixed: false, notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
-            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, wheel: (0., None), glide: (0., Instant::now()), near: false,
+            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
             bars: false, hint: None, way: None, slide: None, number: None, side: Side::new(window, cx), drawing: None, negatives: Default::default(), _news: news,
         })
     }
@@ -471,7 +474,7 @@ impl Readest {
         let command = e.modifiers.secondary(cx);
         let Some(r) = &mut self.reader else { return };
         let (x, y) = match e.delta {
-            ScrollDelta::Lines(d) => (d.x * 40., d.y * 40.),
+            ScrollDelta::Lines(d) => (d.x * NOTCH, d.y * NOTCH),
             ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
         };
         let on_note = r.note().map(|n| n.frame.contains(r.at(e.position).0, r.at(e.position).1));
@@ -483,10 +486,7 @@ impl Readest {
             if e.delta.precise() {
                 r.ask(if on_note.is_some() { Ask::ScrollNote(-y) } else { Ask::Scroll(-x, -y) });
             } else {
-                if r.glide.0 == 0. {
-                    r.glide.1 = Instant::now();
-                }
-                r.glide.0 -= y;
+                r.glide.push(-y);
                 cx.notify();
             }
             return;
@@ -524,10 +524,8 @@ impl Readest {
             r.style = style.clone();
             r.ask(Ask::Style(Box::new(style)));
         }
-        if r.glide.0 != 0. {
-            let part = 1. - (-r.glide.1.elapsed().as_secs_f32() / 0.05).exp();
-            let step = if r.glide.0.abs() < 1. { r.glide.0 } else { r.glide.0 * part };
-            r.glide = (r.glide.0 - step, Instant::now());
+        if r.glide.rolls() {
+            let step = r.glide.step();
             r.ask(if r.note().is_some() { Ask::ScrollNote(step) } else { Ask::Scroll(0., step) });
             window.request_animation_frame();
         }
@@ -536,6 +534,12 @@ impl Readest {
         let drawing = r.drawing.is_some();
         let bars = !drawing && (r.near || r.bars || menu || r.slide.is_some() || r.number.is_some());
         let selecting = r.press.is_some_and(|p| p.1);
+        let (shown, fades) = self.reader.as_mut().expect("an open book").shown.show(bars);
+        if fades && !t.eink {
+            window.request_animation_frame();
+        }
+        let shown = if t.eink { if bars { 1. } else { 0. } } else { shown };
+        let r = self.reader.as_ref().expect("an open book");
         let s = &self.settings;
         let beside = self.beside();
         let page = div()
@@ -556,14 +560,16 @@ impl Readest {
             .on_scroll(cx.listener(Self::wheel))
             .on_hover(cx.listener(Self::left))
             .child(self.render_page())
-            .children(self.render_around(bars))
+            .children(self.render_around(shown == 1.))
             .when(r.page.as_ref().is_some_and(|p| p.bookmarked), |el| el.child(crate::page::ribbon()))
             .children(self.render_bubbles(cx))
             .children(self.render_footnote(cx))
             .when(!selecting, |el| el.children(self.render_popup(cx)))
             .when(!drawing, |el| el.children(self.render_way_back(cx)))
             .children(self.render_dock(cx))
-            .when(bars, |el| el.child(self.render_header(window, cx)).child(self.render_footer(window, cx)));
+            .when(shown > 0., |el| {
+                el.child(div().absolute().inset_0().opacity(shown).child(self.render_header(window, cx)).child(self.render_footer(window, cx)))
+            });
         let side = s.is_side_bar_visible.then(|| self.render_side(window, cx).into_any_element());
         div().size_full().relative().flex().bg(t.base100).map(|el| {
             if beside > 0. {

@@ -364,7 +364,8 @@ impl Worker {
         let everything = asked || empty || now().saturating_sub(last) > 3 * DAY;
         let mut since = if everything { 0 } else { last.saturating_sub(DAY) };
         let (mut newer, mut count) = (HashSet::new(), 0);
-        loop {
+        let books_too = lock(&self.library).settings().sync_books;
+        while books_too {
             let (books, next, more) = self.cloud.books(since)?;
             count += books.iter().filter(|b| b.deleted_at.is_none() && b.uploaded_at.is_some()).count();
             {
@@ -408,7 +409,9 @@ impl Worker {
             self.book(&book, open.as_ref() == Some(&book.hash))?;
         }
         // The open book's row changes with every page; its position says the same. It goes when it closes.
+        let books_too = lock(&self.library).settings().sync_books;
         let books: Vec<Book> = lock(&self.library).rows().iter()
+            .filter(|_| books_too)
             .filter(|b| b.needs_push() && Some(&b.hash) != open.as_ref())
             .cloned().collect();
         if !books.is_empty() {

@@ -1,11 +1,12 @@
 //! Readest's controls, at its sizes.
 
-use crate::{Readest, field::Field, theme::Theme};
+use crate::{Readest, field::Field, motion::{BAR, Fade, NOTCH, Roll}, theme::Theme};
 use gpui::{
-    Anchor, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, Div, Entity, FontWeight, Hsla, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollHandle, SharedString, Stateful, Svg,
+    Anchor, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, Div, ElementId, Entity, FontWeight, HitboxBehavior, Hsla, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Stateful, Svg,
     Toggled, Window, anchored, canvas, deferred, div, fill, hsla, point, prelude::*, px, size, svg,
 };
+use std::time::{Duration, Instant};
 
 pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
     svg().path(name).size(px(size)).flex_none().text_color(color)
@@ -249,13 +250,6 @@ pub enum Scroll {
 }
 
 impl Scroll {
-    fn bounds(&self) -> Bounds<Pixels> {
-        match self {
-            Self::Area(a) => a.bounds(),
-            Self::List(l) => l.viewport_bounds(),
-        }
-    }
-
     /// How far down it is, how far that goes, and how much shows.
     fn place(&self) -> (f32, f32, f32) {
         match self {
@@ -264,6 +258,16 @@ impl Scroll {
                 let at = -f32::from(l.scroll_px_offset_for_scrollbar().y);
                 (at, f32::from(l.max_offset_for_scrollbar().y), f32::from(l.viewport_bounds().size.height))
             }
+        }
+    }
+
+    fn by(&self, by: f32) {
+        match self {
+            Self::Area(a) => {
+                let at = a.offset();
+                a.set_offset(point(at.x, (at.y - px(by)).clamp(-a.max_offset().y.max(px(0.)), px(0.))));
+            }
+            Self::List(l) => l.scroll_by(px(by)),
         }
     }
 
@@ -276,63 +280,182 @@ impl Scroll {
     }
 }
 
-/// A thin scroll bar at the right edge of its parent, to see and to drag.
-pub fn scroll_bar(id: &'static str, scroll: Scroll, t: &Theme) -> impl IntoElement {
-    let color = t.text;
+/// How something scrolls: the bar held by the mouse, the wheel's way, and when the bar was last of use.
+struct Rolling {
+    held: Option<f32>,
+    roll: Roll,
+    last: Option<f32>,
+    used: Option<Instant>,
+    waits: bool,
+    fade: Fade,
+}
+
+/// Goes the wheel's way frame by frame, to its end.
+fn roll_on(rolling: Entity<Rolling>, scroll: Scroll, window: &Window) {
+    window.on_next_frame(move |window, cx| {
+        let (by, on) = rolling.update(cx, |r, _| (r.roll.step(), r.roll.rolls()));
+        scroll.by(by);
+        window.refresh();
+        if on {
+            roll_on(rolling, scroll, window);
+        }
+    });
+}
+
+/// Readest's scroll bar over its parent, which is filled by what scrolls: it shows for a while after
+/// each move, and can be dragged. It makes the mouse wheel glide, too, as it does in a browser.
+/// With `pages`, a press beside the handle goes a page that way.
+pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, pages: bool) -> impl IntoElement {
+    let id = id.into();
     canvas(
-        |_, _, _| (),
-        move |bounds, _, window, cx| {
-            // Where on the bar it is held.
-            let held = window.use_keyed_state(id, cx, |_, _| None::<f32>);
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, cx| {
+            let rolling = window.use_keyed_state(id, cx, |_, _| Rolling {
+                held: None, roll: Roll::default(), last: None, used: None, waits: false, fade: Fade::new(150.),
+            });
             let (at, most, shows) = scroll.place();
             if most < 1. || shows < 1. {
                 return;
             }
-            let length = (shows * shows / (shows + most)).max(28.).min(shows);
-            let top = at.clamp(0., most) / most * (shows - length);
-            let bar = Bounds::new(bounds.origin + point(px(0.), px(top)), size(bounds.size.width, px(length)));
-            // It shows while the pointer is over what it scrolls.
-            let (mouse, all) = (window.mouse_position(), scroll.bounds());
-            let inside = all.contains(&mouse) && window.is_window_hovered();
-            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
-                if phase == DispatchPhase::Bubble && all.contains(&e.position) != inside {
-                    window.refresh();
+            // As the `os-theme-dark` of its scroll bars has it, which Readest uses with every theme.
+            let track = f32::from(bounds.size.height) - 4.;
+            let length = (track * shows / (shows + most)).max(33.).min(track);
+            let bar = Bounds::new(point(bounds.right() - px(10.), bounds.top()), size(px(10.), bounds.size.height));
+            let handle = Bounds::new(bar.origin + point(px(2.), px(2. + at.clamp(0., most) / most * (track - length))), size(px(6.), px(length)));
+            let mouse = window.mouse_position();
+            let over = hitbox.is_hovered(window) && bar.contains(&mouse);
+            let ((shown, fades), held, wait) = rolling.update(cx, |r, _| {
+                if r.last.replace(at).is_some_and(|last| (last - at).abs() > 0.5) || r.held.is_some() || over && r.fade.show_now() > 0. {
+                    r.used = Some(Instant::now());
                 }
+                let on = r.used.is_some_and(|u| u.elapsed() < BAR);
+                (r.fade.show(on), r.held.is_some(), on && !std::mem::replace(&mut r.waits, on))
             });
-            let strong = held.read(cx).is_some() || bar.contains(&mouse);
-            if strong || inside {
-                let shown = Bounds::new(bar.origin + point(px(2.), px(2.)), size(bar.size.width - px(3.), bar.size.height - px(4.)));
-                window.paint_quad(fill(shown, color.opacity(if strong { 0.45 } else { 0.2 })).corner_radii(px(3.)));
+            if wait {
+                let rolling = rolling.downgrade();
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor().timer(BAR + Duration::from_millis(10)).await;
+                        let _ = cx.update(|window, cx| {
+                            let _ = rolling.update(cx, |r, _| r.waits = false);
+                            window.refresh();
+                        });
+                    })
+                    .detach();
+            }
+            if fades {
+                window.request_animation_frame();
+            }
+            if shown > 0. {
+                let strong = if held { 0.66 } else if over && handle.contains(&mouse) { 0.55 } else { 0.44 };
+                window.paint_quad(fill(handle, hsla(0., 0., 0., strong * shown)).corner_radii(px(3.)));
             }
 
-            let press = held.clone();
-            window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && e.button == MouseButton::Left && bar.contains(&e.position) {
-                    press.update(cx, |held, _| *held = Some(f32::from(e.position.y - bar.origin.y)));
-                    cx.stop_propagation();
+            let (rolls, to) = (rolling.clone(), scroll.clone());
+            let wheel = hitbox.clone();
+            window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !wheel.should_handle_scroll(window) {
+                    return;
                 }
+                let ScrollDelta::Lines(lines) = e.delta else {
+                    return rolls.update(cx, |r, _| r.roll = Roll::default()); // a touchpad glides by itself
+                };
+                if lines.y == 0. || lines.x.abs() > lines.y.abs() {
+                    return;
+                }
+                let (at, most, _) = to.place();
+                let was = rolls.update(cx, |r, _| {
+                    let was = r.roll.rolls();
+                    let end = at + r.roll.left();
+                    r.roll.push((end - lines.y * NOTCH).clamp(0., most) - end);
+                    was
+                });
+                if !was {
+                    roll_on(rolls.clone(), to.clone(), window);
+                }
+                cx.stop_propagation();
             });
-            let drag = held.clone();
+            if shown == 0. && !held {
+                return;
+            }
+            let (press, to) = (rolling.clone(), scroll.clone());
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || e.button != MouseButton::Left || !bar.contains(&e.position) || !hitbox.is_hovered(window) {
+                    return;
+                }
+                let on_handle = e.position.y >= handle.top() && e.position.y <= handle.bottom();
+                if on_handle {
+                    press.update(cx, |r, _| (r.held, r.roll) = (Some(f32::from(e.position.y - handle.origin.y)), Roll::default()));
+                } else if pages {
+                    let by = if e.position.y < handle.top() { -shows } else { shows };
+                    press.update(cx, |r, _| {
+                        r.roll = Roll::default();
+                        r.roll.push((at + by).clamp(0., most) - at);
+                    });
+                    roll_on(press.clone(), to.clone(), window);
+                } else {
+                    return;
+                }
+                window.refresh();
+                cx.stop_propagation();
+            });
+            let drag = rolling.clone();
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-                if let (DispatchPhase::Capture, Some(from)) = (phase, *drag.read(cx)) {
-                    let top = f32::from(e.position.y - bounds.origin.y) - from;
-                    scroll.go((top / (shows - length).max(1.) * most).clamp(0., most));
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                if let Some(from) = drag.read(cx).held {
+                    let top = f32::from(e.position.y - bar.origin.y) - 2. - from;
+                    scroll.go((top / (track - length).max(1.) * most).clamp(0., most));
                     window.refresh();
                     cx.stop_propagation();
+                } else if bar.contains(&e.position) != over {
+                    window.refresh();
                 }
             });
-            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && held.read(cx).is_some() {
-                    held.update(cx, |held, _| *held = None);
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && rolling.read(cx).held.is_some() {
+                    rolling.update(cx, |r, _| r.held = None);
+                    window.refresh();
                 }
             });
         },
     )
     .absolute()
-    .top_0()
-    .right_0()
-    .h_full()
-    .w(px(9.))
+    .inset_0()
+}
+
+/// Something that scrolls up and down in what is around it, with its bar.
+#[derive(IntoElement)]
+pub struct Scrolls {
+    around: Div,
+    inside: Stateful<Div>,
+    pages: bool,
+}
+
+pub fn scrolls(around: Div, inside: Stateful<Div>) -> Scrolls {
+    Scrolls { around, inside, pages: false }
+}
+
+impl Scrolls {
+    pub fn pages(mut self) -> Self {
+        self.pages = true;
+        self
+    }
+}
+
+impl RenderOnce for Scrolls {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.inside.interactivity().element_id.clone().expect("a Stateful has one");
+        let handle = window.use_keyed_state(ElementId::Name(format!("{id} at").into()), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        self.around
+            .relative()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(self.inside.flex_auto().min_h_0().overflow_y_scroll().track_scroll(&handle))
+            .child(scroll_bar(ElementId::Name(format!("{id} bar").into()), Scroll::Area(handle), self.pages))
+    }
 }
 
 impl Readest {
@@ -439,8 +562,7 @@ pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
         .occlude()
         // A press in it is not one on the shade.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .relative()
-        .top(px(t.below))
+        .opacity(t.boxes)
         .w(px(width))
         .max_w_full()
         .max_h_full()
