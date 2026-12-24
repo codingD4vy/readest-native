@@ -8,6 +8,7 @@ pub mod epub;
 pub mod fonts;
 pub mod footnote;
 pub mod ink;
+pub mod keep;
 pub mod library;
 pub mod pdf;
 mod prepare;

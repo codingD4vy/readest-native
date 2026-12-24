@@ -409,6 +409,10 @@ impl Readest {
                 if r.page.is_none() {
                     self.close_book();
                     self.focus.focus(window, cx);
+                    // There is a shelf in this window, too, for what else to do.
+                    if std::mem::take(&mut self.alone) {
+                        self.shelf.changed(&self.library, cx);
+                    }
                 }
                 self.say(e, true, cx);
             }
@@ -466,7 +470,7 @@ impl Readest {
             "c" if command => self.copy(cx),
             "y" if any => self.copy(cx),
             "b" if command => r.ask(Ask::Bookmark),
-            "w" if command => self.close_book(),
+            "w" if command && !event.is_held => self.leave_book(false, window, cx),
             "=" | "+" if command || shift => self.larger(1),
             "-" | "_" if command || shift => self.larger(-1),
             "0" if command => self.larger(0),
@@ -1080,10 +1084,7 @@ impl Readest {
         let r = self.reader.as_ref().expect("an open book");
         let marked = r.page.as_ref().is_some_and(|p| p.bookmarked);
         let act = |name: &'static str, size: f32, label: &'static str| ui::button(name, size, label, &t).occlude();
-        let close = ui::round("WinClose", 24., 16., "Close Book", &t).occlude().bg(t.base200.opacity(0.35)).on_click(cx.listener(|this, _, _, cx| {
-            this.close_book();
-            cx.notify();
-        }));
+        let close = ui::round("WinClose", 24., 16., "Close Book", &t).occlude().bg(t.base200.opacity(0.35)).on_click(cx.listener(|this, _, window, cx| this.leave_book(false, window, cx)));
         let own = self.window_buttons(window).is_some();
         let turn = |name: &'static str, label: &'static str, area: gpui::WindowControlArea, does: fn(&mut Window)| {
             ui::round(name, 24., 16., label, &t).occlude().bg(t.base200.opacity(0.35)).window_control_area(area).when(!cfg!(windows), |b| b.on_click(move |_, w, _| does(w)))
@@ -1116,10 +1117,7 @@ impl Readest {
                     .flex()
                     .gap_4()
                     .when(!self.settings.is_side_bar_visible, |el| el.child(self.side_button(cx).occlude()))
-                    .child(act("VscLibrary", 18., "Go to Library").on_click(cx.listener(|this, _, _, cx| {
-                        this.close_book();
-                        cx.notify();
-                    })))
+                    .child(act("VscLibrary", 18., "Go to Library").on_click(cx.listener(|this, _, window, cx| this.leave_book(true, window, cx))))
                     .child(
                         act(if marked { "RiBookmarkFill" } else { "RiBookmarkLine" }, 18., if marked { "Remove Bookmark" } else { "Add Bookmark" })
                             .on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark))),
@@ -1305,7 +1303,7 @@ impl Readest {
             })
             .child(if self.account.is_some() {
                 self.pick(self.synced(), "MdSync", cx, |this, _, _| {
-                    this.sync.ask(Do::Book);
+                    this.sync.ask(Do::Book(this.reader.as_ref().map(|r| r.book.hash.clone()).unwrap_or_default()));
                     this.sync.ask(Do::Library);
                 })
             } else {

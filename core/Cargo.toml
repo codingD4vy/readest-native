@@ -14,6 +14,7 @@ blitz-traits = { path = "../vendor/blitz/packages/blitz-traits", default-feature
 style = { path = "../vendor/stylo/style", package = "stylo", features = ["servo"] }
 anyrender = { git = "https://github.com/DioxusLabs/anyrender", branch = "main" }
 anyrender_vello_cpu = { git = "https://github.com/DioxusLabs/anyrender", branch = "main", default-features = false }
+aws-lc-rs = { version = "1", default-features = false }
 cpal = "0.18"
 data-url = "0.3"
 fastrand = "2"

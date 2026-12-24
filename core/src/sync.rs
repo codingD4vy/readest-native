@@ -37,9 +37,9 @@ pub enum Do {
     Library,
     /// A book was opened: `Ask`s go to its thread.
     Opened(String, mpsc::Sender<Ask>),
-    /// The open book, now: the window is back in front, or the reader asked.
-    Book,
-    Closed,
+    /// An open book, now: its window is back in front, or the reader asked.
+    Book(String),
+    Closed(String),
     /// The place or notes in the open book changed, or a row on the shelf.
     Changed,
     Upload(String),
@@ -81,7 +81,7 @@ pub struct Sync {
     files: mpsc::Sender<File>,
     /// The files on their way, or waiting for it.
     moving: Arc<Mutex<HashSet<File>>>,
-    thread: Option<JoinHandle<()>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
     pub cloud: Arc<Cloud>,
 }
 
@@ -104,12 +104,12 @@ impl Sync {
         let getter = Covers { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), asked: covered.clone() };
         thread::spawn(move || getter.run(cover_asks));
         let mut worker = Worker {
-            library, cloud: cloud.clone(), tell, asks: asks.clone(), open: None,
-            asked: None, waiting: Arc::default(), pending: Arc::default(), changed: None, push_at: None,
+            library, cloud: cloud.clone(), tell, asks: asks.clone(), open: Vec::new(),
+            waiting: Arc::default(), pending: Arc::default(), changed: None, push_at: None,
             look_at: Instant::now(), failures: 0, refused: HashSet::new(), covers, covered,
         };
         let thread = thread::Builder::new().name("sync".into()).spawn(move || worker.run(inbox)).map_err(|e| e.to_string())?;
-        Ok(Self { asks, files, moving, thread: Some(thread), cloud })
+        Ok(Self { asks, files, moving, thread: Mutex::new(Some(thread)), cloud })
     }
 
     pub fn ask(&self, ask: Do) {
@@ -132,9 +132,10 @@ impl Sync {
     }
 
     /// Sends what is left to send, for a few seconds at most: what isn't sent by then is next time.
-    pub fn stop(&mut self) {
+    pub fn stop(&self) {
         self.ask(Do::Quit);
-        if let Some(thread) = self.thread.take() {
+        let thread = self.thread.lock().unwrap().take();
+        if let Some(thread) = thread {
             let end = Instant::now() + Duration::from_secs(4);
             while !thread.is_finished() && Instant::now() < end {
                 thread::sleep(Duration::from_millis(10));
@@ -143,15 +144,22 @@ impl Sync {
     }
 }
 
+/// A book that is read, one in each window.
+struct OpenBook {
+    hash: String,
+    asks: mpsc::Sender<Ask>,
+    /// Its notes are asked for from then on.
+    since: u64,
+    /// When its changes elsewhere were last asked for.
+    asked: Option<Instant>,
+}
+
 struct Worker {
     library: Shared,
     cloud: Arc<Cloud>,
     tell: Tell,
     asks: mpsc::Sender<Do>,
-    /// The open book, its thread, and since when its notes were asked for.
-    open: Option<(String, mpsc::Sender<Ask>, u64)>,
-    /// When its changes elsewhere were last asked for.
-    asked: Option<Instant>,
+    open: Vec<OpenBook>,
     /// Set to stop waiting for a code.
     waiting: Arc<AtomicBool>,
     /// A sign-in that waits for a device to be signed out.
@@ -222,18 +230,18 @@ impl Worker {
             }
             Do::Library => self.look(true),
             Do::Opened(hash, asks) => {
-                self.open = Some((hash, asks, 0));
-                self.asked = None;
-                let synced = self.open_book();
+                self.open.retain(|o| o.hash != hash);
+                self.open.push(OpenBook { hash: hash.clone(), asks, since: 0, asked: None });
+                let synced = self.open_book(&hash);
                 self.settle(synced, false);
             }
-            Do::Book => {
-                self.asked = None;
-                let synced = self.open_book();
+            Do::Book(hash) => {
+                self.open.iter_mut().filter(|o| o.hash == hash).for_each(|o| o.asked = None);
+                let synced = self.open_book(&hash);
                 self.settle(synced, false);
             }
-            Do::Closed => {
-                self.open = None;
+            Do::Closed(hash) => {
+                self.open.retain(|o| o.hash != hash);
                 let pushed = self.push();
                 lock(&self.library).close_books();
                 self.settle(pushed, false);
@@ -403,16 +411,15 @@ impl Worker {
         if self.cloud.account().is_none() {
             return Ok(());
         }
-        let open = self.open.as_ref().map(|o| o.0.clone());
         let unsynced: Vec<Book> = lock(&self.library).rows().iter().filter(|b| b.unsynced).cloned().collect();
         for book in unsynced {
-            self.book(&book, open.as_ref() == Some(&book.hash))?;
+            self.book(&book)?;
         }
         // The open book's row changes with every page; its position says the same. It goes when it closes.
         let books_too = lock(&self.library).settings().sync_books;
         let books: Vec<Book> = lock(&self.library).rows().iter()
             .filter(|_| books_too)
-            .filter(|b| b.needs_push() && Some(&b.hash) != open.as_ref())
+            .filter(|b| b.needs_push() && !self.open.iter().any(|o| o.hash == b.hash))
             .cloned().collect();
         if !books.is_empty() {
             let kept = self.cloud.push_books(&books)?;
@@ -483,29 +490,30 @@ impl Worker {
         failed
     }
 
-    fn open_book(&mut self) -> Answer<()> {
-        let Some((hash, ..)) = &self.open else { return Ok(()) };
+    fn open_book(&mut self, hash: &str) -> Answer<()> {
         if self.cloud.account().is_none() {
             return Ok(());
         }
         let Some(book) = lock(&self.library).book(hash).cloned() else { return Ok(()) };
-        self.book(&book, true)
+        self.book(&book)
     }
 
     /// One book's place and notes, both ways. The cloud's come first: what another device did
     /// since is taken in before this one's go.
-    fn book(&mut self, book: &Book, is_open: bool) -> Answer<()> {
+    fn book(&mut self, book: &Book) -> Answer<()> {
+        let here = self.open.iter().position(|o| o.hash == book.hash);
+        let is_open = here.is_some();
         let local = |e: String| Error::Other(e);
         let open = lock(&self.library).open_book(&book.hash).map_err(local)?;
         let of = Of { hash: &book.hash, meta_hash: book.meta_hash.as_deref() };
-        let reader = self.open.as_ref().filter(|_| is_open).map(|o| o.1.clone());
+        let reader = here.map(|k| self.open[k].asks.clone());
         let tell_reader = |ask: Ask| {
             if let Some(reader) = &reader {
                 let _ = reader.send(ask);
             }
         };
 
-        let ask = !is_open || self.asked.is_none_or(|at| at.elapsed() > ASK_AGAIN);
+        let ask = here.is_none_or(|k| self.open[k].asked.is_none_or(|at| at.elapsed() > ASK_AGAIN));
         let mut positions = if ask { self.cloud.positions(of)? } else { Vec::new() };
         positions.retain(|(hash, _)| {
             *hash == book.hash || lock(&self.library).book(hash).is_none_or(|b| b.deleted_at.is_none())
@@ -536,16 +544,16 @@ impl Worker {
                 config.go(theirs);
             }
         }
-        let since = self.open.as_ref().filter(|_| is_open).map_or(0, |o| o.2);
+        let since = here.map_or(0, |k| self.open[k].since);
         let (notes, latest) = if ask { self.cloud.notes(of, since)? } else { (Vec::new(), 0) };
         let news = open.config().merge_notes(notes);
         open.save().map_err(local)?;
-        if is_open && ask {
-            self.asked = Some(Instant::now());
-        }
-        if let Some(open) = self.open.as_mut().filter(|_| is_open) {
+        if let Some(open) = here.map(|k| &mut self.open[k]) {
+            if ask {
+                open.asked = Some(Instant::now());
+            }
             // From here on only what is new, with a day for changes that arrive late.
-            open.2 = open.2.max(latest.saturating_sub(DAY));
+            open.since = open.since.max(latest.saturating_sub(DAY));
         }
         // The reader goes there if it is still behind, which then is its place to send.
         let moves = place.is_some() || fraction.is_some();
@@ -576,7 +584,9 @@ impl Worker {
             let refused = kept.iter().any(|(hash, c)| *hash == book.hash && c.updated_at != sent.updated_at && !config.sync.configs.contains(&c.updated_at));
             if refused {
                 // Another device got there in between: its place is asked for in a moment.
-                self.asked = None;
+                if let Some(k) = here {
+                    self.open[k].asked = None;
+                }
                 let _ = self.asks.send(Do::Changed);
             } else {
                 config.sync.saw(sent.updated_at);

@@ -145,7 +145,7 @@ impl Reading {
     }
 
     fn close(self) {
-        let _ = self.changed.send(Do::Closed);
+        let _ = self.changed.send(Do::Closed(self.hash.clone()));
         drop(self.asks);
         while self.told.recv().is_ok() {}
     }
@@ -224,7 +224,7 @@ fn two_devices_keep_the_same_library() {
     let back = on_a.ask(Ask::Turn(-3));
     assert_eq!((back.number, back.highlights[0].note.as_str(), back.bookmarked), (left.number, "Oh.", false));
     // Turned back on purpose: it stays there, though the cloud knows of a place further on.
-    a.sync.ask(Do::Book);
+    a.sync.ask(Do::Book(hash.clone()));
     std::thread::sleep(Duration::from_secs(5));
     let mut moved = false;
     while let Ok(t) = on_a.told.try_recv() {

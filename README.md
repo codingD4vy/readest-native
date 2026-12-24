@@ -67,7 +67,7 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 - Paragraph mode, speed reading, and auto scroll over pages that turn (it works in scrolled mode)
 - Dictionaries, translation, proofreading
 - Of Settings: the Language, Integrations and AI pages; shortcuts and the toolbar to customize; the reading ruler, code and dialogue highlighting; the voice library, media controls and audio cache of Read Aloud
-- Of the menus: reading statistics, vocabulary, a window for each book, and Advanced Settings; for PDFs split pages
+- Of the menus: reading statistics, vocabulary, and Advanced Settings (backup, moving the library, the cache and the PIN work in the core, without screens yet); for PDFs split pages
 - Of Read Aloud: voices without a connection, audio kept for offline use, voice previews and favorites
 - The notebook, editing a book's details, OPDS catalogs, the image viewer
 - MOBI, AZW3, FB2, CBZ, TXT and Markdown

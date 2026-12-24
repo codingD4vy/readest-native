@@ -27,13 +27,14 @@ mod themes;
 mod times;
 mod turn;
 mod ui;
+mod windows;
 
 use dialogs::Dialog;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, Edges, Entity, ExternalPaths, FocusHandle, FontWeight, HitboxBehavior, KeyDownEvent,
-    MouseButton, PathPromptOptions, Pixels, Point, ResizeEdge, SharedString, Size, Task, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowDecorations, WindowOptions, canvas, div, point, prelude::*, px, size,
+    MouseButton, PathPromptOptions, Pixels, Point, ResizeEdge, SharedString, Size, Task, Window,
+    WindowControlArea, canvas, div, point, prelude::*, px, size,
 };
 use readest_core::{
     cloud::Account,
@@ -41,6 +42,7 @@ use readest_core::{
     sync::{Do, News, Sync},
 };
 use std::{
+    rc::Rc,
     collections::HashSet,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -81,7 +83,13 @@ pub struct Transfer {
 
 pub struct Readest {
     pub library: Shared,
-    pub sync: Sync,
+    pub sync: Rc<Sync>,
+    /// The window is for one book, not for the shelf.
+    pub alone: bool,
+    /// Other windows don't know yet what was set here.
+    changed: bool,
+    /// The next book is for this window.
+    here: bool,
     pub settings: Settings,
     pub theme: Theme,
     pub account: Option<Account>,
@@ -121,40 +129,37 @@ pub struct Readest {
 }
 
 impl Readest {
-    fn new(library: Library, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Result<Self, String> {
-        let settings = library.settings().clone();
-        let library = library.shared();
-        let (sender, mut news) = mpsc::unbounded();
-        let sync = Sync::start(library.clone(), move |n| drop(sender.unbounded_send(n)))?;
-        cx.spawn_in(window, async move |this, cx| {
-            while let Some(news) = news.next().await {
-                if this.update_in(cx, |this, window, cx| this.news(news, window, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+    /// A window for this book, or for the shelf, with files to open.
+    pub fn new(book: Option<String>, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let common = cx.global::<windows::Common>();
+        let (library, sync) = (common.library.clone(), common.sync.clone());
+        let settings = lock(&library).settings().clone();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        cx.on_app_quit(|this, _| {
-            this.close_book();
-            this.sync.stop();
-            lock(&this.library).flush();
-            async {}
-        })
-        .detach();
+        // However the window is closed.
+        cx.on_release(|this, _| drop(this.end_book())).detach();
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.stays(window, cx));
+            true
+        });
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         // What was typed in is gone: keys are for the app again.
         cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)).detach();
         cx.observe_window_activation(window, |this, window, _| {
             if window.is_window_active() {
-                this.sync.ask(if this.reader.is_some() { Do::Book } else { Do::Library });
+                this.sync.ask(this.reader.as_ref().map_or(Do::Library, |r| Do::Book(r.book.hash.clone())));
             }
         })
         .detach();
         let mut shelf = shelf::Shelf::new(window, cx);
-        shelf.changed(&library, cx);
+        if book.is_none() {
+            shelf.changed(&library, cx);
+        }
         let mut this = Self {
+            alone: book.is_some(),
+            changed: false,
+            here: true,
             theme: Theme::of(&settings, false, window),
             shelf,
             account: sync.cloud.account(),
@@ -174,28 +179,38 @@ impl Readest {
             came: None,
             going: None,
         };
-        let last = this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty());
-        if let Some(hash) = last {
-            this.open_book(&hash, window, cx);
+        let last = || this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty() && cx.windows().len() < 2);
+        match book.or_else(last) {
+            Some(hash) => this.open_book(&hash, window, cx),
+            None if files.is_empty() => this.here = false,
+            None => {}
         }
         this.add(files, true, window, cx);
         // It starts in the book.
         this.pass = None;
-        Ok(this)
+        this
     }
 
     /// Changes settings. Those of a book that is open change for it alone if the reader wants that.
     pub fn set(&mut self, change: impl FnOnce(&mut Settings)) {
         let hash = self.reader.as_ref().map(|r| r.book.hash.as_str());
         let mut library = lock(&self.library);
-        library.set_in(hash, change);
+        // Whether the sidebar is there is each window's own affair.
+        let side = self.settings.is_side_bar_visible;
+        library.set_in(hash, |s| {
+            s.is_side_bar_visible = side;
+            change(s);
+        });
         self.settings = library.settings_in(hash);
-        self.shelf.stale = true;
+        (self.shelf.stale, self.changed) = (true, true);
     }
 
     /// Takes over what else changed them.
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
+        let side = self.settings.is_side_bar_visible;
         self.settings = lock(&self.library).settings_in(self.reader.as_ref().map(|r| r.book.hash.as_str()));
+        self.settings.is_side_bar_visible = side;
+        self.shelf.stale = true;
     }
 
     /// A message for a few seconds; a failure stays longer.
@@ -212,7 +227,7 @@ impl Readest {
         cx.notify();
     }
 
-    fn news(&mut self, news: News, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn news(&mut self, news: News, window: &mut Window, cx: &mut Context<Self>) {
         let title = |this: &Self, hash: &str| lock(&this.library).book(hash).map(|b| b.title.clone()).unwrap_or_default();
         match news {
             News::Account(account) => {
@@ -229,7 +244,9 @@ impl Readest {
             News::SignInFailed(e) => self.told_sign_in_failed(e),
             News::Syncing(on) => self.syncing = on,
             News::Shelf => {
-                self.shelf.changed(&self.library, cx);
+                if !self.alone {
+                    self.shelf.changed(&self.library, cx);
+                }
                 self.reset();
             }
             News::Cover(hash) => self.shelf.cover(&self.library, hash, cx),
@@ -383,8 +400,15 @@ impl Readest {
             self.sync.ask(Do::Download(book.hash));
             return cx.notify();
         }
+        if !std::mem::take(&mut self.here) && !self.alone && self.settings.open_book_in_new_window {
+            let hash = book.hash;
+            return cx.defer(move |cx| windows::open_book(hash, cx));
+        }
         self.dialog = None;
         self.menu = None;
+        if self.alone && lock(&self.library).cover_path(hash).exists() {
+            self.shelf.cover(&self.library, hash.to_owned(), cx);
+        }
         {
             // Its own settings come first.
             let mut library = lock(&self.library);
@@ -412,12 +436,9 @@ impl Readest {
 
     /// Back to the shelf. The book's thread saves its place and notes, and ends.
     pub fn close_book(&mut self) {
-        if let Some(mut reader) = self.reader.take() {
-            reader.ask(readest_core::reader::Ask::Aloud(readest_core::reader::Aloud::Stop));
-            // It is only seen to leave: its thread ends now.
-            reader.end();
+        if let Some(reader) = self.end_book() {
+            // It is only seen to leave.
             self.pass = Some(motion::Pass::new(Some(reader)));
-            self.sync.ask(Do::Closed);
             self.set(|s| s.last_open_book = None);
             self.menu = None;
         }
@@ -467,7 +488,10 @@ impl Readest {
             "," if command => self.open_settings(cx),
             _ if self.menu.is_some() || self.dialog.is_some() => return,
             _ if self.reader.is_some() => self.reader_key(event, window, cx),
-            "w" if command => cx.quit(),
+            "w" if command && !event.is_held => {
+                self.stays(window, cx);
+                window.remove_window();
+            }
             "o" if command => self.choose_files(false, window, cx),
             _ => self.shelf_key(event, window, cx),
         }
@@ -515,7 +539,7 @@ impl Readest {
                 .child(button(if whole { "WinRestore" } else { "WinMax" }, "Maximize or Restore", WindowControlArea::Max, |w, _| {
                     if w.is_fullscreen() { w.toggle_fullscreen() } else { w.zoom_window() }
                 }))
-                .child(button("WinClose", "Close", WindowControlArea::Close, |w, _| w.remove_window()))
+                .child(button("WinClose", "Close", WindowControlArea::Close, windows::close))
         })
     }
 
@@ -652,6 +676,12 @@ impl Readest {
 
 impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.changed) && cx.windows().len() > 1 {
+            cx.defer(|cx| windows::each(cx, |this, _, cx| {
+                this.reset();
+                cx.notify();
+            }));
+        }
         self.theme = Theme::of(&self.settings, self.reader.is_some(), window);
         theme::set_highlights(&self.settings);
         self.picked(cx);
@@ -741,7 +771,14 @@ fn main() {
     let dir = std::env::var_os("READEST_NATIVE_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(dirs::data_dir()?.join("readest-native")));
-    let library = dir.ok_or_else(|| "This system names no folder for app data".to_owned()).and_then(Library::open);
+    // A library that can't be read is left as it is, and this says why.
+    let give_up = |e: String| -> ! {
+        eprintln!("{e}");
+        std::process::exit(1)
+    };
+    let dir = dir.unwrap_or_else(|| give_up("This system names no folder for app data".into()));
+    let Some(first) = windows::First::or_tell(&dir, &files).unwrap_or_else(|e| give_up(e)) else { return };
+    let library = Library::open(dir);
     let own = library.as_ref().map(Library::font_paths).unwrap_or_default();
     std::thread::spawn(move || {
         readest_core::fonts::warm();
@@ -749,36 +786,12 @@ fn main() {
         own.iter().for_each(|f| drop(readest_core::fonts::add(f)));
     });
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
-        // A library that can't be read is left as it is, and this says why.
-        let give_up = |e: String| -> ! {
-            eprintln!("{e}");
-            std::process::exit(1)
-        };
         let library = library.unwrap_or_else(|e| give_up(e));
         assets::add_fonts(cx);
         if cfg!(not(windows)) {
             // As the pages are. Windows has a setting for it.
             cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         }
-        let bounds = Bounds::centered(None, size(px(1180.), px(820.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("Readest".into()), appears_transparent: true, ..Default::default() }),
-            window_decorations: Some(WindowDecorations::Client),
-            window_min_size: Some(size(px(360.), px(360.))),
-            app_id: Some("readest-native".into()),
-            ..Default::default()
-        };
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let window = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Readest::new(library, files, window, cx).unwrap_or_else(|e| give_up(e)))
-        });
-        cx.spawn(async move |_| {
-            if let Err(e) = window.await {
-                give_up(format!("Can't open a window: {e}"));
-            }
-        })
-        .detach();
-        cx.activate(true);
+        windows::begin(library, files, Some(first), cx).unwrap_or_else(|e| give_up(e));
     });
 }

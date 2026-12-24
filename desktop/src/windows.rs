@@ -1,0 +1,270 @@
+//! The windows: one for the shelf, and as many as the reader wants for books. They share the library and its sync.
+
+use crate::{Readest, reader::Reader};
+use futures::{StreamExt, channel::mpsc};
+use gpui::{App, Bounds, Context, Global, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, point, prelude::*, px, size};
+use readest_core::{
+    library::{Library, Shared, lock},
+    sync::{Do, News, Sync},
+};
+use std::{
+    collections::HashMap,
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+
+/// The app is on its way out, and opens nothing more.
+static ENDS: AtomicBool = AtomicBool::new(false);
+
+/// What they share.
+pub struct Common {
+    pub library: Shared,
+    pub sync: Rc<Sync>,
+    /// Where the last window of each kind was: left, top, width, height, and whether it filled the screen.
+    places: HashMap<String, (f32, f32, f32, f32, bool)>,
+}
+
+impl Global for Common {}
+
+/// The library is this app's as long as it runs; `files` are to be opened.
+pub fn begin(library: Library, files: Vec<PathBuf>, first: Option<First>, cx: &mut App) -> Result<(), String> {
+    let places = std::fs::read(library.dir().join("windows.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let library = library.shared();
+    let (sender, mut news) = mpsc::unbounded();
+    let sync = Rc::new(Sync::start(library.clone(), move |n| drop(sender.unbounded_send(n)))?);
+    cx.set_global(Common { library, sync, places });
+    cx.spawn(async move |cx| {
+        while let Some(news) = news.next().await {
+            cx.update(|cx| told(&news, cx));
+        }
+    })
+    .detach();
+    if let Some(first) = first {
+        let (sender, mut asked) = mpsc::unbounded();
+        std::thread::spawn(move || first.listen(|files| sender.unbounded_send(files).is_ok()));
+        cx.spawn(async move |cx| {
+            while let Some(files) = asked.next().await {
+                cx.update(|cx| open_shelf(files, cx));
+            }
+        })
+        .detach();
+    }
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+    cx.on_app_quit(|cx| {
+        ENDS.store(true, Ordering::Relaxed);
+        each(cx, |this, window, cx| {
+            this.stays(window, cx);
+            this.end_book();
+        });
+        let common = cx.global::<Common>();
+        common.sync.stop();
+        let mut library = lock(&common.library);
+        if let Ok(places) = serde_json::to_vec(&common.places) {
+            let _ = std::fs::write(library.dir().join("windows.json"), places); // then they open in the middle
+        }
+        library.flush();
+        async {}
+    })
+    .detach();
+    open(None, files, cx);
+    Ok(())
+}
+
+/// Does something in every window but one that is being drawn or told something now.
+pub fn each(cx: &mut App, mut does: impl FnMut(&mut Readest, &mut Window, &mut Context<Readest>)) {
+    for window in all(cx) {
+        let _ = window.update(cx, &mut does);
+    }
+}
+
+fn all(cx: &App) -> Vec<WindowHandle<Readest>> {
+    cx.windows().iter().filter_map(|w| w.downcast::<Readest>()).collect()
+}
+
+fn find(cx: &App, is: impl Fn(&Readest) -> bool) -> Option<WindowHandle<Readest>> {
+    all(cx).into_iter().find(|w| w.read(cx).is_ok_and(&is))
+}
+
+/// The shelf's window is told all; a book's what it is about, or all if it is the only one.
+fn told(news: &News, cx: &mut App) {
+    let shelf = find(cx, |r| !r.alone);
+    let windows = all(cx);
+    for window in &windows {
+        let chief = shelf.as_ref().or(windows.first()) == Some(window);
+        let _ = window.update(cx, |this, window, cx| {
+            if chief || matches!(news, News::Account(_) | News::Code(_) | News::TooManyDevices(_) | News::SignInFailed(_) | News::Syncing(_) | News::Shelf | News::Synced(_)) {
+                this.news(news.clone(), window, cx);
+            }
+        });
+    }
+}
+
+/// Brings the shelf's window to the front, or opens one; then opens these.
+pub fn open_shelf(files: Vec<PathBuf>, cx: &mut App) {
+    match find(cx, |r| !r.alone) {
+        Some(window) => {
+            let _ = window.update(cx, |this, window, cx| {
+                window.activate_window();
+                this.add(files, true, window, cx);
+            });
+        }
+        None => open(None, files, cx),
+    }
+}
+
+/// Opens a book in a window of its own, or brings the one it is in to the front.
+// ponytail: Readest opens it again in another; two that keep the same book's place would only confuse.
+pub fn open_book(hash: String, cx: &mut App) {
+    match find(cx, |r| r.reader.as_ref().is_some_and(|r| r.book.hash == hash)) {
+        Some(window) => drop(window.update(cx, |_, window, _| window.activate_window())),
+        None => open(Some(hash), Vec::new(), cx),
+    }
+}
+
+fn open(book: Option<String>, files: Vec<PathBuf>, cx: &mut App) {
+    let kind = if book.is_some() { "reader" } else { "main" };
+    let place = cx.global::<Common>().places.get(kind).copied();
+    let on_screen = |b: &Bounds<_>, cx: &App| cx.displays().iter().any(|d| d.bounds().intersects(b));
+    let bounds = match place {
+        Some((x, y, w, h, whole)) => {
+            let own = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+            // Another of the same kind lies beside the first, not over it.
+            let others = all(cx).iter().filter(|w| w.read(cx).is_ok_and(|r| r.alone == book.is_some())).count() as f32 * 24.;
+            let own = own + point(px(others), px(others));
+            let own = if on_screen(&own, cx) { own } else { Bounds::centered(None, own.size, cx) };
+            if whole { WindowBounds::Maximized(own) } else { WindowBounds::Windowed(own) }
+        }
+        None => WindowBounds::Windowed(Bounds::centered(None, size(px(1180.), px(820.)), cx)),
+    };
+    let options = WindowOptions {
+        window_bounds: Some(bounds),
+        titlebar: Some(TitlebarOptions { title: Some("Readest".into()), appears_transparent: true, ..Default::default() }),
+        window_decorations: Some(WindowDecorations::Client),
+        window_min_size: Some(size(px(360.), px(360.))),
+        app_id: Some("readest-native".into()),
+        ..Default::default()
+    };
+    let window = cx.open_window(options, move |window, cx| cx.new(|cx| Readest::new(book, files, window, cx)));
+    cx.spawn(async move |cx| {
+        if let Err(e) = window.await {
+            eprintln!("Can't open a window: {e}");
+            cx.update(|cx| if cx.windows().is_empty() { std::process::exit(1) });
+        }
+    })
+    .detach();
+    cx.activate(true);
+}
+
+/// By this app's own button.
+pub fn close(window: &mut Window, cx: &mut App) {
+    if let Some(Some(this)) = window.root::<Readest>() {
+        this.update(cx, |this, cx| this.stays(window, cx));
+    }
+    window.remove_window();
+}
+
+impl Readest {
+    /// Remembers where the window is, for the next one of its kind.
+    pub fn stays(&mut self, window: &Window, cx: &mut App) {
+        let (b, whole) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
+        };
+        let place = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height), whole);
+        cx.global_mut::<Common>().places.insert(if self.alone { "reader" } else { "main" }.into(), place);
+    }
+
+    /// The open book's thread saves its place and notes, and ends.
+    pub fn end_book(&mut self) -> Option<Reader> {
+        let mut reader = self.reader.take()?;
+        reader.ask(readest_core::reader::Ask::Aloud(readest_core::reader::Aloud::Stop));
+        reader.end();
+        self.sync.ask(Do::Closed(reader.book.hash.clone()));
+        Some(reader)
+    }
+
+    /// Leaves the book: for the shelf, or, where it has a window of its own, closes that.
+    pub fn leave_book(&mut self, to_shelf: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_book();
+        if self.alone {
+            self.stays(window, cx);
+            window.remove_window();
+            if to_shelf {
+                cx.defer(|cx| open_shelf(Vec::new(), cx));
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// The only one of this app that uses a library. Another that is started asks it to open its files, and ends.
+pub struct First {
+    /// Held as long as the app runs.
+    _lock: File,
+    listener: TcpListener,
+    word: String,
+}
+
+impl First {
+    /// None when another was there and has the files now.
+    pub fn or_tell(dir: &Path, files: &[PathBuf]) -> Result<Option<Self>, String> {
+        let failed = |e: std::io::Error| format!("Can't use {}: {e}", dir.display());
+        std::fs::create_dir_all(dir).map_err(failed)?;
+        let lock = OpenOptions::new().create(true).append(true).open(dir.join("lock")).map_err(failed)?;
+        let at = dir.join("instance");
+        // The other may be starting still, or on its way out: then this one is next.
+        for _ in 0..80 {
+            if lock.try_lock().is_ok() {
+                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(failed)?;
+                // Only who may read this folder can ask for anything.
+                let word = uuid::Uuid::new_v4().to_string();
+                let port = listener.local_addr().map_err(failed)?.port();
+                let _ = std::fs::remove_file(&at);
+                let mut options = OpenOptions::new();
+                options.create_new(true).write(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                options.open(&at).and_then(|mut f| write!(f, "{port} {word}")).map_err(failed)?;
+                return Ok(Some(Self { _lock: lock, listener, word }));
+            }
+            let told = std::fs::read_to_string(&at).ok().and_then(|s| {
+                let (port, word) = s.split_once(' ')?;
+                let mut to = TcpStream::connect((Ipv4Addr::LOCALHOST, port.parse().ok()?)).ok()?;
+                let files: Vec<_> = files.iter().map(|f| std::path::absolute(f).unwrap_or_else(|_| f.clone())).collect();
+                to.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+                to.write_all(format!("{word}\n{}\n", serde_json::to_string(&files).ok()?).as_bytes()).ok()?;
+                to.read_exact(&mut [0]).ok()
+            });
+            if told.is_some() {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err("Readest is running already, but doesn't answer.".into())
+    }
+
+    fn listen(self, open: impl Fn(Vec<PathBuf>) -> bool) {
+        for from in self.listener.incoming().flatten() {
+            let _ = from.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut lines = BufReader::new((&from).take(1 << 20)).lines();
+            if lines.next().and_then(Result::ok).as_deref() != Some(&*self.word) {
+                continue;
+            }
+            let Some(files) = lines.next().and_then(Result::ok).and_then(|l| serde_json::from_str(&l).ok()) else { continue };
+            if ENDS.load(Ordering::Relaxed) || !open(files) {
+                return;
+            }
+            let _ = (&from).write_all(b"k");
+        }
+    }
+}

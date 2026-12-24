@@ -3,7 +3,8 @@ use readest_core::{
     cfi,
     epub::Book,
     ink::Dot,
-    library::{self, Config, Library, Note, Settings},
+    keep,
+    library::{self, Config, Library, Note, Settings, lock},
     pdf::{self, Pdf},
     reader::{self, Aloud, Ask, Heard, Page, Spot, Tell, Timer, Voicing},
     search,
@@ -1192,4 +1193,96 @@ fn a_pdf_loses_its_margins_and_goes_sideways_and_is_painted_in_parts() {
     assert!(other.number != at && r.y >= 0.0 && r.y + r.height <= 801.0 && other.tiles.len() == 1, "{r:?}");
     ui.close();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_library_is_backed_up_moved_and_cleaned() {
+    let (dir, shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    let shelf = shelf.shared();
+    let note = |id: &str, at: u64| Note { id: id.into(), kind: "annotation".into(), cfi: "epubcfi(/6/2!/4)".into(), updated_at: at, ..Note::default() };
+    {
+        let mut shelf = lock(&shelf);
+        shelf.add(book);
+        shelf.set(|s| (s.default_font_size, s.tts_rate, s.theme_mode, s.highlight_style) = (21.0, 1.7, "dark".into(), "squiggly".into()));
+        let open = shelf.open_book(&hash).unwrap();
+        let mut config = open.config();
+        (config.progress, config.location) = (Some((5.0, 100.0)), Some("epubcfi(/6/8)".into()));
+        config.booknotes = vec![note("a", 5), note("b", 5)];
+    }
+    let zip = dir.join("backup.zip");
+    keep::back_up(&shelf, &zip, true, true, &mut |_, _, _| ()).unwrap();
+    // As Readest names what is in it.
+    let mut file = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+    let mut names: Vec<_> = file.file_names().map(|n| n.unwrap().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["Alice", "config", "cover", "library", "settings"].map(|n| match n {
+        "Alice" => format!("{hash}/Alice's Adventures in Wonderland.epub"),
+        "config" => format!("{hash}/config.json"),
+        "cover" => format!("{hash}/cover.png"),
+        _ => format!("{n}.json"),
+    }));
+    let settings: Value = serde_json::from_reader(file.by_name("settings.json").unwrap()).unwrap();
+    assert_eq!((&settings["globalViewSettings"]["defaultFontSize"], &settings["globalReadSettings"]["highlightStyle"]), (&json!(21.0), &json!("squiggly")));
+    assert!(settings.get("replicas").is_none() && settings.get("pinCodeHash").is_none());
+
+    // Into an empty library, and into one that is further on, where the book was deleted.
+    let (other, theirs) = library();
+    let theirs = theirs.shared();
+    let done = keep::restore(&theirs, &zip, &mut |_, _, _| ()).unwrap();
+    assert_eq!(done, keep::Restored { added: 1, updated: 0, library: true, settings: true });
+    {
+        let mut theirs = lock(&theirs);
+        let row = theirs.book(&hash).unwrap().clone();
+        assert!(theirs.book_path(&row).is_file() && theirs.cover_path(&hash).is_file() && row.needs_push());
+        assert_eq!((theirs.settings().default_font_size, theirs.settings().tts_rate, theirs.settings().theme_mode.as_str()), (21.0, 1.7, "dark"));
+        let open = theirs.open_book(&hash).unwrap();
+        assert_eq!(open.config().location.as_deref(), Some("epubcfi(/6/8)"));
+        assert_eq!(open.config().booknotes.len(), 2);
+        {
+            let mut config = open.config();
+            (config.progress, config.location) = (Some((9.0, 100.0)), Some("epubcfi(/6/10)".into()));
+            config.booknotes = vec![note("b", 9), note("c", 1)];
+        }
+        theirs.delete(&hash).unwrap();
+        assert_eq!(theirs.books().count(), 0);
+    }
+    let done = keep::restore(&theirs, &zip, &mut |_, _, _| ()).unwrap();
+    assert_eq!((done.added, done.updated), (0, 1));
+    {
+        let mut theirs = lock(&theirs);
+        assert_eq!(theirs.books().count(), 1);
+        let open = theirs.open_book(&hash).unwrap();
+        let mut notes: Vec<_> = open.config().booknotes.iter().map(|n| (n.id.clone(), n.updated_at)).collect();
+        notes.sort();
+        assert_eq!((open.config().location.as_deref(), notes), (Some("epubcfi(/6/10)"), vec![("a".into(), 5), ("b".into(), 9), ("c".into(), 1)]));
+    }
+
+    // Files nobody needs: of a book that isn't in the library, after a while; and of deleted ones, if asked.
+    let stray = other.join("Books").join("0123456789abcdef0123456789abcdef");
+    std::fs::create_dir_all(&stray).unwrap();
+    std::fs::write(stray.join("book.epub"), "gone").unwrap();
+    assert!(keep::leftovers(&theirs, true).unwrap().is_empty(), "one being added right now");
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::open(&stray).unwrap().set_modified(old).unwrap();
+    let left = keep::leftovers(&theirs, false).unwrap();
+    assert_eq!((left.len(), left[0].size), (1, 4));
+    assert_eq!((keep::clear(&theirs, &left, &mut |_, _, _| ()), stray.exists()), (0, false));
+
+    // Moved: used from the next start on, with what changed meanwhile.
+    let there = keep::folder_in(&dir.join("elsewhere"));
+    keep::move_to(&theirs, &other, &there, &mut |_, _, _| ()).unwrap();
+    assert!(keep::move_to(&theirs, &other, &there, &mut |_, _, _| ()).is_err(), "a library is there now");
+    lock(&theirs).set(|s| s.default_font_size = 30.0);
+    drop(theirs); // it saves
+    assert_eq!(keep::place(&other).unwrap(), there);
+    assert!(there.join("library.json").is_file() && !other.join("library.json").exists() && !other.join("Books").exists());
+    let moved = Library::open(keep::place(&other).unwrap()).unwrap();
+    assert!(moved.settings().default_font_size == 30.0 && moved.book_path(moved.book(&hash).unwrap()).is_file());
+    // Gone, as a drive may be: nothing is begun anew in its place.
+    std::fs::rename(&there, there.with_extension("off")).unwrap();
+    assert!(keep::place(&other).is_err());
+    drop((moved, shelf));
+    [dir, other].iter().for_each(|d| std::fs::remove_dir_all(d).unwrap());
 }

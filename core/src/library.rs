@@ -590,7 +590,12 @@ settings! {
     tts_pause_after_sentence: bool = false,
     /// The shelves and custom themes, and what of them the cloud hasn't got.
     replicas: Replicas = Replicas::default(),
+    /// Asked for as the app starts: its hash, and the salt of that.
+    pin_code_enabled: bool = false,
+    pin_code_hash: Option<String> = None,
+    pin_code_salt: Option<String> = None,
     open_last_books: bool = false,
+    open_book_in_new_window: bool = true,
     last_open_book: Option<String> = None,
     /// A book opened as a file goes into the library.
     auto_import_books_on_open: bool = false,
@@ -619,6 +624,8 @@ const VIEW: &[&str] = &[
 
 /// Those that are only ever the book's.
 const BOOK: &[&str] = &["isGlobal", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins"];
+
+pub(crate) const VIEW_KEYS: [&[&str]; 2] = [VIEW, BOOK];
 
 const OWN: &str = "viewSettings";
 
@@ -915,6 +922,39 @@ impl Library {
         self.save_books();
     }
 
+    /// Takes a book in from a backup, by Readest's rules. Whether it is new here.
+    pub(crate) fn put_back(&mut self, mut backup: Book) -> bool {
+        backup.unsynced = true;
+        let new = match self.books.iter_mut().find(|b| b.hash == backup.hash) {
+            None => {
+                backup.synced = 0;
+                self.books.push(backup);
+                true
+            }
+            Some(here) => {
+                let was = here.clone();
+                let (updated, created) = (was.updated_at.max(backup.updated_at), was.created_at.min(backup.created_at));
+                let file = backup.downloaded_at.or(was.downloaded_at);
+                *here = if backup.updated_at > was.updated_at { backup.clone() } else { was.clone() };
+                (here.updated_at, here.created_at, here.downloaded_at, here.synced, here.unsynced) = (updated, created, file, was.synced, true);
+                // Only deleted where both say so. One that comes back is newer than its end, so that it does everywhere.
+                here.deleted_at = was.deleted_at.zip(backup.deleted_at).map(|(a, b)| a.max(b));
+                if let Some(end) = was.deleted_at.filter(|_| backup.deleted_at.is_none()) {
+                    here.updated_at = now().max(end + 1);
+                    here.synced = 0;
+                }
+                false
+            }
+        };
+        self.save_books();
+        new
+    }
+
+    /// Of the books that are open, by their hash.
+    pub(crate) fn open_configs(&self) -> HashMap<String, Open> {
+        self.open.clone()
+    }
+
     /// The config of a book, one for all who have it open.
     pub fn open_book(&mut self, hash: &str) -> Result<Open> {
         if let Some(open) = self.open.get(hash) {
@@ -1063,6 +1103,29 @@ fn describe(book: &mut Book, epub: &epub::Book) {
     book.metadata = Some(m.to_json());
 }
 
+/// Fills in what a book's file says about it, and its name, without its ending, where that says nothing.
+/// Returns the cover.
+pub(crate) fn about(book: &mut Book, path: &Path, stem: &str) -> Result<Option<Vec<u8>>> {
+    Ok(if book.format == "PDF" {
+        let info = pdf::info(path)?;
+        book.title = stem.to_owned();
+        book.author = info.authors.join(", ");
+        // Titles of PDFs often say nothing, so Readest adds the file's name to what tells them apart.
+        let title = if info.title.trim().is_empty() { stem.to_owned() } else { info.title.clone() };
+        book.meta_hash = Some(meta_hash(&title, &info.authors, &[], Some(stem)));
+        book.source_title = Some(title.clone());
+        book.page_count = Some(info.pages as f64);
+        book.metadata = Some(json!({ "title": title, "author": info.authors.join(", ") }));
+        info.cover
+    } else {
+        let epub = epub::Book::open(path)?;
+        book.title = if epub.title.is_empty() { stem.to_owned() } else { epub.title.clone() };
+        book.author = epub.author.clone();
+        describe(book, &epub);
+        epub.cover.as_ref().and_then(|c| epub.read(c).ok())
+    })
+}
+
 /// Copies a book into a library's folder, unless it is there. Slow: not for a UI's thread.
 pub fn copy_in(library: &Path, path: &Path) -> Result<Book> {
     let io = |e: std::io::Error| format!("Can't add {}: {e}", path.display());
@@ -1070,26 +1133,8 @@ pub fn copy_in(library: &Path, path: &Path) -> Result<Book> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut book = Book { created_at: now(), original_filename: Some(file_name), ..Book::default() };
     (book.updated_at, book.downloaded_at) = (book.created_at, Some(book.created_at));
-    let cover = if pdf::is_pdf(path) {
-        let info = pdf::info(path)?;
-        book.format = "PDF".into();
-        book.title = stem.clone();
-        book.author = info.authors.join(", ");
-        // Titles of PDFs often say nothing, so Readest adds the file's name to what tells them apart.
-        let title = if info.title.trim().is_empty() { stem.clone() } else { info.title.clone() };
-        book.meta_hash = Some(meta_hash(&title, &info.authors, &[], Some(&stem)));
-        book.source_title = Some(title.clone());
-        book.page_count = Some(info.pages as f64);
-        book.metadata = Some(json!({ "title": title, "author": info.authors.join(", ") }));
-        info.cover
-    } else {
-        let epub = epub::Book::open(path)?;
-        book.format = "EPUB".into();
-        book.title = if epub.title.is_empty() { stem } else { epub.title.clone() };
-        book.author = epub.author.clone();
-        describe(&mut book, &epub);
-        epub.cover.as_ref().and_then(|c| epub.read(c).ok())
-    };
+    book.format = if pdf::is_pdf(path) { "PDF" } else { "EPUB" }.into();
+    let cover = about(&mut book, path, &stem)?;
     book.hash = hash(path).map_err(io)?;
     let dir = book_dir(library, &book.hash);
     fs::create_dir_all(&dir).map_err(io)?;

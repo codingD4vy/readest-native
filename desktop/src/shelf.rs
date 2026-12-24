@@ -453,7 +453,7 @@ impl Readest {
         let t = self.theme;
         let (mode, mode_icon) = self.theme_mode();
         let moving = self.transfers.iter().filter(|t| t.done < 1. && t.failed.is_none()).count();
-        let last = self.settings.open_last_books;
+        let (last, windows) = (self.settings.open_last_books, self.settings.open_book_in_new_window);
         let import = self.settings.auto_import_books_on_open;
         ui::menu(&t)
             .min_w(px(215.))
@@ -489,6 +489,7 @@ impl Readest {
             .child(self.pick("Auto Import on File Open", ui::check(import), cx, move |this, _, _| this.set(|s| s.auto_import_books_on_open = !import)))
             .child(self.pick("Open Last Book on Start", ui::check(last), cx, move |this, _, _| this.set(|s| s.open_last_books = !last)))
             .child(rule(&t))
+            .child(self.pick("Open Book in New Window", ui::check(windows), cx, move |this, _, _| this.set(|s| s.open_book_in_new_window = !windows)))
             .child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()))
             .child(item(mode, mode_icon, &t).on_click(cx.listener(|this, _, _, cx| {
                 this.next_theme_mode();
