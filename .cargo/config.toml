@@ -1,0 +1,3 @@
+# On Windows the encryption library comes with its assembler parts ready-made: no NASM is needed.
+[env]
+AWS_LC_SYS_PREBUILT_NASM = "1"
