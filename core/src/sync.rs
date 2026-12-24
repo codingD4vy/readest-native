@@ -58,6 +58,8 @@ pub enum News {
     Syncing(bool),
     /// The shelf changed.
     Shelf,
+    /// A book's cover is here.
+    Cover(String),
     /// The library was synced: this many books were new or changed.
     Synced(usize),
     /// A book's file on its way: how much of it, 0 to 1. None when that ended.
@@ -68,8 +70,16 @@ pub enum News {
 
 type Tell = Arc<dyn Fn(News) + Send + std::marker::Sync>;
 
+/// A book's hash, and whether its file goes up.
+type File = (String, bool);
+/// A book's hash, and when its cover was changed.
+type Cover = (String, Option<u64>);
+
 pub struct Sync {
     asks: mpsc::Sender<Do>,
+    files: mpsc::Sender<File>,
+    /// The files on their way, or waiting for it.
+    moving: Arc<Mutex<HashSet<File>>>,
     thread: Option<JoinHandle<()>>,
     pub cloud: Arc<Cloud>,
 }
@@ -80,19 +90,40 @@ impl Sync {
         let tell: Tell = Arc::new(tell);
         let (asks, inbox) = mpsc::channel();
         let (files, file_asks) = mpsc::channel();
-        let transfers = Transfers { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), asks: asks.clone() };
-        thread::spawn(move || transfers.run(file_asks));
+        let moving = Arc::new(Mutex::new(HashSet::new()));
+        let transfers = Transfers { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), asks: asks.clone(), moving: moving.clone() };
+        let (transfers, file_asks) = (Arc::new(transfers), Arc::new(Mutex::new(file_asks)));
+        // Two books at a time, as in Readest.
+        for _ in 0..2 {
+            let (transfers, asks) = (transfers.clone(), file_asks.clone());
+            thread::spawn(move || transfers.run(&asks));
+        }
+        let (covers, cover_asks) = mpsc::channel();
+        let covered = Arc::new(Mutex::new(HashSet::new()));
+        let getter = Covers { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), asked: covered.clone() };
+        thread::spawn(move || getter.run(cover_asks));
         let mut worker = Worker {
-            library, cloud: cloud.clone(), tell, files, asks: asks.clone(), open: None,
+            library, cloud: cloud.clone(), tell, asks: asks.clone(), open: None,
             asked: None, waiting: Arc::default(), pending: Arc::default(), changed: None, push_at: None,
-            look_at: Instant::now(), failures: 0, covers: HashSet::new(),
+            look_at: Instant::now(), failures: 0, covers, covered,
         };
         let thread = thread::Builder::new().name("sync".into()).spawn(move || worker.run(inbox)).map_err(|e| e.to_string())?;
-        Ok(Self { asks, thread: Some(thread), cloud })
+        Ok(Self { asks, files, moving, thread: Some(thread), cloud })
     }
 
     pub fn ask(&self, ask: Do) {
-        let _ = self.asks.send(ask);
+        // A book doesn't wait for whatever the shelf is waiting for.
+        let file = match ask {
+            Do::Upload(hash) => (hash, true),
+            Do::Download(hash) => (hash, false),
+            ask => {
+                let _ = self.asks.send(ask);
+                return;
+            }
+        };
+        if self.moving.lock().unwrap().insert(file.clone()) {
+            let _ = self.files.send(file);
+        }
     }
 
     pub fn sender(&self) -> mpsc::Sender<Do> {
@@ -115,7 +146,6 @@ struct Worker {
     library: Shared,
     cloud: Arc<Cloud>,
     tell: Tell,
-    files: mpsc::Sender<(String, bool)>,
     asks: mpsc::Sender<Do>,
     /// The open book, its thread, and since when its notes were asked for.
     open: Option<(String, mpsc::Sender<Ask>, u64)>,
@@ -130,8 +160,9 @@ struct Worker {
     push_at: Option<Instant>,
     look_at: Instant,
     failures: u32,
-    /// The covers asked for, and when each was changed.
-    covers: HashSet<(String, Option<u64>)>,
+    covers: mpsc::Sender<Vec<Cover>>,
+    /// The covers asked for. Many books have none: each is asked for once, until it changes.
+    covered: Arc<Mutex<HashSet<Cover>>>,
 }
 
 type Answer<T> = std::result::Result<T, Error>;
@@ -208,12 +239,8 @@ impl Worker {
                 let first = *self.changed.get_or_insert(Instant::now());
                 self.push_at = Some((Instant::now() + SETTLE).min(first + UNSETTLED));
             }
-            Do::Upload(hash) => {
-                let _ = self.files.send((hash, true));
-            }
-            Do::Download(hash) => {
-                let _ = self.files.send((hash, false));
-            }
+            // `Sync::ask` sees to them.
+            Do::Upload(_) | Do::Download(_) => {}
             Do::Remove(hash) => {
                 let book = lock(&self.library).book(&hash).cloned();
                 if let Some(book) = book {
@@ -324,7 +351,7 @@ impl Worker {
         }
     }
 
-    /// Everything but the open book: pulls the shelf, pushes what is new here, and gets covers.
+    /// Everything but the open book: pulls the shelf, pushes what is new here, and asks for covers.
     fn library(&mut self, asked: bool) -> Answer<usize> {
         let (last, empty) = {
             let library = lock(&self.library);
@@ -333,13 +360,13 @@ impl Worker {
         // Looks back a day, in case a device's changes arrived late, and at everything once in a while.
         let everything = asked || empty || now().saturating_sub(last) > 3 * DAY;
         let mut since = if everything { 0 } else { last.saturating_sub(DAY) };
-        let (mut covers, mut count) = (Vec::new(), 0);
+        let (mut newer, mut count) = (HashSet::new(), 0);
         loop {
             let (books, next, more) = self.cloud.books(since)?;
             count += books.iter().filter(|b| b.deleted_at.is_none() && b.uploaded_at.is_some()).count();
             {
                 let mut library = lock(&self.library);
-                covers.extend(library.merge_books(books));
+                newer.extend(library.merge_books(books));
                 library.set(|s| s.last_synced_at_books = next.max(s.last_synced_at_books));
             }
             (self.tell)(News::Shelf);
@@ -349,32 +376,18 @@ impl Worker {
             since = next;
         }
         self.push()?;
-        // Many books have no cover: each is asked for once, until it changes.
-        {
+        // Those of the books read last come first.
+        let rows: Vec<_> = {
             let library = lock(&self.library);
-            covers.retain(|hash| {
-                let changed = library.book(hash).and_then(|b| b.cover_updated_at);
-                self.covers.insert((hash.clone(), changed))
-            });
-        }
-        let mut arrived = false;
-        let covered = self.cloud.covers(&covers, |hash, bytes| {
-            let mut library = lock(&self.library);
-            let dir = library.book_dir(hash);
-            let _ = std::fs::create_dir_all(&dir);
-            if let Some(cover) = library::save_cover(&dir, &bytes) {
-                // The row says what the cloud has; only a row that says nothing learns it here.
-                library.update(hash, |b| b.cover_hash = b.cover_hash.take().or(Some(cover)));
-                arrived = true;
-            }
-        });
-        if arrived {
-            (self.tell)(News::Shelf);
-        }
-        if covered.is_err() {
-            self.covers.clear();
-        }
-        covered?;
+            library.books().filter(|b| b.uploaded_at.is_some()).map(|b| (b.updated_at, (b.hash.clone(), b.cover_updated_at), library.cover_path(&b.hash))).collect()
+        };
+        let mut wanted: Vec<_> = rows.into_iter().filter(|(_, (hash, _), path)| newer.contains(hash) || !path.exists()).collect();
+        wanted.sort_by_key(|(read, ..)| std::cmp::Reverse(*read));
+        let list: Vec<_> = {
+            let mut covered = self.covered.lock().unwrap();
+            wanted.into_iter().map(|(_, cover, _)| cover).filter(|cover| covered.insert(cover.clone())).collect()
+        };
+        let _ = self.covers.send(list);
         lock(&self.library).set(|s| s.synced_at = now());
         Ok(count)
     }
@@ -515,52 +528,108 @@ impl Worker {
     }
 }
 
-/// Book files, one at a time, so that a large one keeps nothing else waiting.
+/// Book files, on threads of their own, so that a large one keeps nothing else waiting.
 struct Transfers {
     library: Shared,
     cloud: Arc<Cloud>,
     tell: Tell,
     asks: mpsc::Sender<Do>,
+    moving: Arc<Mutex<HashSet<File>>>,
 }
 
 impl Transfers {
-    fn run(&self, files: mpsc::Receiver<(String, bool)>) {
-        for (hash, up) in files {
-            let Some((book, dir)) = ({
-                let library = lock(&self.library);
-                library.book(&hash).map(|b| (b.clone(), library.book_dir(&hash)))
-            }) else { continue };
-            let told = std::cell::Cell::new(0.0f32);
-            let progress = |done: u64, of: u64| {
-                let done = if of == 0 { 0.0 } else { done as f32 / of as f32 };
-                // Not for every packet.
-                if done >= 1.0 || done - told.get() > 0.01 {
-                    told.set(done);
-                    (self.tell)(News::Transfer { hash: hash.clone(), done: Some(done) });
-                }
-            };
-            progress(0, 1);
-            (self.tell)(News::Transfer { hash: hash.clone(), done: Some(0.0) });
-            let moved = if up { self.cloud.upload_book(&book, &dir, &progress) } else { self.cloud.download_book(&book, &dir, &progress) };
-            if moved.is_ok() {
-                lock(&self.library).update(&hash, |b| {
-                    if up {
-                        b.uploaded_at = Some(now());
-                        b.touch();
-                    } else {
-                        b.downloaded_at = Some(now());
-                    }
-                });
-                if up {
-                    let _ = self.asks.send(Do::Changed);
-                }
+    fn run(&self, files: &Mutex<mpsc::Receiver<File>>) {
+        let next = || files.lock().unwrap().recv();
+        while let Ok(file) = next() {
+            self.transfer(&file.0, file.1);
+            self.moving.lock().unwrap().remove(&file);
+        }
+    }
+
+    fn transfer(&self, hash: &str, up: bool) {
+        let (book, dir) = {
+            let library = lock(&self.library);
+            let Some(book) = library.book(hash) else { return };
+            (book.clone(), library.book_dir(hash))
+        };
+        let tell = |done| (self.tell)(News::Transfer { hash: hash.to_owned(), done });
+        let told = std::cell::Cell::new(0.0f32);
+        let progress = |done: u64, of: u64| {
+            let done = if of == 0 { 0.0 } else { done as f32 / of as f32 };
+            // Not for every packet.
+            if done >= 1.0 || done - told.get() > 0.01 {
+                told.set(done);
+                tell(Some(done));
             }
-            (self.tell)(News::Transfer { hash: hash.clone(), done: None });
-            match moved {
-                Ok(()) if !up => (self.tell)(News::Downloaded(hash)),
-                Ok(()) => {}
-                Err(e) => (self.tell)(News::Failed(format!("{}: {e}", book.title))),
+        };
+        tell(Some(0.0));
+        let moved = if up { self.cloud.upload_book(&book, &dir, &progress) } else { self.cloud.download_book(&book, &dir, &progress) };
+        if moved.is_ok() {
+            lock(&self.library).update(hash, |b| {
+                if up {
+                    b.uploaded_at = Some(now());
+                    b.touch();
+                } else {
+                    b.downloaded_at = Some(now());
+                }
+            });
+            if up {
+                let _ = self.asks.send(Do::Changed);
             }
         }
+        tell(None);
+        match moved {
+            Ok(()) if !up => (self.tell)(News::Downloaded(hash.to_owned())),
+            Ok(()) => {}
+            Err(e) => (self.tell)(News::Failed(format!("{}: {e}", book.title))),
+        }
+    }
+}
+
+/// Covers, several at a time, on threads of their own: neither the shelf nor a book waits for them.
+struct Covers {
+    library: Shared,
+    cloud: Arc<Cloud>,
+    tell: Tell,
+    asked: Arc<Mutex<HashSet<Cover>>>,
+}
+
+impl Covers {
+    fn run(&self, lists: mpsc::Receiver<Vec<Cover>>) {
+        for list in lists {
+            let (batches, offline) = (&Mutex::new(list.chunks(8)), &AtomicBool::new(false));
+            let next = || batches.lock().unwrap().next();
+            thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(move || {
+                        while let Some(batch) = next() {
+                            let hashes: Vec<_> = batch.iter().map(|c| c.0.clone()).collect();
+                            if offline.load(Ordering::Relaxed) || self.cloud.covers(&hashes, |hash, cover| self.keep(hash, &cover)).is_err() {
+                                // Another time.
+                                offline.store(true, Ordering::Relaxed);
+                                let mut asked = self.asked.lock().unwrap();
+                                for cover in batch {
+                                    asked.remove(cover);
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    fn keep(&self, hash: &str, cover: &[u8]) {
+        let dir = lock(&self.library).book_dir(hash);
+        let _ = std::fs::create_dir_all(&dir);
+        let Some(cover) = library::save_cover(&dir, cover) else { return };
+        {
+            // The row says what the cloud has; only a row that says nothing learns it here.
+            let mut library = lock(&self.library);
+            if library.book(hash).is_some_and(|b| b.cover_hash.is_none()) {
+                library.update(hash, |b| b.cover_hash = Some(cover));
+            }
+        }
+        (self.tell)(News::Cover(hash.to_owned()));
     }
 }

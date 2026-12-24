@@ -9,15 +9,23 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use std::{
     fmt, fs,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
+    ops::Range,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, atomic::{AtomicU64, Ordering}, mpsc},
+    thread,
     time::Duration,
 };
 
 /// Rows of books in one answer, and in one request.
 const PAGE: usize = 1000;
 const BATCH: usize = 100;
+/// How much of a book one request gets, and how many there are at once. As in Readest's app: the
+/// storage is slow for a connection, not for all of them together.
+const PART: u64 = 1024 * 1024;
+const AT_ONCE: usize = 8;
+/// A part or a cover that takes longer is stuck.
+const STUCK: Duration = Duration::from_secs(300);
 
 /// Where the servers are: Readest's own, unless a `server.json` in the data folder names another.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -161,7 +169,12 @@ impl Cloud {
             custom: custom.is_some(),
             server: custom.unwrap_or_default(),
             agent: config().timeout_global(Some(Duration::from_secs(20))).build().into(),
-            files: config().timeout_recv_response(Some(Duration::from_secs(60))).build().into(),
+            files: config()
+                .timeout_recv_response(Some(Duration::from_secs(60)))
+                .max_idle_connections(4 * AT_ONCE)
+                .max_idle_connections_per_host(3 * AT_ONCE)
+                .build()
+                .into(),
             path,
             account: Mutex::new(account),
         })
@@ -463,16 +476,97 @@ impl Cloud {
         self.upload(&self.file(book), &dir.join(book.file_name()), &book.hash, progress)
     }
 
-    fn fetch(&self, url: &str, to: &mut dyn Write, progress: &dyn Fn(u64, u64)) -> Answer<()> {
-        let mut answer = self.files.get(url).call()?;
-        let status = answer.status().as_u16();
-        if !(200..300).contains(&status) {
-            return Err(Error::Other(format!("The download was refused ({status})")));
+    /// A file, or some of its bytes.
+    fn get(&self, url: &str, bytes: Option<&Range<u64>>, limit: Option<Duration>) -> Answer<ureq::http::Response<ureq::Body>> {
+        let mut request = self.files.get(url);
+        if let Some(bytes) = bytes {
+            request = request.header("Range", format!("bytes={}-{}", bytes.start, bytes.end - 1));
         }
-        let size = answer.body().content_length().unwrap_or(0);
-        let mut body = Counted { inner: answer.body_mut().with_config().limit(u64::MAX).reader(), done: 0, size, progress };
-        std::io::copy(&mut body, to).map_err(|_| Error::Offline)?;
-        Ok(())
+        let answer = request.config().timeout_recv_body(limit).build().call()?;
+        match answer.status().as_u16() {
+            200..300 => Ok(answer),
+            status => Err(Error::Other(format!("The download was refused ({status})"))),
+        }
+    }
+
+    /// Gets a file in parts, several at a time.
+    fn fetch(&self, url: &str, file: &mut fs::File, progress: &dyn Fn(u64, u64)) -> Answer<()> {
+        let first = self.get(url, Some(&(0..PART)), Some(STUCK))?;
+        let size = first.headers().get("Content-Range").and_then(|v| v.to_str().ok()?.rsplit('/').next()?.parse::<u64>().ok());
+        let Some(size) = size.filter(|_| first.status() == 206) else {
+            // It doesn't come in parts.
+            let mut answer = self.get(url, None, None)?;
+            let size = answer.body().content_length().unwrap_or(0);
+            let mut body = Counted { inner: answer.body_mut().with_config().limit(u64::MAX).reader(), done: 0, size, progress };
+            return std::io::copy(&mut body, file).map(drop).map_err(|_| Error::Offline);
+        };
+        let (next, done, first) = (&AtomicU64::new(0), &AtomicU64::new(0), &Mutex::new(Some(first)));
+        thread::scope(|scope| {
+            // In here, so that when this ends early they do too.
+            let (send, parts) = mpsc::sync_channel(AT_ONCE);
+            for _ in 0..size.div_ceil(PART).min(AT_ONCE as u64) {
+                let send = send.clone();
+                scope.spawn(move || {
+                    loop {
+                        let from = next.fetch_add(PART, Ordering::Relaxed);
+                        if from >= size {
+                            return;
+                        }
+                        let bytes = from..(from + PART).min(size);
+                        let mut tries = 0;
+                        let part = loop {
+                            let begun = first.lock().unwrap().take_if(|_| from == 0);
+                            match self.part(url, &bytes, begun, done) {
+                                Err(Error::Offline) if tries < 3 => {
+                                    tries += 1;
+                                    thread::sleep(Duration::from_secs(tries));
+                                }
+                                part => break part.map(|bytes| (from, bytes)),
+                            }
+                        };
+                        let failed = part.is_err();
+                        if send.send(part).is_err() || failed {
+                            return;
+                        }
+                    }
+                });
+            }
+            drop(send);
+            let mut left = size.div_ceil(PART);
+            while left > 0 {
+                match parts.recv_timeout(Duration::from_millis(100)) {
+                    Ok(part) => {
+                        let (from, bytes) = part?;
+                        let written = file.seek(SeekFrom::Start(from)).and_then(|_| file.write_all(&bytes));
+                        written.map_err(|e| Error::Other(format!("Can't save the book: {e}")))?;
+                        left -= 1;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Offline),
+                }
+                progress(done.load(Ordering::Relaxed), size);
+            }
+            Ok(())
+        })
+    }
+
+    /// Some bytes of a file, whose request may have been made already. They are counted as they come.
+    fn part(&self, url: &str, bytes: &Range<u64>, begun: Option<ureq::http::Response<ureq::Body>>, done: &AtomicU64) -> Answer<Vec<u8>> {
+        let mut answer = match begun {
+            Some(answer) => answer,
+            None => self.get(url, Some(bytes), Some(STUCK))?,
+        };
+        let size = (bytes.end - bytes.start) as usize;
+        let (mut body, mut part, mut some) = (answer.body_mut().as_reader(), Vec::with_capacity(size), [0; 16 * 1024]);
+        while let Ok(n @ 1..) = body.read(&mut some) {
+            part.extend_from_slice(&some[..n]);
+            done.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        if part.len() == size {
+            return Ok(part);
+        }
+        done.fetch_sub(part.len() as u64, Ordering::Relaxed);
+        Err(Error::Offline)
     }
 
     /// Gets a book's file into `dir`.
@@ -495,22 +589,18 @@ impl Cloud {
         fs::rename(&part, dir.join(book.file_name())).map_err(io)
     }
 
-    /// The covers of some books, each as it arrives.
+    /// The covers of a few books, each as it arrives. Without those that aren't there.
     pub fn covers(&self, hashes: &[String], mut got: impl FnMut(&str, Vec<u8>)) -> Answer<()> {
         let account = self.account().ok_or(Error::SignedOut)?;
         let key = |hash: &str| format!("{}/{}", account.id, Self::cover(hash));
-        for batch in hashes.chunks(20) {
-            let keys: Vec<_> = batch.iter().map(|h| key(h)).collect();
-            let answer = self.call("POST", "storage/download", Some(&json!({ "fileKeys": keys })))?;
-            for hash in batch {
-                // One that isn't there, or won't come, is asked for again next time.
-                let Some(url) = answer["downloadUrls"][key(hash)].as_str() else { continue };
-                let mut bytes = Vec::new();
-                match self.fetch(url, &mut bytes, &|_, _| {}) {
-                    Ok(()) => got(hash, bytes),
-                    Err(Error::Offline) => return Err(Error::Offline),
-                    Err(_) => {}
-                }
+        let keys: Vec<_> = hashes.iter().map(|h| key(h)).collect();
+        let answer = self.call("POST", "storage/download", Some(&json!({ "fileKeys": keys })))?;
+        for hash in hashes {
+            let Some(url) = answer["downloadUrls"][key(hash)].as_str() else { continue };
+            match self.get(url, None, Some(STUCK)) {
+                Ok(mut cover) => got(hash, cover.body_mut().with_config().limit(64 << 20).read_to_vec()?),
+                Err(Error::Offline) => return Err(Error::Offline),
+                Err(_) => {}
             }
         }
         Ok(())

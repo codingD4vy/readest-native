@@ -800,7 +800,9 @@ pub fn copy_in(library: &Path, path: &Path) -> Result<Book> {
 pub(crate) fn save_cover(dir: &Path, cover: &[u8]) -> Option<String> {
     let small = thumbnail(cover)?;
     fs::write(dir.join("cover.png"), cover).ok()?;
-    fs::write(dir.join("cover.jpg"), small).ok()?;
+    // Half a cover, should the app end now, would be taken for one.
+    fs::write(dir.join("cover.part"), small).ok()?;
+    fs::rename(dir.join("cover.part"), dir.join("cover.jpg")).ok()?;
     hash(&dir.join("cover.png")).ok()
 }
 

@@ -178,6 +178,7 @@ impl Readest {
                 self.shelf.changed(&self.library, cx);
                 self.settings = lock(&self.library).settings().clone();
             }
+            News::Cover(hash) => self.shelf.cover(&self.library, hash, cx),
             News::Synced(_) => self.settings = lock(&self.library).settings().clone(),
             News::Transfer { hash, done } => match self.transfers.iter_mut().find(|t| t.hash == hash && t.failed.is_none()) {
                 Some(t) => {

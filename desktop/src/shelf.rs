@@ -92,6 +92,13 @@ impl Shelf {
         }
     }
 
+    /// A cover came, or another one than there was.
+    pub fn cover(&mut self, library: &Shared, hash: String, cx: &mut App) {
+        let path = lock(library).cover_path(&hash);
+        cx.remove_asset::<gpui::ImgResourceLoader>(&path.clone().into());
+        self.covers.insert(hash, path);
+    }
+
     /// The folder new books go in: the one that is open.
     pub fn folder(&self, settings: &Settings) -> Option<String> {
         (settings.library_group_by == "group" && !self.group.is_empty()).then(|| self.group.clone())

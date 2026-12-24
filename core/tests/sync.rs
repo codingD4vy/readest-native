@@ -174,13 +174,13 @@ fn two_devices_keep_the_same_library() {
     // The other device gets the shelf, covers and all, and the files when asked for.
     let b = Device::new("b", &server);
     b.sign_in();
+    eventually("the covers", || [&hash, &paper].iter().all(|h| lock(&b.library).cover_path(h).exists()));
     {
         let library = lock(&b.library);
         let (ours, theirs) = (lock(&a.library).book(&hash).unwrap().clone(), library.book(&hash).unwrap().clone());
         assert_eq!(library.books().count(), 2);
         assert_eq!((&theirs.title, &theirs.author, &theirs.meta_hash, &theirs.format), (&ours.title, &ours.author, &ours.meta_hash, &ours.format));
         assert_eq!((theirs.metadata, theirs.page_count, theirs.cover_hash), (ours.metadata, ours.page_count, ours.cover_hash));
-        assert!(library.cover_path(&hash).exists() && library.cover_path(&paper).exists());
         assert!(theirs.downloaded_at.is_none() && !library.book_path(library.book(&hash).unwrap()).exists());
     }
     for hash in [&hash, &paper] {
