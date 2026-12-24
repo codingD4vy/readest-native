@@ -5,7 +5,7 @@ use super::{Pace, Say, Trouble, sound, text::Line, voice_for, words_in};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
     collections::{HashMap, VecDeque}, ops::Range,
-    sync::{Arc, Condvar, Mutex, MutexGuard, mpsc}, thread, time::Duration,
+    sync::{Arc, Condvar, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}, mpsc}, thread, time::Duration,
 };
 
 /// So much is got ready ahead, in seconds as they are heard, and in sentences.
@@ -397,6 +397,63 @@ fn get(say: &Say, line: &Line, spoken: &str, voice: &str, stale: &dyn Fn() -> bo
         thread::sleep(Duration::from_millis(200 * attempt));
     }
     Err(last)
+}
+
+/// A voice that says something once, for one who chooses. It is silent when this goes.
+pub struct Preview(Arc<AtomicBool>);
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Has a voice say this. Tells when it is heard (`Ok(true)`) and when it is done; or why it can't be.
+pub fn preview(say: Say, open: Open, text: String, lang: String, voice: String, told: impl Fn(Result<bool, String>) + Send + 'static) -> Preview {
+    let ends = Arc::new(AtomicBool::new(false));
+    let end = ends.clone();
+    thread::spawn(move || {
+        let play = || -> Result<(), String> {
+            let said = say(&text, &lang, &voice).map_err(|e| match e {
+                Trouble::Skip => "Couldn't play this voice".to_owned(),
+                Trouble::Offline(e) | Trouble::Stop(e) => e,
+            })?;
+            let (samples, rate) = sound::decode(said.mp3)?;
+            let samples = samples[sound::speech(&samples, rate)].to_vec();
+            // The device says how fast it wants them only once it is open.
+            let shared = Arc::new((Mutex::new((Vec::<f32>::new(), 0)), AtomicBool::new(false)));
+            let (heard, stop) = (shared.clone(), end.clone());
+            let fill: Fill = Box::new(move |out| {
+                let mut s = heard.0.lock().unwrap_or_else(|e| e.into_inner());
+                let from = s.1;
+                for (i, o) in out.iter_mut().enumerate() {
+                    *o = if stop.load(Ordering::Relaxed) { 0.0 } else { s.0.get(from + i).copied().unwrap_or(0.0) };
+                }
+                if !s.0.is_empty() {
+                    s.1 += out.len();
+                }
+            });
+            let failed = shared.clone();
+            let (device, _stream) = open(fill, Box::new(move |_| failed.1.store(true, Ordering::Relaxed)))?;
+            let mut samples = sound::resample(&samples, rate, device);
+            sound::fade_edges(&mut samples, device);
+            let all = samples.len();
+            if end.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            shared.0.lock().unwrap_or_else(|e| e.into_inner()).0 = samples;
+            told(Ok(true));
+            while !end.load(Ordering::Relaxed) && !shared.1.load(Ordering::Relaxed) && shared.0.lock().unwrap_or_else(|e| e.into_inner()).1 < all + device as usize / 5 {
+                thread::sleep(Duration::from_millis(30));
+            }
+            Ok(())
+        };
+        let done = play();
+        if !end.load(Ordering::Relaxed) {
+            told(done.map(|()| false));
+        }
+    });
+    Preview(ends)
 }
 
 /// The system's own sound device.

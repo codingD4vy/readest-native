@@ -96,6 +96,14 @@ pub fn voice_for(lang: &str, chosen: Option<&str>) -> &'static str {
     })
 }
 
+/// What a voice says of itself, in its language, for one who chooses.
+pub fn sample(lang: &str) -> &'static str {
+    let of = |code: &str| include_str!("../data/samples.txt").lines().find_map(|l| l.split_once('\t').filter(|l| l.0 == code)).map(|l| l.1);
+    let traditional = ["zh-Hant", "zh-TW", "zh-HK", "zh-MO"].iter().any(|z| lang.starts_with(z));
+    let code = if traditional { "zh-Hant" } else if base(lang) == "no" { "nb" } else { base(lang) };
+    of(code).or_else(|| of("en")).unwrap_or_default()
+}
+
 /// How much it is read with, and how the pauses shrink with the speed (Readest's gap.ts).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pace {

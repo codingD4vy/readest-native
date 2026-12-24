@@ -31,6 +31,7 @@ pub enum Tab {
 pub enum Sub {
     /// Whether they are being deleted.
     Fonts(bool),
+    Voices,
 }
 
 /// The lines of a list to choose from.
@@ -190,13 +191,16 @@ impl Readest {
             .child(icon("MdChevronRight", 20., t.faint(0.5)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.sub = Some(to);
+                if to == Sub::Voices {
+                    this.look_at_voices(cx);
+                }
                 cx.notify();
             }))
             .into_any_element()
     }
 
     /// Above such a page: the one it belongs to, to go back to, and its name.
-    fn trail(&self, from: &'static str, title: &'static str, cx: &mut Context<Self>) -> Div {
+    pub fn trail(&self, from: &'static str, title: &'static str, cx: &mut Context<Self>) -> Div {
         div()
             .mt_4()
             .mb_6()
@@ -334,6 +338,7 @@ impl Readest {
             })));
         let page = match tab {
             Tab::Font if let Some(Sub::Fonts(deleting)) = self.sub => self.fonts_page(deleting, cx),
+            Tab::Voice if self.sub == Some(Sub::Voices) => self.voices_page(window, cx),
             Tab::Font => self.font_tab(cx),
             Tab::Layout => self.layout_tab(cx),
             Tab::Theme => match &self.theme_editor {

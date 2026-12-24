@@ -56,6 +56,8 @@ pub enum Ask {
     Scroll(f32, f32),
     /// A PDF's size, 1 where it fits the window.
     Zoom(f32),
+    /// For what this voice is to be tried with.
+    Sample(String),
     Select { from: (f32, f32), to: (f32, f32) },
     SelectWord(f32, f32),
     Deselect,
@@ -125,6 +127,8 @@ pub enum Tell<P> {
     Page(Box<Page<P>>),
     /// The strip is to be moved this far, in a while: a turn, where those are animated.
     Glide(f32),
+    /// The page's first sentences and their language, for a voice to be tried with.
+    Sample { voice: String, text: String, lang: String },
     Selection(Option<Selection>),
     /// A tap on this highlight.
     Highlight(String),
@@ -544,6 +548,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.moving |= self.flows();
                 self.show()
             }
+            Ask::Sample(voice) => self.sample(voice),
             Ask::Zoom(zoom) => {
                 let zoom = zoom.clamp(0.5, 5.0);
                 self.over.1 *= zoom / self.zoom;

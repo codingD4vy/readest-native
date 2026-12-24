@@ -188,7 +188,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(cx), drawing: None, negatives: Default::default(), _news: news,
+            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), _news: news,
         })
     }
 
@@ -331,6 +331,7 @@ impl Readest {
             }
             Tell::Numbers { contents, ticks } => (r.numbers, r.ticks) = (Arc::new(contents), Arc::new(ticks)),
             Tell::Glide(by) => r.glide.turn(by),
+            Tell::Sample { voice, text, lang } => self.play_sample(voice, text, lang, cx),
             Tell::Page(page) => {
                 crate::times::arrived();
                 if turns && page.turned != 0 && let Some(from) = r.page.clone() {

@@ -28,6 +28,7 @@ mod themes;
 mod times;
 mod turn;
 mod ui;
+mod voices;
 mod windows;
 
 use dialogs::Dialog;
@@ -135,6 +136,7 @@ pub struct Readest {
     toast: Option<(SharedString, bool, Task<()>)>,
     /// The PIN is asked for before anything else.
     lock: Option<keep::Pin>,
+    pub voices: voices::Shelf,
     /// The books' metadata is read again: how far that is.
     refreshing: Option<SharedString>,
     adding: usize,
@@ -172,6 +174,7 @@ impl Readest {
         let mut this = Self {
             lock: locked.then(|| keep::Pin::new(keep::PinFor::Unlock)),
             refreshing: None,
+            voices: voices::Shelf::new(cx),
             alone: book.is_some(),
             changed: false,
             here: true,
@@ -726,6 +729,7 @@ impl Render for Readest {
         }
         let frame = Self::frame(window);
         window.set_client_inset(px(SHADOW));
+        self.hush();
         let screen = match self.lock.take() {
             Some(pin) => {
                 let screen = self.render_lock(&pin, window, cx);

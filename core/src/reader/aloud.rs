@@ -127,6 +127,37 @@ impl<P: Clone> Reader<'_, P> {
         Ok(lines.into_iter().map(Arc::new).collect())
     }
 
+    /// Whole sentences from the page's first on: about five seconds of them.
+    pub(super) fn sample(&mut self, voice: String) -> Result<()> {
+        let (section, place) = match &self.doc {
+            Doc::Pdf { .. } => (self.at.0, None),
+            Doc::Epub(_) => self.first_text()?,
+        };
+        let lines = self.lines_of(section)?;
+        let from = match place {
+            Some(place) if !lines.is_empty() => self.line_at(&lines, section, In::Epub(place))?,
+            _ => 0,
+        };
+        let (mut text, mut lang) = (String::new(), None);
+        for line in lines.into_iter().skip(from) {
+            let next = line.spoken();
+            if text.chars().count() + next.chars().count() > 400 && !text.is_empty() {
+                break;
+            }
+            let few = ["zh", "ja", "ko"].iter().any(|l| line.lang.starts_with(l));
+            lang.get_or_insert(line.lang.clone());
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.extend(next.chars().take(400));
+            if text.chars().count() >= if few { 22 } else { 70 } {
+                break;
+            }
+        }
+        (self.tell)(Tell::Sample { voice, text, lang: lang.unwrap_or_default() });
+        Ok(())
+    }
+
     /// The first sentences at or after a section, and the section to go on with.
     fn lines_from(&mut self, mut section: usize) -> Result<(Vec<Arc<Line>>, usize)> {
         while section < self.sections_of_book() {

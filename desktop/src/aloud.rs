@@ -3,7 +3,6 @@
 use crate::{
     Readest,
     dialogs::Dialog,
-    field::Field,
     motion::{Fade, Roll},
     theme::{self, Theme},
     ui::{self, Raised, Scroll, icon},
@@ -15,7 +14,7 @@ use gpui::{
 use readest_core::{
     reader::{Aloud, Ask, Heard, Timer, Voicing},
     section::Rect,
-    speech::{self, Pace, Voice, player},
+    speech::{self, Pace, player},
 };
 use std::{sync::Arc, time::{Duration, Instant}};
 
@@ -59,17 +58,13 @@ pub struct Listening {
     since: Instant,
     card: Fade,
     waits: Option<Instant>,
-    filter: Entity<Field>,
-    female: Option<bool>,
 }
 
 impl Listening {
-    pub fn new(cx: &mut Context<Readest>) -> Self {
-        let filter = cx.new(|cx| Field::new("Filter voices", cx));
-        cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+    pub fn new() -> Self {
         Self {
             heard: None, spoken: Vec::new(), sheet: ListState::new(0, ListAlignment::Top, px(200.)).measure_all(), line: usize::MAX, glide: Roll::default(), put: 0., looks: None, held: None,
-            over: false, since: Instant::now(), card: Fade::new(300.), waits: None, filter, female: None,
+            over: false, since: Instant::now(), card: Fade::new(300.), waits: None,
         }
     }
 
@@ -403,7 +398,7 @@ impl Readest {
         let body = match view {
             View::Main => self.listen_main(&heard, window, cx).into_any_element(),
             View::Speed => div().pt_2().pb_4().child(self.speeds(cx)).into_any_element(),
-            View::Voice => ui::scrolls(div().flex_1(), div().id("voices").pb_4().px(px(2.)).child(self.listen_voices(&heard, cx))).into_any_element(),
+            View::Voice => ui::scrolls(div().flex_1(), div().id("voices").pb_4().px(px(2.)).child(self.listen_voices(&heard, window, cx))).into_any_element(),
             View::Timer => ui::scrolls(div().flex_1(), div().id("times").pb_4().children(TIMES.map(|(timer, name)| {
                 div().id(name).role(Role::Button).aria_label(name).w_full().px_2().py_2().flex().items_center().gap_2().rounded_lg().cursor_pointer().text_sm()
                     .child(div().size_6().flex().items_center().justify_center().when(timer == heard.timer, |el| el.child(icon("MdCheck", 16., t.text))))
@@ -572,50 +567,15 @@ impl Readest {
             .child(self.pull("Speed", 0., Held::Speed, cx)))
     }
 
-    fn listen_voices(&self, heard: &Heard, cx: &mut Context<Self>) -> Div {
-        let t = self.theme;
-        let Some(l) = self.reader.as_ref().map(|r| &r.listening) else { return div() };
-        let asked = l.filter.read(cx).text().trim().to_lowercase();
-        let all = speech::voices(&heard.lang);
-        let fits = |v: &Voice| {
-            l.female.is_none_or(|f| v.female == Some(f)) && (asked.is_empty() || format!("{} {} {}", v.name().0, v.language, v.name().1.unwrap_or("")).to_lowercase().contains(&asked))
-        };
-        let genders = [(None, "All"), (Some(true), "Female"), (Some(false), "Male")].map(|(female, name)| {
-            let on = l.female == female;
-            div().id(name).role(Role::RadioButton).aria_label(name).h(px(36.)).px_4().flex().items_center().rounded_full().text_size(px(12.)).font_weight(FontWeight::MEDIUM).cursor_pointer()
-                .map(|el| if on { el.bg(t.base300) } else { el.text_color(t.faint(0.6)) }).child(name)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(r) = &mut this.reader {
-                        r.listening.female = female;
-                    }
-                    cx.notify();
-                }))
-        });
-        let rows: Vec<AnyElement> = all.into_iter().filter(|v| fits(v)).map(|v| {
-            let ((name, more), on) = (v.name(), v.id == heard.voice);
-            let badge = v.female.map(|f| div().flex_none().px_2().rounded_full().text_xs().bg(t.base200).child(if f { "Female" } else { "Male" }));
-            let under = [Some(v.language), more].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-            div().id(v.id).role(Role::Button).aria_label(name).w_full().min_h(px(56.)).flex().items_center().gap_2().cursor_pointer()
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                    .child(div().flex().items_center().gap(px(6.)).child(name).children(badge))
-                    .child(div().truncate().text_size(px(12.)).text_color(t.faint(0.65)).child(under)))
-                .child(div().w_5().flex().justify_center().when(on, |el| el.child(icon("MdCheck", 20., t.text))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let Some(lang) = this.listens().map(|h| h.lang.clone()) else { return };
-                    let base = lang.split('-').next().unwrap_or(&lang).to_owned();
-                    this.set(|s| drop(s.tts_preferred_voices.insert(base, v.id.to_owned())));
-                    this.aloud(Aloud::Voice(lang, v.id.to_owned()));
-                    this.dialog = Some(Dialog::Listen(View::Main));
-                    cx.notify();
-                }))
-                .into_any_element()
-        }).collect();
-        let none = rows.is_empty().then(|| div().px_4().py_6().text_center().text_color(t.faint(0.7)).child("No voices match this filter"));
-        div().w_full().pt_1().flex().flex_col().gap_4()
-            .child(ui::input(&l.filter, &t).h(px(36.)))
-            .child(div().flex().child(div().flex().p(px(2.)).rounded_full().bg(t.base200).children(genders)))
-            .children(none)
-            .when(!rows.is_empty(), |el| el.child(div().child(ui::heading("Edge TTS", &t)).child(ui::card(rows, &t).border_1().border_color(t.base200))))
+    fn listen_voices(&self, heard: &Heard, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.voice_list(&heard.lang, Some(heard.voice), window, cx, |this, v, _| {
+            let Some(lang) = this.listens().map(|h| h.lang.clone()) else { return };
+            let base = lang.split('-').next().unwrap_or(&lang).to_owned();
+            this.set(|s| drop(s.tts_preferred_voices.insert(base, v.id.to_owned())));
+            this.aloud(Aloud::Voice(lang, v.id.to_owned()));
+            this.dialog = Some(Dialog::Listen(View::Main));
+        })
+        .pt_1()
     }
 }
 

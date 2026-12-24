@@ -581,6 +581,8 @@ settings! {
     tts_paragraph_gap: f32 = 0.3,
     /// By language, as `en`.
     tts_preferred_voices: std::collections::BTreeMap<String, String> = Default::default(),
+    /// As Readest keeps them: `edge-tts:en-US-AriaNeural`.
+    tts_favorite_voices: Vec<String> = Vec::new(),
     /// `word` or `sentence`.
     tts_highlight_granularity: String = "word".into(),
     tts_highlight_style: String = "highlight".into(),
