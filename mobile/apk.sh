@@ -18,7 +18,7 @@ cargo build --locked --profile "$profile" --target "$target" -p readest-android
 out=target/apk/$arch; rm -rf "$out"; mkdir -p "$out/classes" "$out/dex" "$out/lib/$abi"
 "$ndk/bin/llvm-strip" -o "$out/lib/$abi/libreadest_android.so" "target/$target/$profile/libreadest_android.so"
 java=$(cargo metadata --format-version 1 --locked | python3 -c "import json,sys,os; print(next(os.path.dirname(p['manifest_path']) for p in json.load(sys.stdin)['packages'] if p['name']=='gpui-mobile'))")/src
-javac -nowarn -source 8 -target 8 -classpath "$platform" -d "$out/classes" "$java"/android/java/dev/gpui/mobile/{GpuiInputActivity,GpuiPathPicker}.java "$java"/packages/clipboard/java/dev/gpui/mobile/*.java
+javac -nowarn -source 8 -target 8 -classpath "$platform" -d "$out/classes" "$java"/android/java/dev/gpui/mobile/{GpuiInputActivity,GpuiPathPicker,GpuiPlatformView}.java "$java"/packages/clipboard/java/dev/gpui/mobile/*.java
 "$tools/d8" --release --min-api $least --lib "$platform" --output "$out/dex" $(find "$out/classes" -name '*.class')
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' mobile/Cargo.toml | head -1)
 "$tools/aapt2" link -o "$out/bare.apk" -I "$platform" --manifest mobile/AndroidManifest.xml --min-sdk-version $least --target-sdk-version 35 --version-code "${VERSION_CODE:-1}" --version-name "$version"
