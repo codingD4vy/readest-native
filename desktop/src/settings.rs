@@ -154,7 +154,7 @@ impl Readest {
     }
 
     /// The value something has, which opens the others.
-    fn value(
+    pub fn value(
         &self, can: bool, id: impl Into<SharedString>, now: &str, options: Options, cx: &mut Context<Self>,
         set: impl Fn(&mut Self, String, &mut Context<Self>) + Clone + 'static,
     ) -> Div {

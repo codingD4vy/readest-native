@@ -15,6 +15,7 @@ use gpui::{
 };
 use readest_core::{
     cfi,
+    epub::TocItem,
     library::Note,
     reader::{Ask, Spot},
     search::{self, Found},
@@ -30,8 +31,11 @@ pub enum Tab {
 
 pub struct Side {
     pub tab: Tab,
-    /// The rows of the contents.
+    /// The rows of the contents, and which entries those are: some are folded away.
     pub list: ListState,
+    listed: Vec<usize>,
+    unfolded: HashSet<usize>,
+    sorted: bool,
     /// The rows of the notes, bookmarks or search results.
     rows: ListState,
     searching: bool,
@@ -50,6 +54,48 @@ enum Row {
     Note(Box<Note>),
 }
 
+/// The entries of the contents that this one is under.
+fn around(all: &[TocItem], of: Option<usize>) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    if let Some(mut i) = of.filter(|&i| i < all.len()) {
+        while let Some(up) = (0..i).rev().find(|&k| all[k].depth < all[i].depth) {
+            out.insert(up);
+            i = up;
+        }
+    }
+    let one = all.iter().filter(|c| c.depth == 0).count() == 1 && all.len() > 1;
+    if out.is_empty() && one {
+        out.insert(0);
+    }
+    out
+}
+
+/// The entries that are seen, in their order: those under one that is open; by their pages, if those are given.
+fn listed(all: &[TocItem], open: &HashSet<usize>, by: Option<&[u64]>) -> Vec<usize> {
+    fn go(all: &[TocItem], open: &HashSet<usize>, by: Option<&[u64]>, from: usize, to: usize, out: &mut Vec<usize>) {
+        // Each with what is under it.
+        let mut parts: Vec<(usize, usize)> = Vec::new();
+        for i in from..to {
+            match parts.last_mut() {
+                Some(p) if all[i].depth > all[p.0].depth => p.1 = i + 1,
+                _ => parts.push((i, i + 1)),
+            }
+        }
+        if let Some(by) = by {
+            parts.sort_by_key(|p| by.get(p.0).copied().unwrap_or(0));
+        }
+        for (i, end) in parts {
+            out.push(i);
+            if open.contains(&i) {
+                go(all, open, by, i + 1, end, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(all, open, by, 0, all.len(), &mut out);
+    out
+}
+
 impl Side {
     pub fn new(window: &mut Window, cx: &mut Context<Readest>) -> Self {
         let field = cx.new(|cx| Field::new("Search...", cx));
@@ -66,7 +112,7 @@ impl Side {
         })
         .detach();
         let list = || ListState::new(0, ListAlignment::Top, px(400.));
-        Self { tab: Tab::Contents, list: list(), rows: list(), searching: false, field, found: Arc::default(), closed: HashSet::new(), task: None }
+        Self { tab: Tab::Contents, list: list(), listed: Vec::new(), unfolded: HashSet::new(), sorted: false, rows: list(), searching: false, field, found: Arc::default(), closed: HashSet::new(), task: None }
     }
 
     /// The one after this.
@@ -87,13 +133,39 @@ impl Side {
     }
 
     /// The page turned; into another chapter, that comes into view.
-    pub fn turned(&mut self, contents: Option<usize>, chapter: bool) {
-        let Some(i) = contents else { return };
-        let count = self.list.item_count();
-        if chapter {
+    pub fn turned(&mut self, contents: Option<usize>, chapter: bool, all: &[TocItem], numbers: &[u64]) {
+        if !chapter && contents.is_some() {
+            return;
+        }
+        self.unfolded = around(all, contents);
+        self.lists(all, numbers);
+        if let Some(row) = contents.and_then(|i| self.listed.iter().position(|&l| l == i)) {
             // The row for where the reader is moved.
-            self.list.reset(count);
-            self.list.scroll_to(gpui::ListOffset { item_ix: i.saturating_sub(4), offset_in_item: px(0.) });
+            self.list.scroll_to(gpui::ListOffset { item_ix: row.saturating_sub(4), offset_in_item: px(0.) });
+        }
+    }
+
+    /// The rows of the contents anew.
+    fn lists(&mut self, all: &[TocItem], numbers: &[u64]) {
+        self.listed = listed(all, &self.unfolded, self.sorted.then_some(numbers));
+        self.list.reset(self.listed.len());
+    }
+
+    /// Opens an entry of the contents that has others under it, or closes it.
+    fn fold(&mut self, i: usize, all: &[TocItem], numbers: &[u64]) {
+        if !self.unfolded.remove(&i) {
+            self.unfolded.insert(i);
+        }
+        let at = self.list.logical_scroll_top();
+        self.lists(all, numbers);
+        self.list.scroll_to(at);
+    }
+
+    /// By page, or as the book has them.
+    pub fn sort(&mut self, sorted: bool, all: &[TocItem], numbers: &[u64]) {
+        if self.sorted != sorted || self.listed.is_empty() {
+            self.sorted = sorted;
+            self.lists(all, numbers);
         }
     }
 
@@ -250,13 +322,31 @@ impl Readest {
                     } else {
                         ui::item("Export Annotations", "", &t).opacity(0.4).cursor_default()
                     };
+                    let marked = r.notes.iter().filter(|n| n.kind == "annotation").count();
+                    let clear = match marked {
+                        0 => ui::item("Clear Annotations", "", &t).opacity(0.4).cursor_default(),
+                        _ => self.pick("Clear Annotations", "", cx, move |this, _, _| this.dialog = Some(crate::dialogs::Dialog::Clear(marked))),
+                    };
+                    let sorted = self.settings.sorted_t_o_c;
                     el.child(ui::drop_down(
                         Anchor::TopCenter,
                         ui::menu(&t)
                             .min_w(px(220.))
-                            .child(self.pick("Show Book Details", "", cx, move |this, _, cx| this.show_details(&hash, cx)))
-                            .child(export)
+                            .child(self.pick("Book Details", "", cx, move |this, _, cx| this.show_details(&hash, cx)))
                             .children(self.link_items(cx))
+                            .child(ui::rule(&t))
+                            .child(self.pick("Proofread", "", cx, |this, _, cx| this.show_rules(cx)))
+                            .child(ui::rule(&t))
+                            .child(export)
+                            .child(clear)
+                            .child(self.pick("Sort TOC by Page", ui::check(sorted), cx, move |this, _, _| {
+                                this.set(|s| s.sorted_t_o_c = !sorted);
+                                if let Some(r) = &mut this.reader {
+                                    let (all, numbers) = (r.contents.clone(), r.numbers.clone());
+                                    r.side.sort(!sorted, &all, &numbers);
+                                }
+                            }))
+                            .child(self.pick("Reload Page", "", cx, |this, _, _| this.ask(Ask::Reload)).child(div().text_xs().text_color(t.faint(0.6)).child("Shift+R")))
                             .child(ui::rule(&t))
                             .child(self.pick("About Readest", "", cx, |this, _, _| this.show_about())),
                     ))
@@ -382,12 +472,26 @@ impl Readest {
         let state = r.side.list.clone();
         let lines = list(
             state.clone(),
-            cx.processor(move |this, i: usize, _, cx| {
+            cx.processor(move |this, row: usize, _, cx| {
                 let Some(r) = &this.reader else { return div().into_any_element() };
+                let Some(&i) = r.side.listed.get(row) else { return div().into_any_element() };
                 let Some(entry) = r.contents.get(i) else { return div().into_any_element() };
                 let page = r.page.as_ref();
                 let here = page.is_some_and(|p| p.contents == Some(i));
-                let inset = px(20. + 16. * entry.depth as f32);
+                let inset = px(12. * (entry.depth as f32 + 1.));
+                let more = r.contents.get(i + 1).is_some_and(|c| c.depth > entry.depth).then(|| {
+                    let open = r.side.unfolded.contains(&i);
+                    div().id("fold").role(gpui::Role::Button).aria_label(if open { "Collapse" } else { "Expand" }).flex_none().p_3().m(px(-12.)).cursor_pointer()
+                        .child(icon("Triangle", 8., t.text).when(open, |el| el.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.25)))))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(r) = &mut this.reader {
+                                let (all, numbers) = (r.contents.clone(), r.numbers.clone());
+                                r.side.fold(i, &all, &numbers);
+                            }
+                            cx.notify();
+                        }))
+                });
                 let number = |n: Option<u64>| div().flex_none().pl(px(2.)).pr_1().text_xs().line_height(px(16.)).text_color(t.faint(0.5)).children(n.map(|n| n.to_string()));
                 let line = div()
                     .id(i)
@@ -406,7 +510,8 @@ impl Readest {
                             .rounded_md()
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.base300.opacity(0.75)))
-                            .child(div().flex_1().min_w_0().mr(px(-3.)).child(entry.label.clone()))
+                            .children(more)
+                            .child(div().ml_2().flex_1().min_w_0().mr(px(-3.)).child(entry.label.clone()))
                             .child(number(r.numbers.get(i).copied()))
                             .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Contents(i), cx))),
                     )
@@ -414,7 +519,7 @@ impl Readest {
                         el.child(
                             div()
                                 .mt(px(1.))
-                                .pl(px(20.))
+                                .pl(px(12. * (entry.depth as f32 + 1.) + 8.))
                                 .py_2()
                                 .flex()
                                 .items_center()
@@ -623,5 +728,20 @@ impl Readest {
             )
             .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Go(Spot::Note(go.clone())), cx)))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contents_fold() {
+        let all: Vec<TocItem> = [0, 1, 2, 1, 0, 1].into_iter().map(|depth| TocItem { label: String::new(), section: 0, fragment: None, depth }).collect();
+        assert_eq!(around(&all, Some(2)), HashSet::from([0, 1]));
+        assert_eq!(listed(&all, &around(&all, Some(2)), None), [0, 1, 2, 3, 4]);
+        assert_eq!(listed(&all, &HashSet::new(), None), [0, 4]);
+        assert_eq!(listed(&all, &HashSet::from([0]), Some(&[5, 9, 9, 6, 1, 2])), [4, 0, 3, 1]);
+        assert_eq!(around(&all[..4], None), HashSet::from([0]));
     }
 }

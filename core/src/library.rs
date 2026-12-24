@@ -625,6 +625,10 @@ settings! {
     reading_ruler_style: String = "band".into(),
     reading_ruler_line_color: String = "#808080".into(),
     reading_ruler_line_thickness: f32 = 2.0,
+    /// The contents by their pages.
+    sorted_t_o_c: bool = false,
+    /// Words replaced in every book.
+    proofread_rules: Vec<crate::proofread::Rule> = Vec::new(),
     kosync: crate::kosync::Kosync = Default::default(),
     readwise: crate::readwise::Readwise = Default::default(),
     opds_catalogs: Vec<crate::opds::Catalog> = Vec::new(),
@@ -671,7 +675,7 @@ const VIEW: &[&str] = &[
     "showInstantDrawButton", "copyWithCitation", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
     "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
     "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
-    "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed",
+    "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC",
 ];
 
 /// Those that are only ever the book's.
@@ -837,6 +841,23 @@ impl Library {
             }
         }
         settings.map_or_else(|| self.settings.clone(), |s| Settings { replicas: self.settings.replicas.clone(), ..s })
+    }
+
+    /// Something else that a book has of its own among its settings.
+    pub fn of_book(&self, hash: &str, key: &str) -> Option<Value> {
+        self.open.get(hash)?.config().rest.get(OWN)?.get(key).cloned()
+    }
+
+    pub fn set_of_book(&mut self, hash: &str, key: &str, value: Value) {
+        let Some(open) = self.open.get(hash).cloned() else { return };
+        {
+            let mut config = open.config();
+            let own = config.rest.entry(OWN).or_insert_with(|| Value::Object(Map::new()));
+            if let Some(own) = own.as_object_mut() {
+                own.insert(key.into(), value);
+            }
+        }
+        self.save(Save::Config(open));
     }
 
     /// Changes settings while a book is open: for all books, or for that one if the reader said so

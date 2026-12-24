@@ -24,11 +24,12 @@ const fn action(id: &'static str, keys: &'static [&'static str], label: &'static
 const SECTIONS: [&str; 7] = ["General", "Navigation", "Text to Speech", "Selection", "Zoom", "Window", "Notes"];
 
 /// In the order they are asked: the first that has something to do does it.
-pub const ACTIONS: [Action; 50] = [
+pub const ACTIONS: [Action; 51] = [
     action("onSwitchSideBar", &["ctrl+Tab", "alt+Tab"], "Switch Sidebar Tab", "General"),
     action("onToggleSideBar", &["s"], "Toggle Sidebar", "General"),
     action("onOpenTableOfContents", &[], "Toggle Table of Contents", "General"),
     action("onToggleNotebook", &["n"], "Toggle Notebook", "General"),
+    action("onReloadPage", &["shift+r"], "Reload Page", "General"),
     action("onShowSearchBar", &["ctrl+f"], "Search in Book", "General"),
     action("onToggleScrollMode", &["shift+j"], "Toggle Scroll Mode", "General"),
     action("onToggleSelectMode", &["shift+s"], "Toggle Select Mode", "General"),

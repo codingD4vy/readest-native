@@ -42,6 +42,10 @@ pub enum Dialog {
     Catalog,
     /// Which of two places a book is at.
     Conflict,
+    /// What is replaced in the book.
+    Rules,
+    /// So many highlights are to go.
+    Clear(usize),
     /// A text as a code to be photographed.
     Code(std::sync::Arc<gpui::RenderImage>),
 }
@@ -199,6 +203,8 @@ impl Readest {
             Dialog::Keep(k) => self.render_keep(k, window, cx),
             Dialog::Naming => self.render_naming(cx)?,
             Dialog::Conflict => self.render_conflict(cx)?,
+            Dialog::Rules => self.render_rules(cx)?,
+            &Dialog::Clear(count) => self.render_clear(count, cx),
             Dialog::Code(code) => self.panel("Share as QR Code", 448., div().p_4().flex().justify_center().child(gpui::img(code.clone()).size(px(400.))), cx),
             Dialog::Catalogs => self.render_catalogs(cx),
             Dialog::Catalog => self.render_catalog_form(cx)?,
@@ -467,6 +473,20 @@ impl Readest {
                     }))),
             );
         self.low(inside, cx)
+    }
+
+    fn render_clear(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let body = div().px_6().pb_6().flex().flex_col().gap_6().child(div().text_center().child(format!("Are you sure to clear all {count} highlights and notes?"))).child(
+            div().flex().justify_end().gap_2()
+                .child(ui::plate("Cancel", t.base200, t.text, &t).on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))))
+                .child(ui::plate("Confirm", theme::hsla(0xef4444), gpui::white(), &t).on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_dialog(window, cx);
+                    this.ask(readest_core::reader::Ask::ClearNotes);
+                    this.say(format!("Cleared {count} highlights and notes."), false, cx);
+                }))),
+        );
+        self.panel("Clear Annotations", 448., body, cx)
     }
 
     fn render_delete(&self, books: &[String], device_only: bool, cx: &mut Context<Self>) -> AnyElement {

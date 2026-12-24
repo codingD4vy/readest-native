@@ -40,12 +40,13 @@ icons! {
     "PiUserCircleCheck" "RiArrowGoBackLine" "RiArrowGoForwardLine" "RiArrowLeftDoubleLine" "RiArrowLeftSLine"
     "RiArrowRightDoubleLine" "RiArrowRightSLine" "RiBook3Line" "RiBookOpenLine" "RiBookReadLine" "RiBookmark3Line"
     "RiBookmarkFill" "RiBookmarkLine" "RiCheckboxCircleFill" "RiCloseLine" "RiDashboardLine" "RiDatabase2Line"
-    "RiDeleteBinLine" "RiDiscordLine" "RiDownloadCloud2Line" "RiEraserLine" "RiErrorWarningFill" "RiFolderOpenLine"
-    "RiFontSize" "RiLoader2Line" "RiMarkPenLine" "RiMarkdownLine" "RiPencilLine" "RiQuillPenLine" "RiRssLine"
-    "RiSave3Line" "RiShareLine" "RiSparkling2Line" "RiTranslate2" "RiUploadCloud2Line" "RiVoiceAiFill"
-    "TbArrowAutofitHeight" "TbArrowAutofitWidth" "TbArrowBarToRight" "TbCarouselHorizontal" "TbCarouselVertical"
-    "TbColumns1" "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "Triangle" "VscLibrary"
-    "VscSymbolColor" "WinClose" "WinMax" "WinMin" "WinRestore"
+    "RiDeleteBin7Line" "RiDeleteBinLine" "RiDiscordLine" "RiDownloadCloud2Line" "RiEditLine" "RiEraserLine"
+    "RiErrorWarningFill" "RiFolderOpenLine" "RiFontSize" "RiListSettingsLine" "RiLoader2Line" "RiMarkPenLine"
+    "RiMarkdownLine" "RiPencilLine" "RiQuillPenLine" "RiRssLine" "RiSave3Line" "RiShareLine" "RiSparkling2Line"
+    "RiTranslate2" "RiUploadCloud2Line" "RiVoiceAiFill" "TbArrowAutofitHeight" "TbArrowAutofitWidth"
+    "TbArrowBarToRight" "TbCarouselHorizontal" "TbCarouselVertical" "TbColumns1" "TbColumns2" "TbLayoutSidebar"
+    "TbLayoutSidebarFilled" "TbSunMoon" "Triangle" "VscLibrary" "VscSymbolColor" "WinClose" "WinMax" "WinMin"
+    "WinRestore"
 }
 
 impl AssetSource for Assets {

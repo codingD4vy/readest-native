@@ -99,7 +99,7 @@ fn grid(count: usize) -> (usize, usize) {
 }
 
 /// What can be done with what is selected, in Readest's order.
-pub const TOOLS: [Tool; 10] = [
+pub const TOOLS: [Tool; 11] = [
     Tool { id: "copy", label: "Copy", icon: "FiCopy" },
     Tool { id: "copylink", label: "Copy Link", icon: "FiLink" },
     Tool { id: "highlight", label: "Highlight", icon: "PiHighlighterFill" },
@@ -109,6 +109,7 @@ pub const TOOLS: [Tool; 10] = [
     Tool { id: "contextdictionary", label: "Context Dictionary", icon: "LuSparkles" },
     Tool { id: "translate", label: "Translate", icon: "BsTranslate" },
     Tool { id: "tts", label: "Speak", icon: "FaHeadphones" },
+    Tool { id: "proofread", label: "Proofread", icon: "IoIosBuild" },
     Tool { id: "shareqr", label: "Share as QR Code", icon: "MdQrCode2" },
 ];
 
@@ -527,7 +528,8 @@ impl Readest {
             "dictionary" => self.look_up_selection(None, window, cx),
             "contextdictionary" if self.account.is_none() => self.say("Sign in to use it.", true, cx),
             "contextdictionary" => self.look_up_selection(Some(readest_core::dictionary::CONTEXT), window, cx),
-            "copylink" => self.ask(Ask::Link),
+            "copylink" => self.copy_link(cx),
+            "proofread" => self.proofread_selection(window, cx),
             "shareqr" => self.show_code(cx),
             "translate" => self.translate_selection(cx),
             "tts" => self.speak(true, cx),

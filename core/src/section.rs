@@ -228,6 +228,7 @@ impl Section {
             HtmlDocument::from_html(&source, config)
         };
         doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(&style::frame(g)));
+        crate::proofread::apply(&mut doc, &style.settings.proofread_rules, index);
         crate::marked::mark(&mut doc, style);
         crate::prepare::prepare(&mut doc, style, g.text_width, g.text_height);
         doc
@@ -508,8 +509,10 @@ impl Section {
             tail += if tail.is_empty() { t.get(b.offset..).unwrap_or_default() } else { t };
         }
         let plain = |t: String| t.split_whitespace().collect::<Vec<_>>().join(" ");
-        let before = plain(format!("{} {head}", beside(first, false).unwrap_or_default()));
-        let after = plain(format!("{tail} {}", beside(last, true).unwrap_or_default()));
+        // Whether a space is between is kept.
+        let (apart, ends) = (head.ends_with(char::is_whitespace), tail.starts_with(char::is_whitespace));
+        let before = plain(format!("{} {head}", beside(first, false).unwrap_or_default())) + if apart { " " } else { "" };
+        let after = format!("{}{}", if ends { " " } else { "" }, plain(format!("{tail} {}", beside(last, true).unwrap_or_default())));
         let long = before.chars().count();
         (before.chars().skip(long.saturating_sub(1000)).collect(), after.chars().take(1000).collect())
     }

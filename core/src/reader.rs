@@ -40,8 +40,10 @@ pub enum Ask {
     Style(Box<PageStyle>),
     /// Screens on (1) or back (-1).
     Turn(isize),
-    /// The address of what is selected is asked for.
-    Link,
+    /// All highlights go.
+    ClearNotes,
+    /// The page is made anew.
+    Reload,
     /// What the book's notebook says now; and what is selected goes there.
     Notebook(String),
     Excerpt,
@@ -138,8 +140,6 @@ pub enum Tell<P> {
     Page(Box<Page<P>>),
     /// The strip is to be moved this far, in a while: a turn, where those are animated.
     Glide(f32),
-    /// A note at what is selected, to link to.
-    Link(Box<Note>),
     /// A place as KOReader has it, and how far through the book.
     KoWhere(String, f64),
     /// Where another app was: whether the place was found, its page and the one shown, of so many; whether that is newer than
@@ -298,6 +298,8 @@ pub struct Selection {
     pub in_note: bool,
     /// What is before and after it.
     pub around: (String, String),
+    /// Its place, but not in a PDF.
+    pub cfi: String,
 }
 
 /// Opens the book at `path`, with its place and notes in `open`. `picture` turns pixels into what
@@ -660,12 +662,13 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Bookmark => self.bookmark(),
             Ask::Notebook(text) => self.write_notebook(text),
             Ask::Excerpt => self.excerpt(),
-            Ask::Link => {
-                if let Some(part) = self.selected.clone() && let Some(note) = self.note_of("annotation", &part)? {
-                    let known = self.open.config().booknotes.iter().find(|n| n.is_shown() && !n.cfi.is_empty() && n.cfi == note.cfi).cloned();
-                    (self.tell)(Tell::Link(Box::new(known.unwrap_or(note))));
-                }
-                Ok(())
+            Ask::ClearNotes => {
+                self.open.config().booknotes.iter_mut().filter(|n| n.kind == "annotation" && n.is_shown()).for_each(Note::delete);
+                self.noted()
+            }
+            Ask::Reload => {
+                self.look.clear();
+                self.restyle(self.style.clone())
             }
             Ask::Draw(dots, marker, color, width) => self.draw(dots, marker, color, width),
             Ask::Erase(way, radius) => self.erase(&way, radius),
@@ -714,7 +717,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let sheet = style::sheet(style, &g);
                 // What its pictures are drawn with is in no sheet.
                 let colors = (style.paper, style.ink, s.invert_img_color_in_dark, s.override_color, s.transparent_image_background, s.remove_blank_lines, &s.ignore_publisher_fonts);
-                format!("{g:?} {} {} {} {} {} {colors:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
+                let rules: Vec<_> = s.proofread_rules.iter().filter(|r| r.enabled && !r.only_for_tts).collect();
+                format!("{g:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
             }
             Doc::Pdf { .. } => format!(
                 "{} {} {} {} {} {} {} {} {} {} {} {} {:?}",
@@ -1578,19 +1582,19 @@ impl<'a, P: Clone> Reader<'a, P> {
             (self.tell)(Tell::Selection(None));
             return Ok(());
         };
-        let around = match &part {
-            Part::Epub(i, a, b) => {
-                let section = self.section(*i)?;
-                let (a, b) = section.in_order(*a, *b);
-                section.around(a, b)
-            }
-            Part::Note(a, b) => self.over_page.as_ref().map(|o| { let (a, b) = o.section.in_order(*a, *b); o.section.around(a, b) }).unwrap_or_default(),
+        let of = |section: &Section, a: Place, b: Place| {
+            let (a, b) = section.in_order(a, b);
+            (section.around(a, b), section.cfi(a, b).unwrap_or_default())
+        };
+        let (around, cfi) = match &part {
+            Part::Epub(i, a, b) => of(self.section(*i)?, *a, *b),
+            Part::Note(a, b) => self.over_page.as_ref().map(|o| of(&o.section, *a, *b)).unwrap_or_default(),
             Part::Pdf(page, range) => {
                 let text = self.text(*page);
-                (text.text_of(&(range.start.saturating_sub(1000)..range.start)), text.text_of(&(range.end..range.end + 1000)))
+                ((text.text_of(&(range.start.saturating_sub(1000)..range.start)), text.text_of(&(range.end..range.end + 1000))), String::new())
             }
         };
-        let selection = Selection { text: self.text_of(&part)?, rects: self.rects(&part)?, in_note: matches!(part, Part::Note(..)), around };
+        let selection = Selection { text: self.text_of(&part)?, rects: self.rects(&part)?, in_note: matches!(part, Part::Note(..)), around, cfi };
         (self.tell)(Tell::Selection(Some(selection)));
         Ok(())
     }

@@ -30,6 +30,7 @@ const ROOM: f32 = 10.;
 pub enum Over {
     Words(Lookup),
     Translation(Translating),
+    Proof(crate::proofread::Proofing),
 }
 
 /// An entry, painted.
@@ -75,7 +76,7 @@ pub struct Translating {
 }
 
 /// Where a popup of this size goes for a selection: its corner, whether it is above, and where its triangle is.
-fn beside(at: &[Rect], (width, height): (f32, f32), page: (f32, f32)) -> Option<(f32, f32, bool, f32)> {
+pub fn beside(at: &[Rect], (width, height): (f32, f32), page: (f32, f32)) -> Option<(f32, f32, bool, f32)> {
     let (first, last) = (at.first()?, at.last()?);
     let (above, below) = (first.y - 12., last.y + last.height + 6.);
     let up = above > page.1 - below;
@@ -101,7 +102,7 @@ impl Readest {
         let lang = r.languages.first().cloned().unwrap_or_default();
         let (before, after) = r.selection.as_ref().map(|s| s.around.clone()).unwrap_or_default();
         let into = Some(self.settings.translate_target_lang.clone()).filter(|l| !l.is_empty()).unwrap_or_else(own_lang);
-        let passage = Passage { text: text.trim().into(), before, after, lang: lang.clone(), into, title: r.book.title.clone(), author: r.book.author.clone() };
+        let passage = Passage { text: text.trim().into(), before: before.trim().into(), after: after.trim().into(), lang: lang.clone(), into, title: r.book.title.clone(), author: r.book.author.clone() };
         self.look_up(vec![text.trim().to_owned()], lang, at, (only, passage), window, cx);
     }
 
@@ -343,6 +344,7 @@ impl Readest {
         match r.over.as_ref()? {
             Over::Words(l) => self.render_lookup(l, (r.style.width, r.style.height), window, cx),
             Over::Translation(t) => self.render_translation(t, (r.style.width, r.style.height), cx),
+            Over::Proof(p) => self.render_proof(p, (r.style.width, r.style.height), cx),
         }
     }
 
@@ -411,7 +413,7 @@ impl Readest {
         (title, body)
     }
 
-    fn with_triangle(&self, popup: Div, up: bool, middle: f32, is: &Rect, hidden: bool) -> AnyElement {
+    pub fn with_triangle(&self, popup: Div, up: bool, middle: f32, is: &Rect, hidden: bool) -> AnyElement {
         let triangle = crate::page::arrow(up, crate::page::popup_color(&self.theme)).left(px(middle - 7.)).top(px(if up { is.y + is.height - 1. } else { is.y - 6. }));
         div().absolute().size_full().top_0().left_0().child(popup).when(!hidden, |el| el.child(triangle)).into_any_element()
     }
@@ -531,7 +533,7 @@ fn on_link(links: &[(Rect, String)], at: Point<Pixels>) -> Option<String> {
     links.iter().find(|l| l.0.contains(f32::from(at.x), f32::from(at.y))).map(|l| l.1.clone())
 }
 
-fn frame(t: &Theme) -> Div {
+pub fn frame(t: &Theme) -> Div {
     let back = crate::page::popup_color(t);
     div().absolute().occlude().overflow_hidden().rounded_lg().border_1().border_color(if t.eink { t.text } else { t.faint(0.2) }).bg(back).text_color(t.text).raised(t, 18., 40., 0.25).text_size(px(16.)).font_weight(FontWeight::NORMAL)
 }

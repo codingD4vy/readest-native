@@ -220,6 +220,12 @@ impl Readest {
             let root = cx.global::<crate::windows::Common>().root.join("Cache").join("tts");
             say = speech::kept::kept(say, root, &r.book.hash, (s.tts_cache_megabytes as u64) << 20);
         }
+        // Words that are only said another way.
+        let rules: Vec<_> = self.reader.iter().flat_map(|r| &r.rules).filter(|r| r.only_for_tts && r.enabled).cloned().collect();
+        if !rules.is_empty() {
+            let plain = say;
+            say = Arc::new(move |text, lang, voice| plain(&readest_core::proofread::said(&rules, text), lang, voice));
+        }
         self.aloud(Aloud::Start(Box::new(Voicing {
             say,
             device: player::device(),

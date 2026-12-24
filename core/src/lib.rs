@@ -16,6 +16,7 @@ pub mod marked;
 pub mod opds;
 pub mod pdf;
 mod prepare;
+pub mod proofread;
 pub mod reader;
 pub mod readwise;
 pub mod replica;

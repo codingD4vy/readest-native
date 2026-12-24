@@ -134,6 +134,8 @@ pub struct Reader {
     pub ruler: crate::ruler::Ruler,
     pub links: crate::integrations::Links,
     pub notebook: crate::notebook::Notebook,
+    /// What is replaced in the book, in every book or in this.
+    pub rules: Vec<readest_core::proofread::Rule>,
     _news: Task<()>,
 }
 
@@ -164,11 +166,12 @@ pub fn picture(image: Image) -> Arc<RenderImage> {
 
 impl Reader {
     pub fn open(app: &Readest, book: Book, window: &mut Window, cx: &mut Context<Readest>) -> Result<Self, String> {
-        let (path, open) = {
+        let (path, open, rules) = {
             let mut library = lock(&app.library);
-            (library.book_path(&book), library.open_book(&book.hash)?)
+            (library.book_path(&book), library.open_book(&book.hash)?, library.rules(&book.hash))
         };
-        let style = app.page_style(window);
+        let mut style = app.page_style(window);
+        style.settings.proofread_rules = rules.clone();
         let (sender, mut told) = news::unbounded();
         let asks = reader::open(path.clone(), open, style.clone(), picture, move |t| drop(sender.unbounded_send(t)));
         app.sync.ask(Do::Opened(book.hash.clone(), asks.clone()));
@@ -193,7 +196,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), _news: news,
+            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), rules, _news: news,
         })
     }
 
@@ -304,6 +307,9 @@ impl Readest {
         let room = Self::room(window);
         let t = Theme::of(&self.settings, true, window);
         let mut settings = Settings { replicas: Default::default(), synced_at: 0, last_synced_at_books: 0, ..self.settings.clone() };
+        if let Some(r) = &self.reader {
+            settings.proofread_rules = r.rules.clone();
+        }
         if self.reader.as_ref().is_some_and(|r| r.drawing.is_some()) {
             // The text makes room for the tools.
             settings.margin_bottom_px = settings.margin_bottom_px.max(FOOTER + 8.);
@@ -348,10 +354,16 @@ impl Readest {
         let Some(r) = &mut self.reader else { return };
         match tell {
             Tell::Opened { contents, fixed, printed, languages } => {
-                r.side.list.reset(contents.len());
+                r.side.sort(self.settings.sorted_t_o_c, &contents, &[]);
                 (r.contents, r.fixed, r.printed, r.languages) = (Arc::new(contents), fixed, printed, languages);
             }
-            Tell::Numbers { contents, ticks } => (r.numbers, r.ticks) = (Arc::new(contents), Arc::new(ticks)),
+            Tell::Numbers { contents, ticks } => {
+                (r.numbers, r.ticks) = (Arc::new(contents), Arc::new(ticks));
+                if self.settings.sorted_t_o_c {
+                    let (all, numbers) = (r.contents.clone(), r.numbers.clone());
+                    r.side.turned(r.page.as_ref().and_then(|p| p.contents), true, &all, &numbers);
+                }
+            }
             Tell::Glide(by) => r.glide.turn(by),
             Tell::Sample { voice, text, lang } => self.play_sample(voice, text, lang, cx),
             Tell::Page(page) => {
@@ -362,7 +374,8 @@ impl Readest {
                 }
                 let here = r.page.as_ref().map(|p| (p.contents, p.number));
                 if here != Some((page.contents, page.number)) {
-                    r.side.turned(page.contents, here.is_none_or(|h| h.0 != page.contents));
+                    let (all, numbers) = (r.contents.clone(), r.numbers.clone());
+                    r.side.turned(page.contents, here.is_none_or(|h| h.0 != page.contents), &all, &numbers);
                 }
                 if page.jumps > r.page.as_ref().map_or(0, |p| p.jumps) && let Some(from) = page.back {
                     r.way = Some(Way { from, to: page.contents, forward: false, _until: Self::soon(cx) });
@@ -429,11 +442,6 @@ impl Readest {
                 self.shelf.stale = true;
                 self.sync.ask(Do::Changed);
                 self.place_moved();
-            }
-            Tell::Link(note) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(readest_core::readwise::app_link(&r.book.hash, &note)));
-                r.close_popups();
-                self.say("Copied to clipboard", false, cx);
             }
             Tell::Synced => self.hint("Reading Progress Synced", cx),
             tell @ (Tell::KoWhere(..) | Tell::KoRemote { .. }) => self.linked(tell, cx),
@@ -508,6 +516,7 @@ impl Readest {
                 r.side.next_tab();
                 self.set(|s| s.is_side_bar_visible = true);
             }
+            "onReloadPage" => self.ask(Ask::Reload),
             "onToggleNotebook" => self.toggle_notebook(cx),
             "onToggleSideBar" => self.set(|s| s.is_side_bar_visible = !s.is_side_bar_visible),
             "onOpenTableOfContents" => {
@@ -596,6 +605,17 @@ impl Readest {
                 s.default_font_size = to.clamp(s.minimum_font_size, 120.);
             });
         }
+    }
+
+    /// Copies a link to what is selected, which opens it in Readest.
+    pub fn copy_link(&mut self, cx: &mut Context<Self>) {
+        let Some(r) = &mut self.reader else { return };
+        let known = r.shown().and_then(|h| r.notes.iter().find(|n| n.id == h.id)).cloned();
+        let selected = r.selection.as_ref().map(|s| r.notes.iter().find(|n| !n.cfi.is_empty() && n.cfi == s.cfi).cloned().unwrap_or_else(|| readest_core::library::Note::new("annotation", s.cfi.clone(), s.text.clone())));
+        let Some(note) = known.or(selected) else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(readest_core::readwise::app_link(&r.book.hash, &note)));
+        r.close_popups();
+        self.say("Copied to clipboard", false, cx);
     }
 
     pub fn copy(&mut self, cx: &mut Context<Self>) {

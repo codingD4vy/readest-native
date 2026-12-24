@@ -22,6 +22,7 @@ mod media;
 mod motion;
 mod notebook;
 mod page;
+mod proofread;
 mod reader;
 mod ruler;
 mod settings;
@@ -157,6 +158,7 @@ pub struct Readest {
     /// A catalog on the web that is looked through, where the shelf is; and one that is written.
     pub browser: Option<catalogs::Browser>,
     pub form: Option<catalogs::Form>,
+    pub ruling: Option<proofread::Ruling>,
     pub learning: Option<keys::Learning>,
     /// The books' metadata is read again: how far that is.
     refreshing: Option<SharedString>,
@@ -211,7 +213,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, joining: None, prompt, browser: None, form: None,
+            naming: None, joining: None, prompt, browser: None, form: None, ruling: None,
             learning: None,
             alone: book.is_some(),
             changed: false,
