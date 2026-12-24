@@ -1,6 +1,8 @@
 # Readest Native
 
-Readest without a browser, in Rust: its library, reader, settings and sync, for EPUB and PDF. The desktop app is drawn by GPUI. Pages of EPUBs are laid out by Blitz and painted by vello_cpu, pages of PDFs are painted by hayro. No webview, no JavaScript. The screens, words, icons and colors follow Readest's nightly (`f1a5861`).
+**Unofficial.** This is not made or supported by the makers of [Readest](https://github.com/readest/readest), so please don't take its bugs to them. It is early: keep a backup of a library you care about.
+
+Readest without a browser, in Rust: its library, reader, settings and sync, for EPUB and PDF, with shelves, custom themes, drawing on pages and Read Aloud. The desktop app is drawn by GPUI. Pages of EPUBs are laid out by Blitz and painted by vello_cpu, pages of PDFs are painted by hayro. No webview, no JavaScript. The screens, words, icons and colors follow Readest's nightly (`f1a5861`).
 
 | | |
 | --- | --- |
@@ -16,7 +18,7 @@ cargo run --release -p readest-native       # or: ... -p readest-native -- book.
 cargo test --release
 ```
 
-Linux needs `libxkbcommon-x11-dev libwayland-dev libxcb1-dev`. A Windows release must be built on Windows; `.github/workflows/build.yml` makes both.
+Linux needs `libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev`. A Windows release must be built on Windows; `.github/workflows/build.yml` makes both.
 
 `cargo build --profile quick` is much faster to build and nearly as fast to run.
 
@@ -33,6 +35,9 @@ They are Readest's.
 | Sidebar, search, bookmark | S, Ctrl+F, Ctrl+B |
 | Highlight, underline, note, copy | Ctrl+H, Ctrl+U, Ctrl+N, Ctrl+C with text selected |
 | Back and forward after a jump | Shift+H, Shift+L |
+| Read Aloud: start or stop, pause | T, Space |
+| Read Aloud: next or previous sentence, paragraph | Ctrl+] or Ctrl+[, with Shift for paragraphs |
+| Read Aloud from the selection | Ctrl+R |
 | Text size, or a PDF's zoom | Ctrl and +, −, 0 |
 | Settings | Shift+F or Ctrl+, |
 | Full screen, close the book, quit | F11, Ctrl+W, Ctrl+Q |
@@ -48,15 +53,20 @@ Sign in from the menu at the top right: with a code in the browser (the way Read
 
 `core/tests/sync.rs` syncs two devices through a Readest server, which `READEST_SERVER` names: a `server.json` with the addresses of one that is self-hosted. In the library's folder, that file points the app to it too.
 
+## Read Aloud
+
+The voices are Readest's online ones, asked for through its own server, so they need a sign-in and a connection.
+
 ## Compatibility with Readest
 
 Books have the hashes Readest gives them, page numbers count as Readest's do, and places are the EPUB CFIs foliate-js writes: `core/tests/data/alice-cfis.mjs` makes 325 of them with Readest's own code, and the tests compare. The library is a folder of its own (`readest-native` in the system's app data folder); Readest's isn't touched.
 
 ## Not there yet
 
-- An Android app. The core builds for it; its screens are to be written.
+- An Android app. The core is meant for it too; its screens are to be written.
 - Auto scroll, paragraph mode and speed reading
 - Dictionaries, translation, proofreading
+- The Language, Integrations and AI pages of Settings, and some rows of the others
 - Of Read Aloud: voices without a connection, audio kept for offline use, voice previews and favorites
 - The notebook, statistics, editing a book's details, OPDS catalogs, the image viewer
 - MOBI, AZW3, FB2, CBZ, TXT and Markdown
