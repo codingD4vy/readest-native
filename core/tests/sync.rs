@@ -6,6 +6,7 @@ use readest_core::{
     pdf::Pdf,
     reader::{self, Ask, Page, Tell},
     section::Image,
+    stats::{Read, Speed},
     style::PageStyle,
     sync::{Do, News, Sync},
 };
@@ -301,6 +302,25 @@ fn two_devices_keep_the_same_library() {
     eventually("the deletion to be sent", || all_sent(&b));
     a.synced();
     assert_eq!(shelves(&a).len(), 5);
+
+    // What was read on one is in the statistics of the other; deleted there, it is gone from the first.
+    let totals = |d: &Device| {
+        let stats = lock(&d.library).stats.clone();
+        lock(&stats).totals().into_iter().filter(|t| t.hash == "f".repeat(32)).collect::<Vec<_>>()
+    };
+    let speed = Speed { lang: "en".into(), unit: "words".into(), count: 200, duration_ms: 60_000, start_time_ms: 1_790_000_000_000 };
+    let read = |page, start| Read { page, start, duration: 60, pages: 9, speed: vec![speed.clone()] };
+    let stats = lock(&a.library).stats.clone();
+    lock(&stats).record(&"f".repeat(32), "Read elsewhere", "Ann", vec![read(1, 1_790_000_000), read(2, 1_790_000_060)]).unwrap();
+    a.synced();
+    b.synced();
+    let there = totals(&b);
+    assert_eq!(there.iter().map(|t| (&*t.title, t.seconds, t.pages)).collect::<Vec<_>>(), [("Read elsewhere", 120, 2)]);
+    assert!(lock(&lock(&b.library).stats.clone()).tongues().iter().any(|t| t.lang == "en"));
+    b.sync.ask(Do::Forget(there, None));
+    eventually("the statistics are gone there", || totals(&b).is_empty());
+    a.synced();
+    assert!(totals(&a).is_empty());
 
     // Deleted on one, it is gone from the other, and its file from the cloud.
     lock(&a.library).delete(&paper).unwrap();
