@@ -81,9 +81,14 @@ impl Shelf {
     pub fn changed(&mut self, library: &Shared, cx: &mut App) {
         self.stale = true;
         let library = lock(library);
-        for book in library.books().filter(|b| !self.covers.contains_key(&b.hash)) {
-            // It may have been looked for before it was there.
-            cx.remove_asset::<gpui::ImgResourceLoader>(&library.cover_path(&book.hash).into());
+        self.count = library.books().count();
+        for book in library.books() {
+            let path = library.cover_path(&book.hash);
+            if !self.covers.contains_key(&book.hash) && path.exists() {
+                // It may have been looked for before it was there.
+                cx.remove_asset::<gpui::ImgResourceLoader>(&path.clone().into());
+                self.covers.insert(book.hash.clone(), path);
+            }
         }
     }
 
@@ -97,8 +102,6 @@ impl Shelf {
             return;
         }
         let library = lock(library);
-        self.count = library.books().count();
-        self.covers = library.books().map(|b| (b.hash.clone(), library.cover_path(&b.hash))).filter(|c| c.1.exists()).collect();
         let query = self.search.read(cx).text();
         let mut items = shelf::arrange(library.books(), settings, query, &self.group);
         // The last book left the folder: back out of it.
@@ -150,7 +153,7 @@ impl Readest {
     fn pick_books(&mut self, hashes: &[String]) {
         let picked = self.shelf.picked.get_or_insert_default();
         if hashes.iter().all(|h| picked.contains(h)) {
-            hashes.iter().for_each(|h| drop(picked.remove(h)));
+            picked.retain(|h| !hashes.contains(h));
         } else {
             picked.extend(hashes.iter().cloned());
         }
@@ -233,7 +236,7 @@ impl Readest {
                     })),
                 )
             })
-            .child(div().mx_2().h_4().w(px(0.5)).bg(faint))
+            .child(div().mx_2().h_4().w(px(1.)).bg(t.text.opacity(0.35)))
             .child(
                 div()
                     .relative()
@@ -299,7 +302,8 @@ impl Readest {
     ) -> Stateful<Div> {
         let t = self.theme;
         let open = self.menu.as_ref() == Some(&menu);
-        ui::button(name, size, label, &Theme { text: color, ..t })
+        let button = if open { ui::mute_button(name, size, label.into(), &Theme { text: color, ..t }) } else { ui::button(name, size, label, &Theme { text: color, ..t }) };
+        button
             .occlude()
             .border_1()
             .border_color(if open { t.text.opacity(0.08) } else { gpui::transparent_black() })
@@ -967,8 +971,7 @@ impl Fallback {
             .overflow_hidden()
             .bg(self.back)
             .text_color(front)
-            .font_family("Bitter")
-            .font_weight(FontWeight::MEDIUM)
+            .font_family("Bitter Cover")
             .text_center()
             .flex()
             .flex_col()

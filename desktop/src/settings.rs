@@ -122,7 +122,7 @@ impl Readest {
                 .role(gpui::Role::Tab)
                 .aria_label(label)
                 .aria_selected(on)
-                .tooltip(ui::tip(label, &t))
+                .when(!on, |el| el.tooltip(ui::tip(label, &t)))
                 .h_8()
                 .px_2()
                 .flex()
@@ -177,7 +177,10 @@ impl Readest {
             Tab::Behavior => self.behavior_tab(cx),
             Tab::Custom => self.custom_tab(cx),
         };
+        // In a book, what a setting does shows behind.
+        let shade = gpui::hsla(0., 0., 0., if self.reader.is_some() { 0.2 } else { 0.5 });
         self.shade(cx)
+            .bg(shade)
             .flex()
             .items_center()
             .justify_center()
@@ -283,7 +286,7 @@ impl Readest {
                 .id(name)
                 .role(gpui::Role::Button)
                 .aria_label(label)
-                .w(px(146.6))
+                .w(px(146.))
                 .h(px(80.))
                 .flex()
                 .flex_col()

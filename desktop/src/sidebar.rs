@@ -312,7 +312,7 @@ impl Readest {
                 .role(gpui::Role::Tab)
                 .aria_label(label)
                 .aria_selected(on)
-                .tooltip(ui::tip(label, &t))
+                .when(!on, |el| el.tooltip(ui::tip(label, &t)))
                 .flex_1()
                 .m(px(6.))
                 .h_10()
@@ -370,7 +370,7 @@ impl Readest {
                 let page = r.page.as_ref();
                 let here = page.is_some_and(|p| p.contents == Some(i));
                 let inset = px(20. + 16. * entry.depth as f32);
-                let number = |n: Option<u64>| div().flex_none().pl_1().pr_1().text_xs().line_height(px(16.)).text_color(t.text.opacity(0.5)).children(n.map(|n| n.to_string()));
+                let number = |n: Option<u64>| div().flex_none().pl(px(2.)).pr_1().text_xs().line_height(px(16.)).text_color(t.text.opacity(0.5)).children(n.map(|n| n.to_string()));
                 let line = div()
                     .id(i)
                     .w_full()
@@ -382,14 +382,12 @@ impl Readest {
                             .role(gpui::Role::Button)
                             .aria_label(entry.label.clone())
                             .pl(inset)
-                            .pr_1()
                             .py_2()
                             .flex()
                             .items_center()
                             .rounded_md()
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.base300.opacity(0.75)))
-                            .when(here, |el| el.font_weight(FontWeight::MEDIUM))
                             .child(div().flex_1().min_w_0().child(entry.label.clone()))
                             .child(number(r.numbers.get(i).copied()))
                             .on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Contents(i)))),
@@ -399,7 +397,6 @@ impl Readest {
                             div()
                                 .mt(px(1.))
                                 .pl(px(20.))
-                                .pr_1()
                                 .py_2()
                                 .flex()
                                 .items_center()
@@ -488,11 +485,11 @@ impl Readest {
                     .p_1()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(px(6.))
                     .rounded_sm()
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.base300))
-                    .child(icon("MdChevronRight", 16., t.text).with_transformation(gpui::Transformation::rotate(gpui::percentage(if open { 0.25 } else { 0. }))))
+                    .child(icon("Triangle", 10., t.text).with_transformation(gpui::Transformation::rotate(gpui::percentage(if open { 0.25 } else { 0. }))))
                     .child(div().flex_1().min_w_0().truncate().child(title.clone()))
                     .child(div().text_xs().text_color(t.text.opacity(0.6)).child(count.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -526,7 +523,7 @@ impl Readest {
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.base300))
                     .font_weight(FontWeight::LIGHT)
-                    .child(div().line_clamp(3).child(text))
+                    .child(div().line_clamp(3).text_ellipsis().child(text))
                     .on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Go(spot.clone()))))
                     .into_any_element()
             }
@@ -564,7 +561,7 @@ impl Readest {
                     .flex_1()
                     .min_w_0()
                     .when(!note.note.is_empty(), |el| el.child(div().mb_1().child(note.note.clone())))
-                    .child(div().line_clamp(3).when(!note.note.is_empty(), |el| el.pl_2().border_l_2().border_color(t.base300).text_xs()).child(words)),
+                    .child(div().line_clamp(3).text_ellipsis().when(!note.note.is_empty(), |el| el.pl_2().border_l_2().border_color(t.base300).text_xs()).child(words)),
             );
         div()
             .id(SharedString::from(note.id.clone()))

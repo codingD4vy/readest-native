@@ -22,18 +22,18 @@ icons! {
     "HiOutlineFolder" "HiOutlineFolderMinus" "HiOutlineFolderPlus" "IoFileTray" "IoIosBuild"
     "IoIosList" "IoMdCloseCircle" "IoMdExpand" "LiaCloudDownloadAltSolid" "LiaCloudUploadAltSolid"
     "LiaHandPointerSolid" "LiaInfoCircleSolid" "LuFolderPlus" "MdArrowBack" "MdBookmarkBorder"
-    "MdCheck" "MdCheckCircle" "MdCheckCircleOutline" "MdChevronRight" "MdClose"
-    "MdCloudDownload" "MdCloudSync" "MdCloudUpload" "MdComment" "MdContentCopy"
-    "MdDelete" "MdInfoOutline" "MdMenu" "MdOpenInNew" "MdOutlineCancel"
-    "MdOutlineCloudDownload" "MdOutlineCloudUpload" "MdOutlineDelete" "MdOutlineMenu" "MdOutlinePushPin"
-    "MdPushPin" "MdRefresh" "MdSync" "MdSyncProblem" "MdZoomIn"
-    "MdZoomOut" "PiBooks" "PiDotsThreeCircle" "PiDotsThreeVerticalBold" "PiGear"
-    "PiHighlighterFill" "PiMoon" "PiNotePencil" "PiPlus" "PiSelectionAll"
-    "PiSelectionAllFill" "PiSun" "PiUserCircle" "PiUserCircleCheck" "RiArrowGoBackLine"
-    "RiArrowGoForwardLine" "RiArrowLeftDoubleLine" "RiArrowLeftSLine" "RiArrowRightDoubleLine" "RiArrowRightSLine"
-    "RiBookmark3Line" "RiBookmarkFill" "RiBookmarkLine" "RiDashboardLine" "RiDeleteBinLine"
-    "RiFontSize" "TbArrowAutofitWidth" "TbColumns1" "TbColumns2" "TbLayoutSidebar"
-    "TbLayoutSidebarFilled" "TbSunMoon" "VscLibrary" "VscSymbolColor" "WinClose"
+    "MdCheck" "MdCheckCircle" "MdCheckCircleOutline" "MdClose" "MdCloudDownload"
+    "MdCloudSync" "MdCloudUpload" "MdComment" "MdContentCopy" "MdDelete"
+    "MdInfoOutline" "MdMenu" "MdOpenInNew" "MdOutlineCancel" "MdOutlineCloudDownload"
+    "MdOutlineCloudUpload" "MdOutlineDelete" "MdOutlineMenu" "MdOutlinePushPin" "MdPushPin"
+    "MdRefresh" "MdSync" "MdSyncProblem" "MdZoomIn" "MdZoomOut"
+    "PiBooks" "PiDotsThreeCircle" "PiDotsThreeVerticalBold" "PiGear" "PiHighlighterFill"
+    "PiMoon" "PiNotePencil" "PiPlus" "PiSelectionAll" "PiSelectionAllFill"
+    "PiSun" "PiUserCircle" "PiUserCircleCheck" "RiArrowGoBackLine" "RiArrowGoForwardLine"
+    "RiArrowLeftDoubleLine" "RiArrowLeftSLine" "RiArrowRightDoubleLine" "RiArrowRightSLine" "RiBookmark3Line"
+    "RiBookmarkFill" "RiBookmarkLine" "RiDashboardLine" "RiDeleteBinLine" "RiFontSize"
+    "TbArrowAutofitWidth" "TbColumns1" "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled"
+    "TbSunMoon" "Triangle" "VscLibrary" "VscSymbolColor" "WinClose"
     "WinMax" "WinMin" "WinRestore"
 }
 
@@ -54,7 +54,7 @@ pub fn add_fonts(cx: &App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Bold.ttf")),
-        Cow::Borrowed(include_bytes!("../../core/fonts/Bitter.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/BitterCover.ttf")),
     ];
     if let Err(e) = cx.text_system().add_fonts(fonts) {
         eprintln!("The app's fonts can't be used: {e}");

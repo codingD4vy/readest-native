@@ -112,9 +112,11 @@ impl Readest {
             }
         })
         .detach();
+        let mut shelf = shelf::Shelf::new(window, cx);
+        shelf.changed(&library, cx);
         let mut this = Self {
             theme: Theme::of(&settings, window),
-            shelf: shelf::Shelf::new(window, cx),
+            shelf,
             account: sync.cloud.account(),
             library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, reader: None, menu: None,
             unfolded: HashSet::new(), dialog: None, toast: None, adding: 0, tab: settings::Tab::Font,
@@ -570,6 +572,10 @@ fn main() {
         };
         let library = library.unwrap_or_else(|e| give_up(e));
         assets::add_fonts(cx);
+        if cfg!(not(windows)) {
+            // As the pages are. Windows has a setting for it.
+            cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+        }
         let bounds = Bounds::centered(None, size(px(1180.), px(820.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

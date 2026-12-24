@@ -348,6 +348,16 @@ impl Readest {
         }
     }
 
+    /// The pointer left the page, or one of the bars over it. From one to the other isn't away.
+    fn left(&mut self, inside: &bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &mut self.reader else { return };
+        let away = !window.is_window_hovered() || !r.area.get().contains(&window.mouse_position());
+        if !inside && away && r.near {
+            r.near = false;
+            cx.notify();
+        }
+    }
+
     fn release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
         if let Some((at, false)) = r.press.take() {
@@ -418,12 +428,7 @@ impl Readest {
             .on_mouse_move(cx.listener(Self::moved))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::wheel))
-            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
-                if let Some(r) = this.reader.as_mut().filter(|_| !inside) {
-                    r.near = false;
-                    cx.notify();
-                }
-            }))
+            .on_hover(cx.listener(Self::left))
             .child(self.render_page())
             .children(self.render_around(bars))
             .when(r.page.as_ref().is_some_and(|p| p.bookmarked), |el| el.child(crate::page::ribbon()))
@@ -500,6 +505,7 @@ impl Readest {
         let whole = window.is_maximized() || window.is_fullscreen();
         drags_window(div().id("header"))
             .occlude()
+            .on_hover(cx.listener(Self::left))
             .absolute()
             .top_0()
             .left_0()
@@ -653,6 +659,7 @@ impl Readest {
         div()
             .id("footer")
             .occlude()
+            .on_hover(cx.listener(Self::left))
             .absolute()
             .bottom_0()
             .left_0()

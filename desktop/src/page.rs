@@ -295,8 +295,10 @@ impl Readest {
                 .child(act("BsPencilSquare", "Annotate").on_click(cx.listener(|this, _, window, cx| this.write_note(window, cx))))
                 .child(act("FiSearch", "Search").on_click(cx.listener(|this, _, window, cx| this.search_selection(window, cx))))
         };
-        let options = shown.filter(|_| r.writing.is_none() && reading.is_none()).map(|h| {
-            let (style, color) = (h.style.clone(), h.color.clone());
+        let options = (r.writing.is_none() && reading.is_none()).then(|| {
+            // For a new highlight, what was picked last.
+            let style = shown.map_or(&self.settings.highlight_style, |h| &h.style).clone();
+            let color = shown.map(|h| &h.color).or(self.settings.highlight_styles.get(&style)).cloned().unwrap_or_default();
             self.render_options(&style, &color, back, line, cx)
         });
         let triangle = canvas(

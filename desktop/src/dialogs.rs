@@ -556,6 +556,7 @@ impl Readest {
                     })))
                 })
         });
+        let lines = lines.collect::<Vec<_>>();
         let none = if signed_in { "No transfers" } else { "Sign in to keep your books in the cloud" };
         let body = div()
             .child(

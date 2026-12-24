@@ -27,19 +27,23 @@ impl Render for Tip {
     }
 }
 
-pub fn tip(text: impl Into<SharedString>, t: &Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
+pub fn tip<T: Into<SharedString>>(text: T, t: &Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static + use<T> {
     let (text, t): (SharedString, Theme) = (text.into(), *t);
     move |_, cx| cx.new(|_| Tip(text.clone(), t)).into()
 }
 
-/// An icon to press, 32 by 32.
+/// An icon to press, 32 by 32, that says what it does.
 pub fn button(name: &'static str, icon_size: f32, label: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
-    let (label, hover) = (label.into(), t.base300.opacity(0.7));
+    let label = label.into();
+    mute_button(name, icon_size, label.clone(), t).tooltip(tip(label, t))
+}
+
+pub fn mute_button(name: &'static str, icon_size: f32, label: SharedString, t: &Theme) -> Stateful<Div> {
+    let hover = t.base300.opacity(0.7);
     div()
         .id(label.clone())
         .role(Role::Button)
-        .aria_label(label.clone())
-        .tooltip(tip(label, t))
+        .aria_label(label)
         .size_8()
         .flex_none()
         .flex()
@@ -227,6 +231,13 @@ pub enum Scroll {
 }
 
 impl Scroll {
+    fn bounds(&self) -> Bounds<Pixels> {
+        match self {
+            Self::Area(a) => a.bounds(),
+            Self::List(l) => l.viewport_bounds(),
+        }
+    }
+
     /// How far down it is, how far that goes, and how much shows.
     fn place(&self) -> (f32, f32, f32) {
         match self {
@@ -262,9 +273,19 @@ pub fn scroll_bar(id: &'static str, scroll: Scroll, t: &Theme) -> impl IntoEleme
             let length = (shows * shows / (shows + most)).max(28.).min(shows);
             let top = at.clamp(0., most) / most * (shows - length);
             let bar = Bounds::new(bounds.origin + point(px(0.), px(top)), size(bounds.size.width, px(length)));
-            let strong = held.read(cx).is_some() || bar.contains(&window.mouse_position());
-            let shown = Bounds::new(bar.origin + point(px(2.), px(2.)), size(bar.size.width - px(3.), bar.size.height - px(4.)));
-            window.paint_quad(fill(shown, color.opacity(if strong { 0.45 } else { 0.2 })).corner_radii(px(3.)));
+            // It shows while the pointer is over what it scrolls.
+            let (mouse, all) = (window.mouse_position(), scroll.bounds());
+            let inside = all.contains(&mouse) && window.is_window_hovered();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+                if phase == DispatchPhase::Bubble && all.contains(&e.position) != inside {
+                    window.refresh();
+                }
+            });
+            let strong = held.read(cx).is_some() || bar.contains(&mouse);
+            if strong || inside {
+                let shown = Bounds::new(bar.origin + point(px(2.), px(2.)), size(bar.size.width - px(3.), bar.size.height - px(4.)));
+                window.paint_quad(fill(shown, color.opacity(if strong { 0.45 } else { 0.2 })).corner_radii(px(3.)));
+            }
 
             let press = held.clone();
             window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
