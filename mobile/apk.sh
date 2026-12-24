@@ -5,7 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 arch=${1:-aarch64} profile=${2:-quick}
 abi=$([ "$arch" = aarch64 ] && echo arm64-v8a || echo x86_64)
-least=26 newest() { ls -d "$1"/* | sort -V | tail -1; }
+least=26
+newest() { ls -d "$1"/* | sort -V | tail -1; }
 ndk=${ANDROID_NDK_HOME:-$(newest "$ANDROID_HOME/ndk")}/toolchains/llvm/prebuilt/linux-x86_64
 tools=$(newest "$ANDROID_HOME/build-tools") platform=$(ls -d "$ANDROID_HOME"/platforms/android-[0-9][0-9] | sort -V | tail -1)/android.jar
 target=$arch-linux-android; under=${target//-/_}; upper=${under^^}
