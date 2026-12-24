@@ -332,7 +332,10 @@ impl Readest {
             Ok(reader) => {
                 self.reader = Some(reader);
                 let hash = Some(hash.to_owned());
-                self.set(|s| s.last_open_book = hash);
+                self.set(|s| {
+                    s.last_open_book = hash;
+                    s.is_side_bar_visible = s.is_side_bar_pinned;
+                });
             }
             Err(e) => self.say(e, true, cx),
         }

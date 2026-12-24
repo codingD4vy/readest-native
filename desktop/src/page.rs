@@ -67,7 +67,7 @@ impl Readest {
     pub fn render_page(&self) -> impl IntoElement + use<> {
         let t = self.theme;
         let r = self.reader.as_ref().expect("an open book");
-        let (page, area) = (r.page.clone(), r.area.clone());
+        let (page, area, fixed) = (r.page.clone(), r.area.clone(), r.fixed);
         let selection = r.selection.as_ref().map(|s| s.rects.clone()).unwrap_or_default();
         let opacity = self.settings.highlight_opacity;
         canvas(|_, _, _| (), move |bounds, _, window, _| {
@@ -92,18 +92,18 @@ impl Readest {
             window.with_content_mask(Some(gpui::ContentMask { bounds, ..Default::default() }), |window| {
                 let last = page.tiles.len().saturating_sub(1);
                 for (i, tile) in page.tiles.iter().enumerate() {
+                    // At its own size: while the window is resized the last page stays sharp, not stretched.
+                    let pixels = tile.image.size(0);
+                    let own = |v: gpui::DevicePixels| px(i32::from(v) as f32 / window.scale_factor());
+                    let whole = Bounds::new(quad(&tile.rect).origin, size(own(pixels.width), own(pixels.height)));
                     if let Some(paper) = tile.paper {
                         let left = if i == 0 { 0. } else { tile.rect.x };
                         let right = if i == last { f32::from(bounds.size.width) } else { tile.rect.x + tile.rect.width };
                         let [r, g, b] = paper.map(u32::from);
                         let beside = Rect { x: left, y: 0., width: right - left, height: f32::from(bounds.size.height) };
-                        window.paint_quad(fill(quad(&beside), theme::hsla(r << 16 | g << 8 | b)));
+                        window.paint_quad(fill(if fixed { whole } else { quad(&beside) }, theme::hsla(r << 16 | g << 8 | b)));
                     }
                     marks(tile, false, window);
-                    // At its own size: while the window is resized the last page stays sharp, not stretched.
-                    let pixels = tile.image.size(0);
-                    let own = |v: gpui::DevicePixels| px(i32::from(v) as f32 / window.scale_factor());
-                    let whole = Bounds::new(quad(&tile.rect).origin, size(own(pixels.width), own(pixels.height)));
                     let _ = window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false);
                     marks(tile, true, window);
                 }

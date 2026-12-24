@@ -255,7 +255,10 @@ impl Readest {
                         .mr_1()
                         .when(pinned, |b| b.bg(t.base300))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.set(|s| s.is_side_bar_pinned = !s.is_side_bar_pinned);
+                            this.set(|s| {
+                                s.is_side_bar_pinned = !s.is_side_bar_pinned;
+                                s.is_side_bar_visible = s.is_side_bar_pinned;
+                            });
                             cx.notify();
                         })),
                 ),
@@ -390,7 +393,7 @@ impl Readest {
                             .hover(move |s| s.bg(t.base300.opacity(0.75)))
                             .child(div().flex_1().min_w_0().mr(px(-3.)).child(entry.label.clone()))
                             .child(number(r.numbers.get(i).copied()))
-                            .on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Contents(i)))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Contents(i), cx))),
                     )
                     .when(here, |el| {
                         el.child(
@@ -524,7 +527,7 @@ impl Readest {
                     .hover(move |s| s.bg(t.base300))
                     .font_weight(FontWeight::LIGHT)
                     .child(div().line_clamp(3).text_ellipsis().child(text))
-                    .on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Go(spot.clone()))))
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Go(spot.clone()), cx)))
                     .into_any_element()
             }
             Row::Note(note) => self.render_note(note, cx),
@@ -603,7 +606,7 @@ impl Readest {
                             }))),
                     ),
             )
-            .on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Go(Spot::Note(go.clone())))))
+            .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Go(Spot::Note(go.clone())), cx)))
             .into_any_element()
     }
 }

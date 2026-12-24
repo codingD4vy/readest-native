@@ -71,8 +71,9 @@ fn main() {
             let (x, y) = (x0 + (k as u32 % tile.image.width) as i64, y0 + (k as u32 / tile.image.width) as i64);
             if x >= 0 && y >= 0 && (x as u32) < out.width() && (y as u32) < out.height() {
                 let under = out.get_pixel_mut(x as u32, y as u32);
+                let on = tile.paper.unwrap_or(under.0);
                 for c in 0..3 {
-                    under[c] = (u32::from(p[c]) + u32::from(under[c]) * (255 - u32::from(p[3])) / 255).min(255) as u8;
+                    under[c] = (u32::from(p[c]) + u32::from(on[c]) * (255 - u32::from(p[3])) / 255).min(255) as u8;
                 }
             }
         }

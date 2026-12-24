@@ -20,7 +20,7 @@ use hayro::{
     render,
     vello_cpu::color::AlphaColor,
 };
-use std::{collections::HashMap, fs::File, io::Read, ops::Range, path::Path, sync::Arc};
+use std::{cmp::Ordering, collections::HashMap, fs::File, io::Read, ops::Range, path::Path, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Contents deeper or longer than any real ones are a loop.
@@ -155,6 +155,29 @@ impl<'a> Painter<'a> {
         }
         Image { width: painted.width().into(), height: painted.height().into(), opaque: true, pixels }
     }
+}
+
+/// Takes the paper out of a page, so that what is marked goes under the letters and they stay as
+/// dark as they are, as with Readest's blending. On its paper the page is what it was.
+pub fn take_out_paper(image: &mut Image, paper: [u8; 3]) {
+    // How much of a color there must be at least for it to come out as it is on this paper.
+    let least: [[u8; 256]; 3] = std::array::from_fn(|c| {
+        let p = usize::from(paper[c]);
+        std::array::from_fn(|v| match v.cmp(&p) {
+            Ordering::Less => ((p - v) * 255).div_ceil(p) as u8,
+            Ordering::Equal => 0,
+            Ordering::Greater => ((v - p) * 255).div_ceil(255 - p) as u8,
+        })
+    });
+    for p in image.pixels.as_chunks_mut::<4>().0 {
+        let a = (0..3).map(|c| least[c][usize::from(p[c])]).max().unwrap_or(255);
+        for c in 0..3 {
+            let under = (u32::from(paper[c]) * u32::from(255 - a) + 127) / 255;
+            p[c] = p[c].saturating_sub(under as u8).min(a);
+        }
+        p[3] = a;
+    }
+    image.opaque = false;
 }
 
 /// As Readest does it: how light each pixel is becomes a place between the ink and the paper,
@@ -439,5 +462,26 @@ fn text_string(bytes: &[u8]) -> String {
             0x80..=0xA0 => HIGH[usize::from(b - 0x80)],
             b => b.into(),
         }).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_without_its_paper_is_the_same_on_it() {
+        for paper in [[255; 3], [0x22; 3], [0; 3], [0xf0, 0xe0, 0xc8]] {
+            let colors: Vec<[u8; 4]> = (0..=255u8).step_by(5).flat_map(|r| [0, 90, 255].map(|g| [r, g, 255 - r, 255])).chain([[paper[0], paper[1], paper[2], 255]]).collect();
+            let mut image = Image { width: colors.len() as u32, height: 1, opaque: true, pixels: colors.concat() };
+            take_out_paper(&mut image, paper);
+            for (now, was) in image.pixels.chunks(4).zip(&colors) {
+                for c in 0..3 {
+                    let on_paper = i32::from(now[c]) + (i32::from(paper[c]) * i32::from(255 - now[3]) + 127) / 255;
+                    assert!((on_paper - i32::from(was[c])).abs() <= 1, "{was:?} on {paper:?} is {on_paper} in {c}");
+                }
+            }
+            assert_eq!(image.pixels.last(), Some(&0), "the paper itself is clear");
+        }
     }
 }

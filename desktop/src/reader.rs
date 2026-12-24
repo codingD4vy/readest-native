@@ -290,7 +290,6 @@ impl Readest {
             "escape" if any => r.close_popups(),
             "escape" if r.bars => r.bars = false,
             "escape" if self.settings.is_side_bar_visible && !self.settings.is_side_bar_pinned => self.set(|s| s.is_side_bar_visible = false),
-            "escape" => self.close_book(),
             _ => {}
         }
     }
@@ -575,6 +574,13 @@ impl Readest {
         if let Some(r) = &self.reader {
             r.ask(ask);
         }
+    }
+
+    /// Somewhere chosen in the sidebar, which makes way unless it is pinned.
+    pub fn go(&mut self, to: Ask, cx: &mut Context<Self>) {
+        self.ask(to);
+        self.set(|s| s.is_side_bar_visible = s.is_side_bar_pinned);
+        cx.notify();
     }
 
     pub fn side_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {

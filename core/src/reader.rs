@@ -11,7 +11,7 @@ use crate::{
     cfi::{self, Place},
     epub::{Book, TocItem},
     library::{Config, Note, Open, now},
-    pdf::{Painter, Pdf, Text},
+    pdf::{Painter, Pdf, Text, take_out_paper},
     section::{Image, Link, Rect, Section},
     style::{self, Geometry, PageStyle},
 };
@@ -119,7 +119,8 @@ pub struct Page<P> {
 pub struct Tile<P> {
     pub image: P,
     covered: Arc<Covered>,
-    /// The color of a chapter that paints its own page, for the room beside it.
+    /// The color under the picture: of a PDF's page, or of a chapter that paints its own page and
+    /// has it beside it too.
     pub paper: Option<[u8; 3]>,
     /// In the page area, CSS px. Outside of it when larger.
     pub rect: Rect,
@@ -254,7 +255,7 @@ struct Mark {
     tiles: Range<usize>,
 }
 
-/// A picture, where it has a background, and the paper of a chapter that paints its own.
+/// A picture, where it has a background, and the paper under it.
 type Painted<P> = (P, Arc<Covered>, Option<[u8; 3]>);
 
 struct Reader<'a, P> {
@@ -1076,11 +1077,19 @@ impl<'a, P: Clone> Reader<'a, P> {
         let screen = self.screen(at)?;
         let scale = self.places(&screen).get(screen.iter().position(|a| *a == at).unwrap_or(0)).map_or(1.0, |p| p.1) * self.style.scale;
         let colors = self.style.settings.apply_theme_to_p_d_f.then_some((self.style.paper, self.style.ink));
-        let image = match &mut self.doc {
-            Doc::Epub(_) => self.section(at.0)?.paint(at.1),
-            Doc::Pdf { painter, .. } => painter.paint(at.0, scale, colors),
+        let (image, paper) = match &mut self.doc {
+            Doc::Epub(_) => {
+                let image = self.section(at.0)?.paint(at.1);
+                let paper = image.opaque.then(|| [image.pixels[0], image.pixels[1], image.pixels[2]]);
+                (image, paper)
+            }
+            Doc::Pdf { painter, .. } => {
+                let mut image = painter.paint(at.0, scale, colors);
+                let paper = colors.map_or([255; 3], |c| c.0);
+                take_out_paper(&mut image, paper);
+                (image, Some(paper))
+            }
         };
-        let paper = (image.opaque && matches!(self.doc, Doc::Epub(_))).then(|| [image.pixels[0], image.pixels[1], image.pixels[2]]);
         let covered = Arc::new(Covered::of(&image, image.width as f32 / self.style.scale));
         let picture = ((self.picture)(image), covered, paper);
         self.pictures.insert(at, picture.clone());
