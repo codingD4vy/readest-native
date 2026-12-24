@@ -6,7 +6,7 @@ use readest_core::{
     pdf::{self, Pdf},
     reader::{self, Ask, Page, Spot, Tell},
     search,
-    section::{Image, Section},
+    section::{Image, Link, Noted, Section},
     style::PageStyle,
 };
 use serde_json::{Value, json};
@@ -306,7 +306,7 @@ fn a_book_reopens_where_it_was_with_its_highlights() {
     assert_eq!((first.number, first.numbers, first.tiles.len()), (1, 112, 1));
     // A jump from the page the book opened on can be undone too, and done again.
     let there = ui.ask(Ask::Contents(4));
-    assert!(there.back.is_some() && there.jumped && there.number == 19);
+    assert!(there.back.is_some() && there.jumps == 1 && there.number == 19);
     let back = ui.ask(Ask::Back);
     assert_eq!((back.progress, back.back, back.can_go_forward), (first.progress, None, true));
     assert_eq!(ui.ask(Ask::Forward).number, 19);
@@ -548,6 +548,103 @@ fn a_book_scrolls_as_one_strip() {
     ui.close();
     drop(shelf); // it saves
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A book of these chapters (their bodies), with a picture 40 px across beside them.
+fn made(chapters: &[&str], css: &str) -> PathBuf {
+    use std::io::Write;
+    let (dir, _) = library();
+    let path = dir.join("made.epub");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    let mut add = |name: &str, content: &[u8]| {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(content).unwrap();
+    };
+    add("META-INF/container.xml", br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#);
+    let (mut items, mut refs) = (String::new(), String::new());
+    for (i, body) in chapters.iter().enumerate() {
+        items += &format!(r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#);
+        refs += &format!(r#"<itemref idref="c{i}"/>"#);
+        let page = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title/><style>{css}</style></head><body>{body}</body></html>"#
+        );
+        add(&format!("c{i}.xhtml"), page.as_bytes());
+    }
+    add("c.opf", format!(
+        r#"<package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Made</dc:title><dc:language>en</dc:language></metadata><manifest>{items}</manifest><spine>{refs}</spine></package>"#
+    ).as_bytes());
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(40, 40).write_to(&mut picture, image::ImageFormat::Png).unwrap();
+    add("p.png", picture.get_ref());
+    zip.finish().unwrap();
+    path
+}
+
+#[test]
+fn links_to_notes_show_the_note_alone() {
+    let text = r##"<p>One<a epub:type="noteref" href="#a1" id="r1">1</a></p><aside epub:type="footnote" id="a1"><p>The first note.</p></aside>
+        <p>Two<sup><a href="c1.xhtml#n2" id="r2">2</a></sup></p><div><div><p>Three <a href="c1.xhtml#n3" id="r3">[3]</a></p></div></div>
+        <p>Four <a class="footnote" href="c1.xhtml#n4" id="r4">four</a></p><p>See <a href="c1.xhtml#n2" id="r5">the notes</a>.</p>
+        <p>Pages <a href="c1.xhtml#n2" id="r6">1</a>, <a href="c1.xhtml#n2">2</a>, <a href="c1.xhtml#n2">3</a></p>
+        <p>Word<a epub:type="glossref" href="c1.xhtml#g" id="r7">*</a></p>"##;
+    let notes = r##"<h1>Notes</h1><p id="n2"><a href="c0.xhtml#r2">2</a>. The second.</p><p id="n3"><a href="c0.xhtml#r3">3</a>. The third.</p>
+        <p>It goes on.</p><ol><li>Not this.</li><li id="n4"><p>The fourth. <a href="c0.xhtml#r4">↩</a></p></li></ol>
+        <dl><dt id="g">Word</dt><dd>What it means.</dd><dt>Other</dt><dd>Something else.</dd></dl>"##;
+    let book = Arc::new(Book::open(&made(&[text, notes], "")).unwrap());
+    let (style, fonts) = (style(), reader::fonts());
+    let mut page = Section::load(&book, 0, &style, &fonts).unwrap();
+    let mut says = |id: &str| {
+        let at = page.point_of_fragment(id).unwrap();
+        let link = page.link_at(page.tile_of(at), at.0 + 1.0, at.1 + 1.0).unwrap();
+        let Some(Link::Book(path, fragment)) = page.link(link) else { panic!("{id}") };
+        let reference = page.reference(link);
+        if !reference.is_note() {
+            return None;
+        }
+        let section = book.spine.iter().position(|s| s.path == path).unwrap();
+        let note = Section::note(&book, &Noted::Link { section, fragment, reference }, &style, &fonts, 300.0).unwrap()?;
+        let end = note.strip().0;
+        // From the first letter to the last, inside the room around them.
+        let (from, to) = (note.place_at(0, 17.0, 20.0).unwrap(), note.place_at(0, 283.0, end - 20.0).unwrap());
+        Some(note.text_of(from, to))
+    };
+    let some = |text: &str| Some(text.to_owned());
+    assert_eq!(says("r1"), some("The first note."), "hidden in the text");
+    assert_eq!(says("r2"), some("2. The second."), "above the line");
+    assert_eq!(says("r4"), some("The fourth. ↩"), "an item of a list");
+    assert_eq!(says("r7"), some("Word\nWhat it means."), "a word explained");
+    // A plain number is one when no others are near it. The paragraph after the note is more of it.
+    assert_eq!(says("r3"), some("3. The third.\nIt goes on."));
+    assert_eq!((says("r5"), says("r6")), (None, None), "a link in the text, and a list of pages");
+}
+
+#[test]
+fn a_page_the_book_has_begin_anew_begins_the_screen() {
+    let text = r#"<p>First.</p><h2 class="new">Second</h2><p>Text.</p><p class="new">Third.</p><p>A picture <img src="p.png"/> in a line.</p>"#;
+    let path = made(&[text], ".new { page-break-before: always }");
+    let book = Arc::new(Book::open(&path).unwrap());
+    let section = Section::load(&book, 0, &style(), &reader::fonts()).unwrap();
+    assert_eq!((0..section.tiles()).map(|t| section.begins(t)).collect::<Vec<_>>(), [false, true, true]);
+    // A picture in a line is as high as the letters: the line is no higher than the others.
+    let mut scrolled = style();
+    scrolled.settings.scrolled = true;
+    let line = |body: &str| Section::load(&Arc::new(Book::open(&made(&[body], "")).unwrap()), 0, &scrolled, &reader::fonts()).unwrap().strip().0;
+    assert!(line(r#"<p>A picture <img src="p.png"/> in a line.</p>"#) < line("<p>One line.</p>") + 4.0);
+
+    // Two columns: each of the three is a screen of its own, there and back.
+    let mut wide = style();
+    wide.width = 1200.0;
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, &path).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, wide);
+    assert_eq!(ui.page().tiles.len(), 1);
+    assert_eq!((ui.ask(Ask::Turn(1)).tiles.len(), ui.ask(Ask::Turn(1)).tiles.len()), (1, 1));
+    let last = ui.ask(Ask::Fraction(1.0));
+    assert_eq!(last.number, last.numbers, "the end is the last page");
+    let back = ui.ask(Ask::Turn(-1));
+    assert!(back.tiles.len() == 1 && back.progress > 0.0 && ui.ask(Ask::Turn(-1)).progress == 0.0);
 }
 
 #[test]

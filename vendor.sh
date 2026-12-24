@@ -1,7 +1,8 @@
 #!/bin/sh
 # Fetches Blitz, Stylo and Taffy at the versions Readest Lite pins and applies its patches (columns
 # on the root, text rects, layout fixes), copied from apps/readest-lite/patches. Run it once
-# before the first build: vendor/ is not committed. The last patch is this project's: hyphenation, and text widths rounded up.
+# before the first build: vendor/ is not committed. The last two patches are this project's:
+# hyphenation as Chrome does it, text widths rounded up, and superscripts as high as in Chrome.
 set -e
 cd "$(dirname "$0")"; P=$PWD/patches; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 # On Windows Git may change line endings, and then no patch fits.
@@ -15,4 +16,8 @@ cp "$T/blitz/Cargo.toml" "$T"/blitz/LICENSE* vendor/blitz/
 for c in malloc_size_of selectors servo_arc style style_derive style_traits stylo_atoms stylo_dom stylo_static_prefs to_shmem to_shmem_derive; do cp -R "$T/stylo/$c" vendor/stylo/; done
 cp "$T/stylo/Cargo.toml" vendor/stylo/
 cp -R "$T/taffy/src" "$T/taffy/Cargo.toml" "$T/taffy/LICENSE" "$T/taffy/README.md" vendor/taffy/
-for t in blitz stylo taffy blitz-text; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+# Parley as it is published, checked as Cargo would.
+curl -sSfL https://static.crates.io/crates/parley/parley-0.12.0.crate -o "$T/parley.crate"
+echo "61bd0c0c1737f0b3d3726dc06b225083af213b61913e4fbae1670613a106c6ce  $T/parley.crate" | sha256sum -c --quiet -
+tar xzf "$T/parley.crate" -C "$T"; mkdir vendor/parley; cp -R "$T/parley-0.12.0/src" "$T/parley-0.12.0/Cargo.toml" "$T"/parley-0.12.0/LICENSE* vendor/parley/
+for t in ${PATCHES:-blitz stylo taffy blitz-text parley}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

@@ -11,6 +11,7 @@ blitz-dom = { path = "../vendor/blitz/packages/blitz-dom", default-features = fa
 blitz-html = { path = "../vendor/blitz/packages/blitz-html", default-features = false }
 blitz-paint = { path = "../vendor/blitz/packages/blitz-paint", default-features = false, features = ["svg"] }
 blitz-traits = { path = "../vendor/blitz/packages/blitz-traits", default-features = false }
+style = { path = "../vendor/stylo/style", package = "stylo", features = ["servo"] }
 anyrender = { git = "https://github.com/DioxusLabs/anyrender", branch = "main" }
 anyrender_vello_cpu = { git = "https://github.com/DioxusLabs/anyrender", branch = "main", default-features = false }
 fastrand = "2"

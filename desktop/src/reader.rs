@@ -18,7 +18,7 @@ use gpui::{
 use readest_core::{
     epub::TocItem,
     library::{Book, Note, lock},
-    reader::{self, Ask, Page, Selection, Shown, Tell},
+    reader::{self, Ask, Page, Popup, Selection, Shown, Tell, Under},
     section::Image,
     style::{Geometry, PageStyle},
     sync::Do,
@@ -36,6 +36,14 @@ const FOOTER: f32 = 52.;
 
 pub type Shot = Page<Arc<RenderImage>>;
 
+/// What `Back` and `Forward` lead to: contents entries.
+struct Way {
+    from: Option<usize>,
+    to: Option<usize>,
+    forward: bool,
+    _until: Task<()>,
+}
+
 pub struct Reader {
     pub book: Book,
     pub path: PathBuf,
@@ -47,6 +55,10 @@ pub struct Reader {
     pub notes: Arc<Vec<Note>>,
     pub page: Option<Arc<Shot>>,
     pub style: PageStyle,
+    /// What the pointer is on.
+    under: Under,
+    /// While it is there, what a link led to is marked.
+    pub reached: Option<Task<()>>,
     /// Where the page is in the window.
     pub area: Rc<Cell<Bounds<Pixels>>>,
     pub selection: Option<Selection>,
@@ -66,8 +78,8 @@ pub struct Reader {
     near: bool,
     bars: bool,
     hint: Option<(SharedString, Task<()>)>,
-    /// The way back from a jump was waved off.
-    waved: bool,
+    /// The way back from a jump, and then on again, offered for a while.
+    way: Option<Way>,
     slide: Option<f32>,
     number: Option<Entity<Field>>,
     pub side: Side,
@@ -108,9 +120,9 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, path, asks, contents: Arc::default(), numbers: Arc::default(), fixed: false, notes: Arc::default(), page: None, style,
+            book, path, asks, contents: Arc::default(), numbers: Arc::default(), fixed: false, notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, wheel: (0., None), glide: (0., Instant::now()), near: false,
-            bars: false, hint: None, waved: false, slide: None, number: None, side: Side::new(window, cx), _news: news,
+            bars: false, hint: None, way: None, slide: None, number: None, side: Side::new(window, cx), _news: news,
         })
     }
 
@@ -121,7 +133,13 @@ impl Reader {
     /// The highlight whose popup is open, if it is on this page.
     pub fn shown(&self) -> Option<&Shown> {
         let id = self.chosen.as_ref()?;
-        self.page.as_ref()?.highlights.iter().find(|h| h.id == *id)
+        let on_page = &self.page.as_ref()?.highlights;
+        self.note().map_or(on_page, |n| &n.highlights).iter().find(|h| h.id == *id)
+    }
+
+    /// The note over the page.
+    pub fn note(&self) -> Option<&Popup<Arc<RenderImage>>> {
+        self.page.as_ref()?.note.as_ref()
     }
 
     /// Closes what is open over the page.
@@ -178,8 +196,19 @@ impl Readest {
                 if here != Some((page.contents, page.number)) {
                     r.side.turned(page.contents, here.is_none_or(|h| h.0 != page.contents));
                 }
-                if page.jumped && r.page.as_ref().is_none_or(|p| !p.jumped) {
-                    r.waved = false;
+                if page.jumps > r.page.as_ref().map_or(0, |p| p.jumps) && let Some(from) = page.back {
+                    r.way = Some(Way { from, to: page.contents, forward: false, _until: Self::soon(cx) });
+                }
+                if !page.reached.is_empty() {
+                    r.reached = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_secs(4)).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(r) = &mut this.reader {
+                                r.reached = None;
+                            }
+                            cx.notify();
+                        });
+                    }));
                 }
                 r.page = Some(Arc::from(page));
                 if r.chosen.is_some() && r.shown().is_none() {
@@ -195,6 +224,7 @@ impl Readest {
             Tell::Highlight(_) if std::mem::take(&mut r.silent) => {}
             Tell::Highlight(id) => (r.chosen, r.reading, r.writing) = (Some(id), false, None),
             Tell::Blank(x) => self.clicked(x),
+            Tell::Under(under) => r.under = under,
             Tell::Web(url) => cx.open_url(&url),
             Tell::Notes(notes) => {
                 r.notes = Arc::new(notes);
@@ -284,8 +314,10 @@ impl Readest {
             "j" if shift => self.set(|s| s.scrolled = !s.scrolled),
             "d" if strip => r.ask(Ask::Scroll(0., r.style.height / 2.)),
             "u" if strip => r.ask(Ask::Scroll(0., -r.style.height / 2.)),
-            "h" if shift => r.ask(Ask::Back),
-            "l" if shift => r.ask(Ask::Forward),
+            "h" | "l" if shift => {
+                r.way = None;
+                r.ask(if key == "h" { Ask::Back } else { Ask::Forward });
+            }
             "right" | "down" | "pagedown" | "l" | "j" => r.ask(Ask::Turn(1)),
             "left" | "up" | "pageup" | "h" | "k" => r.ask(Ask::Turn(-1)),
             "space" => r.ask(Ask::Turn(if shift { -1 } else { 1 })),
@@ -294,6 +326,7 @@ impl Readest {
             "s" => self.set(|s| s.is_side_bar_visible = !s.is_side_bar_visible),
             "enter" => r.bars = !r.bars,
             "escape" if any => r.close_popups(),
+            "escape" if r.note().is_some() => r.ask(Ask::CloseNote),
             "escape" if r.bars => r.bars = false,
             "escape" if self.settings.is_side_bar_visible && !self.settings.is_side_bar_pinned => self.set(|s| s.is_side_bar_visible = false),
             _ => {}
@@ -327,7 +360,12 @@ impl Readest {
         self.focus.focus(window, cx);
         let Some(r) = &mut self.reader else { return };
         let at = r.at(e.position);
-        if e.click_count == 2 {
+        if r.note().is_some_and(|n| !n.frame.contains(at.0, at.1)) {
+            // Beside a note is where to press to be done with it.
+            r.press = None;
+            r.close_popups();
+            r.ask(Ask::CloseNote);
+        } else if e.click_count == 2 {
             r.press = None;
             r.ask(Ask::SelectWord(at.0, at.1));
         } else {
@@ -343,6 +381,9 @@ impl Readest {
         if near != r.near {
             r.near = near;
             cx.notify();
+        }
+        if r.press.is_none() {
+            r.ask(Ask::Point(to.0, to.1));
         }
         let Some((from, dragging)) = &mut r.press else { return };
         if e.pressed_button != Some(MouseButton::Left) {
@@ -385,10 +426,14 @@ impl Readest {
             ScrollDelta::Lines(d) => (d.x * 40., d.y * 40.),
             ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
         };
-        if r.style.settings.scrolled && !command {
+        let on_note = r.note().map(|n| n.frame.contains(r.at(e.position).0, r.at(e.position).1));
+        if on_note == Some(false) {
+            return;
+        }
+        if on_note == Some(true) || r.style.settings.scrolled && !command {
             r.close_popups();
             if e.delta.precise() {
-                r.ask(Ask::Scroll(-x, -y));
+                r.ask(if on_note.is_some() { Ask::ScrollNote(-y) } else { Ask::Scroll(-x, -y) });
             } else {
                 if r.glide.0 == 0. {
                     r.glide.1 = Instant::now();
@@ -435,7 +480,7 @@ impl Readest {
             let part = 1. - (-r.glide.1.elapsed().as_secs_f32() / 0.05).exp();
             let step = if r.glide.0.abs() < 1. { r.glide.0 } else { r.glide.0 * part };
             r.glide = (r.glide.0 - step, Instant::now());
-            r.ask(Ask::Scroll(0., step));
+            r.ask(if r.note().is_some() { Ask::ScrollNote(step) } else { Ask::Scroll(0., step) });
             window.request_animation_frame();
         }
         let r = self.reader.as_ref().expect("an open book");
@@ -451,7 +496,11 @@ impl Readest {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .cursor(CursorStyle::Arrow)
+            .cursor(match r.under {
+                Under::Nothing => CursorStyle::Arrow,
+                Under::Text => CursorStyle::IBeam,
+                Under::Link => CursorStyle::PointingHand,
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_move(cx.listener(Self::moved))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
@@ -461,6 +510,7 @@ impl Readest {
             .children(self.render_around(bars))
             .when(r.page.as_ref().is_some_and(|p| p.bookmarked), |el| el.child(crate::page::ribbon()))
             .children(self.render_bubbles(cx))
+            .children(self.render_footnote(cx))
             .when(!selecting, |el| el.children(self.render_popup(cx)))
             .children(self.render_way_back(cx))
             .when(bars, |el| el.child(self.render_header(window, cx)).child(self.render_footer(window, cx)));
@@ -706,7 +756,16 @@ impl Readest {
         let (back, forward) = page.as_ref().map_or((false, false), |p| (p.back.is_some(), p.can_go_forward));
         let act = |name: &'static str, label: &'static str, on: bool, ask: fn() -> Ask, cx: &mut Context<Self>| {
             let el = ui::button(name, 20., label, &t);
-            if on { el.on_click(cx.listener(move |this, _, _, _| this.ask(ask()))) } else { el.opacity(0.5).cursor_default() }
+            let go = move |this: &mut Self| {
+                if let Some(r) = &mut this.reader {
+                    let ask = ask();
+                    if matches!(ask, Ask::Back | Ask::Forward) {
+                        r.way = None;
+                    }
+                    r.ask(ask);
+                }
+            };
+            if on { el.on_click(cx.listener(move |this, _, _, _| go(this))) } else { el.opacity(0.5).cursor_default() }
         };
         let place = page.as_ref().map(|p| format!("{} / {}", p.number, p.numbers)).unwrap_or_default();
         div()
@@ -835,17 +894,52 @@ impl Readest {
     }
 
     /// After a jump: the way back.
+    /// Takes the way back away after a while.
+    fn soon(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(15)).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(r) = &mut this.reader {
+                    r.way = None;
+                }
+                cx.notify();
+            });
+        })
+    }
+
+    /// The way back from a jump; once taken, the way on again.
     fn render_way_back(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
         let r = self.reader.as_ref()?;
-        let page = r.page.as_ref().filter(|p| p.jumped && !r.waved && r.slide.is_none())?;
-        let chapter = r.chapter(page.back?);
-        let label = if chapter.is_empty() { "Go Back".to_owned() } else { format!("Go Back · {chapter}") };
+        let way = r.way.as_ref().filter(|_| r.slide.is_none())?;
+        // A chapter's name says nothing when the jump stayed in it.
+        let chapter = if way.from == way.to { String::new() } else { r.chapter(if way.forward { way.to } else { way.from }) };
+        let label = if way.forward { "Go Forward" } else { "Go Back" };
+        let label = if chapter.is_empty() { label.to_owned() } else { format!("{label} · {chapter}") };
+        let s = &self.settings;
+        let line = if s.show_footer { s.margin_bottom_px } else { 0. };
+        let go = cx.listener(|this, _, _, cx| {
+            let until = Self::soon(cx);
+            if let Some(r) = &mut this.reader
+                && let Some(way) = &mut r.way
+            {
+                let ask = if way.forward { Ask::Forward } else { Ask::Back };
+                (way.forward, way._until) = (!way.forward, until);
+                r.ask(ask);
+            }
+            cx.notify();
+        });
+        let close = cx.listener(|this, _, _, cx| {
+            if let Some(r) = &mut this.reader {
+                r.way = None;
+            }
+            cx.notify();
+        });
         Some(
-            div().absolute().left_0().right_0().bottom(px(56.)).flex().justify_center().px_4().child(
+            div().absolute().left_0().right_0().bottom(px(line + 56.)).flex().justify_center().px_4().child(
                 div()
                     .occlude()
-                    .h_10()
+                    .h_12()
                     .min_w_0()
                     .flex()
                     .items_center()
@@ -853,13 +947,8 @@ impl Readest {
                     .bg(t.base200)
                     .font_weight(FontWeight::SEMIBOLD)
                     .shadow(shadow(10., 15., 0.12))
-                    .child(div().id("way back").px_3().max_w(px(420.)).truncate().cursor_pointer().child(label).on_click(cx.listener(|this, _, _, _| this.ask(Ask::Back))))
-                    .child(div().id("wave").px_2().cursor_pointer().child(icon("MdClose", 18., t.text)).on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(r) = &mut this.reader {
-                            r.waved = true;
-                        }
-                        cx.notify();
-                    }))),
+                    .child(div().id("way back").px_3().max_w(px(420.)).truncate().cursor_pointer().child(label).on_click(go))
+                    .child(div().id("wave").px_2().cursor_pointer().child(icon("MdClose", 18., t.text)).on_click(close)),
             ),
         )
     }

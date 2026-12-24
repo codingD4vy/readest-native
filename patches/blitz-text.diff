@@ -1,6 +1,6 @@
 diff -ruN blitz/packages/blitz-dom/src/config.rs blitz/packages/blitz-dom/src/config.rs
---- blitz/packages/blitz-dom/src/config.rs	2026-12-24 01:26:22.848359985 +0000
-+++ blitz/packages/blitz-dom/src/config.rs	2026-12-24 01:33:32.310185572 +0000
+--- blitz/packages/blitz-dom/src/config.rs	2026-12-24 06:01:46.512228491 +0000
++++ blitz/packages/blitz-dom/src/config.rs	2026-12-24 06:01:46.525934307 +0000
 @@ -7,6 +7,9 @@
      shell::{ShellProvider, Viewport},
  };
@@ -29,8 +29,8 @@ diff -ruN blitz/packages/blitz-dom/src/config.rs blitz/packages/blitz-dom/src/co
              base_url: None,
              ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
 diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/document.rs
---- blitz/packages/blitz-dom/src/document.rs	2026-12-24 01:26:22.848026844 +0000
-+++ blitz/packages/blitz-dom/src/document.rs	2026-12-24 01:26:22.896265012 +0000
+--- blitz/packages/blitz-dom/src/document.rs	2026-12-24 06:01:46.512125465 +0000
++++ blitz/packages/blitz-dom/src/document.rs	2026-12-24 06:01:46.525536572 +0000
 @@ -307,6 +307,7 @@
      pub(crate) incremental_layout: bool,
      /// How deeply this document is nested within other documents
@@ -77,8 +77,8 @@ diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/
          if collapse && space(c) {
              if !in_space && next.is_some_and(space) {
 diff -ruN blitz/packages/blitz-dom/src/iframe.rs blitz/packages/blitz-dom/src/iframe.rs
---- blitz/packages/blitz-dom/src/iframe.rs	2026-12-24 01:26:22.849180973 +0000
-+++ blitz/packages/blitz-dom/src/iframe.rs	2026-12-24 01:33:32.310604609 +0000
+--- blitz/packages/blitz-dom/src/iframe.rs	2026-12-24 06:01:46.512505487 +0000
++++ blitz/packages/blitz-dom/src/iframe.rs	2026-12-24 06:01:46.525509928 +0000
 @@ -55,6 +55,7 @@
          abort_signal: AbortSignal,
      ) -> DocumentConfig {
@@ -87,9 +87,523 @@ diff -ruN blitz/packages/blitz-dom/src/iframe.rs blitz/packages/blitz-dom/src/if
              viewport: None,
              base_url,
              ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
+diff -ruN blitz/packages/blitz-dom/src/layout/columns.rs blitz/packages/blitz-dom/src/layout/columns.rs
+--- blitz/packages/blitz-dom/src/layout/columns.rs	2026-12-24 06:01:46.512538483 +0000
++++ blitz/packages/blitz-dom/src/layout/columns.rs	2026-12-24 06:01:46.526357730 +0000
+@@ -7,10 +7,11 @@
+ //! then map between that single-column flow and the columns: slice `i` (`start..end` of the
+ //! flow) is shown `i * stride` to the right (to the left in a right-to-left root, whose columns
+ //! go on from its inline start) and `start` higher up. Nothing is laid out again to
+-//! turn a page. Only the root element is supported. `orphans` and `widows` are honoured; break-*
+-//! properties are not (Stylo parses them only for Gecko).
++//! turn a page. Only the root element is supported. `orphans`, `widows` and the `break-*` properties
++//! are honoured.
+ 
+-use crate::{BaseDocument, BoundingRect, Node, NodeId};
++use crate::{BaseDocument, BoundingRect, NodeId};
++use stylo_taffy::CopyStyleGetters;
+ use style::values::computed::length::NonNegativeLengthPercentageOrNormal;
+ use style::values::generics::length::GenericLengthPercentageOrNormal;
+ 
+@@ -32,6 +33,8 @@
+     pub height: f32,
+     /// The flow's `[start, end)` shown in each column, in content-box coordinates.
+     pub slices: Vec<(f32, f32)>,
++    /// Which columns begin at a forced break.
++    pub forced: Vec<bool>,
+     /// A right-to-left root: its columns go on to the left.
+     pub rtl: bool,
+ }
+@@ -145,73 +148,294 @@
+     pub widows: usize,
+ }
+ 
+-/// Where a page that would end at the top of `line` ends instead: at least `widows` of its
+-/// paragraph's lines after the break and `orphans` before it on the page, as Chromium breaks.
++/// Which of the paragraph's lines a page that would end at the top of `line` ends before instead: at
++/// least `widows` of them after the break and `orphans` before it on the page, as Chromium breaks.
+ /// When both can't hold, orphans win; when the lines that fit are fewer than `orphans`, the
+ /// paragraph goes to the next page whole, unless it starts the page (CSS Fragmentation 3 §4.4).
+-fn keep_lines(line: Line, tops: &[f32], start: f32) -> f32 {
++fn keep_lines(line: Line, tops: &[f32], start: f32) -> usize {
+     let first = tops.iter().position(|&t| t >= start).unwrap_or(line.index);
+     let k = line
+         .index
+         .min(tops.len().saturating_sub(line.widows))
+         .max(first + line.orphans);
+     let k = if k <= line.index { k } else { first };
+-    if tops[k] > start { tops[k] } else { tops[line.index] }
++    if tops[k] > start { k } else { line.index }
+ }
+ 
+-/// Pages from boxes `(top, bottom, shift, line)` of a flow `content_height` tall: a page ends at
+-/// the top of the first box that would not fit (moved up for orphans and widows when it is a line
+-/// of `paras`, the line tops of each paragraph), unless nothing is on the page yet; a box taller
+-/// than a page is sliced, except that a page holding only that box crops up to `SLACK` px of it
+-/// (the strut under a page-tall image). Margins after the last box make no page.
++/// Something of the flow that is on one page: a line, an image, or a box not to be cut.
+ ///
+-/// `top` and `bottom` are where the box is painted, `shift` how far that is below where it is laid
+-/// out: layout rounds boxes to whole pixels. Pages are cut where boxes are painted, but whether a
+-/// box fits is measured where it is laid out, as Chromium breaks: a line that ends a fraction of
+-/// a pixel past the page goes on the next one, though rounding painted it inside.
++/// `top` and `bottom` are where it is painted, `shift` how far that is below where it is laid out:
++/// layout rounds boxes to whole pixels. Pages are cut where boxes are painted, but whether one
++/// fits is measured where it is laid out, as Chromium breaks: a line that ends a fraction of a
++/// pixel past the page goes on the next one, though rounding painted it inside.
++#[derive(Clone, Copy, Debug, Default)]
++pub(crate) struct Piece {
++    pub top: f32,
++    pub bottom: f32,
++    pub shift: f32,
++    pub line: Option<Line>,
++    /// The top of the outermost box it begins: a page that ends before it ends there.
++    pub start: f32,
++    /// How much of what is above it the page it begins shows too: a table's border there.
++    pub lead: f32,
++}
++
++/// Where pages may not end, and where they have to.
++#[derive(Debug, Default)]
++pub(crate) struct Breaks {
++    /// Tops of boxes that stay with what is before them, and where that begins.
++    pub avoided: Vec<(f32, f32)>,
++    pub forced: Vec<f32>,
++}
++
++/// Pages from the pieces of a flow `content_height` tall, and which of them begin at a forced
++/// break: a page ends before the first piece that would not fit (moved up for orphans and widows
++/// when it is a line of `paras`, the line tops of each paragraph), unless nothing is on the page
++/// yet; a piece taller than a page is sliced, except that a page holding only that crops up to
++/// `SLACK` px of it (the strut under a page-tall image). Margins after the last piece make no page.
+ pub(crate) fn paginate(
+     content_height: f32,
+-    mut boxes: Vec<(f32, f32, f32, Option<Line>)>,
++    mut pieces: Vec<Piece>,
+     paras: &[Vec<f32>],
++    breaks: &Breaks,
+     page: f32,
+-) -> Vec<(f32, f32)> {
++) -> (Vec<(f32, f32)>, Vec<bool>) {
++    pieces.sort_by(|a, b| a.top.total_cmp(&b.top));
++    let (mut pages, mut forced) = (Vec::new(), Vec::new());
++    let (mut start, mut from) = (0.0, 0);
++    let ends = breaks.forced.iter().copied().chain([f32::INFINITY]);
++    for (i, end) in ends.enumerate() {
++        let to = from + pieces[from..].partition_point(|p| p.start < end - 0.01 && p.top < end - 0.01);
++        if to == from && end.is_finite() {
++            continue; // nothing to break after
++        }
++        let first = pages.len();
++        paginate_part(&pieces[from..to], paras, breaks, page, start, end.min(content_height), &mut pages);
++        forced.resize(pages.len(), false);
++        if i > 0 && first > 0 && first < pages.len() {
++            forced[first] = true;
++        }
++        (start, from) = (end, to);
++    }
++    (pages, forced)
++}
++
++/// The pages from one forced break to the next.
++fn paginate_part(
++    pieces: &[Piece],
++    paras: &[Vec<f32>],
++    breaks: &Breaks,
++    page: f32,
++    from: f32,
++    to: f32,
++    pages: &mut Vec<(f32, f32)>,
++) {
+     const SLACK: f32 = 16.0;
+-    boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+-    let mut pages = Vec::new();
+-    // `start_shift`: the shift of the box the page starts in.
++    // `start_shift`: the shift of the piece the page starts in.
+     let (mut start, mut start_shift, mut filled, mut last, mut limit) =
+-        (0.0f32, 0.0f32, false, 0.0f32, page);
+-    for (top, bottom, shift, line) in boxes {
++        (from, 0.0f32, false, 0.0f32, page);
++    let none = pages.len();
++    let mut i = 0;
++    while let Some(piece) = pieces.get(i) {
++        let Piece { top, bottom, shift, line, .. } = *piece;
+         last = last.max(bottom);
+         let height = (bottom - shift) - (start - start_shift);
+-        if height <= limit {
++        if height <= limit || bottom <= start {
+             filled = true;
++            i += 1;
+             continue;
+         }
+         if !filled && height - page <= SLACK {
+             limit = height;
+             filled = true;
++            i += 1;
+             continue;
+         }
+-        let end = if filled && top > start {
+-            line.map_or(top, |l| keep_lines(l, &paras[l.para], start))
++        let mut end = if filled && top > start {
++            let k = line.map_or(0, |l| keep_lines(l, &paras[l.para], start));
++            let own = line.map_or(top, |l| paras[l.para][k]);
++            // Before a box's first line is before the box.
++            let mut end = if k == 0 && line.is_none_or(|l| l.index == 0 || own < top) {
++                line.and_then(|l| pieces.iter().find(|p| p.line.is_some_and(|q| q.para == l.para && q.index == 0)))
++                    .unwrap_or(piece)
++                    .start
++            } else {
++                own
++            };
++            // What stays with what is before it goes with it, and nothing beside it is cut.
++            loop {
++                let with = breaks.avoided.iter().find(|a| (a.0 - end).abs() < 0.01 && a.1 < end - 0.01).map(|a| a.1);
++                let cut = pieces[..i].iter().rev().find(|p| p.top < end - 1.0 && p.bottom > end + 1.0 && p.top > start).map(|p| p.top);
++                match with.into_iter().chain(cut).min_by(f32::total_cmp) {
++                    Some(earlier) if earlier > start => end = earlier,
++                    _ => break,
++                }
++            }
++            if end > start { end } else { top }
+         } else {
+             start + page
+         };
++        // A page is no higher than it is, whatever a box began.
++        if end - start > page + SLACK {
++            end = start + page;
++        }
+         pages.push((start, end));
+-        start = end;
+-        start_shift = shift;
++        let lead = pieces[..=i].iter().rev().find(|p| (p.start - end).abs() < 0.01).map_or(0.0, |p| p.lead);
++        start = (end - lead).max(start + 1.0);
++        // On from the first piece not on a page yet.
++        while i > 0 && pieces[i - 1].top >= start - 0.01 {
++            i -= 1;
++        }
++        let piece = pieces[i];
++        start_shift = piece.shift;
+         limit = page;
+-        while bottom - start > page {
++        while pieces[i].bottom - start > page && pieces[i].top <= start + 0.01 {
++            // Slices of what is higher than a page.
+             pages.push((start, start + page));
+             start += page;
+         }
+-        filled = bottom > start;
++        filled = false;
++        if piece.bottom > start && piece.top <= start {
++            filled = true;
++            i += 1;
++        }
+     }
+-    if last > start + SLACK || pages.is_empty() {
+-        pages.push((start, content_height.max(start)));
++    if last > start + SLACK || pages.len() == none {
++        pages.push((start, to.max(start)));
++    }
++}
++
++/// Collects the pieces of a flow, in document order.
++struct Gather<'a> {
++    doc: &'a BaseDocument,
++    /// The flow's top as painted, and as laid out.
++    top: f32,
++    layout_top: f32,
++    page: f32,
++    pieces: Vec<Piece>,
++    paras: Vec<Vec<f32>>,
++    breaks: Breaks,
++    /// A forced break before the next piece; what that stays with.
++    broken: bool,
++    kept: Option<f32>,
++    /// Where the block before begins.
++    before: Option<f32>,
++}
++
++/// The outermost box a node begins: its top, its margin above, and whether that takes in the
++/// margins of what it begins with.
++#[derive(Clone, Copy)]
++struct Opened {
++    top: f32,
++    margin: f32,
++    open: bool,
++}
++
++impl Gather<'_> {
++    fn piece(&mut self, piece: Piece, margin: f32) {
++        if std::mem::take(&mut self.broken) && !self.pieces.is_empty() {
++            self.breaks.forced.push(piece.start - margin);
++            self.kept = None;
++        }
++        if let Some(with) = self.kept.take() {
++            self.breaks.avoided.push((piece.start, with));
++        }
++        self.before = Some(piece.start);
++        self.pieces.push(piece);
++    }
++
++    fn node(&mut self, id: NodeId, opened: Option<Opened>) {
++        use style::properties::generated::longhands::position::computed_value::T as Position;
++        use style::values::computed::{BreakBetween, BreakWithin};
++        let node = &self.doc.nodes[id];
++        let Some(el) = node.element_data() else { return };
++        let Some(style) = node.primary_styles() else { return };
++        let boxes = style.get_box();
++        if style.clone_display().is_none() {
++            return;
++        }
++        let l = node.final_layout();
++        let y = node.absolute_position(0.0, 0.0).y - self.top;
++        // How far rounding moved the box down (see `Piece`).
++        let u = node.unrounded_layout();
++        let laid = (self.doc.border_box_to_document(id) * kurbo::Point::ORIGIN).y as f32 - self.layout_top;
++        let shift = y - laid;
++        let is_text = node.flags.is_inline_root();
++        let block = l.size.height > 0.0 || is_text;
++        let margin = l.margin.top.max(0.0);
++        let here = match opened {
++            Some(o) => Opened { margin: if o.open { o.margin.max(margin) } else { o.margin }, ..o },
++            None => Opened { top: y, margin, open: true },
++        };
++        let here = Opened { open: here.open && l.border.top + l.padding.top == 0.0, ..here };
++        let in_flow = !boxes.float.is_floating() && !matches!(style.clone_position(), Position::Absolute | Position::Fixed);
++        let (before, after) = (boxes.break_before, boxes.break_after);
++        let forced = |b: BreakBetween| in_flow && matches!(b, BreakBetween::Page | BreakBetween::Always);
++        self.broken |= forced(before);
++        if before == BreakBetween::Avoid && in_flow && block {
++            self.kept = self.kept.or(self.before);
++        }
++        if boxes.break_inside != BreakWithin::Auto && block && l.size.height <= self.page {
++            let piece = Piece { top: y, bottom: y + l.size.height, shift, line: None, start: here.top, lead: 0.0 };
++            self.piece(piece, here.margin);
++        }
++        // A table's rows are not cut, unless they are long ones.
++        if let crate::node::SpecialElementData::TableRoot(table) = &el.special_data
++            && let Some(grid) = &*table.computed_grid_info.borrow()
++        {
++            let border = if table.borders.is_empty() { 0.0 } else { table.style.gap.height.into_raw().value() };
++            for (i, row) in grid.rows.positions.iter().enumerate() {
++                let (top, bottom) = (y + row.start, y + row.end);
++                let (start, lead) = if i == 0 { (here.top, 0.0) } else { (top, border) };
++                if bottom - top <= self.page / 3.0 {
++                    self.piece(Piece { top, bottom, shift, line: None, start, lead }, here.margin);
++                }
++            }
++        }
++        if let Some(text) = el.inline_layout_data.as_ref().filter(|_| is_text) {
++            let lines_top = y + l.border.top + l.padding.top + text.block_offset;
++            let shift = shift + (l.border.top + l.padding.top) - (u.border.top + u.padding.top);
++            let t = style.get_inherited_text();
++            let (orphans, widows) = (t.orphans.max(1) as usize, t.widows.max(1) as usize);
++            let scale = self.doc.viewport.scale();
++            let mut tops = Vec::new();
++            for (index, line) in text.layout.lines().enumerate() {
++                let m = line.metrics();
++                let top = lines_top + m.block_min_coord / scale;
++                tops.push(top);
++                let line = Line { para: self.paras.len(), index, orphans, widows };
++                let bottom = lines_top + m.block_max_coord / scale;
++                let start = if index == 0 { here.top.min(top) } else { top };
++                let piece = Piece { top, bottom, shift, line: Some(line), start, lead: 0.0 };
++                if index == 0 { self.piece(piece, here.margin) } else { self.pieces.push(piece) }
++            }
++            self.paras.push(tops);
++        } else if el.image_data().is_some() {
++            let piece = Piece { top: y, bottom: y + l.size.height, shift, line: None, start: here.top, lead: 0.0 };
++            self.piece(piece, here.margin);
++        }
++        // What the first child begins, its parent begins.
++        let mut first = Some(here);
++        for &child in &node.children {
++            let n = &self.doc.nodes[child];
++            let opened = first;
++            match &n.data {
++                crate::NodeData::Element(_) => {
++                    let shown = n.primary_styles().is_some_and(|s| !s.clone_display().is_none());
++                    if shown && n.final_layout().size.height > 0.0 {
++                        first = None;
++                    }
++                }
++                crate::NodeData::Text(t) if !t.content.trim().is_empty() => first = None,
++                _ => {}
++            }
++            self.node(child, opened.filter(|_| !is_text));
++        }
++        self.broken |= forced(after);
++        if after == BreakBetween::Avoid && in_flow && block {
++            self.kept = Some(here.top);
++        }
+     }
+-    pages
+ }
+ 
+ impl BaseDocument {
+@@ -257,50 +481,21 @@
+         let layout_top = layout_y(root.id) + content_top;
+ 
+         // Line boxes and replaced boxes of the flow, in content-box coordinates.
+-        let scale = self.viewport.scale();
+-        let (mut boxes, mut paras) = (Vec::new(), Vec::new());
+-        let mut stack: Vec<&Node> = root.children.iter().map(|&id| &self.nodes[id]).collect();
+-        while let Some(node) = stack.pop() {
+-            if let Some(el) = node.element_data() {
+-                let l = node.final_layout();
+-                let y = node.absolute_position(0.0, 0.0).y - top;
+-                // How far rounding moved the box down (see `paginate`).
+-                let u = node.unrounded_layout();
+-                let shift = y - (layout_y(node.id) - layout_top);
+-                if let Some(text) = el
+-                    .inline_layout_data
+-                    .as_ref()
+-                    .filter(|_| node.flags.is_inline_root())
+-                {
+-                    let lines_top = y + l.border.top + l.padding.top + text.block_offset;
+-                    let shift =
+-                        shift + (l.border.top + l.padding.top) - (u.border.top + u.padding.top);
+-                    let t = node.primary_styles().map(|s| {
+-                        let t = s.get_inherited_text();
+-                        (t.orphans.max(1) as usize, t.widows.max(1) as usize)
+-                    });
+-                    let (orphans, widows) = t.unwrap_or((2, 2));
+-                    let mut tops = Vec::new();
+-                    for (index, line) in text.layout.lines().enumerate() {
+-                        let m = line.metrics();
+-                        let top = lines_top + m.block_min_coord / scale;
+-                        tops.push(top);
+-                        let line = Line { para: paras.len(), index, orphans, widows };
+-                        let bottom = lines_top + m.block_max_coord / scale;
+-                        boxes.push((top, bottom, shift, Some(line)));
+-                    }
+-                    paras.push(tops);
+-                } else if el.image_data().is_some() {
+-                    boxes.push((y, y + l.size.height, shift, None));
+-                }
+-            }
+-            stack.extend(node.children.iter().map(|&id| &self.nodes[id]));
++        let mut flow = Gather {
++            doc: self, top, layout_top, page, pieces: Vec::new(), paras: Vec::new(), breaks: Breaks::default(),
++            broken: false, kept: None, before: None,
++        };
++        for &child in &root.children {
++            flow.node(child, None);
+         }
+-        let flow_height = boxes.iter().map(|b| b.1).fold(
++        let Gather { pieces, paras, mut breaks, .. } = flow;
++        breaks.forced.sort_by(f32::total_cmp);
++        breaks.forced.dedup();
++        let flow_height = pieces.iter().map(|b| b.bottom).fold(
+             layout.scrollable_overflow_rect.bottom() - content_top,
+             f32::max,
+         );
+-        let slices = paginate(flow_height, boxes, &paras, page);
++        let (slices, forced) = paginate(flow_height, pieces, &paras, &breaks, page);
+         let rtl = style.get_inherited_box().direction
+             == style::computed_values::direction::T::Rtl;
+         Some(Columns {
+@@ -313,6 +508,7 @@
+             stride: width + gap,
+             height: page,
+             slices,
++            forced,
+             rtl,
+         })
+     }
+@@ -344,24 +540,38 @@
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{Columns, paginate};
++    use super::{Breaks, Columns, Piece, paginate};
+     use crate::{BoundingRect, NodeId};
+ 
++    fn piece(top: f32, bottom: f32) -> Piece {
++        Piece { top, bottom, start: top, ..Piece::default() }
++    }
++
++    fn pages(height: f32, pieces: Vec<Piece>, page: f32) -> Vec<(f32, f32)> {
++        paginate(height, pieces, &[], &Breaks::default(), page).0
++    }
++
+     #[test]
+-    fn lines_are_cut_at_the_first_line_that_does_not_fit() {
+-        let lines = (0..5)
+-            .map(|i| (i as f32 * 20.0, i as f32 * 20.0 + 20.0, 0.0, None))
+-            .collect();
++    fn pages_end_where_they_have_to_and_not_where_they_must_not() {
++        let lines = || (0..6).map(|i| piece(i as f32 * 20.0, i as f32 * 20.0 + 20.0)).collect();
++        let breaks = Breaks { avoided: vec![(40.0, 20.0)], forced: vec![75.0] };
++        // The line at 40 stays with the one before it, and that at 80 begins a page, 5 px down.
+         assert_eq!(
+-            paginate(100.0, lines, &[], 50.0),
+-            [(0.0, 40.0), (40.0, 80.0), (80.0, 100.0)]
++            paginate(120.0, lines(), &[], &breaks, 50.0),
++            (vec![(0.0, 20.0), (20.0, 60.0), (60.0, 75.0), (75.0, 120.0)], vec![false, false, false, true])
+         );
+     }
+ 
+     #[test]
++    fn lines_are_cut_at_the_first_line_that_does_not_fit() {
++        let lines = (0..5).map(|i| piece(i as f32 * 20.0, i as f32 * 20.0 + 20.0)).collect();
++        assert_eq!(pages(100.0, lines, 50.0), [(0.0, 40.0), (40.0, 80.0), (80.0, 100.0)]);
++    }
++
++    #[test]
+     fn a_page_tall_image_with_its_strut_is_one_page() {
+         assert_eq!(
+-            paginate(615.0, vec![(8.0, 607.2, 0.0, None), (8.0, 603.0, 0.0, None)], &[], 595.0),
++            pages(615.0, vec![piece(8.0, 607.2), piece(8.0, 603.0)], 595.0),
+             [(0.0, 615.0)]
+         );
+     }
+@@ -379,6 +589,7 @@
+             stride: 120.0,
+             height: 50.0,
+             slices: vec![(0.0, 40.0), (40.0, 80.0)],
++            forced: vec![false; 2],
+             rtl: false,
+         };
+         let line = BoundingRect {
+@@ -410,6 +621,7 @@
+             stride: 120.0,
+             height: 50.0,
+             slices: vec![(0.0, 40.3), (40.3, 80.0)],
++            forced: vec![false; 2],
+             rtl: false,
+         };
+         let link = BoundingRect {
+@@ -438,6 +650,7 @@
+             stride: 120.0,
+             height: 50.0,
+             slices: vec![(0.0, 40.0), (40.0, 80.0)],
++            forced: vec![false; 2],
+             rtl: false,
+         };
+         let para = BoundingRect {
+@@ -454,7 +667,7 @@
+     #[test]
+     fn a_box_taller_than_a_page_is_sliced() {
+         assert_eq!(
+-            paginate(1300.0, vec![(10.0, 1300.0, 0.0, None)], &[], 595.0),
++            pages(1300.0, vec![piece(10.0, 1300.0)], 595.0),
+             [(0.0, 595.0), (595.0, 1190.0), (1190.0, 1300.0)]
+         );
+     }
+diff -ruN blitz/packages/blitz-dom/src/layout/construct.rs blitz/packages/blitz-dom/src/layout/construct.rs
+--- blitz/packages/blitz-dom/src/layout/construct.rs	2026-12-24 06:01:46.512812817 +0000
++++ blitz/packages/blitz-dom/src/layout/construct.rs	2026-12-24 06:01:46.526250411 +0000
+@@ -514,7 +514,7 @@
+         let (mut index, reversed) = if tag_name == "ol" {
+             (
+                 el.attr_parsed(local_name!("start"))
+-                    .map(|start: usize| start - 1)
++                    .map(|start: usize| start.saturating_sub(1))
+                     .unwrap_or(0),
+                 el.attr_parsed(local_name!("reversed")).unwrap_or(false),
+             )
 diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/blitz-dom/src/layout/inline/build.rs
---- blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-24 01:26:22.849457421 +0000
-+++ blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-24 01:26:22.898619680 +0000
+--- blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-24 06:01:46.512592486 +0000
++++ blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-24 06:01:46.526432622 +0000
 @@ -14,6 +14,7 @@
  
  use crate::{
@@ -137,7 +651,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
          );
      }
      if let Some(after_id) = root_node.after() {
-@@ -119,6 +131,7 @@
+@@ -119,10 +131,23 @@
              after_id,
              &text_transform,
              scale,
@@ -145,7 +659,23 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
          );
      }
  
-@@ -134,6 +147,7 @@
+     text_layout.text = builder.build_into(&mut text_layout.layout);
++    text_layout.layout.set_hyphens(&text_layout.text, |run| {
++        use skrifa::{MetadataProvider as _, instance::{LocationRef, NormalizedCoord, Size}};
++        let font = run.font();
++        let coords: Vec<_> = run.normalized_coords().iter().map(|c| NormalizedCoord::from_bits(c.to_bits())).collect();
++        skrifa::FontRef::from_index(font.data.as_ref(), font.index)
++            .ok()
++            .and_then(|f| {
++                let glyph = crate::hyphen_glyph(&f)?;
++                f.glyph_metrics(Size::new(run.font_size()), LocationRef::new(&coords)).advance_width(glyph)
++            })
++            .unwrap_or(0.0)
++    });
+     text_layout.text_nodes = text_nodes;
+     return;
+ 
+@@ -134,6 +159,7 @@
          node_id: NodeId,
          parent_text_transform: &CaseTransform,
          scale: f32,
@@ -153,7 +683,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
      ) {
          let node = &nodes[node_id];
  
-@@ -198,6 +212,7 @@
+@@ -198,6 +224,7 @@
                                  child_id,
                                  &text_transform,
                                  scale,
@@ -161,7 +691,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
                              );
                          }
                          builder.pop_style_span();
-@@ -260,6 +275,7 @@
+@@ -260,6 +287,7 @@
                                      before_id,
                                      &text_transform,
                                      scale,
@@ -169,7 +699,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
                                  );
                              }
  
-@@ -272,6 +288,7 @@
+@@ -272,6 +300,7 @@
                                      child_id,
                                      &text_transform,
                                      scale,
@@ -177,7 +707,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
                                  );
                              }
                              if let Some(after_id) = node.after() {
-@@ -283,6 +300,7 @@
+@@ -283,6 +312,7 @@
                                      after_id,
                                      &text_transform,
                                      scale,
@@ -185,7 +715,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
                                  );
                              }
                              text_nodes.push((node_id, start, builder.text().len()));
-@@ -329,12 +347,13 @@
+@@ -329,12 +359,13 @@
                          letter_box,
                          parent_text_transform,
                          scale,
@@ -200,24 +730,24 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
                  }
                  text_nodes.push((node_id, start, builder.text().len()));
              }
-@@ -367,3 +386,27 @@
+@@ -367,3 +398,27 @@
      }
      None
  }
 +
-+/// `text` with soft hyphens where its words may be cut. A text with some already is left as it is.
++/// `text` with soft hyphens where its words may be cut. A word with some already is left as it is.
 +fn hyphenated<'a>(text: &'a str, hyphenate: Option<&Hyphenate>) -> std::borrow::Cow<'a, str> {
-+    let Some(hyphenate) = hyphenate.filter(|_| !text.contains('\u{ad}')) else {
++    let Some(hyphenate) = hyphenate else {
 +        return text.into();
 +    };
 +    let mut out = String::with_capacity(text.len() * 5 / 4);
 +    let mut rest = text;
 +    while let Some(start) = rest.find(char::is_alphabetic) {
 +        let word = &rest[start..];
-+        let word = &word[..word.find(|c: char| !c.is_alphabetic()).unwrap_or(word.len())];
++        let word = &word[..word.find(|c: char| !c.is_alphabetic() && c != '\u{ad}').unwrap_or(word.len())];
 +        out.push_str(&rest[..start]);
 +        let mut from = 0;
-+        for at in hyphenate(word) {
++        for at in if word.contains('\u{ad}') { Vec::new() } else { hyphenate(word) } {
 +            out.push_str(&word[from..at]);
 +            out.push('\u{ad}');
 +            from = at;
@@ -228,21 +758,528 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
 +    out.push_str(rest);
 +    out.into()
 +}
+diff -ruN blitz/packages/blitz-dom/src/layout/inline/layout.rs blitz/packages/blitz-dom/src/layout/inline/layout.rs
+--- blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-24 06:01:46.512615892 +0000
++++ blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-24 06:01:46.526390729 +0000
+@@ -615,8 +615,12 @@
+                 // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
+                 // we need to store both a min-content and max-content size on each box.
+                 let content_sizes = inline_layout.layout.calculate_content_widths();
+-                let min_content_width = content_sizes.min;
+-                let max_content_width = content_sizes.max;
++                // Up to the next 1/64 px, as in browsers: padding and scale are added and taken off
++                // again before lines are broken, and a width that lost its last bit on the way
++                // breaks the widest word.
++                let up = |width: f32| ((width * 64.0).floor() + 1.0) / 64.0;
++                let min_content_width = up(content_sizes.min);
++                let max_content_width = up(content_sizes.max);
+ 
+                 #[cfg(feature = "floats")]
+                 let float_width = match available_space.width {
+diff -ruN blitz/packages/blitz-dom/src/layout/list.rs blitz/packages/blitz-dom/src/layout/list.rs
+--- blitz/packages/blitz-dom/src/layout/list.rs	2026-12-24 06:01:46.512660243 +0000
++++ blitz/packages/blitz-dom/src/layout/list.rs	2026-12-24 06:01:46.526127932 +0000
+@@ -26,6 +26,14 @@
+         children.reverse();
+     }
+     for child in children.into_iter() {
++        // An item can say what its number is.
++        if let Some(value) = doc.nodes[child]
++            .element_data()
++            .filter(|el| el.name.local == local_name!("li"))
++            .and_then(|el| el.attr(local_name!("value"))?.trim().parse::<usize>().ok())
++        {
++            *index = value.saturating_sub(1);
++        }
+         if let Some(layout) = node_list_item_child(doc, child, *index) {
+             let node = &mut doc.nodes[child];
+             node.element_data_mut().unwrap().list_item_data = Some(Box::new(layout));
+@@ -84,6 +92,8 @@
+             if let Some(font_family) = font_for_bullet_style(list_style_type) {
+                 parley_style.font_family = font_family;
+             }
++            // The space after a number is room between it and the text.
++            parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
+ 
+             // Create a parley tree builder
+             let mut font_ctx = doc.font_ctx.lock().unwrap();
+@@ -122,17 +132,21 @@
+     Some(match &list_style_type.0 {
+         CounterStyle::None => return None,
+         CounterStyle::Name(name) => match &*name.0 {
+-            "lower-alpha" => {
++            "lower-alpha" | "lower-latin" => {
+                 let mut marker = String::new();
+                 build_alpha_marker(index, &mut marker);
+                 Marker::String(format!("{marker}. "))
+             }
+-            "upper-alpha" => {
++            "upper-alpha" | "upper-latin" => {
+                 let mut marker = String::new();
+                 build_alpha_marker(index, &mut marker);
+                 Marker::String(format!("{}. ", marker.to_ascii_uppercase()))
+             }
+             "decimal" => Marker::String(format!("{}. ", index + 1)),
++            "decimal-leading-zero" => Marker::String(format!("{:02}. ", index + 1)),
++            "lower-roman" => Marker::String(format!("{}. ", roman(index + 1))),
++            "upper-roman" => Marker::String(format!("{}. ", roman(index + 1).to_ascii_uppercase())),
++            "lower-greek" => Marker::String(format!("{}. ", greek(index + 1))),
+             "disc" => Marker::Char('•'),
+             "circle" => Marker::Char('◦'),
+             "square" => Marker::Char('▪'),
+@@ -176,6 +190,34 @@
+     't', 'u', 'v', 'w', 'x', 'y', 'z',
+ ];
+ 
++fn roman(mut number: usize) -> String {
++    let digits = [
++        (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"),
++        (5, "v"), (4, "iv"), (1, "i"),
++    ];
++    if number == 0 || number > 3999 {
++        return number.to_string();
++    }
++    let mut out = String::new();
++    for (value, digit) in digits {
++        while number >= value {
++            out.push_str(digit);
++            number -= value;
++        }
++    }
++    out
++}
++
++fn greek(mut number: usize) -> String {
++    let letters: Vec<char> = "αβγδεζηθικλμνξοπρστυφχψω".chars().collect();
++    let mut out = String::new();
++    while number > 0 {
++        out.insert(0, letters[(number - 1) % letters.len()]);
++        number = (number - 1) / letters.len();
++    }
++    out
++}
++
+ // Construct alphanumeric marker from index, appending characters when index exceeds powers of 26
+ fn build_alpha_marker(index: usize, str: &mut String) {
+     let rem = index % 26;
+@@ -217,6 +259,14 @@
+     }
+ 
+     #[test]
++    fn test_marker_for_roman() {
++        let marker = |style, index| marker_for_style(&list_style(style), index);
++        assert_eq!(marker("lower-roman", 3), Some(Marker::String("iv. ".to_string())));
++        assert_eq!(marker("upper-roman", 1993), Some(Marker::String("MCMXCIV. ".to_string())));
++        assert_eq!(marker("lower-greek", 24), Some(Marker::String("αα. ".to_string())));
++    }
++
++    #[test]
+     fn test_marker_for_lower_alpha() {
+         let result_1 = marker_for_style(&list_style("lower-alpha"), 0);
+         let result_2 = marker_for_style(&list_style("lower-alpha"), 1);
+diff -ruN blitz/packages/blitz-dom/src/layout/table.rs blitz/packages/blitz-dom/src/layout/table.rs
+--- blitz/packages/blitz-dom/src/layout/table.rs	2026-12-24 06:01:46.512841674 +0000
++++ blitz/packages/blitz-dom/src/layout/table.rs	2026-12-24 06:01:46.526274593 +0000
+@@ -6,8 +6,7 @@
+ 
+ use atomic_refcell::AtomicRefCell;
+ use markup5ever::local_name;
+-use style::properties::style_structs::Border;
+-use style::servo_arc::Arc as ServoArc;
++use style::color::AbsoluteColor;
+ use style::typed_om::NumericBaseType;
+ use style::values::computed::calc::CalcPercentageLeaf;
+ use style::values::computed::length_percentage::{
+@@ -49,7 +48,8 @@
+     pub rows: Vec<TableRow>,
+     pub columns: Vec<TableColumn>,
+     pub computed_grid_info: AtomicRefCell<Option<DetailedGridInfo<Atom>>>,
+-    pub border_style: Option<ServoArc<Border>>,
++    /// What is left of the borders of the cells, rows and table where they collapse.
++    pub borders: Vec<CollapsedBorder>,
+     pub border_collapse: BorderCollapse,
+     /// The table's captions (`display: table-caption` children, in tree order), laid out above
+     /// or below the grid in the table's box rather than in the grid.
+@@ -66,6 +66,153 @@
+ //     Cell,
+ // }
+ 
++/// A piece of a collapsed border: before track `line`, or after the last, beside the tracks
++/// `from..to` across it. In CSS px.
++#[derive(Debug, Clone, PartialEq)]
++pub struct CollapsedBorder {
++    pub horizontal: bool,
++    pub line: u16,
++    pub from: u16,
++    pub to: u16,
++    pub width: f32,
++    pub style: BorderStyle,
++    pub color: AbsoluteColor,
++}
++
++/// Of the borders that meet at each edge of the grid, the one that shows (CSS 2.2 §17.6.2.1): a hidden
++/// one hides them all, then the widest wins, then by its style, then a cell's over a row's, a row
++/// group's, and the table's.
++fn collapsed_borders(
++    doc: &BaseDocument,
++    table: NodeId,
++    cells: &[TableCell],
++    rows: &[TableRow],
++    num_columns: u16,
++) -> Vec<CollapsedBorder> {
++    #[derive(Clone, Copy)]
++    enum Side {
++        Top,
++        Right,
++        Bottom,
++        Left,
++    }
++    let (height, width) = (rows.len(), num_columns as usize);
++    let mut grid: Vec<Option<usize>> = vec![None; height * width];
++    for (i, cell) in cells.iter().enumerate() {
++        for row in (cell.row as usize..).take(cell.rowspan as usize).take_while(|&r| r < height) {
++            for column in (cell.column as usize..).take(cell.colspan as usize).take_while(|&c| c < width) {
++                grid[row * width + column] = Some(i);
++            }
++        }
++    }
++    let border = |node: NodeId, side: Side| -> Option<(f32, BorderStyle, AbsoluteColor)> {
++        let style = doc.nodes[node].primary_styles()?;
++        let b = style.get_border();
++        let (width, kind, color) = match side {
++            Side::Top => (b.border_top_width.0, b.border_top_style, &b.border_top_color),
++            Side::Right => (b.border_right_width.0, b.border_right_style, &b.border_right_color),
++            Side::Bottom => (b.border_bottom_width.0, b.border_bottom_style, &b.border_bottom_color),
++            Side::Left => (b.border_left_width.0, b.border_left_style, &b.border_left_color),
++        };
++        let bevelled = matches!(kind, BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Ridge | BorderStyle::Groove);
++        let color = if bevelled && color.is_currentcolor() {
++            AbsoluteColor::srgb_legacy(154, 154, 154, 1.0)
++        } else {
++            color.resolve_to_absolute(&style.clone_color())
++        };
++        Some((width.to_f32_px(), kind, color))
++    };
++    let rank = |style: BorderStyle| match style {
++        BorderStyle::Double => 7,
++        BorderStyle::Solid => 6,
++        BorderStyle::Dashed => 5,
++        BorderStyle::Dotted => 4,
++        BorderStyle::Ridge => 3,
++        BorderStyle::Outset => 2,
++        BorderStyle::Groove => 1,
++        _ => 0,
++    };
++    // Those with more say first.
++    let winner = |meet: &[(Option<NodeId>, Side)]| {
++        let mut best: Option<(f32, BorderStyle, AbsoluteColor)> = None;
++        for found in meet.iter().filter_map(|(node, side)| border((*node)?, *side)) {
++            if found.1 == BorderStyle::Hidden {
++                return None;
++            }
++            if found.1 != BorderStyle::None
++                && found.0 > 0.0
++                && best.as_ref().is_none_or(|b| (found.0, rank(found.1)) > (b.0, rank(b.1)))
++            {
++                best = Some(found);
++            }
++        }
++        best
++    };
++    let cell = |row: Option<usize>, column: Option<usize>| -> Option<usize> {
++        let (row, column) = (row?, column?);
++        if row < height && column < width { grid[row * width + column] } else { None }
++    };
++    let group = |row: usize| rows.get(row).and_then(|r| r.group);
++    let mut out: Vec<CollapsedBorder> = Vec::new();
++    let mut add = |horizontal: bool, line: usize, at: usize, b: (f32, BorderStyle, AbsoluteColor)| {
++        let next = CollapsedBorder {
++            horizontal, line: line as u16, from: at as u16, to: at as u16 + 1, width: b.0, style: b.1, color: b.2,
++        };
++        // On from the piece before, when it is the same.
++        match out.last_mut() {
++            Some(l) if l.to == next.from && CollapsedBorder { from: next.from, to: next.to, ..l.clone() } == next => l.to = next.to,
++            _ => out.push(next),
++        }
++    };
++    for line in 0..=height {
++        let above = line.checked_sub(1);
++        for column in 0..width {
++            let (a, b) = (cell(above, Some(column)), cell(Some(line), Some(column)));
++            if a.is_some() && a == b {
++                continue; // inside a cell
++            }
++            let row = |r: Option<usize>| r.and_then(|r| rows.get(r)).map(|r| r.node_id);
++            let (group_above, group_below) = (above.and_then(group), group(line));
++            let between = group_above != group_below || line == 0 || line == height;
++            let edge = line == 0 || line == height;
++            let meet = [
++                (a.map(|i| cells[i].node_id), Side::Bottom),
++                (b.map(|i| cells[i].node_id), Side::Top),
++                (row(above), Side::Bottom),
++                (row(Some(line)), Side::Top),
++                (group_above.filter(|_| between), Side::Bottom),
++                (group_below.filter(|_| between), Side::Top),
++                (Some(table).filter(|_| edge), if line == 0 { Side::Top } else { Side::Bottom }),
++            ];
++            if let Some(b) = winner(&meet) {
++                add(true, line, column, b);
++            }
++        }
++    }
++    for line in 0..=width {
++        let before = line.checked_sub(1);
++        for row in 0..height {
++            let (a, b) = (cell(Some(row), before), cell(Some(row), Some(line)));
++            if a.is_some() && a == b {
++                continue;
++            }
++            let edge = line == 0 || line == width;
++            let side = if line == 0 { Side::Left } else { Side::Right };
++            let meet = [
++                (a.map(|i| cells[i].node_id), Side::Right),
++                (b.map(|i| cells[i].node_id), Side::Left),
++                (Some(rows[row].node_id).filter(|_| edge), side),
++                (group(row).filter(|_| edge), side),
++                (Some(table).filter(|_| edge), side),
++            ];
++            if let Some(b) = winner(&meet) {
++                add(false, line, row, b);
++            }
++        }
++    }
++    out
++}
++
+ #[derive(Debug, Clone)]
+ pub struct TableCell {
+     // kind: TableItemKind,
+@@ -74,6 +221,8 @@
+     pub row: u16,
+     /// Index of the column the cell originates in
+     pub column: u16,
++    pub colspan: u16,
++    pub rowspan: u16,
+     style: taffy::Style<Atom>,
+ }
+ 
+@@ -86,7 +235,7 @@
+     col: u16,
+     /// The total number of columns seen so far
+     num_columns: u16,
+-    /// For each column, the number of further rows it is occupied by a rowspan cell
++    /// For each column, the number of rows from this one on that a cell takes
+     rowspans: Vec<u16>,
+ }
+ 
+@@ -112,7 +261,7 @@
+             self.rowspans.resize(end as usize, 0);
+         }
+         for remaining in &mut self.rowspans[self.col as usize..end as usize] {
+-            *remaining = rowspan - 1;
++            *remaining = rowspan;
+         }
+         self.col = end;
+         self.num_columns = self.num_columns.max(end);
+@@ -165,14 +314,6 @@
+     stylo_taffy::to_taffy_style_in(style, table_wm)
+ }
+ 
+-fn side_width(width: app_units::Au, style: BorderStyle) -> f32 {
+-    if style.none_or_hidden() {
+-        0.0
+-    } else {
+-        width.to_f32_px()
+-    }
+-}
+-
+ /// Build a `calc(<percent> + <length>)` track sizing function. The calc value is
+ /// boxed and stored in `calc_values` so that the raw pointer Taffy holds stays valid.
+ fn percent_plus_length(
+@@ -274,7 +415,6 @@
+             }
+         }
+     }
+-    let mut first_cell_border: Option<ServoArc<Border>> = None;
+     // Percentage widths set on first-row cells: (column index, percentage, padding + border)
+     let mut percent_columns: Vec<(u16, f32, f32)> = Vec::new();
+     let mut calc_values: Vec<LengthPercentage> = Vec::new();
+@@ -306,7 +446,6 @@
+                 &mut oof_children,
+                 &mut rows,
+                 &mut column_sizes,
+-                &mut first_cell_border,
+                 &mut percent_columns,
+             );
+         }
+@@ -387,6 +526,7 @@
+         })
+         .collect();
+ 
++    let mut borders = Vec::new();
+     style.gap = match border_collapse {
+         BorderCollapse::Separate => {
+             // In the separated borders model, `border-spacing` also applies between
+@@ -405,21 +545,17 @@
+                 height: style_helpers::length(spacing_y),
+             }
+         }
+-        BorderCollapse::Collapse => first_cell_border
+-            .as_ref()
+-            .map(|border| {
+-                let x = side_width(border.border_left_width.0, border.border_left_style).max(
+-                    side_width(border.border_right_width.0, border.border_right_style),
+-                );
+-                let y = side_width(border.border_top_width.0, border.border_top_style).max(
+-                    side_width(border.border_bottom_width.0, border.border_bottom_style),
+-                );
+-                taffy::Size {
+-                    width: style_helpers::length(x),
+-                    height: style_helpers::length(y),
+-                }
+-            })
+-            .unwrap_or(taffy::Size::ZERO.map(style_helpers::length)),
++        BorderCollapse::Collapse => {
++            borders = collapsed_borders(&*doc, table_root_node_id, &cells, &rows, num_columns);
++            // One width for all the gutters of a direction: the widest border in one.
++            let widest = |horizontal| {
++                borders.iter().filter(|b| b.horizontal == horizontal).map(|b| b.width).fold(0.0, f32::max)
++            };
++            taffy::Size {
++                width: style_helpers::length(widest(false)),
++                height: style_helpers::length(widest(true)),
++            }
++        }
+     };
+ 
+     if border_collapse == BorderCollapse::Collapse {
+@@ -449,7 +585,7 @@
+             columns,
+             computed_grid_info: AtomicRefCell::new(None),
+             border_collapse,
+-            border_style: first_cell_border,
++            borders,
+             captions,
+             calc_values,
+         },
+@@ -546,7 +682,6 @@
+     oof_children: &mut Vec<(NodeId, taffy::Position)>,
+     rows: &mut Vec<TableRow>,
+     columns: &mut Vec<TrackSizingFunction>,
+-    first_cell_border: &mut Option<ServoArc<Border>>,
+     percent_columns: &mut Vec<(u16, f32, f32)>,
+ ) {
+     let node = &mut doc.nodes[node_id];
+@@ -596,7 +731,6 @@
+                     oof_children,
+                     rows,
+                     columns,
+-                    first_cell_border,
+                     percent_columns,
+                 );
+             }
+@@ -637,7 +771,6 @@
+                     oof_children,
+                     rows,
+                     columns,
+-                    first_cell_border,
+                     percent_columns,
+                 );
+             }
+@@ -645,6 +778,10 @@
+         }
+         DisplayInside::TableCell => {
+             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
++            node.flags.set(
++                crate::node::NodeFlags::HAS_COLLAPSED_BORDER,
++                border_collapse == BorderCollapse::Collapse,
++            );
+             let stylo_style = &node.primary_styles().unwrap();
+             let colspan: u16 = node
+                 .attr(local_name!("colspan"))
+@@ -664,10 +801,6 @@
+                 style.border = taffy::Rect::ZERO.map(style_helpers::length);
+             }
+ 
+-            if first_cell_border.is_none() {
+-                *first_cell_border = Some(stylo_style.clone_border());
+-            }
+-
+             // In the fixed table layout algorithm the widths of columns are not
+             // affected by cell contents, so cells must not impose a min-content
+             // floor on their tracks.
+@@ -753,6 +886,8 @@
+                 node_id,
+                 row: row.saturating_sub(1),
+                 column: col,
++                colspan,
++                rowspan,
+                 style,
+             });
+ 
 diff -ruN blitz/packages/blitz-dom/src/lib.rs blitz/packages/blitz-dom/src/lib.rs
---- blitz/packages/blitz-dom/src/lib.rs	2026-12-24 01:26:22.850634807 +0000
-+++ blitz/packages/blitz-dom/src/lib.rs	2026-12-24 01:26:22.898788315 +0000
-@@ -96,6 +96,7 @@
+--- blitz/packages/blitz-dom/src/lib.rs	2026-12-24 06:01:46.512864023 +0000
++++ blitz/packages/blitz-dom/src/lib.rs	2026-12-24 06:01:46.525675695 +0000
+@@ -96,6 +96,14 @@
  pub use blitz_traits::node_id::NodeId;
  // Re-export taffy: it is part of blitz-dom's public API (e.g. `Node::style`,
  // `Node::final_layout`)
 +pub use config::Hyphenate;
++
++/// The hyphen a font has for a line's end, as browsers choose it.
++pub fn hyphen_glyph(font: &skrifa::FontRef<'_>) -> Option<skrifa::GlyphId> {
++    use skrifa::MetadataProvider as _;
++    let glyphs = font.charmap();
++    glyphs.map('\u{2010}').or_else(|| glyphs.map('-'))
++}
  pub use config::{DocumentConfig, StyleThreading};
  pub use document::{
      BaseDocument, BoundingRect, DocGuard, DocGuardMut, Document, PlainDocument, UserAgentStylesheet,
+diff -ruN blitz/packages/blitz-dom/src/node/node.rs blitz/packages/blitz-dom/src/node/node.rs
+--- blitz/packages/blitz-dom/src/node/node.rs	2026-12-24 06:01:46.513037385 +0000
++++ blitz/packages/blitz-dom/src/node/node.rs	2026-12-24 06:01:46.526493096 +0000
+@@ -60,6 +60,8 @@
+         const IS_IN_DOCUMENT = 0b00000100;
+         /// Whether the node is an inline box whose in-flow content is block-level only
+         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
++        /// Whether the node is a cell of a table with `border-collapse: collapse`
++        const HAS_COLLAPSED_BORDER = 0b00010000;
+     }
+ }
+ 
+@@ -1212,6 +1214,9 @@
+                 flags |= stylo_taffy::StyleFlags::IS_BUTTON_INPUT;
+             }
+         }
++        if self.flags.contains(NodeFlags::HAS_COLLAPSED_BORDER) {
++            flags |= stylo_taffy::StyleFlags::COLLAPSED_BORDER;
++        }
+         let auto_scrollbars = self.auto_scrollbars.get();
+         if auto_scrollbars & Self::AUTO_SCROLLBAR_X != 0 {
+             flags |= stylo_taffy::StyleFlags::AUTO_SCROLLBAR_X;
 diff -ruN blitz/packages/blitz-dom/src/resolve.rs blitz/packages/blitz-dom/src/resolve.rs
---- blitz/packages/blitz-dom/src/resolve.rs	2026-12-24 01:26:22.851828307 +0000
-+++ blitz/packages/blitz-dom/src/resolve.rs	2026-12-24 01:26:22.897917232 +0000
-@@ -495,6 +495,7 @@
+--- blitz/packages/blitz-dom/src/resolve.rs	2026-12-24 06:01:46.513181823 +0000
++++ blitz/packages/blitz-dom/src/resolve.rs	2026-12-24 06:01:46.525650219 +0000
+@@ -53,6 +53,18 @@
+         self.resolve_with(current_time_for_animations, false);
+     }
+ 
++    /// Works out the styles alone, for changing the document by them before it is laid out. False
++    /// when style sheets are still loading.
++    pub fn resolve_styles(&mut self) -> bool {
++        self.handle_messages();
++        if self.has_pending_critical_resources() {
++            return false;
++        }
++        self.flush_pending_device_changes();
++        self.resolve_stylist(0.0);
++        true
++    }
++
+     fn resolve_with(&mut self, current_time_for_animations: f64, subdocs: bool) {
+         // Until this resolve has run to the end, assume it changed the output.
+         let earlier = std::mem::replace(&mut self.damaged_since_taken, true);
+@@ -495,6 +507,7 @@
                          &mut layout,
                          self.viewport.scale(),
                          task.node_id,
@@ -250,14 +1287,295 @@ diff -ruN blitz/packages/blitz-dom/src/resolve.rs blitz/packages/blitz-dom/src/r
                      );
  
                      #[cfg(feature = "parallel-construct")]
+diff -ruN blitz/packages/blitz-html/src/html_document.rs blitz/packages/blitz-html/src/html_document.rs
+--- blitz/packages/blitz-html/src/html_document.rs	2026-12-24 06:01:46.513535441 +0000
++++ blitz/packages/blitz-html/src/html_document.rs	2026-12-24 06:01:46.526765813 +0000
+@@ -94,6 +94,23 @@
+     }
+ 
+     #[test]
++    fn borders_that_collapse_go_around_cells_that_span() {
++        let doc = page(
++            "table{border-collapse:collapse} td{border:1px solid #666} .no{border:0} tr{border-bottom:3px solid red}",
++            "<table id=t><tr><td>a<td>b</tr><tr><td rowspan=2>c<td>d</tr><tr><td>e</tr><tr><td colspan=2 class=no>f</tr></table>",
++        );
++        let id = doc.get_element_by_id("t").unwrap();
++        let blitz_dom::node::SpecialElementData::TableRoot(table) = &doc.get_node(id).unwrap().element_data().unwrap().special_data else {
++            panic!("a table")
++        };
++        let lines = |horizontal: bool| -> Vec<(u16, u16, u16, f32)> {
++            table.borders.iter().filter(|b| b.horizontal == horizontal).map(|b| (b.line, b.from, b.to, b.width)).collect()
++        };
++        assert_eq!(lines(true), [(0, 0, 2, 1.0), (1, 0, 2, 3.0), (2, 1, 2, 3.0), (3, 0, 2, 3.0), (4, 0, 2, 3.0)]);
++        assert_eq!(lines(false), [(0, 0, 3, 1.0), (1, 0, 3, 1.0), (2, 0, 3, 1.0)]);
++    }
++
++    #[test]
+     fn a_rule_whose_selector_list_has_has_applies() {
+         // Readest's book paragraph rule: a selector list that can't be parsed is dropped whole,
+         // so without `:has()` its `p` lost the rule too.
+diff -ruN blitz/packages/blitz-paint/src/render/border.rs blitz/packages/blitz-paint/src/render/border.rs
+--- blitz/packages/blitz-paint/src/render/border.rs	2026-12-24 06:01:46.513853902 +0000
++++ blitz/packages/blitz-paint/src/render/border.rs	2026-12-24 06:01:46.526987106 +0000
+@@ -247,7 +247,16 @@
+                 Edge::Bottom => (&border.border_bottom_color, border.border_bottom_style),
+                 Edge::Left => (&border.border_left_color, border.border_left_style),
+             };
+-            let color = color.resolve_to_absolute(&current_color).as_srgb_color();
++            // Chromium's color for a bevelled border that has none of its own, whatever the text's.
++            let bevelled = matches!(
++                edge_style,
++                BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Ridge | BorderStyle::Groove
++            );
++            let color = if bevelled && color.is_currentcolor() {
++                Color::from_rgb8(238, 238, 238)
++            } else {
++                color.resolve_to_absolute(&current_color).as_srgb_color()
++            };
+ 
+             if color.components[3] <= 0.0 {
+                 continue;
+@@ -527,69 +536,64 @@
+         let Some(grid_info) = &mut *table.computed_grid_info.borrow_mut() else {
+             return;
+         };
+-        let Some(border_style) = table.border_style.as_deref() else {
+-            return;
+-        };
+-
+-        let outer_border_style = self.style.get_border();
+-
+-        let cols = PhysicalTracks::from_tracks(&grid_info.columns);
+-        let rows = PhysicalTracks::from_tracks(&grid_info.rows);
+-
+-        // TODO: support different colors for different borders
+-        let current_color = self.style.clone_color();
+-        let border_color = border_style
+-            .border_top_color
+-            .resolve_to_absolute(&current_color)
+-            .as_srgb_color();
+-
+-        // No need to draw transparent borders (as they won't be visible anyway)
+-        if border_color == Color::TRANSPARENT {
+-            return;
+-        }
+-
+-        // Border widths are not adjusted for border-style in computed styles,
+-        // so a border with `none`/`hidden` style must be treated as zero-width.
+-        if border_style.border_top_style.none_or_hidden() {
+-            return;
+-        }
+-
+-        // The borders are laid out as the gutters between the tracks, and as the border
+-        // of the table around them. Track positions are relative to the table's border box.
+-        let border_width = table.style.gap.map(|gap| gap.into_raw().value() as f64);
+-        let left = cols.origin() as f64 - border_width.width;
+-        let right = (cols.origin() + cols.span()) as f64 + border_width.width;
+-        let top = rows.origin() as f64 - border_width.height;
+-        let bottom = (rows.origin() + rows.span()) as f64 + border_width.height;
+-
+-        let mut fill = |x0: f64, y0: f64, x1: f64, y1: f64| {
+-            let shape = Rect::new(x0, y0, x1, y1).scale_from_origin(self.scale);
+-            scene.fill(Fill::NonZero, self.transform, border_color, None, &shape);
+-        };
+-
+-        // Horizontal borders: the outer edges, then the gutters between adjacent row tracks.
+-        // The vertical borders are drawn between them so that no corner is painted twice.
+-        if outer_border_style.border_top_style != BorderStyle::Hidden {
+-            fill(left, top, right, top + border_width.height);
+-        }
+-        if outer_border_style.border_bottom_style != BorderStyle::Hidden {
+-            fill(left, bottom - border_width.height, right, bottom);
+-        }
+-        for (prev, next) in rows.iter().zip(rows.iter().skip(1)) {
+-            fill(left, prev.end as f64, right, next.start as f64);
+-        }
+-
+-        // Vertical borders, one segment per row
+-        for row in rows.iter() {
+-            let (y0, y1) = (row.start as f64, row.end as f64);
+-            if outer_border_style.border_left_style != BorderStyle::Hidden {
+-                fill(left, y0, left + border_width.width, y1);
+-            }
+-            if outer_border_style.border_right_style != BorderStyle::Hidden {
+-                fill(right - border_width.width, y0, right, y1);
++        let cols: Vec<_> = PhysicalTracks::from_tracks(&grid_info.columns).iter().collect();
++        let rows: Vec<_> = PhysicalTracks::from_tracks(&grid_info.rows).iter().collect();
++        let gap = table.style.gap.map(|gap| gap.into_raw().value());
++        // The room a border has: the gutter before track `line`, or the table's own border.
++        let gutter = |tracks: &[taffy::Line<f32>], line: usize, gap: f32| -> Option<(f32, f32)> {
++            let end = line.checked_sub(1).and_then(|i| tracks.get(i)).map(|t| t.end);
++            let start = tracks.get(line).map(|t| t.start);
++            match (end, start) {
++                (Some(end), Some(start)) => Some((end, start.max(end + gap))),
++                (None, Some(start)) => Some((start - gap, start)),
++                (Some(end), None) => Some((end, end + gap)),
++                (None, None) => None,
+             }
+-            for (prev, next) in cols.iter().zip(cols.iter().skip(1)) {
+-                fill(prev.end as f64, y0, next.start as f64, y1);
++        };
++        for border in &table.borders {
++            let (across, along, gap_across, gap_along) = if border.horizontal {
++                (&rows, &cols, gap.height, gap.width)
++            } else {
++                (&cols, &rows, gap.width, gap.height)
++            };
++            let Some((near, far)) = gutter(across, border.line as usize, gap_across) else { continue };
++            // On into the corners, which a border along a track would leave open.
++            let (Some(from), Some(to)) = (
++                gutter(along, border.from as usize, gap_along).map(|g| g.0),
++                gutter(along, border.to as usize, gap_along).map(|g| g.1),
++            ) else { continue };
++            // In the middle of its room, on whole device pixels.
++            let width = f64::from(border.width) * self.scale;
++            let start = ((f64::from(near + far) * self.scale - width) / 2.0).round();
++            let color = border.color.as_srgb_color();
++            let (from, to) = ((f64::from(from) * self.scale).round(), (f64::from(to) * self.scale).round());
++            let dash = match border.style {
++                BorderStyle::Dashed => Some((width * 3.0).max(3.0)),
++                BorderStyle::Dotted => Some(width.max(1.0)),
++                _ => None,
++            };
++            let mut fill = |from: f64, to: f64, start: f64, width: f64| {
++                let shape = if border.horizontal {
++                    Rect::new(from, start, to, start + width)
++                } else {
++                    Rect::new(start, from, start + width, to)
++                };
++                scene.fill(Fill::NonZero, self.transform, color, None, &shape);
++            };
++            match dash {
++                Some(dash) => {
++                    let mut at = from;
++                    while at < to {
++                        fill(at, (at + dash).min(to), start, width);
++                        at += dash * 2.0;
++                    }
++                }
++                None if border.style == BorderStyle::Double && width >= 3.0 => {
++                    let line = (width / 3.0).round().max(1.0);
++                    fill(from, to, start, line);
++                    fill(from, to, start + width - line, line);
++                }
++                None => fill(from, to, start, width),
+             }
+         }
+     }
+diff -ruN blitz/packages/blitz-paint/src/render.rs blitz/packages/blitz-paint/src/render.rs
+--- blitz/packages/blitz-paint/src/render.rs	2026-12-24 06:01:46.513964801 +0000
++++ blitz/packages/blitz-paint/src/render.rs	2026-12-24 06:01:46.527089986 +0000
+@@ -93,24 +93,6 @@
+     pub(crate) fn iter(self) -> impl ExactSizeIterator<Item = taffy::Line<f32>> + 'a {
+         (0..self.positions.len()).map(move |index| self.get(index))
+     }
+-
+-    /// The physical start position of the first track
+-    pub(crate) fn origin(self) -> f32 {
+-        if self.positions.is_empty() {
+-            0.0
+-        } else {
+-            self.get(0).start
+-        }
+-    }
+-
+-    /// Total distance from the start of the first track to the end of the last track
+-    pub(crate) fn span(self) -> f32 {
+-        if self.positions.is_empty() {
+-            0.0
+-        } else {
+-            self.get(self.positions.len() - 1).end - self.get(0).start
+-        }
+-    }
+ }
+ 
+ /// A short-lived struct which holds a bunch of parameters for rendering a scene so
+@@ -1322,6 +1304,25 @@
+         }
+     }
+ 
++    /// The first line of text in a list item, its own or that of what it begins with, and how far down
++    /// from the item's content box the text is.
++    fn first_line(&self) -> Option<(parley::Line<'_, blitz_dom::node::TextBrush>, f32)> {
++        let l = self.node.final_layout();
++        let mut down = -(l.padding.top + l.border.top);
++        let mut node = self.node;
++        loop {
++            let l = node.final_layout();
++            down += l.padding.top + l.border.top;
++            let text = node.element_data().filter(|_| node.flags.is_inline_root()).and_then(|e| e.inline_layout_data.as_ref());
++            if let Some(text) = text {
++                return Some((text.layout.lines().next()?, down + text.block_offset));
++            }
++            let first = *node.layout_children.borrow().as_ref()?.first()?;
++            node = self.context.dom.get_node(first).filter(|n| n.element_data().is_some())?;
++            down += node.final_layout().location.y;
++        }
++    }
++
+     fn draw_marker(&self, scene: &mut impl PaintScene, pos: Point) {
+         if let Some(ListItemLayout {
+             marker,
+@@ -1329,6 +1330,32 @@
+             content_box_subpixel_offset,
+         }) = self.list_item
+         {
++            // Bullets are shapes, as large as the text is high, where Chromium draws them.
++            let first = self.first_line();
++            if let (Marker::Char(bullet @ ('•' | '◦' | '▪')), Some((line, down))) = (marker, &first) {
++                let m = line.metrics();
++                let ascent = (m.baseline - m.content_block_min_coord).round();
++                let third = (ascent * 2.0 / 3.0).floor();
++                let size = ((third + 1.0) / 2.0).floor().max(1.0);
++                let item = self.node.final_layout();
++                let edge = f64::from(item.padding.left + item.border.left - content_box_subpixel_offset.x);
++                let left = (pos.x - edge) * self.scale - f64::from(third) - 7.0 * self.scale;
++                let top = (pos.y + f64::from(content_box_subpixel_offset.y + down)) * self.scale
++                    + f64::from(m.content_block_min_coord + (3.0 * (ascent - third) / 2.0).floor());
++                let (left, top, size) = (left.round(), top.round(), f64::from(size));
++                let shape = Rect::new(left, top, left + size, top + size);
++                let color = self.style.clone_color().as_srgb_color();
++                match bullet {
++                    '▪' => scene.fill(Fill::NonZero, self.transform, color, None, &shape),
++                    '•' => scene.fill(Fill::NonZero, self.transform, color, None, &shape.to_ellipse()),
++                    _ => {
++                        let ring = shape.inset(-self.scale / 2.0).to_ellipse();
++                        scene.stroke(&kurbo::Stroke::new(self.scale), self.transform, color, None, &ring);
++                    }
++                }
++                return;
++            }
++
+             // Right align and pad the bullet when rendering outside
+             let x_padding = match marker {
+                 Marker::Char(_) => 8.0,
+@@ -1343,16 +1370,11 @@
+                 + item_layout.border.left);
+ 
+             // Align the marker with the baseline of the first line of text in the list item
+-            let y_offset = if let Some((text_layout, first_text_line)) = &self
+-                .element
+-                .inline_layout_data
+-                .as_ref()
+-                .and_then(|text_layout| Some((text_layout, text_layout.layout.lines().next()?)))
+-            {
++            let y_offset = if let Some((first_text_line, down)) = &first {
+                 (first_text_line.metrics().baseline
+                     - layout.lines().next().unwrap().metrics().baseline)
+                     / layout.scale()
+-                    + text_layout.block_offset
++                    + down
+             } else {
+                 0.0
+             };
 diff -ruN blitz/packages/blitz-paint/src/text.rs blitz/packages/blitz-paint/src/text.rs
---- blitz/packages/blitz-paint/src/text.rs	2026-12-24 01:26:22.854243358 +0000
-+++ blitz/packages/blitz-paint/src/text.rs	2026-12-24 01:33:51.361783577 +0000
+--- blitz/packages/blitz-paint/src/text.rs	2026-12-24 06:01:46.513792599 +0000
++++ blitz/packages/blitz-paint/src/text.rs	2026-12-24 06:01:46.527072115 +0000
 @@ -620,8 +620,15 @@
          // draws one decoration per box rather than one stepped segment per differently-sized
          // run. Clearing preserves the allocation for the next line and inline context.
          deco_boxes.clear();
-+        // A word cut at a soft hyphen shows one, past the line's end: the text stays flush.
++        // A word cut at a soft hyphen shows one. The line has room for it: see `set_hyphens`.
 +        let cut = doc
 +            .get_node(inline_root_id)
 +            .and_then(|n| n.element_data()?.inline_layout_data.as_ref())
@@ -270,15 +1588,14 @@ diff -ruN blitz/packages/blitz-paint/src/text.rs blitz/packages/blitz-paint/src/
              if let PositionedLayoutItem::GlyphRun(glyph_run) = item {
                  let run = glyph_run.run();
                  let font = run.font();
-@@ -698,6 +705,29 @@
+@@ -698,6 +705,28 @@
                              y: glyph.y,
                          }),
                      );
 +                    if cut && items.peek().is_none() {
-+                        use skrifa::MetadataProvider as _;
-+                        let id = skrifa::raw::FontRef::from_index(font.data.as_ref(), font.index)
++                        let id = skrifa::FontRef::from_index(font.data.as_ref(), font.index)
 +                            .ok()
-+                            .and_then(|f| f.charmap().map('-'));
++                            .and_then(|f| blitz_dom::hyphen_glyph(&f));
 +                        scene.draw_glyphs(
 +                            font,
 +                            font_size,
@@ -300,21 +1617,67 @@ diff -ruN blitz/packages/blitz-paint/src/text.rs blitz/packages/blitz-paint/src/
                  }
  
                  // Accumulate this run's contribution to each decorating box on its ancestor
-diff -ruN blitz/packages/blitz-dom/src/layout/inline/layout.rs blitz/packages/blitz-dom/src/layout/inline/layout.rs
---- blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-24 03:09:38.121437322 +0000
-+++ blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-24 03:08:59.015442301 +0000
-@@ -615,8 +615,12 @@
-                 // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
-                 // we need to store both a min-content and max-content size on each box.
-                 let content_sizes = inline_layout.layout.calculate_content_widths();
--                let min_content_width = content_sizes.min;
--                let max_content_width = content_sizes.max;
-+                // Up to the next 1/64 px, as in browsers: padding and scale are added and taken off
-+                // again before lines are broken, and a width that lost its last bit on the way
-+                // breaks the widest word.
-+                let up = |width: f32| ((width * 64.0).floor() + 1.0) / 64.0;
-+                let min_content_width = up(content_sizes.min);
-+                let max_content_width = up(content_sizes.max);
+diff -ruN blitz/packages/stylo_taffy/src/wrapper.rs blitz/packages/stylo_taffy/src/wrapper.rs
+--- blitz/packages/stylo_taffy/src/wrapper.rs	2026-12-24 06:01:46.514207242 +0000
++++ blitz/packages/stylo_taffy/src/wrapper.rs	2026-12-24 06:01:46.528103319 +0000
+@@ -21,7 +21,9 @@
+     /// Flags for style information that Taffy needs but which is not part of the
+     /// stylo [`ComputedValues`]
+     #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+-    pub struct StyleFlags: u8 {
++    pub struct StyleFlags: u16 {
++        /// Whether the node is a table's cell whose borders collapse: they are between the cells, not in them
++        const COLLAPSED_BORDER = 1 << 8;
+         /// Whether the node is a replaced element (e.g. an image or form control)
+         const IS_REPLACED = 1 << 0;
+         /// Whether the node is a button element
+@@ -367,6 +369,9 @@
  
-                 #[cfg(feature = "floats")]
-                 let float_width = match available_space.width {
+     #[inline]
+     fn border(&self) -> taffy::Rect<taffy::LengthPercentage> {
++        if self.flags.contains(StyleFlags::COLLAPSED_BORDER) {
++            return taffy::Rect::ZERO.map(taffy::style_helpers::length);
++        }
+         let border_styles = self.style.get_border();
+         self.rect(taffy::Rect {
+             left: convert::border(
+diff -ruN stylo/style/properties/longhands.toml stylo/style/properties/longhands.toml
+--- stylo/style/properties/longhands.toml	2026-12-24 06:01:46.517479376 +0000
++++ stylo/style/properties/longhands.toml	2026-12-24 06:01:46.541263922 +0000
+@@ -470,32 +470,33 @@
+ spec = "https://drafts.csswg.org/css-backgrounds/#box-shadow"
+ affects = "overflow"
+ 
++# Servo too: Blitz cuts the root's columns by these.
+ [break-after]
+ type = "BreakBetween"
+ initial = "computed::BreakBetween::Auto"
+ struct = "box"
+-engine = "gecko"
+ spec = "https://drafts.csswg.org/css-break/#propdef-break-after"
+ animation_type = "discrete"
+ affects = "layout"
++servo_restyle_damage = "rebuild_box"
+ 
+ [break-before]
+ type = "BreakBetween"
+ initial = "computed::BreakBetween::Auto"
+ struct = "box"
+-engine = "gecko"
+ spec = "https://drafts.csswg.org/css-break/#propdef-break-before"
+ animation_type = "discrete"
+ affects = "layout"
++servo_restyle_damage = "rebuild_box"
+ 
+ [break-inside]
+ type = "BreakWithin"
+ initial = "computed::BreakWithin::Auto"
+ struct = "box"
+-engine = "gecko"
+ spec = "https://drafts.csswg.org/css-break/#propdef-break-inside"
+ animation_type = "discrete"
+ affects = "layout"
++servo_restyle_damage = "rebuild_box"
+ 
+ [caption-side]
+ type = "table::CaptionSide"

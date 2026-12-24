@@ -5,6 +5,7 @@ use crate::{
     Result,
     cfi::{self, Place},
     epub::{self, Book},
+    footnote::{self, Reference},
     style::{self, Geometry, PageStyle},
 };
 use anyrender::ImageRenderer;
@@ -53,6 +54,13 @@ pub enum Link {
     Web(String),
 }
 
+/// Something shown over the page: what a link leads to, or text a marker has with it.
+#[derive(Clone, Debug)]
+pub enum Noted {
+    Link { section: usize, fragment: Option<String>, reference: Reference },
+    Text(String),
+}
+
 /// Serves a book's own files, its style sheets by the reader's settings. Anything else a page asks
 /// for is refused: a book makes no requests.
 struct Files {
@@ -62,6 +70,8 @@ struct Files {
 }
 
 const ORIGIN: &str = "epub://book/";
+/// How far from a link a press still means it, CSS px.
+const NEAR: f32 = 10.0;
 
 fn url_path(url: &str) -> Option<String> {
     Some(epub::resolve("", url.strip_prefix(ORIGIN)?.split(['?', '#']).next()?).0)
@@ -91,6 +101,8 @@ pub struct Section {
     strip: Option<f32>,
     /// Where the fragments asked for are.
     fragments: HashMap<String, Option<(f32, f32)>>,
+    /// Its links, and where their lines are.
+    links: Option<Vec<(NodeId, Vec<Rect>)>>,
     base_cfi: String,
 }
 
@@ -107,7 +119,35 @@ impl Section {
         let item = book.spine.get(index).ok_or("No such chapter")?;
         let g = Geometry::new(style);
         let source = epub::decode(&book.read(&item.path)?);
-        let source = style::dress(&source, &style::sheet(style, &g), style, g.text_width);
+        Ok(Self::laid_out(Self::read(book, index, &source, style, fonts, &g), book, index, style, &g))
+    }
+
+    /// The note a link leads to, in a strip of its own. None when it leads to something else.
+    pub fn note(book: &Arc<Book>, to: &Noted, style: &PageStyle, fonts: &FontContext, width: f32) -> Result<Option<Self>> {
+        let g = Geometry::note(width, style.height);
+        let (index, fragment, reference) = match to {
+            Noted::Link { section, fragment, reference } => (*section, fragment, reference),
+            Noted::Text(text) => {
+                let doc = Self::read(book, 0, &footnote::page_of(text), style, fonts, &g);
+                return Ok(Some(Self::laid_out(doc, book, 0, style, &g)));
+            }
+        };
+        let source = epub::decode(&book.read(&book.spine.get(index).ok_or("No such chapter")?.path)?);
+        let mut doc = Self::read(book, index, &source, style, fonts, &g);
+        let Some(part) = footnote::find(&doc, fragment.as_deref(), reference) else { return Ok(None) };
+        footnote::leave(&mut doc, &part);
+        let mut section = Self::laid_out(doc, book, index, style, &g);
+        // Nothing but the room around it: the book hides it.
+        if section.strip().0 <= 2.0 * style.settings.default_font_size + 1.0 {
+            footnote::unhide(&mut section.doc, &part);
+            section = Self::laid_out(section.doc, book, index, style, &g);
+        }
+        Ok(Some(section))
+    }
+
+    fn read(book: &Arc<Book>, index: usize, source: &str, style: &PageStyle, fonts: &FontContext, g: &Geometry) -> HtmlDocument {
+        let item = &book.spine[index];
+        let source = style::dress(source, &style::sheet(style, g), style, g.text_width);
         let size = |v: f32| (v * style.scale).round() as u32;
         let config = DocumentConfig {
             viewport: Some(Viewport::new(
@@ -128,7 +168,12 @@ impl Section {
         } else {
             HtmlDocument::from_html(&source, config)
         };
-        doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(&style::frame(&g)));
+        doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(&style::frame(g)));
+        crate::prepare::prepare(&mut doc, style, g.text_width, g.text_height);
+        doc
+    }
+
+    fn laid_out(mut doc: HtmlDocument, book: &Book, index: usize, style: &PageStyle, g: &Geometry) -> Self {
         // Stylesheets ask for more of them (@import), fonts and images as they load.
         for _ in 0..8 {
             doc.resolve(0.0);
@@ -138,8 +183,9 @@ impl Section {
         }
         // Tiles and strips end on whole device pixels, or the letters of the next would be drawn differently.
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
-        let height = if g.scrolled { (style.height * style.scale).round() / style.scale } else { style.height };
-        Ok(Self { index, doc, width: g.tile, height, scale: style.scale, strip, fragments: HashMap::new(), base_cfi: item.cfi.clone() })
+        let height = strip.map_or(style.height, |length| length.min((style.height * style.scale).round() / style.scale));
+        let base_cfi = book.spine[index].cfi.clone();
+        Self { index, doc, width: g.tile, height, scale: style.scale, strip, fragments: HashMap::new(), links: None, base_cfi }
     }
 
     /// How many tiles the chapter takes.
@@ -148,6 +194,11 @@ impl Section {
             Some(length) => (length / self.height).ceil() as usize,
             None => self.doc.tree().columns().map_or(1, |c| c.slices.len()),
         }.max(1)
+    }
+
+    /// Whether a tile starts where the book asks for a new page.
+    pub fn begins(&self, tile: usize) -> bool {
+        self.doc.tree().columns().is_some_and(|c| c.forced.get(tile) == Some(&true))
     }
 
     /// How high a tile is: the last of a strip, not all of its picture.
@@ -333,22 +384,107 @@ impl Section {
         rest.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(letters).collect()
     }
 
-    pub fn link_at(&self, tile: usize, x: f32, y: f32) -> Option<Link> {
+    /// The link at a point, or within a finger's width of it: a note's is a small thing to hit.
+    pub fn link_at(&mut self, tile: usize, x: f32, y: f32) -> Option<NodeId> {
         let (x, y) = self.in_chapter(tile, x, y);
-        let mut node = self.doc.get_node(self.doc.hit(x, y)?.node_id);
+        let on = self.doc.hit(x, y).and_then(|hit| self.link_around(hit.node_id));
+        on.or_else(|| {
+            self.links().iter().rev().find(|(_, lines)| {
+                lines.iter().any(|r| Rect { x: r.x - NEAR, y: r.y - NEAR, width: r.width + 2.0 * NEAR, height: r.height + 2.0 * NEAR }.contains(x, y))
+            }).map(|l| l.0)
+        })
+    }
+
+    fn link_around(&self, node: NodeId) -> Option<NodeId> {
+        let mut node = self.doc.get_node(node);
         while let Some(n) = node {
-            if let Some(href) = n.element_data().filter(|e| &*e.name.local == "a").and_then(|e| {
-                e.attrs().iter().find(|a| &*a.name.local == "href").map(|a| a.value.to_string())
-            }) {
-                let url = self.doc.base_url().join(&href).ok()?.to_string();
-                return match url_path(&url) {
-                    Some(path) => Some(Link::Book(path, epub::resolve("", &url).1)),
-                    None => (url.starts_with("http://") || url.starts_with("https://")).then_some(Link::Web(url)),
-                };
+            if n.element_data().is_some_and(|e| &*e.name.local == "a") && self.href(n.id).is_some() {
+                return Some(n.id);
             }
             node = n.parent.and_then(|p| self.doc.get_node(p));
         }
         None
+    }
+
+    fn href(&self, link: NodeId) -> Option<&str> {
+        self.doc.get_node(link)?.attrs()?.iter().find(|a| &*a.name.local == "href").map(|a| &*a.value)
+    }
+
+    /// Its links in the chapter's coordinates, unless there are very many.
+    fn links(&mut self) -> &[(NodeId, Vec<Rect>)] {
+        if self.links.is_none() {
+            self.scroll_to(0);
+            let all = self.doc.query_selector_all("a[href]").unwrap_or_default();
+            let links = if all.len() > 1000 { Vec::new() } else { all.iter().map(|&a| (a, self.lines_of(a))).collect() };
+            self.links = Some(links);
+        }
+        self.links.as_deref().unwrap_or_default()
+    }
+
+    /// The boxes of an element's text, or of what it has instead. In the tile scrolled to.
+    fn lines_of(&self, node: NodeId) -> Vec<Rect> {
+        let rect = |r: blitz_dom::BoundingRect| Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 };
+        let texts = self.texts(node).into_iter().flat_map(|n| self.doc.text_rects(n, 0, self.text(n).unwrap_or_default().len()));
+        let lines: Vec<Rect> = texts.map(rect).filter(|r| r.width > 0.0).collect();
+        if !lines.is_empty() {
+            return lines;
+        }
+        let picture = self.doc.query_selector_in(node, "img, svg").ok().flatten().unwrap_or(node);
+        self.doc.get_client_bounding_rect(picture).map(rect).into_iter().collect()
+    }
+
+    /// Where a link is on a tile.
+    pub fn lines_on(&mut self, tile: usize, node: NodeId) -> Vec<Rect> {
+        self.scroll_to(tile);
+        self.lines_of(node)
+    }
+
+    /// Where a link leads.
+    pub fn link(&self, link: NodeId) -> Option<Link> {
+        let url = self.doc.base_url().join(self.href(link)?).ok()?.to_string();
+        match url_path(&url) {
+            Some(path) => Some(Link::Book(path, epub::resolve("", &url).1)),
+            None => (url.starts_with("http://") || url.starts_with("https://")).then_some(Link::Web(url)),
+        }
+    }
+
+    pub fn reference(&self, link: NodeId) -> Reference {
+        Reference::of(&self.doc, link)
+    }
+
+    pub fn id_of(&self, node: NodeId) -> Option<&str> {
+        self.doc.get_node(node)?.attrs()?.iter().find(|a| &*a.name.local == "id").map(|a| &*a.value)
+    }
+
+    /// The note a marker at a point has in one of its attributes, and where the marker is.
+    pub fn written_at(&mut self, tile: usize, x: f32, y: f32) -> Option<(String, Vec<Rect>)> {
+        let (across, down) = self.in_chapter(tile, x, y);
+        let node = self.doc.hit(across, down)?.node_id;
+        let text = footnote::written(&self.doc, node)?;
+        Some((text, self.lines_on(tile, node)))
+    }
+
+    /// Whether something in the chapter can be seen, or is hidden for the reader to ask for.
+    pub fn shows(&self, fragment: &str) -> bool {
+        let mut node = self.doc.get_fragment_target(fragment).and_then(|n| self.doc.get_node(n));
+        while let Some(n) = node.filter(|n| n.is_element()) {
+            if self.doc.resolved_style_value(n.id, "display") == "none" || self.doc.resolved_style_value(n.id, "visibility") == "hidden" {
+                return false;
+            }
+            node = n.parent.and_then(|p| self.doc.get_node(p));
+        }
+        true
+    }
+
+    /// The paragraph a fragment stands for.
+    pub fn block_of(&self, fragment: &str) -> Option<(Place, Place)> {
+        footnote::block_at(&self.doc, self.doc.get_fragment_target(fragment)?)
+    }
+
+    /// Whether there is text at a point.
+    pub fn is_text(&self, tile: usize, x: f32, y: f32) -> bool {
+        let (x, y) = self.in_chapter(tile, x, y);
+        self.doc.caret_position_on_text(x, y).is_some()
     }
 
     fn text(&self, node: NodeId) -> Option<&str> {
@@ -406,12 +542,13 @@ fn hyphenate(source: &str, book: &Book) -> Option<blitz_dom::Hyphenate> {
     let code: [u8; 2] = language.to_lowercase().get(..2)?.as_bytes().try_into().ok()?;
     let language = hypher::Lang::from_iso(code)?;
     Some(Arc::new(move |word: &str| {
-        // As browsers have it: words of 5 letters on, 2 of them before the cut and 2 after.
-        if word.chars().count() < 5 {
+        // As Chrome has it: words of 5 letters on, 2 of them before the cut and 3 after, and no
+        // names in English.
+        if word.chars().count() < 5 || code == *b"en" && word.starts_with(char::is_uppercase) {
             return Vec::new();
         }
         let mut at = 0;
-        let mut cuts: Vec<_> = hypher::hyphenate_bounded(word, language, 2, 2).map(|part| {
+        let mut cuts: Vec<_> = hypher::hyphenate_bounded(word, language, 2, 3).map(|part| {
             at += part.len();
             at
         }).collect();

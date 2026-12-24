@@ -2,9 +2,12 @@
 //! keeps the reader's library the same as in Readest's cloud.
 pub mod cfi;
 pub mod cloud;
+mod dom;
 pub mod epub;
+pub mod footnote;
 pub mod library;
 pub mod pdf;
+mod prepare;
 pub mod reader;
 pub mod search;
 pub mod section;

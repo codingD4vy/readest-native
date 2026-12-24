@@ -3,17 +3,18 @@
 use crate::{
     Readest,
     field::{Field, Typed},
-    theme::{self, COLORS},
+    theme::{self, COLORS, Theme},
     ui::{self, icon, shadow},
 };
 use gpui::{
-    AnyElement, Bounds, Context, Corners, Div, Focusable, FontWeight, Hsla, PathBuilder, Pixels, Window, canvas, div, fill, point,
-    prelude::*, px, size,
+    AnyElement, Bounds, Context, Corners, Div, Focusable, FontWeight, Hsla, PathBuilder, Pixels, Point, RenderImage, Window, canvas,
+    div, fill, point, prelude::*, px, size,
 };
 use readest_core::{
-    reader::{Ask, Tile},
+    reader::{Ask, Shown, Tile},
     section::Rect,
 };
+use std::sync::Arc;
 
 const WIDE: f32 = 300.;
 const HIGH: f32 = 44.;
@@ -63,42 +64,97 @@ pub fn ribbon() -> impl IntoElement {
     .h(px(44.))
 }
 
+/// The arrow between a popup and what it is for: under the popup when that is above.
+fn arrow(above: bool, color: Hsla) -> Div {
+    let triangle = canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let (tip, base) = if above { (1., 0.) } else { (0., 1.) };
+            let at = |x: f32, y: f32| b.origin + point(b.size.width * x, b.size.height * y);
+            let mut path = PathBuilder::fill();
+            path.move_to(at(0., base));
+            path.line_to(at(0.5, tip));
+            path.line_to(at(1., base));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    );
+    div().absolute().w(px(14.)).h(px(7.)).child(triangle.size_full())
+}
+
+/// What is marked on the page, or in a note over it.
+struct Marks {
+    highlights: Vec<Shown>,
+    selection: Vec<Rect>,
+    found: Vec<Rect>,
+    reached: Vec<Rect>,
+    opacity: f32,
+    text: Hsla,
+}
+
+impl Marks {
+    /// Those on a tile that go over its picture, or those that go under it.
+    fn paint(&self, tile: &Tile<Arc<RenderImage>>, over: bool, origin: Point<Pixels>, window: &mut Window) {
+        let here = |r: &&Rect| tile.rect.contains(r.x + r.width / 2., r.y + r.height / 2.) && tile.covers(r) == over;
+        for h in &self.highlights {
+            for r in h.rects.iter().filter(here) {
+                mark(&h.style, theme::highlight(&h.color), self.opacity, quad(r, origin), window);
+            }
+        }
+        for r in self.reached.iter().filter(here) {
+            window.paint_quad(fill(quad(r, origin), theme::hsla(0x808080).opacity(self.opacity)));
+        }
+        for r in self.selection.iter().filter(here) {
+            window.paint_quad(fill(quad(r, origin), self.text.opacity(0.25)));
+        }
+        for r in self.found.iter().filter(here) {
+            let red = theme::hsla(0xff0000);
+            window.paint_quad(fill(quad(r, origin), red.opacity(0.)).corner_radii(px(3.)).border_widths(px(2.)).border_color(red));
+        }
+    }
+}
+
+fn quad(r: &Rect, origin: Point<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(origin + point(px(r.x), px(r.y)), size(px(r.width), px(r.height)))
+}
+
+/// A picture's place at its own size: while the window is resized the last page stays sharp, not stretched.
+fn whole(tile: &Tile<Arc<RenderImage>>, origin: Point<Pixels>, window: &Window) -> Bounds<Pixels> {
+    let pixels = tile.image.size(0);
+    let own = |v: gpui::DevicePixels| px(i32::from(v) as f32 / window.scale_factor());
+    Bounds::new(quad(&tile.rect, origin).origin, size(own(pixels.width), own(pixels.height)))
+}
+
+fn within(bounds: Bounds<Pixels>, window: &mut Window, paint: impl FnOnce(&mut Window)) {
+    window.with_content_mask(Some(gpui::ContentMask { bounds, ..Default::default() }), paint);
+}
+
 impl Readest {
     pub fn render_page(&self) -> impl IntoElement + use<> {
         let t = self.theme;
         let r = self.reader.as_ref().expect("an open book");
         let (page, area, fixed) = (r.page.clone(), r.area.clone(), r.fixed);
-        let selection = r.selection.as_ref().map(|s| s.rects.clone()).unwrap_or_default();
-        let opacity = self.settings.highlight_opacity;
+        let marks = Marks {
+            highlights: page.as_ref().map(|p| p.highlights.clone()).unwrap_or_default(),
+            selection: r.selection.as_ref().filter(|s| !s.in_note).map(|s| s.rects.clone()).unwrap_or_default(),
+            found: page.as_ref().map(|p| p.found.clone()).unwrap_or_default(),
+            reached: page.as_ref().filter(|_| r.reached.is_some()).map(|p| p.reached.clone()).unwrap_or_default(),
+            opacity: self.settings.highlight_opacity,
+            text: t.text,
+        };
         canvas(|_, _, _| (), move |bounds, _, window, _| {
             area.set(bounds);
             let Some(page) = &page else { return };
-            let quad = |r: &Rect| Bounds::new(bounds.origin + point(px(r.x), px(r.y)), size(px(r.width), px(r.height)));
-            let marks = |tile: &Tile<_>, over: bool, window: &mut Window| {
-                let here = |r: &&Rect| tile.rect.contains(r.x + r.width / 2., r.y + r.height / 2.) && tile.covers(r) == over;
-                for h in &page.highlights {
-                    for r in h.rects.iter().filter(here) {
-                        mark(&h.style, theme::highlight(&h.color), opacity, quad(r), window);
-                    }
-                }
-                for r in selection.iter().filter(here) {
-                    window.paint_quad(fill(quad(r), t.text.opacity(0.25)));
-                }
-                for r in page.found.iter().filter(here) {
-                    let red = theme::hsla(0xff0000);
-                    window.paint_quad(fill(quad(r), red.opacity(0.)).corner_radii(px(3.)).border_widths(px(2.)).border_color(red));
-                }
-            };
+            let origin = bounds.origin;
             // A strip goes under the line above it.
             let top = px(page.strip.unwrap_or(0.));
-            let seen = Bounds::new(bounds.origin + point(px(0.), top), size(bounds.size.width, bounds.size.height - top));
-            window.with_content_mask(Some(gpui::ContentMask { bounds: seen, ..Default::default() }), |window| {
+            let seen = Bounds::new(origin + point(px(0.), top), size(bounds.size.width, bounds.size.height - top));
+            within(seen, window, |window| {
                 let last = page.tiles.len().saturating_sub(1);
                 for (i, tile) in page.tiles.iter().enumerate() {
-                    // At its own size: while the window is resized the last page stays sharp, not stretched.
-                    let pixels = tile.image.size(0);
-                    let own = |v: gpui::DevicePixels| px(i32::from(v) as f32 / window.scale_factor());
-                    let whole = Bounds::new(quad(&tile.rect).origin, size(own(pixels.width), own(pixels.height)));
+                    let whole = whole(tile, origin, window);
                     if let Some(paper) = tile.paper {
                         let left = if i == 0 { 0. } else { tile.rect.x };
                         let right = if i == last { f32::from(bounds.size.width) } else { tile.rect.x + tile.rect.width };
@@ -107,20 +163,86 @@ impl Readest {
                             Some(_) => tile.rect,
                             None => Rect { x: left, y: 0., width: right - left, height: f32::from(bounds.size.height) },
                         };
-                        window.paint_quad(fill(if fixed { whole } else { quad(&beside) }, theme::hsla(r << 16 | g << 8 | b)));
+                        window.paint_quad(fill(if fixed { whole } else { quad(&beside, origin) }, theme::hsla(r << 16 | g << 8 | b)));
                     }
-                    marks(tile, false, window);
+                    marks.paint(tile, false, origin, window);
                     // The last tile of a chapter's strip ends before its picture does.
-                    let part = if page.strip.is_some() && !fixed { quad(&tile.rect) } else { whole };
-                    window.with_content_mask(Some(gpui::ContentMask { bounds: part, ..Default::default() }), |window| {
-                        let _ = window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false);
-                    });
-                    marks(tile, true, window);
+                    let part = if page.strip.is_some() && !fixed { quad(&tile.rect, origin) } else { whole };
+                    within(part, window, |window| drop(window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false)));
+                    marks.paint(tile, true, origin, window);
                 }
             });
             crate::times::shown();
         })
         .size_full()
+    }
+
+    /// The note over the page.
+    pub fn render_footnote(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let r = self.reader.as_ref()?;
+        let note = r.note()?.clone();
+        let (f, tip, above) = (note.frame, note.tip, note.above);
+        let area = r.area.clone();
+        let marks = Marks {
+            highlights: note.highlights.clone(),
+            selection: r.selection.as_ref().filter(|s| s.in_note).map(|s| s.rects.clone()).unwrap_or_default(),
+            found: Vec::new(),
+            reached: Vec::new(),
+            opacity: self.settings.highlight_opacity,
+            text: t.text,
+        };
+        let act = |name: &'static str, label: &'static str| ui::button(name, 18., label, &t).rounded_full().bg(t.base200.opacity(0.8)).occlude().absolute();
+        let back = act("MdArrowBack", "Back").left_2().top_2();
+        let there = act("MdOutlineArrowOutward", "Jump to Location").right_2().bottom_2();
+        let (fore, thumb) = (popup_color(&t), t.text.opacity(0.3));
+        let text = canvas(|_, _, _| (), move |bounds, _, window, _| {
+            within(bounds, window, |window| {
+                let origin = area.get().origin;
+                for tile in &note.tiles {
+                    let whole = whole(tile, origin, window);
+                    marks.paint(tile, false, origin, window);
+                    let _ = window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false);
+                    marks.paint(tile, true, origin, window);
+                }
+                let (room, all) = (f32::from(bounds.size.height), note.length);
+                if all > room + 1. {
+                    let long = (room * room / all).max(24.);
+                    let down = (room - long) * note.past / (all - room);
+                    let bar = Bounds::new(bounds.origin + point(bounds.size.width - px(6.), px(down)), size(px(4.), px(long)));
+                    window.paint_quad(fill(bar, thumb).corner_radii(px(2.)));
+                }
+            });
+        });
+        let point_at = tip.0.clamp(f.x + 12., (f.x + f.width - 12.).max(f.x + 12.)) - f.x - 7.;
+        let arrow = arrow(above, fore).left(px(point_at));
+        Some(
+            div()
+                .absolute()
+                .left(px(f.x))
+                .top(px(f.y))
+                .w(px(f.width))
+                .h(px(f.height))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_lg()
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(t.text.opacity(0.2))
+                        .bg(fore)
+                        .shadow(shadow(18., 40., 0.25))
+                        .child(text.size_full()),
+                )
+                .child(if above { arrow.bottom(px(-6.)) } else { arrow.top(px(-6.)) })
+                .when(r.note().is_some_and(|n| n.can_go_back), |el| {
+                    el.child(back.on_click(cx.listener(|this, _, _, _| this.ask(Ask::NoteBack))))
+                })
+                .when(r.note().is_some_and(|n| n.can_go_there), |el| {
+                    el.child(there.on_click(cx.listener(|this, _, _, _| this.ask(Ask::GoToNote))))
+                })
+                .into_any_element(),
+        )
     }
 
     /// A bubble at each highlight with a note.
@@ -243,7 +365,7 @@ impl Readest {
         let anchor = if up { first } else { last };
         let middle = (anchor.x + anchor.width / 2.).clamp(16., (width - 16.).max(16.));
         let left = (middle - WIDE / 2.).clamp(10., (width - WIDE - 10.).max(10.));
-        let back = if t.dark { t.base100 } else { t.base300 };
+        let back = popup_color(&t);
         let line = t.text.opacity(0.2);
         let reading = shown.filter(|h| r.reading && !h.note.is_empty());
         let inside = if let Some(field) = &r.writing {
@@ -309,22 +431,7 @@ impl Readest {
             let color = shown.map(|h| &h.color).or(self.settings.highlight_styles.get(&style)).cloned().unwrap_or_default();
             self.render_options(&style, &color, back, line, cx)
         });
-        let triangle = canvas(
-            |_, _, _| (),
-            move |b, _, window, _| {
-                let (tip, base) = if up { (1., 0.) } else { (0., 1.) };
-                let at = |x: f32, y: f32| b.origin + point(b.size.width * x, b.size.height * y);
-                let mut path = PathBuilder::fill();
-                path.move_to(at(0., base));
-                path.line_to(at(0.5, tip));
-                path.line_to(at(1., base));
-                path.close();
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, back);
-                }
-            },
-        );
-        let triangle = triangle.absolute().left(px(middle - left - 7.)).w(px(14.)).h(px(7.));
+        let triangle = arrow(up, back).left(px(middle - left - 7.));
         let popup = div().absolute().left(px(left)).w(px(WIDE)).flex().flex_col().gap(px(7.));
         Some(if up {
             popup.bottom(px(height - above)).children(options).child(inside).child(triangle.bottom(px(-6.))).into_any_element()
@@ -391,6 +498,10 @@ impl Readest {
             .child(div().flex().gap_2().children(styles))
             .child(div().h(px(30.)).px_2().flex().items_center().gap(px(6.)).rounded_full().border_1().border_color(line).bg(back).children(colors))
     }
+}
+
+fn popup_color(t: &Theme) -> Hsla {
+    if t.dark { t.base100 } else { t.base300 }
 }
 
 fn card(back: Hsla, line: Hsla) -> Div {

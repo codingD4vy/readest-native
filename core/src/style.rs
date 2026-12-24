@@ -5,6 +5,9 @@ use crate::library::Settings;
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
 
+/// The namespace of `epub:type`.
+pub const OPS: &str = "http://www.idpf.org/2007/ops";
+
 /// The room for pages, the theme's colors, and what the reader set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageStyle {
@@ -24,6 +27,8 @@ pub struct PageStyle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Geometry {
     pub scrolled: bool,
+    /// A note's, over the page.
+    pub note: bool,
     pub columns: usize,
     /// Where the first tile starts, and how wide each is.
     pub left: f32,
@@ -53,7 +58,7 @@ impl Geometry {
             let text_left = (width - all) / 2.0 + left / 2.0 + gap / 2.0 + (room - text_width) / 2.0;
             let text_height = (style.height - Self::band(s) - s.margin_top_px - s.margin_bottom_px).max(50.0);
             let beside = ((width - all) / 2.0 + left / 2.0 + gap / 2.0, (width - all) / 2.0 + right / 2.0 + gap / 2.0);
-            return Self { scrolled: true, columns: 1, left: 0.0, tile: width, text_left, text_width, text_top: 0.0, text_height, beside };
+            return Self { scrolled: true, note: false, columns: 1, left: 0.0, tile: width, text_left, text_width, text_top: 0.0, text_height, beside };
         }
         let wide = (width / s.max_inline_size.max(100.0)).ceil().max(1.0) as usize;
         let columns = wide.min(s.max_column_count.max(1));
@@ -74,6 +79,7 @@ impl Geometry {
         let text_width = (tile - side(left) - side(right)).max(50.0);
         Self {
             scrolled: false,
+            note: false,
             columns,
             left: first,
             tile,
@@ -87,6 +93,11 @@ impl Geometry {
 }
 
 impl Geometry {
+    /// A strip for a note, all of it text.
+    pub fn note(width: f32, height: f32) -> Self {
+        Self { scrolled: true, note: true, columns: 1, left: 0.0, tile: width, text_left: 0.0, text_width: width, text_top: 0.0, text_height: height, beside: (0.0, 0.0) }
+    }
+
     /// How high the line above a strip is, which the strip goes under.
     pub fn band(s: &Settings) -> f32 {
         if s.show_header { s.margin_top_px.max(16.0) } else { 0.0 }
@@ -111,21 +122,33 @@ fn families(s: &Settings) -> [(&'static str, String); 3] {
     ]
 }
 
+/// Rules a browser has and the page engine hasn't, for a book to change as it likes.
+const BROWSER: &str = "
+    ol[type='a' s], li[type='a' s] { list-style-type: lower-alpha; } ol[type='A' s], li[type='A' s] { list-style-type: upper-alpha; }
+    ol[type='i' s], li[type='i' s] { list-style-type: lower-roman; } ol[type='I' s], li[type='I' s] { list-style-type: upper-roman; }
+    ol[type='1'], li[type='1'] { list-style-type: decimal; } ul[type='none' i], li[type='none' i] { list-style-type: none; }
+    ul[type='disc' i], li[type='disc' i] { list-style-type: disc; } ul[type='circle' i], li[type='circle' i] { list-style-type: circle; }
+    ul[type='square' i], li[type='square' i] { list-style-type: square; }
+    mark { background-color: yellow; color: black; }
+    q::before { content: '\u{201c}'; } q::after { content: '\u{201d}'; } q q::before { content: '\u{2018}'; } q q::after { content: '\u{2019}'; }
+    ";
+
 /// The rules nothing in a book may change: what makes it pages.
 pub fn frame(g: &Geometry) -> String {
     let (width, height, gap) = (g.text_width, g.text_height, g.tile - g.text_width);
     let (left, top) = (g.text_left, g.text_top);
     if g.scrolled {
-        return format!(
+        let around = if g.note { "1em" } else { "0" };
+        return BROWSER.to_owned() + &format!(
             "html {{ margin: 0 !important; border: 0 !important; box-sizing: content-box !important;
                 width: {width}px !important; min-width: 0 !important; max-width: none !important;
                 height: auto !important; min-height: 0 !important; max-height: none !important;
                 padding: 0 0 0 {left}px !important; position: static !important; }}
             body {{ width: auto !important; min-width: 0 !important; max-width: none !important; height: auto !important;
-                max-height: none !important; margin: 0 !important; padding: 0 !important; position: static !important; }}"
+                max-height: none !important; margin: 0 !important; padding: {around} !important; position: static !important; }}"
         );
     }
-    format!(
+    BROWSER.to_owned() + &format!(
         "html {{ margin: 0 !important; border: 0 !important; box-sizing: content-box !important;
             width: {width}px !important; min-width: 0 !important; max-width: none !important;
             height: {height}px !important; min-height: 0 !important; max-height: none !important;
@@ -145,7 +168,8 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
     let default = if s.default_font == "Serif" { "serif" } else { "sans-serif" };
     let (width, height) = (g.text_width, g.text_height);
     let mut css = format!(
-        "html {{ --serif: {serif}; --sans-serif: {sans}; --monospace: {mono}; --font-weight: {weight}; }}
+        "@namespace epub \"{OPS}\";
+        html {{ --serif: {serif}; --sans-serif: {sans}; --monospace: {mono}; --font-weight: {weight}; }}
         html, body {{ font-size: {size}px !important; font-weight: {weight}; color: {ink}; }}
         :where(html) {{ font-family: var(--{default}); overflow-wrap: break-word; }}
         :where(pre, code, kbd) {{ font-family: var(--monospace); }}
@@ -169,7 +193,15 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
         #pg-header * {{ color: inherit !important; }}
         .calibre {{ color: unset; background-color: unset; }}
         .chapterHeader, .chapterHeader * {{ border-color: unset; background-color: {paper} !important; }}
+        aside:is([epub|type~=\"endnote\"], [epub|type~=\"footnote\"], [epub|type~=\"note\"], [epub|type~=\"rearnote\"],
+            [epub\\:type~=\"endnote\"], [epub\\:type~=\"footnote\"], [epub\\:type~=\"note\"], [epub\\:type~=\"rearnote\"]),
+        .duokan-footnote-content, .duokan-footnote-item {{ display: {hidden}; }}
+        .duokan-footnote img:not([class]) {{ width: 0.8em; height: 0.8em; }}
+        img[data-in-line] {{ height: 1em; }} img[data-in-line=\"baseline\"] {{ vertical-align: baseline; }}
+        p[data-picture-first] {{ text-indent: initial !important; }}
+        :has(> [data-alone]), :has([data-alone]) {{ margin-block-start: 0 !important; }}
         ",
+        hidden = if g.note { "block" } else { "none" },
         serif = families[0].1,
         sans = families[1].1,
         mono = families[2].1,
@@ -213,13 +245,21 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
         );
     }
     css += &s.user_stylesheet;
+    if g.note {
+        css += "\n.duokan-footnote-content, .duokan-footnote-item { display: block !important; }
+            a:any-link { text-decoration: none; padding: unset; margin: unset; }
+            ol { margin: 0; padding: 0; }
+            p, li, blockquote, dd { margin: unset !important; text-indent: unset !important; }
+            div { margin: unset !important; padding: unset !important; }
+            dt { font-weight: bold; line-height: 1.6; }";
+    }
     css
 }
 
 /// The Paragraph part of the Layout settings.
 fn paragraphs(s: &Settings) -> String {
     let must = if s.override_layout { "!important" } else { "" };
-    let (align, justified) = if s.full_justification { ("justify", "") } else { ("start", "text-align: initial !important;") };
+    let align = if s.full_justification { "justify" } else { "start" };
     let (margin, line, words, letters, indent) = (s.paragraph_margin, s.line_height, s.word_spacing, s.letter_spacing, s.text_indent);
     // Lists and headings keep the book's spacing.
     let mut css = format!(
@@ -243,10 +283,13 @@ fn paragraphs(s: &Settings) -> String {
     );
     if s.override_layout {
         css += &format!(
-            "div {{ margin-top: {margin}em !important; margin-bottom: {margin}em !important; }}
-            p, blockquote, dd {{ {justified} }}
-            ul, ol {{ padding-inline-start: min(1.5em, 40px); }}
-            "
+            "[data-aligned=\"center\"] {{ text-align: center !important; }} [data-aligned=\"right\"] {{ text-align: right !important; }}
+            [data-aligned=\"{from}\"] {{ text-align: {to} !important; }}
+            div {{ margin-top: {margin}em !important; margin-bottom: {margin}em !important; }}
+            ul, ol {{ padding-inline-start: min(1.5em, 40px); }} li {{ margin-inline-end: unset !important; }}
+            ",
+            from = if s.full_justification { "left" } else { "justify" },
+            to = if s.full_justification { "justify" } else { "initial" },
         );
     }
     css
@@ -264,6 +307,10 @@ pattern!(NORMAL_WEIGHT, r"(?i)(^|[;{\s])font-weight\s*:\s*normal");
 pattern!(COLOR, r"(?i)(^|[;{\s])color\s*:\s*(#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|[a-z]+)");
 pattern!(BACKGROUND, r"(?i)(^|[;{\s])background(-color)?\s*:\s*(#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|[a-z]+)");
 pattern!(WIDTH, r"(?i)(^|[;{\s])width\s*:\s*(\d+(?:\.\d+)?)px");
+pattern!(BREAK, r"(?i)(^|[;{\s])(?:-webkit-|-epub-)?(?:page-|column-)?break-(before|after|inside)\s*:\s*([a-z-]+)");
+pattern!(MEDIA, r"(?i)@media[^{]*");
+pattern!(FEATURE, r"(?i)\(\s*(?:(min|max)-(width|height)\s*:\s*(\d*\.?\d+)(?:px)?|orientation\s*:\s*(landscape|portrait))\s*\)");
+pattern!(OF_WINDOW, r"(?i)([\s:,(*/+-])(\d*\.?\d+)(vw|vh)\b");
 pattern!(STYLE_ELEMENT, r"(?is)(<style\b[^>]*>)(.*?)(</style\s*>)");
 pattern!(STYLE_ATTRIBUTE, r#"(?i)(\sstyle\s*=\s*)("[^"]*"|'[^']*')"#);
 
@@ -333,6 +380,34 @@ pub fn adapt(css: &str, style: &PageStyle, width: f32) -> String {
             _ => name.to_owned(),
         });
         format!("{}{}{}{important}", &c[1], &c[2], names.collect::<Vec<_>>().join(","))
+    });
+    // What a book asks of the window is asked of the page area, not of one column.
+    let css = MEDIA.replace_all(&css, |c: &Captures| {
+        FEATURE.replace_all(&c[0], |f: &Captures| {
+            let holds = match (f.get(4), f.get(3).and_then(|n| n.as_str().parse::<f32>().ok())) {
+                (Some(way), _) => way.as_str().eq_ignore_ascii_case("landscape") == (style.width > style.height),
+                (_, Some(bound)) => {
+                    let room = if f[2].eq_ignore_ascii_case("width") { style.width } else { style.height };
+                    if f[1].eq_ignore_ascii_case("min") { room >= bound } else { room <= bound }
+                }
+                _ => return f[0].to_owned(),
+            };
+            if holds { "(min-width: 0px)" } else { "(min-width: 999999px)" }.to_owned()
+        }).into_owned()
+    });
+    let css = OF_WINDOW.replace_all(&css, |c: &Captures| {
+        let room = if c[3].eq_ignore_ascii_case("vw") { style.width } else { style.height };
+        format!("{}{}px", &c[1], c[2].parse::<f32>().unwrap_or(0.0) * room / 100.0)
+    });
+    // Pages are columns: a break of either is one. Which side it is for doesn't matter there.
+    let css = BREAK.replace_all(&css, |c: &Captures| {
+        let value = c[3].to_lowercase();
+        let value = match value.as_str() {
+            "always" | "page" | "column" if &c[2] != "inside" => "page",
+            v if v.starts_with("avoid") => "avoid",
+            _ => "auto",
+        };
+        format!("{}break-{}: {value}", &c[1], c[2].to_lowercase())
     });
     let css = NORMAL_WEIGHT.replace_all(&css, "${1}font-weight: var(--font-weight)");
     let css = COLOR.replace_all(&css, |c: &Captures| match color(&c[2]) {

@@ -1,0 +1,138 @@
+diff -ruN parley/src/layout/data.rs parley/src/layout/data.rs
+--- parley/src/layout/data.rs	2026-12-24 06:01:46.514644334 +0000
++++ parley/src/layout/data.rs	2026-12-24 06:01:46.528917466 +0000
+@@ -236,6 +236,9 @@
+     pub(crate) indent_amount: f32,
+     /// Options controlling text-indent behavior (each-line, hanging).
+     pub(crate) indent_options: IndentOptions,
++    /// Where a line may be cut at a soft hyphen (the byte after it), and how wide the hyphen is
++    /// that then ends the line. In order.
++    pub(crate) hyphens: Vec<(usize, f32)>,
+ }
+ 
+ impl<B: Brush> Default for LayoutData<B> {
+@@ -261,6 +264,7 @@
+             layout_max_advance: 0.0,
+             indent_amount: 0.0,
+             indent_options: IndentOptions::default(),
++            hyphens: Vec::new(),
+         }
+     }
+ }
+@@ -287,6 +291,12 @@
+         self.line_items.clear();
+         self.aligned_subtree_offsets.clear();
+         self.alignment = None;
++        self.hyphens.clear();
++    }
++
++    /// How wide the hyphen is that a line cut at this byte of the text ends with.
++    pub(crate) fn hyphen_before(&self, at: usize) -> f32 {
++        self.hyphens.binary_search_by_key(&at, |h| h.0).map_or(0., |i| self.hyphens[i].1)
+     }
+ 
+     /// Push an inline box to the list of items
+diff -ruN parley/src/layout/layout.rs parley/src/layout/layout.rs
+--- parley/src/layout/layout.rs	2026-12-24 06:01:46.514701241 +0000
++++ parley/src/layout/layout.rs	2026-12-24 06:01:46.529058360 +0000
+@@ -7,7 +7,7 @@
+ use crate::layout::data::LayoutData;
+ use crate::layout::{
+     ContentWidths, SpanMetrics, Style, alignment::Alignment, alignment::AlignmentOptions,
+-    line::Line, line_break::BreakLines,
++    line::Line, line_break::BreakLines, run::Run,
+ };
+ use crate::style::Brush;
+ 
+@@ -201,6 +201,28 @@
+         self.data.indent_options = options;
+     }
+ 
++    /// Makes a line that is cut at a soft hyphen as wide as the hyphen shown there makes it, by its
++    /// width in a run. Drawing it is up to the caller. Before the lines are broken.
++    /// As in Blink, the last word of a text isn't cut, unless there is no other.
++    pub fn set_hyphens(&mut self, text: &str, mut width: impl FnMut(&Run<'_, B>) -> f32) {
++        let mut hyphens = alloc::vec::Vec::new();
++        let words = text.trim_end();
++        let last = words.rfind([' ', '\n', '\u{a0}', '-', '\u{2013}', '\u{2014}']).unwrap_or(words.len());
++        for i in 0..self.data.runs.len() {
++            let run = Run::new(self, 0, 0, i, None);
++            let range = run.text_range();
++            let mut found = text.get(range.clone()).unwrap_or_default().match_indices('\u{ad}').peekable();
++            if found.peek().is_some() {
++                let width = width(&run);
++                // One that never fits: no place to cut the line.
++                let width = |at| if at > last { f32::INFINITY } else { width };
++                hyphens.extend(found.map(|(at, c)| (range.start + at + c.len(), width(range.start + at))));
++            }
++        }
++        hyphens.sort_by_key(|h| h.0);
++        self.data.hyphens = hyphens;
++    }
++
+     /// Returns line breaker to compute lines for the layout.
+     pub fn break_lines(&mut self) -> BreakLines<'_, B> {
+         BreakLines::new(self)
+diff -ruN parley/src/layout/line_break.rs parley/src/layout/line_break.rs
+--- parley/src/layout/line_break.rs	2026-12-24 06:01:46.514744945 +0000
++++ parley/src/layout/line_break.rs	2026-12-24 06:01:46.528955666 +0000
+@@ -62,6 +62,8 @@
+ #[derive(Clone, Default)]
+ struct LineState {
+     x: f32,
++    /// How wide the hyphen is that the line ends with, if it is cut here.
++    hyphen: f32,
+     items: Range<usize>,
+     /// The line's shaped clusters, as a range into [`parley_engine::ShapedText::shaped_clusters`].
+     /// The bounds are atom-aligned.
+@@ -89,6 +91,7 @@
+     /// Reset the per-line running state in preparation for building a new line.
+     fn reset(&mut self) {
+         self.x = 0.0;
++        self.hyphen = 0.0;
+         self.box_metrics.reset();
+         self.num_word_separators = 0;
+     }
+@@ -1164,8 +1167,16 @@
+                         } else if is_soft_wrap_opportunity && text_wrap_mode == TextWrapMode::Wrap {
+                             // We don't record boundaries when the advance is 0. As we do not want overflowing content to cause extra consecutive
+                             // line breaks. We should accept the overflowing fragment in that scenario.
+-                            if self.state.line.x != 0.0 {
++                            let hyphen = if self.layout.data.hyphens.is_empty() {
++                                0.0
++                            } else {
++                                self.layout.data.hyphen_before(slice.text_byte_at(atom.char_range().start))
++                            };
++                            // Only where the hyphen shown there fits too.
++                            if self.state.line.x != 0.0 && (hyphen == 0.0 || self.state.line.x + hyphen <= max_advance) {
++                                self.state.line.hyphen = hyphen;
+                                 self.state.mark_line_break_opportunity();
++                                self.state.line.hyphen = 0.0;
+                                 // break_opportunity = true;
+                             }
+                         } else if
+@@ -1816,7 +1827,7 @@
+         },
+         metrics: LineMetrics {
+             indent: line_indent,
+-            advance: state.x,
++            advance: state.x + state.hyphen,
+             hanging_advance,
+             ..Default::default()
+         },
+diff -ruN parley/src/layout/style_metrics.rs parley/src/layout/style_metrics.rs
+--- parley/src/layout/style_metrics.rs	2026-12-24 06:01:46.514832486 +0000
++++ parley/src/layout/style_metrics.rs	2026-12-24 06:01:46.529034443 +0000
+@@ -287,9 +287,9 @@
+     };
+     let shift = match align.shift {
+         BaselineShift::Length(length) => length,
+-        // Constants as used by WebKit and Blink.
+-        BaselineShift::Sub => -(parent.font_size / 5.),
+-        BaselineShift::Super => parent.font_size / 3.,
++        // As Blink has them.
++        BaselineShift::Sub => -(parent.font_size / 5. + 1.),
++        BaselineShift::Super => parent.font_size / 3. + 1.,
+         BaselineShift::Top | BaselineShift::Bottom => 0.,
+     };
+     alignment + shift

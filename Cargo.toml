@@ -21,6 +21,10 @@ to_shmem_derive = { path = "vendor/stylo/to_shmem_derive" }
 [patch."https://github.com/DioxusLabs/taffy"]
 taffy = { path = "vendor/taffy" }
 
+# Line breaking that counts the hyphens of cut words.
+[patch.crates-io]
+parley = { path = "vendor/parley" }
+
 # Unoptimized layout and painting take seconds a page.
 [profile.dev.package."*"]
 opt-level = 2
