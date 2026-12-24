@@ -312,6 +312,7 @@ impl Readest {
             self.theme_editor = None;
         } else if self.naming.is_some() {
             self.end_naming(cx);
+        } else if matches!(self.dialog, Some(Dialog::Stats)) && self.stats_back(cx) {
         } else if self.sub.is_some() && matches!(self.dialog, Some(Dialog::Settings(_))) {
             self.sub = None;
         } else if self.dialog.is_some() {

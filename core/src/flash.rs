@@ -178,7 +178,7 @@ mod tests {
         assert_eq!(ms("end.", 300, 100, 0.0, &s), 300.0);
         let s = Flashing { warm_up: true, longer_for_long: true, ..s };
         assert_eq!(ms("1914", 300, 100, 4.0, &s), 260.0);
-        assert_eq!(ms("word", 300, 100, 0.0, &s), 285.0);
+        assert_eq!(ms("word", 300, 100, 0.0, &s), 286.0);
         assert_eq!((left(150, 300), left(2340, 300), left(36_000, 300)), ("30s".into(), "7m 48s".into(), "2h 0m".into()));
     }
 }

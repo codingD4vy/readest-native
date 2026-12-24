@@ -27,6 +27,7 @@ pub mod section;
 pub mod sheet;
 pub mod shelf;
 pub mod speech;
+pub mod stats;
 pub mod style;
 pub mod sync;
 mod tint;

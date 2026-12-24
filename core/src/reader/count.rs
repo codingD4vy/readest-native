@@ -4,7 +4,6 @@
 use super::*;
 
 /// Bytes Readest takes to be read in a minute, and to be on a page.
-const A_MINUTE: f64 = 1600.0;
 const A_PAGE: f64 = 1500.0;
 
 /// How many screens the chapters laid out so far take: what is counted stays as it is within a
@@ -52,25 +51,29 @@ impl<P: Clone> Reader<'_, P> {
         let (i, part) = self.progress()?;
         let Doc::Epub(book) = &self.doc else {
             let left = (self.sections_of_book() - i) as u64;
-            return Ok((left, minutes(left as f64)));
+            return Ok((left, self.minutes(left as f64)));
         };
         let book = book.clone();
         let (here, total) = (book.location(i, part) - 1, book.locations());
         let (screen, screens) = self.screen_of()?;
         let rest = ((screens - screen.min(screens)).max(1) as u64).min(total - here);
         let at = |k: usize| self.places_of_contents.get(k).copied();
-        let Some(from) = entry.and_then(at) else { return Ok((rest, minutes(rest as f64))) };
+        let Some(from) = entry.and_then(at) else { return Ok((rest, self.minutes(rest as f64))) };
         // Contents entries that share a chapter's file end where the next one starts.
         let end = (entry.unwrap_or(0) + 1..self.places_of_contents.len()).filter_map(at).find(|n| *n > from).map_or(total, |n| n - 1);
         let (first, next) = (book.location(i, 0.0) - 1, book.location(i, 1.0) - 1);
         let share = book.progress(i, 1.0) - book.progress(i, 0.0);
         let on_a_screen = share * total as f64 / screens as f64;
         if on_a_screen <= 0.0 {
-            return Ok((rest, minutes(rest as f64)));
+            return Ok((rest, self.minutes(rest as f64)));
         }
         let ends_on = if end >= next { screens as f64 + (end - next) as f64 / on_a_screen } else { end.saturating_sub(first) as f64 / on_a_screen };
         let pages = (ends_on.round() - screen as f64).max(1.0) as u64;
-        Ok((pages, minutes(end.saturating_sub(here).max(1) as f64)))
+        Ok((pages, self.minutes(end.saturating_sub(here).max(1) as f64)))
+    }
+
+    fn minutes(&self, pages: f64) -> u64 {
+        crate::stats::minutes(pages, self.timed.usual)
     }
 
     /// The page of the printed book, and how many it has: by the book's own list, or by the number
@@ -208,7 +211,3 @@ impl<P: Clone> Reader<'_, P> {
     }
 }
 
-fn minutes(pages: f64) -> u64 {
-    // ponytail: at Readest's rate for everyone; by the reader's own once reading statistics are kept.
-    (pages * A_PAGE / A_MINUTE).round().max(1.0) as u64
-}

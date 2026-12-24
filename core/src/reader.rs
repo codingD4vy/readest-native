@@ -33,6 +33,7 @@ mod aloud;
 mod count;
 mod ink;
 mod note;
+mod timed;
 pub use alone::{Alone, Flash, Flashes, From as FlashFrom};
 pub use aloud::{Aloud, Heard, Timer, Voicing};
 pub use ink::Picked;
@@ -46,6 +47,8 @@ pub enum Ask {
     ClearNotes,
     /// The page is made anew.
     Reload,
+    /// How many seconds a page of this book takes the reader, as a rule.
+    Usual(Option<f64>),
     /// A paragraph by itself; None when that ends.
     Alone(Option<Alone>),
     /// About words that are flashed one by one.
@@ -146,6 +149,8 @@ pub enum Tell<P> {
     Page(Box<Page<P>>),
     /// The strip is to be moved this far, in a while: a turn, where those are animated.
     Glide(f32),
+    /// Pages were read, for so long.
+    Read(Vec<crate::stats::Read>),
     /// The paragraph that is seen by itself, which it is in its chapter, and of how many.
     Alone { parts: Vec<P>, height: f32, at: usize, of: usize },
     /// The words of a chapter, and the first to flash. None at the book's end.
@@ -428,6 +433,7 @@ struct Reader<'a, P> {
     heard_to: Option<(usize, crate::speech::text::At)>,
     aloud: Option<aloud::Reading>,
     alone: alone::State,
+    timed: timed::Timed,
     /// The sentence where flashing words was ended.
     ended: Option<Part>,
     over_page: Option<note::Over<P>>,
@@ -456,7 +462,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
+            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -480,10 +486,10 @@ impl<'a, P: Clone> Reader<'a, P> {
                 if !self.save() && !self.paint_ahead() && !self.number_contents() {
                     // A strip that lies still for a moment: this is the place to come back to.
                     let wait = if self.moving { SETTLED.saturating_sub(last.elapsed()) } else { Duration::MAX };
-                    let wait = if self.aloud.is_some() { wait.min(aloud::LOOK) } else { wait };
+                    let wait = if self.aloud.is_some() { wait.min(aloud::LOOK) } else { wait }.min(self.reads_for());
                     match asks.recv_timeout(wait) {
                         Ok(ask) => queue.push_back(ask),
-                        Err(mpsc::RecvTimeoutError::Timeout) if !self.moving || last.elapsed() < SETTLED => {}
+                        Err(mpsc::RecvTimeoutError::Timeout) if !self.moving || last.elapsed() < SETTLED => self.read_no_more(),
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             if let Err(e) = self.keep_place() {
                                 (self.tell)(Tell::Failed(e));
@@ -513,6 +519,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         if self.moving {
             let _ = self.keep_place();
         }
+        self.end_of_reading();
         self.save();
     }
 
@@ -677,6 +684,10 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Bookmark => self.bookmark(),
             Ask::Notebook(text) => self.write_notebook(text),
             Ask::Excerpt => self.excerpt(),
+            Ask::Usual(usual) => {
+                self.timed.usual = usual;
+                if self.numbered { self.show() } else { Ok(()) }
+            }
             Ask::Alone(Some(ask)) => self.alone(ask),
             Ask::Alone(None) => {
                 self.alone = Default::default();
@@ -1376,7 +1387,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
         self.unsaved = true;
         (self.tell)(Tell::Moved(progress.0, progress.1));
-        Ok(())
+        self.read_here()
     }
 
     fn numbers(&self) -> u64 {

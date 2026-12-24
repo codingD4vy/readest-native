@@ -344,6 +344,7 @@ impl<P: Clone> Reader<'_, P> {
     }
 
     fn end_reading(&mut self) -> Result<()> {
+        self.listened(None)?;
         self.aloud = None;
         (self.tell)(Tell::Aloud(None));
         self.heard_to = None;
@@ -419,6 +420,8 @@ impl<P: Clone> Reader<'_, P> {
             r.place = (self.at, self.over);
         }
 
+        let line = r.lines[now.line].clone();
+        self.listened(now.playing.then_some((now.line, &*line)))?;
         let quarter = |t: f32| (t * 4.0).floor() / 4.0;
         let left = r.until.map(|t| t.saturating_duration_since(Instant::now()).as_secs());
         let same = r.heard.as_ref().is_some_and(|h| h.playing == now.playing && h.waits == now.waits && h.seconds_left == left && h.away == !r.follows);

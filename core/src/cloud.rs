@@ -384,6 +384,16 @@ impl Cloud {
         Ok((rows.iter().filter_map(|r| parse(r)).collect(), latest.max().unwrap_or(0), rows.len()))
     }
 
+    /// Pages read on the reader's other devices, those the cloud has got since then: a thousand at most.
+    pub fn stats(&self, since: u64) -> Answer<crate::stats::Rows> {
+        let answer = self.call("GET", &format!("sync?since={since}&type=stats&book=&meta_hash=&limit=1000"), None)?;
+        serde_json::from_value(answer).map_err(|e| Error::Other(e.to_string()))
+    }
+
+    pub fn push_stats(&self, rows: &crate::stats::Rows) -> Answer<()> {
+        self.call("POST", "sync", Some(&json!({ "books": [], "configs": [], "notes": [], "statBooks": rows.stat_books, "statPages": rows.stat_pages }))).map(drop)
+    }
+
     /// A sentence said by one of Readest's online voices, through its own server: what its website
     /// asks, too. (Its apps ask Microsoft themselves, in the name of a browser; this one doesn't.)
     pub fn say(&self, text: &str, lang: &str, voice: &str) -> std::result::Result<Said, Trouble> {

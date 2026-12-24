@@ -22,7 +22,7 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 
 /// The cloud sends null for what it doesn't have.
-fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> std::result::Result<T, D::Error> {
+pub(crate) fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> std::result::Result<T, D::Error> {
     Ok(Option::deserialize(d)?.unwrap_or_default())
 }
 
@@ -658,6 +658,8 @@ settings! {
     auto_import_books_on_open: bool = false,
     /// Of what syncs: the books.
     sync_books: bool = true,
+    sync_stats: bool = true,
+    metadata_stats_collapsed: bool = false,
     /// The end of the cloud's changes this device has.
     last_synced_at_books: u64 = 0,
     /// When a sync last went through.
@@ -703,6 +705,8 @@ pub struct Library {
     open: HashMap<String, Open>,
     writer: Option<(mpsc::Sender<Save>, JoinHandle<()>)>,
     failed: Arc<Mutex<Option<String>>>,
+    /// How long what was read.
+    pub stats: Arc<Mutex<crate::stats::Stats>>,
 }
 
 enum Save {
@@ -714,8 +718,8 @@ enum Save {
 /// The library as the app's threads share it.
 pub type Shared = Arc<Mutex<Library>>;
 
-pub fn lock(library: &Shared) -> MutexGuard<'_, Library> {
-    library.lock().unwrap_or_else(|e| e.into_inner())
+pub fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn now() -> u64 {
@@ -775,7 +779,8 @@ impl Library {
                 *failure.lock().unwrap() = saved.err();
             }
         });
-        Ok(Self { dir, books, settings, open: HashMap::new(), writer: Some((sender, writer)), failed })
+        let stats = Arc::new(Mutex::new(crate::stats::Stats::at(dir.join("statistics.jsonl"))));
+        Ok(Self { dir, books, settings, open: HashMap::new(), writer: Some((sender, writer)), failed, stats })
     }
 
     pub fn shared(self) -> Shared {

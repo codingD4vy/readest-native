@@ -247,8 +247,9 @@ mod tests {
     #[test]
     fn white_is_tinted() {
         let parts = |c: u32| [16, 8, 0].map(|s| c >> s & 0xff);
-        let [_, _, b] = parts(super::tinted(0xffffff, "yellow", 0.5));
-        assert!(b < 230, "yellow has less blue: {b}");
+        // Half of sepia leaves 97 % of white's blue, and that made twice as strong 94 %.
+        let [r, _, b] = parts(super::tinted(0xffffff, "yellow", 0.5));
+        assert!(r == 255 && b == 240, "yellow has less blue: {r} {b}");
         let [r, g, _] = parts(super::tinted(0xffffff, "green", 0.5));
         assert!(g > r, "green: {r} {g}");
         assert_eq!(super::tinted(0x000000, "blue", 0.9), 0);

@@ -122,6 +122,10 @@ fn write_backup(library: &Shared, to: &Path, books: bool, settings: bool, told: 
         zip.write_all(&serde_json::to_vec_pretty(&own).unwrap_or_default()).map_err(text)?;
     }
     if books {
+        let stats = lock(library).stats.clone();
+        let stats = lock(&stats).to_backup();
+        zip.start_file("statistics.json", small).map_err(failed)?;
+        zip.write_all(&serde_json::to_vec(&stats).unwrap_or_default()).map_err(text)?;
         let live: Vec<&Book> = rows.iter().filter(|b| b.deleted_at.is_none()).collect();
         let files: Vec<(PathBuf, String)> = live.iter().flat_map(|b| {
             let library = lock(library);
@@ -161,7 +165,7 @@ pub struct Restored {
 }
 
 /// Takes a backup in beside what is here.
-// ponytail: without the statistics and vocabulary a backup of Readest's has, until those are here.
+// ponytail: without the vocabulary a backup of Readest's has, until that is here.
 pub fn restore(library: &Shared, from: &Path, told: Told) -> Result<Restored> {
     let mut zip = File::open(from).map_err(|e| e.to_string()).and_then(|f| ZipArchive::new(f).map_err(|e| e.to_string()))?;
     let read = |zip: &mut ZipArchive<File>, name: &str| -> Option<Vec<u8>> {
@@ -177,6 +181,10 @@ pub fn restore(library: &Shared, from: &Path, told: Told) -> Result<Restored> {
     if let Some(books) = books {
         let books: Vec<Book> = serde_json::from_slice(&books).map_err(|e| e.to_string())?;
         restore_books(library, &mut zip, books, &mut done, told)?;
+    }
+    if let Some(stats) = read(&mut zip, "statistics.json").and_then(|s| serde_json::from_slice(&s).ok()) {
+        let here = lock(library).stats.clone();
+        lock(&here).from_backup(&stats)?;
     }
     if let Some(settings) = settings {
         match serde_json::from_slice::<Value>(&settings) {

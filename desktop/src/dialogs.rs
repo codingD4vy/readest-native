@@ -46,6 +46,7 @@ pub enum Dialog {
     Rules,
     /// Where speed reading is to begin, and whether it was left off somewhere.
     FlashFrom(bool),
+    Stats,
     /// So many highlights are to go.
     Clear(usize),
     /// A text as a code to be photographed.
@@ -126,11 +127,13 @@ pub fn language(code: &str) -> String {
 }
 
 impl Readest {
-    pub fn show_details(&mut self, hash: &str, _: &mut Context<Self>) {
+    pub fn show_details(&mut self, hash: &str, cx: &mut Context<Self>) {
         let library = lock(&self.library);
         let Some(book) = library.book(hash).cloned() else { return };
         let size = std::fs::metadata(library.book_path(&book)).ok().map(|m| m.len());
+        drop(library);
         self.dialog = Some(Dialog::Details(Box::new(book), size));
+        self.stats_changed(cx);
     }
 
     pub fn group_books(&mut self, books: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -207,6 +210,7 @@ impl Readest {
             Dialog::Conflict => self.render_conflict(cx)?,
             Dialog::Rules => self.render_rules(cx)?,
             &Dialog::FlashFrom(saved) => self.render_flash_from(saved, cx),
+            Dialog::Stats => return Some(self.render_stats(window, cx)),
             &Dialog::Clear(count) => self.render_clear(count, cx),
             Dialog::Code(code) => self.panel("Share as QR Code", 448., div().p_4().flex().justify_center().child(gpui::img(code.clone()).size(px(400.))), cx),
             Dialog::Catalogs => self.render_catalogs(cx),
@@ -335,6 +339,7 @@ impl Readest {
                     .child(part("Series"))
                     .child(cell("Series", or(series)))
                     .child(cell("Series Index", or(place)))
+                    .child(self.render_book_stats(book, cx))
                     .child(part("Description"))
                     .child(div().w_full().text_color(t.quiet).child(meta("description").map_or("No description available".into(), |d| plain(&d)))),
             );
@@ -640,7 +645,7 @@ impl Readest {
     /// Readest's Manage Sync, with what can be turned off here.
     fn render_sync(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let row = div()
+        let row = |name: &'static str, about: &'static str, on: bool, cx: &mut Context<Self>, set: fn(&mut readest_core::library::Settings)| div()
             .min_h(px(56.))
             .px_4()
             .py_3()
@@ -651,14 +656,15 @@ impl Readest {
             .child(
                 div()
                     .flex_1()
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Books"))
-                    .child(div().text_xs().text_color(t.faint(0.6)).child("Imported book files and library metadata")),
+                    .child(div().font_weight(FontWeight::MEDIUM).child(name))
+                    .child(div().text_xs().text_color(t.faint(0.6)).child(about)),
             )
-            .child(ui::switch("Books", self.settings.sync_books, &t).on_click(cx.listener(|this, _, _, cx| {
-                this.set(|s| s.sync_books = !s.sync_books);
+            .child(ui::switch(name, on, &t).on_click(cx.listener(move |this, _, _, cx| {
+                this.set(set);
                 this.sync.ask(Do::Changed);
                 cx.notify();
             })));
+        let list = || div().rounded(px(8.)).border_1().border_color(t.base300).bg(t.base100);
         let body = div()
             .px_6()
             .pb_6()
@@ -666,7 +672,9 @@ impl Readest {
             .flex_col()
             .gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Library & Media"))
-            .child(div().rounded(px(8.)).border_1().border_color(t.base300).bg(t.base100).child(row));
+            .child(list().child(row("Books", "Imported book files and library metadata", self.settings.sync_books, cx, |s| s.sync_books = !s.sync_books)))
+            .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("Account & Preferences"))
+            .child(list().child(row("Reading statistics", "Reading time and pages read, synced across your devices and KOReader.", self.settings.sync_stats, cx, |s| s.sync_stats = !s.sync_stats)));
         self.panel("Manage Sync", 512., body, cx)
     }
 

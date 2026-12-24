@@ -46,6 +46,10 @@ pub enum Do {
     Download(String),
     /// Takes a book out of the cloud: its file, and its row if the book was deleted.
     Remove(String),
+    /// What was read on other devices, now.
+    Stats,
+    /// The statistics of these books go: from here and from the cloud. Or they become another's.
+    Forget(Vec<crate::stats::Total>, Option<crate::stats::Total>),
     Quit,
 }
 
@@ -67,6 +71,8 @@ pub enum News {
     Transfer { hash: String, done: Option<f32> },
     Downloaded(String),
     Failed(String),
+    /// There are other statistics of what was read.
+    Stats,
 }
 
 type Tell = Arc<dyn Fn(News) + Send + std::marker::Sync>;
@@ -110,6 +116,11 @@ impl Sync {
         };
         let thread = thread::Builder::new().name("sync".into()).spawn(move || worker.run(inbox)).map_err(|e| e.to_string())?;
         Ok(Self { asks, files, moving, thread: Mutex::new(Some(thread)), cloud })
+    }
+
+    /// For a thread that has something to say to this one.
+    pub fn asks(&self) -> mpsc::Sender<Do> {
+        self.asks.clone()
     }
 
     pub fn ask(&self, ask: Do) {
@@ -229,6 +240,17 @@ impl Worker {
                 (self.tell)(News::Account(None));
             }
             Do::Library => self.look(true),
+            Do::Stats => {
+                let _ = self.pull_stats(); // they are there, if not the newest
+            }
+            Do::Forget(books, into) => {
+                if let Err(e) = self.forget(&books, into.as_ref()) {
+                    let what = if into.is_some() { "merge" } else { "delete" };
+                    eprintln!("{e}");
+                    (self.tell)(News::Failed(format!("Failed to {what} reading statistics")));
+                }
+                (self.tell)(News::Stats);
+            }
             Do::Opened(hash, asks) => {
                 self.open.retain(|o| o.hash != hash);
                 self.open.push(OpenBook { hash: hash.clone(), asks, since: 0, asked: None });
@@ -388,6 +410,7 @@ impl Worker {
             since = next;
         }
         self.push()?;
+        self.pull_stats()?;
         self.get_shared()?;
         // Those of the books read last come first.
         let rows: Vec<_> = {
@@ -430,7 +453,59 @@ impl Worker {
             }
             library.merge_books(kept);
         }
+        if lock(&self.library).settings().sync_stats {
+            let stats = lock(&self.library).stats.clone();
+            loop {
+                let new = lock(&stats).to_push();
+                let Some((rows, to)) = new else { break };
+                self.cloud.push_stats(&rows)?;
+                lock(&stats).pushed(to).map_err(Error::Other)?;
+            }
+        }
         self.share()
+    }
+
+    fn pull_stats(&mut self) -> Answer<()> {
+        if self.cloud.account().is_none() || !lock(&self.library).settings().sync_stats {
+            return Ok(());
+        }
+        let stats = lock(&self.library).stats.clone();
+        loop {
+            let since = lock(&stats).pulled();
+            let rows = self.cloud.stats(since)?;
+            if rows.stat_books.is_empty() && rows.stat_pages.is_empty() {
+                return Ok(());
+            }
+            let more = lock(&stats).pull(&rows).map_err(Error::Other)?;
+            (self.tell)(News::Stats);
+            if !more {
+                return Ok(());
+            }
+        }
+    }
+
+    /// First in the cloud: if that fails, all is as it was.
+    fn forget(&mut self, books: &[crate::stats::Total], into: Option<&crate::stats::Total>) -> Answer<()> {
+        let stats = lock(&self.library).stats.clone();
+        if self.cloud.account().is_some() && lock(&self.library).settings().sync_stats {
+            if let Some(to) = into {
+                self.pull_stats()?;
+                for book in books {
+                    let rows = lock(&stats).as_rows(&book.hash, to);
+                    rows.iter().try_for_each(|r| self.cloud.push_stats(r))?;
+                }
+            }
+            self.cloud.push_stats(&crate::stats::Rows { stat_books: books.iter().map(crate::stats::BookRow::deleted).collect(), ..Default::default() })?;
+        }
+        let mut stats = lock(&stats);
+        for book in books {
+            match into {
+                Some(to) => stats.merge(&book.hash, to),
+                None => stats.delete(&book.hash),
+            }
+            .map_err(Error::Other)?;
+        }
+        Ok(())
     }
 
     /// Takes in the shelves and custom themes of the reader's other devices.

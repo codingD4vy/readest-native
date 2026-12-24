@@ -175,7 +175,26 @@ impl Reader {
         let mut style = app.page_style(window);
         style.settings.proofread_rules = rules.clone();
         let (sender, mut told) = news::unbounded();
-        let asks = reader::open(path.clone(), open, style.clone(), picture, move |t| drop(sender.unbounded_send(t)));
+        // What was read is written down on the book's own thread, which goes on for a moment after its window is gone.
+        let (stats, library) = (lock(&app.library).stats.clone(), app.library.clone());
+        let (hash, sync) = (book.hash.clone(), app.sync.asks());
+        let told_of = move |t| match t {
+            Tell::Read(reads) => {
+                let (title, author) = lock(&library).book(&hash).map(|b| (b.title.clone(), b.author.clone())).unwrap_or_default();
+                if let Err(e) = lock(&stats).record(&hash, &title, &author, reads) {
+                    eprintln!("{e}");
+                }
+                let _ = sync.send(Do::Changed);
+            }
+            t => drop(sender.unbounded_send(t)),
+        };
+        let asks = reader::open(path.clone(), open, style.clone(), picture, told_of);
+        let (usual, stats, hash) = (asks.clone(), lock(&app.library).stats.clone(), book.hash.clone());
+        cx.background_spawn(async move {
+            let seconds = lock(&stats).usual_page(&hash);
+            let _ = usual.send(Ask::Usual(seconds));
+        })
+        .detach();
         app.sync.ask(Do::Opened(book.hash.clone(), asks.clone()));
         let news = cx.spawn_in(window, async move |this, cx| {
             while let Some(tell) = told.next().await {
@@ -366,6 +385,8 @@ impl Readest {
                     r.side.turned(r.page.as_ref().and_then(|p| p.contents), true, &all, &numbers);
                 }
             }
+            // It was written down already.
+            Tell::Read(_) => {}
             Tell::Glide(by) => r.glide.turn(by),
             Tell::Sample { voice, text, lang } => self.play_sample(voice, text, lang, cx),
             Tell::Page(page) => {
@@ -1440,6 +1461,7 @@ impl Readest {
                 this.next_theme_mode();
                 cx.notify();
             })))
+            .child(self.pick("Reading Statistics", "PiChartBar", cx, |this, _, cx| this.open_stats(None, cx)))
             .child(self.pick("Settings", "PiGear", cx, |this, _, cx| this.open_settings(cx)).child(ui::keys("Shift+F", &t)))
     }
 

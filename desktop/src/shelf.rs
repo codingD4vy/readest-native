@@ -504,6 +504,7 @@ impl Readest {
                 this.next_theme_mode();
                 cx.notify();
             })))
+            .child(self.pick("Reading Statistics", "PiChartBar", cx, |this, _, cx| this.open_stats(None, cx)))
             .child(self.pick("Settings", "PiGear", cx, |this, _, cx| this.open_settings(cx)))
             .child(rule(&t))
             .child(self.fold("Advanced Settings", "", 10., cx))

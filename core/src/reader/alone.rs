@@ -35,6 +35,9 @@ pub enum Flashes {
     Letters(bool),
     /// It is at that word.
     At(usize),
+    /// That word is seen; and then none is, for a rest.
+    Seen(usize),
+    Rests,
     /// Over: the page goes there, the sentence is marked, and next time one can go on from it.
     End(usize),
 }
@@ -54,9 +57,28 @@ pub(super) struct State {
     /// The chapter whose words are flashed, and where they are.
     words: Option<(usize, Vec<In>)>,
     letters: bool,
+    /// How many words or letters each counts for, and in which unit and language.
+    counts: (Vec<u32>, &'static str, String),
     /// Where one is, for the voice to begin; and whether one went elsewhere than it since.
     pub here: Option<(usize, In)>,
     pub away: bool,
+}
+
+impl State {
+    pub fn flashes(&self) -> bool {
+        self.words.is_some()
+    }
+
+    /// How far through its chapter a word is.
+    pub fn part(&self, word: usize) -> Option<(usize, f64)> {
+        let (section, all) = self.words.as_ref()?;
+        Some((*section, word as f64 / all.len().max(1) as f64))
+    }
+
+    pub fn counted(&self, of: Range<usize>) -> (&'static str, u64, String) {
+        let (all, unit, lang) = &self.counts;
+        (unit, all.get(of).into_iter().flatten().map(|&n| n as u64).sum(), lang.clone())
+    }
 }
 
 /// Where what a book's config calls so was left, and at which word.
@@ -231,6 +253,11 @@ impl<P: Clone> Reader<'_, P> {
                 let Some((section, place)) = self.alone.here else { return Ok(()) };
                 self.words_of(section, Some(place))
             }
+            Flashes::Seen(word) => self.flash_seen(word),
+            Flashes::Rests => {
+                self.flash_rests();
+                Ok(())
+            }
             Flashes::At(word) => {
                 self.alone.here = self.word(word);
                 self.alone.away = true;
@@ -293,6 +320,9 @@ impl<P: Clone> Reader<'_, P> {
         }
         let section = after - 1;
         let (mut all, mut places) = (Vec::new(), Vec::new());
+        // By the first of them: a chapter is hardly ever in two languages that are counted apart.
+        let (unit, _, lang) = crate::stats::count(&lines[0].text, &lines[0].lang);
+        let mut counts = Vec::new();
         for (k, line) in lines.iter().enumerate() {
             let ends = lines.get(k + 1).is_none_or(|n| n.block != line.block);
             let found = words(&line.text, self.alone.letters);
@@ -300,6 +330,7 @@ impl<P: Clone> Reader<'_, P> {
                 let Some((place, _)) = line.places(range.clone()) else { continue };
                 all.push(Flash { text: line.text[range.clone()].to_owned(), ends: ends && w + 1 == found.len() });
                 places.push(place);
+                counts.push(crate::stats::count(&line.text[range.clone()], &line.lang).1 as u32);
             }
         }
         let at = match place.filter(|_| section == from) {
@@ -312,6 +343,8 @@ impl<P: Clone> Reader<'_, P> {
         };
         self.alone.here = places.get(at).map(|p| (section, *p));
         self.alone.words = Some((section, places));
+        self.alone.counts = (counts, unit, lang);
+        self.flash_rests();
         (self.tell)(Tell::Flashes { words: all, at });
         Ok(())
     }
