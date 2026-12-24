@@ -30,7 +30,12 @@ use readest_core::{
     library::{self, Library, Settings, Shared, lock},
     sync::{Do, News, Sync},
 };
-use std::{collections::HashSet, path::PathBuf, time::Duration};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use theme::Theme;
 
 /// Room around the window for its shadow, where this app draws its frame itself.
@@ -216,12 +221,13 @@ impl Readest {
         let (sender, mut added) = mpsc::unbounded();
         cx.background_spawn(async move {
             for file in files {
-                let _ = sender.unbounded_send(library::copy_in(&dir, &file));
+                let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let _ = sender.unbounded_send(library::copy_in(&dir, &file).map_err(|e| (name, e)));
             }
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
-            let (mut last, mut count) = (None, 0);
+            let (mut last, mut count, mut failed) = (None, 0, Vec::new());
             while let Some(book) = added.next().await {
                 let _ = this.update(cx, |this, cx| {
                     this.adding -= 1;
@@ -244,15 +250,25 @@ impl Readest {
                             }
                             (last, count) = (Some(hash), count + 1);
                         }
-                        Err(e) => this.say(e, true, cx),
+                        Err(e) => failed.push(e),
                     }
                     cx.notify();
                 });
             }
-            let _ = this.update_in(cx, |this, window, cx| match last {
-                Some(hash) if open => this.open_book(&hash, window, cx),
-                Some(_) => this.say(if count == 1 { "1 book imported".to_owned() } else { format!("{count} books imported") }, false, cx),
-                None => {}
+            let _ = this.update_in(cx, |this, window, cx| {
+                let done = if count == 1 { "1 book imported".to_owned() } else { format!("{count} books imported") };
+                match last {
+                    Some(hash) if open => this.open_book(&hash, window, cx),
+                    Some(_) if failed.is_empty() => this.say(done.clone(), false, cx),
+                    _ => {}
+                }
+                let why = match failed.as_slice() {
+                    [] => return,
+                    [(name, e)] => format!("Failed to import {name}: {e}"),
+                    [..] if failed.len() < 6 => format!("Failed to import {}", failed.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", ")),
+                    [(name, _), ..] => format!("Failed to import {name} and {} more", failed.len() - 1),
+                };
+                this.say(if count > 0 { format!("{done}. {why}") } else { why }, true, cx);
             });
         })
         .detach();
@@ -473,12 +489,23 @@ fn edge_at(p: Point<Pixels>, all: Size<Pixels>) -> Option<ResizeEdge> {
 
 /// Makes the top of the window what it is moved by.
 pub fn drags_window<E: InteractiveElement>(bar: E) -> E {
-    bar.window_control_area(WindowControlArea::Drag).on_mouse_down(MouseButton::Left, |e, window, _| {
-        if cfg!(windows) {
-            // The system moves and maximizes it.
-        } else if e.click_count == 2 {
+    // Pressed on the bar itself, and not moved since.
+    static HELD: AtomicBool = AtomicBool::new(false);
+    let bar = bar.window_control_area(WindowControlArea::Drag);
+    if cfg!(windows) {
+        // The system moves and maximizes it.
+        return bar;
+    }
+    // The window manager has the pointer once a move starts, and would take the second click too.
+    bar.on_mouse_down(MouseButton::Left, |e, window, _| {
+        HELD.store(e.click_count == 1, Ordering::Relaxed);
+        if e.click_count == 2 {
             window.zoom_window();
-        } else {
+        }
+    })
+    .on_mouse_up(MouseButton::Left, |_, _, _| HELD.store(false, Ordering::Relaxed))
+    .on_mouse_move(|e, window, _| {
+        if HELD.swap(false, Ordering::Relaxed) && e.pressed_button == Some(MouseButton::Left) {
             window.start_window_move();
         }
     })

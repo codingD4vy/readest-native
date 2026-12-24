@@ -844,12 +844,15 @@ impl Readest {
         let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default();
         let chosen = cx.prompt_for_new_path(&dir, Some(&format!("{}.md", name.trim())));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = chosen.await else { return };
-            let saved = std::fs::write(&path, out);
-            let _ = this.update(cx, |this, cx| match saved {
-                Ok(()) => this.say("Annotations exported", false, cx),
-                Err(e) => this.say(format!("Can't write {}: {e}", path.display()), true, cx),
-            });
+            let (said, failed) = match chosen.await {
+                Ok(Ok(Some(path))) => match std::fs::write(&path, out) {
+                    Ok(()) => ("Annotations exported".to_owned(), false),
+                    Err(e) => (format!("Can't write {}: {e}", path.display()), true),
+                },
+                Ok(Err(e)) => (format!("Can't show the file picker: {e}"), true),
+                _ => return,
+            };
+            let _ = this.update(cx, |this, cx| this.say(said, failed, cx));
         })
         .detach();
     }

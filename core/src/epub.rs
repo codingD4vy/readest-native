@@ -117,7 +117,7 @@ struct ManifestItem {
 impl Book {
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::open(path).map_err(|e| format!("Can't open {}: {e}", path.display()))?;
-        let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|e| format!("Not an EPUB: {e}"))?;
+        let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|e| format!("It isn't a whole EPUB file ({e})."))?;
         let container = read(&mut zip, "META-INF/container.xml")?;
         let opf_path = xml(&container, |d| {
             find(d.root(), "rootfile").and_then(|n| n.attribute("full-path")).map(str::to_owned)
