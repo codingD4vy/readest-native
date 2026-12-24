@@ -14,6 +14,7 @@ mod dialogs;
 mod drawing;
 mod field;
 mod keep;
+mod keys;
 mod lookup;
 mod media;
 mod motion;
@@ -36,7 +37,7 @@ mod windows;
 use dialogs::Dialog;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    App, Bounds, Context, CursorStyle, Decorations, Edges, Entity, ExternalPaths, FocusHandle, FontWeight, HitboxBehavior, KeyDownEvent,
+    App, Bounds, Context, CursorStyle, Decorations, Edges, Entity, ExternalPaths, FocusHandle, FontWeight, HitboxBehavior,
     MouseButton, PathPromptOptions, Pixels, Point, ResizeEdge, SharedString, Size, Task, Window,
     WindowControlArea, canvas, div, point, prelude::*, px, size,
 };
@@ -143,6 +144,7 @@ pub struct Readest {
     pub voices: voices::Shelf,
     pub dictionaries: lookup::Opened,
     pub naming: Option<settings::Naming>,
+    pub learning: Option<keys::Learning>,
     /// The books' metadata is read again: how far that is.
     refreshing: Option<SharedString>,
     adding: usize,
@@ -183,6 +185,7 @@ impl Readest {
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
             naming: None,
+            learning: None,
             alone: book.is_some(),
             changed: false,
             here: true,
@@ -475,6 +478,13 @@ impl Readest {
     }
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What is over a dialog goes first.
+        if self.learning.take().is_some() {
+            return cx.notify();
+        }
+        if self.naming.is_some() {
+            return self.end_naming(cx);
+        }
         if self.is_keeping() {
             return;
         }
@@ -506,32 +516,6 @@ impl Readest {
             "dark" => ("Dark Mode", "PiMoon"),
             _ => ("Auto Mode", "TbSunMoon"),
         }
-    }
-
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (key, m) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
-        let command = m.secondary(cx);
-        if !(command && key == "q") && self.pin_key(event, window, cx) {
-            return;
-        }
-        match key {
-            "f11" => window.toggle_fullscreen(),
-            "escape" if self.menu.is_some() => self.menu = None,
-            "escape" if self.theme_editor.is_some() => self.theme_editor = None,
-            "escape" if self.sub.is_some() => self.sub = None,
-            "escape" if self.dialog.is_some() => self.close_dialog(window, cx),
-            "q" if command => cx.quit(),
-            "," if command => self.open_settings(cx),
-            _ if self.menu.is_some() || self.dialog.is_some() => return,
-            _ if self.reader.is_some() => self.reader_key(event, window, cx),
-            "w" if command && !event.is_held => {
-                self.stays(window, cx);
-                window.remove_window();
-            }
-            "o" if command => self.choose_files(false, window, cx),
-            _ => self.shelf_key(event, window, cx),
-        }
-        cx.notify();
     }
 
     /// What of the window is this app's own frame: its shadow, on Linux.
@@ -750,6 +734,7 @@ impl Render for Readest {
             .id("app")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .capture_any_mouse_down(cx.listener(Self::mouse_key))
             .when(self.lock.is_none(), |el| el.on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| this.add_all(files.paths().to_vec(), false, window, cx))))
             .relative()
             .size_full()
@@ -761,6 +746,7 @@ impl Render for Readest {
             .line_height(px(20.))
             .child(screen)
             .children(self.render_dialogs(window, cx))
+            .children(self.render_replacing(cx))
             // A press beside an open menu closes it, and does nothing else.
             .when(self.menu.is_some(), |el| {
                 el.child(div().absolute().inset_0().occlude().on_any_mouse_down(cx.listener(|this, _, _, cx| {

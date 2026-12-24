@@ -228,7 +228,7 @@ impl Readest {
         cx.notify();
     }
 
-    fn end_naming(&mut self, cx: &mut Context<Self>) {
+    pub fn end_naming(&mut self, cx: &mut Context<Self>) {
         self.naming = None;
         (self.tab, self.sub) = (super::Tab::Language, Some(Sub::Dictionaries(Editing::No)));
         self.dialog = Some(Dialog::Settings(super::Tab::Language));
@@ -267,7 +267,7 @@ impl Readest {
         let (t, n) = (self.theme, self.naming.as_ref()?);
         let title = match (&n.id, &n.url) { (_, None) => "Edit Dictionary", (Some(_), _) => "Edit Web Search", _ => "Add Web Search" };
         let label = |text: &'static str| div().text_sm().child(text);
-        let body = div().flex().flex_col().gap_3()
+        let body = div().px_6().pb_6().flex().flex_col().gap_3()
             .child(div().flex().flex_col().gap_1().child(label("Name")).child(ui::input(&n.name, &t)))
             .children(n.url.as_ref().map(|u| {
                 div().flex().flex_col().gap_1().child(label("URL Template")).child(ui::input(u, &t)).child(div().text_xs().text_color(t.faint(0.6)).child("Use %WORD% where the looked-up word should appear."))

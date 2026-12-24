@@ -177,14 +177,12 @@ fn hashes(books: &[Arc<Book>]) -> Vec<String> {
 }
 
 impl Readest {
-    pub fn shelf_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (key, m) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+    pub fn shelf_key(&mut self, event: &KeyDownEvent, window: &mut Window, _: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
         if !self.focus.is_focused(window) {
             return;
         }
         match key {
-            "f" if m.secondary(cx) => self.shelf.search.focus_handle(cx).focus(window, cx),
-            "s" if m.shift => self.pick_mode(self.shelf.picked.is_none()),
             "escape" if self.shelf.picked.is_some() => self.pick_mode(false),
             "escape" | "backspace" => self.shelf.leave(),
             "pageup" | "pagedown" => self.turn_shelf(key == "pagedown", window),
@@ -192,6 +190,15 @@ impl Readest {
             "end" => self.shelf.scroll.scroll_to_bottom(),
             _ => {}
         }
+    }
+
+    pub fn shelf_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match id {
+            "onShowSearchBar" => self.shelf.search.focus_handle(cx).focus(window, cx),
+            "onToggleSelectMode" => self.pick_mode(self.shelf.picked.is_none()),
+            _ => return false,
+        }
+        true
     }
 
     pub fn pick_mode(&mut self, on: bool) {

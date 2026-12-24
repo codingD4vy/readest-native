@@ -596,6 +596,8 @@ settings! {
     translate_source_lang: String = "AUTO".into(),
     /// The tools for what is selected, in order; `separator` is a line between two.
     annotation_toolbar_items: Vec<String> = ["copy", "highlight", "annotate", "search", "dictionary", "translate", "tts", "proofread"].map(Into::into).into(),
+    /// Keys the reader chose, by Readest's names of what they do.
+    custom_shortcuts: std::collections::BTreeMap<String, Vec<String>> = Default::default(),
     dictionary_settings: Dictionaries = Dictionaries::default(),
     custom_dictionaries: Vec<Imported> = Vec::new(),
     /// When the system is told what is read: `sentence`, `paragraph` or `chapter`.

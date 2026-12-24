@@ -52,6 +52,8 @@ pub enum Aloud {
     Line(usize),
     /// Shows the page that is read.
     Back,
+    /// Highlights what is read: the sentence, or its paragraph.
+    Mark { paragraph: bool, style: String, color: String },
 }
 
 /// What a player shows.
@@ -234,6 +236,23 @@ impl<P: Clone> Reader<'_, P> {
                 r.follows = true;
             }
             Aloud::Back => (r.follows, r.seen) = (true, None),
+            Aloud::Mark { paragraph, style, color } => {
+                let of = |l: &Line| (l.section, l.block);
+                let here = of(&r.lines[line]);
+                let first = if paragraph { r.lines[..line].iter().rposition(|l| of(l) != here).map_or(0, |i| i + 1) } else { line };
+                let last = if paragraph { r.lines[line..].iter().position(|l| of(l) != here).map_or(r.lines.len(), |i| line + i) - 1 } else { line };
+                let part = match (r.part(first, None), r.part(last, None)) {
+                    (Some(Part::Epub(i, a, _)), Some(Part::Epub(_, _, b))) => Some(Part::Epub(i, a, b)),
+                    (Some(Part::Pdf(i, a)), Some(Part::Pdf(_, b))) => Some(Part::Pdf(i, a.start..b.end)),
+                    _ => None,
+                };
+                if let Some(part) = part {
+                    // What the reader selected stays.
+                    let was = self.selected.replace(part);
+                    self.highlight(style, color, String::new())?;
+                    self.selected = was;
+                }
+            }
         }
         self.aloud = Some(r);
         self.hear()

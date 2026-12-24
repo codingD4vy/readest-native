@@ -3,16 +3,19 @@
 use super::options;
 use crate::{
     Readest,
-    ui::{card, heading},
+    page::{TOOLS, Tool},
+    ui::{self, Raised, card, heading},
 };
-use gpui::{Context, Div, div, prelude::*};
+use gpui::{Context, Div, Role, Window, div, prelude::*, px};
 
 /// What can happen to text as soon as it is selected, by Readest's names: its label, its icon, and
 /// what a message says when it is chosen.
-pub const QUICK: [(&str, &str, &str, &str); 4] = [
+pub const QUICK: [(&str, &str, &str, &str); 6] = [
     ("copy", "Copy", "FiCopy", "Copy text after selection"),
     ("highlight", "Highlight", "PiHighlighterFill", "Highlight text after selection"),
     ("search", "Search", "FiSearch", "Search text after selection"),
+    ("dictionary", "Dictionary", "LuBookA", "Look up text in dictionary after selection"),
+    ("translate", "Translate", "BsTranslate", "Translate text after selection"),
     ("tts", "Speak", "FaHeadphones", "Read text aloud after selection"),
 ];
 
@@ -42,6 +45,8 @@ impl Readest {
                 self.toggle("Show Page Navigation Buttons", s.show_pagination_buttons, cx, |s, on| s.show_pagination_buttons = on),
                 self.toggle_noted(true, "Stable Page Numbers", "Turn off to count pages by the screens of this device", s.stable_page_numbers, cx, |s, on| s.stable_page_numbers = on),
             ], t))
+            .child(heading("Shortcuts", t))
+            .child(card([self.leads("Keyboard Shortcuts", "Customize keyboard and mouse controls", cx, super::Sub::Shortcuts)], t))
             .child(heading("Annotation Tools", t))
             .child(card([
                 self.toggle("Enable Quick Actions", quick, cx, |s, on| s.enable_annotation_quick_actions = on),
@@ -50,6 +55,7 @@ impl Readest {
                 }),
                 self.toggle("Show Instant Draw Button", s.show_instant_draw_button, cx, |s, on| s.show_instant_draw_button = on),
                 self.toggle("Copy with Citation", s.copy_with_citation, cx, |s, on| s.copy_with_citation = on),
+                self.leads("Customize Toolbar", "", cx, super::Sub::Toolbar),
             ], t))
             .child(heading("Animation", t))
             .child(card([
@@ -65,5 +71,91 @@ impl Readest {
                 self.toggle("Auto-hide Cursor", s.autohide_cursor, cx, |s, on| s.autohide_cursor = on),
                 self.toggle("Reverse Mouse Wheel", s.reverse_wheel_paging, cx, |s, on| s.reverse_wheel_paging = on),
             ], t))
+    }
+
+    /// The tools as the reader wants them: those in the toolbar, and the others.
+    pub fn toolbar_page(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let items = &self.settings.annotation_toolbar_items;
+        let known = |id: &str| TOOLS.iter().find(|t| t.id == id);
+        // Tools this app hasn't got stay where they are, for the apps that have.
+        let shown: Vec<(usize, &String)> = items.iter().enumerate().filter(|(_, i)| *i == "separator" || known(i).is_some()).collect();
+        let hidden: Vec<&Tool> = TOOLS.iter().filter(|t| !items.iter().any(|i| i == t.id)).collect();
+        let small = |label: &'static str, on: bool| div().id(label).role(Role::Button).h_6().px_2().flex().items_center().rounded_md().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).child(label).map(|el| if on { el.cursor_pointer().hover(move |s| s.bg(t.base300)) } else { el.opacity(0.4) });
+        let all = small("Add all", !hidden.is_empty()).when(!hidden.is_empty(), |el| el.on_click(cx.listener(|this, _, _, cx| {
+            this.set(|s| {
+                let others: Vec<String> = s.annotation_toolbar_items.drain(..).filter(|i| i != "separator" && !TOOLS.iter().any(|t| t.id == *i)).collect();
+                s.annotation_toolbar_items = TOOLS.iter().map(|t| t.id.to_owned()).chain(others).collect();
+            });
+            cx.notify();
+        })));
+        let none = small("Clear all", !shown.is_empty()).when(!shown.is_empty(), |el| el.on_click(cx.listener(|this, _, _, cx| {
+            this.set(|s| s.annotation_toolbar_items.retain(|i| i != "separator" && !TOOLS.iter().any(|t| t.id == *i)));
+            cx.notify();
+        })));
+        let line = || div().h_5().w(px(1.)).bg(t.faint(0.25));
+        let bar: Vec<_> = shown.iter().map(|&(at, id)| {
+            let tool = known(id);
+            let label = tool.map_or("Separator", |t| t.label);
+            div().id(("chip", at)).role(Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).size_8().flex().items_center().justify_center().rounded_md().cursor(gpui::CursorStyle::OpenHand).hover(move |s| s.bg(t.base200))
+                .child(match tool { Some(tool) => ui::icon(tool.icon, 16., t.text).into_any_element(), None => line().into_any_element() })
+                .on_drag(Chip(Some(at), id.clone()), |chip, _, _, cx| { let chip = chip.clone(); cx.new(|_| chip) })
+                .drag_over::<Chip>(move |s, _, _, _| s.bg(t.base200))
+                .on_drop(cx.listener(move |this, chip: &Chip, _, cx| { cx.stop_propagation(); this.move_tool(chip, Some(at), cx) }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|s| drop(s.annotation_toolbar_items.remove(at)));
+                    cx.notify();
+                }))
+        }).collect();
+        let tray = hidden.into_iter().map(|t| (t.id, t.label, Some(t.icon))).chain([("separator", "Separator", None)]).map(|(id, label, name)| {
+            div().id(id).role(Role::Button).aria_label(label).flex().items_center().gap(px(6.)).rounded_md().border_1().border_color(if t.eink { t.text } else { t.base300 }).bg(t.base100).px(px(10.)).py(px(6.)).text_sm().cursor(gpui::CursorStyle::OpenHand)
+                .child(match name { Some(name) => ui::icon(name, 16., t.text).into_any_element(), None => line().h_4().into_any_element() }).child(label)
+                .on_drag(Chip(None, id.into()), |chip, _, _, cx| { let chip = chip.clone(); cx.new(|_| chip) })
+                .on_click(cx.listener(move |this, _, _, cx| this.move_tool(&Chip(None, id.into()), None, cx)))
+        }).collect::<Vec<_>>();
+        let zone = || div().min_h_12().flex().flex_wrap().items_center().gap_2().rounded_lg().p_2();
+        let name = |text: &'static str| div().mb_2().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(t.faint(0.7)).child(text);
+        let empty = bar.is_empty();
+        div()
+            .child(self.trail("Behavior", "Customize Toolbar", cx).mb_1().child(all).child(none))
+            .child(div().mb_6().px_4().text_color(t.faint(0.7)).child("Drag tools between the rows to show or hide them and reorder the toolbar. You can also tap a tool to move it."))
+            .child(div().px_4().mb_5().child(name("In toolbar")).child(div().flex().child(
+                zone().id("toolbar").border_1().border_color(if t.eink { t.text } else { t.faint(0.2) }).bg(crate::page::popup_color(&t)).raised(&t, 18., 40., 0.25).children(bar)
+                    .when(empty, |el| el.child(div().px_1().text_sm().text_color(t.faint(0.5)).child("No tools, drag one here")))
+                    .on_drop(cx.listener(|this, chip: &Chip, _, cx| this.move_tool(chip, None, cx))),
+            )))
+            .child(div().px_4().child(name("Available")).child(
+                zone().id("available").bg(t.base200.opacity(0.6)).children(tray).on_drop(cx.listener(|this, chip: &Chip, _, cx| {
+                    if let Some(at) = chip.0 {
+                        this.set(|s| drop(s.annotation_toolbar_items.remove(at)));
+                    }
+                    cx.notify();
+                })),
+            ))
+    }
+
+    /// Puts a tool where another one is, or at the end.
+    fn move_tool(&mut self, chip: &Chip, to: Option<usize>, cx: &mut Context<Self>) {
+        self.set(|s| {
+            let items = &mut s.annotation_toolbar_items;
+            if let Some(from) = chip.0.filter(|&f| f < items.len()) {
+                items.remove(from);
+            }
+            let at = to.unwrap_or(items.len()).min(items.len());
+            items.insert(at, chip.1.clone());
+        });
+        cx.notify();
+    }
+}
+
+/// A tool that is dragged: where it is in the toolbar, if it is there.
+#[derive(Clone)]
+struct Chip(Option<usize>, String);
+
+impl Render for Chip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tool = TOOLS.iter().find(|t| t.id == self.1);
+        div().size_8().rounded_md().bg(gpui::black().opacity(0.6)).flex().items_center().justify_center()
+            .child(match tool { Some(tool) => ui::icon(tool.icon, 16., gpui::white()).into_any_element(), None => div().h_5().w(px(1.)).bg(gpui::white()).into_any_element() })
     }
 }

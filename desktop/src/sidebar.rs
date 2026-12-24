@@ -69,6 +69,18 @@ impl Side {
         Self { tab: Tab::Contents, list: list(), rows: list(), searching: false, field, found: Arc::default(), closed: HashSet::new(), task: None }
     }
 
+    /// The one after this.
+    pub fn next_tab(&mut self) {
+        self.show(match self.tab { Tab::Contents => Tab::Notes, Tab::Notes => Tab::Bookmarks, Tab::Bookmarks => Tab::Contents });
+    }
+
+    /// False if something else was shown.
+    pub fn show_contents(&mut self) -> bool {
+        let there = self.tab == Tab::Contents && !self.searching;
+        self.show(Tab::Contents);
+        there
+    }
+
     pub fn show(&mut self, tab: Tab) {
         (self.tab, self.searching) = (tab, false);
         self.rows.reset(0);

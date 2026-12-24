@@ -36,6 +36,8 @@ pub enum Sub {
     Fonts(bool),
     Voices,
     Dictionaries(crate::lookup::Editing),
+    Shortcuts,
+    Toolbar,
 }
 
 /// The lines of a list to choose from.
@@ -207,19 +209,22 @@ impl Readest {
 
     /// Above such a page: the one it belongs to, to go back to, and its name.
     pub fn trail(&self, from: &'static str, title: &'static str, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let name = |text: &'static str| div().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(text);
         div()
             .mt_4()
-            .mb_6()
-            .h_8()
+            .mb_4()
+            .px_4()
+            .min_h_8()
             .flex()
             .items_center()
             .gap_2()
-            .child(div().id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().font_weight(FontWeight::SEMIBOLD).child(from).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().hover(move |s| s.text_color(t.primary)).child(name(from)).on_click(cx.listener(|this, _, _, cx| {
                 this.sub = None;
                 cx.notify();
             })))
-            .child(icon("MdChevronRight", 16., self.theme.faint(0.5)))
-            .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title))
+            .child(icon("MdChevronRight", 20., t.faint(0.4)))
+            .child(div().flex_1().child(name(title).text_color(t.faint(0.7))))
     }
 
     /// One of several, on a button that opens them.
@@ -351,6 +356,8 @@ impl Readest {
                 Some(editor) => self.render_theme_editor(editor, cx),
                 None => self.theme_tab(window, cx),
             },
+            Tab::Behavior if self.sub == Some(Sub::Shortcuts) => self.shortcuts_page(cx),
+            Tab::Behavior if self.sub == Some(Sub::Toolbar) => self.toolbar_page(cx),
             Tab::Behavior => self.behavior_tab(cx),
             Tab::Language if let Some(Sub::Dictionaries(editing)) = self.sub => self.dictionaries_page(editing, cx),
             Tab::Language => self.language_tab(cx),

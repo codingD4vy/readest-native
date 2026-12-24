@@ -853,6 +853,14 @@ fn a_book_is_read_aloud() {
         let now = ui.heard(|h| !h.playing);
         assert!(if on { now.at >= still.at } else { true }, "{now:?} {still:?}");
     }
+    // What is read can be highlighted, a sentence or its paragraph.
+    for paragraph in [false, true] {
+        ui.0.send(Ask::Aloud(Aloud::Mark { paragraph, style: "highlight".into(), color: "yellow".into() })).unwrap();
+    }
+    let notes = ui.until(|t| match t { Tell::Notes(n) if n.iter().filter(|n| n.kind == "annotation").count() >= 2 => Some(n), _ => None });
+    let mut long: Vec<usize> = notes.iter().rev().take(2).filter_map(|n| n.text.as_ref()).map(|t| t.len()).collect();
+    long.sort();
+    assert!(long[0] > 10 && long[1] >= long[0], "{long:?}");
     // Another size of the letters: the same sentence is marked where it is now.
     let mut large = style();
     large.settings.default_font_size *= 1.4;

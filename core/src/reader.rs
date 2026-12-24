@@ -40,6 +40,8 @@ pub enum Ask {
     Style(Box<PageStyle>),
     /// Screens on (1) or back (-1).
     Turn(isize),
+    /// The end of what is selected goes on by a letter or a word, or back.
+    Extend { back: bool, word: bool },
     /// To the start of the next chapter, or of this one or the one before.
     Section(isize),
     /// A contents entry.
@@ -581,6 +583,14 @@ impl<'a, P: Clone> Reader<'a, P> {
                     None => None,
                 };
                 self.select(word)
+            }
+            Ask::Extend { back, word } => {
+                let part = match self.selected.clone() {
+                    Some(Part::Epub(i, a, b)) => self.section(i)?.step(b, back, word).map(|b| Part::Epub(i, a, b)),
+                    Some(Part::Pdf(i, r)) => crate::section::step(&self.text(i).content, r.end, back, word).filter(|&end| end > r.start).map(|end| Part::Pdf(i, r.start..end)),
+                    _ => None,
+                };
+                if part.is_some() { self.select(part) } else { Ok(()) }
             }
             Ask::Deselect => self.select(None),
             Ask::Tap(x, y) if self.over_page.is_some() => self.tap_note(x, y),

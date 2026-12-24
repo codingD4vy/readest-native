@@ -446,77 +446,100 @@ impl Readest {
         }
     }
 
+    /// Keys that are nobody's shortcut.
     pub fn reader_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus.is_focused(window) {
+        if !self.focus.is_focused(window) || self.reader.as_ref().is_some_and(|r| r.drawing.is_some()) && self.drawing_key(event, cx) {
             return;
         }
-        crate::times::asked();
-        if self.reader.as_ref().is_some_and(|r| r.drawing.is_some()) && self.drawing_key(event, cx) {
-            return;
-        }
-        let (key, m) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
-        let (command, shift, alt) = (m.secondary(cx), m.shift, m.alt);
         let Some(r) = &mut self.reader else { return };
-        let (some, any) = (r.selection.is_some(), r.selection.is_some() || r.chosen.is_some());
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        if r.selection.is_some() || r.chosen.is_some() {
+            r.close_popups();
+        } else if r.auto.is_some() {
+            r.auto = None;
+        } else if r.note().is_some() {
+            r.ask(Ask::CloseNote);
+        } else if r.bars {
+            r.bars = false;
+        } else if self.settings.is_side_bar_visible && !self.settings.is_side_bar_pinned {
+            self.set(|s| s.is_side_bar_visible = false);
+        }
+    }
+
+    /// Does what a key is for. False when there is nothing to do it to.
+    pub fn reader_action(&mut self, id: &str, pressed: &str, held: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use readest_core::reader::Aloud;
+        crate::times::asked();
+        let Some(r) = &mut self.reader else { return false };
+        let (some, any, heard) = (r.selection.is_some(), r.selection.is_some() || r.chosen.is_some(), r.listening.heard.is_some());
         // A PDF larger than the window is moved over first.
         let strip = r.style.settings.scrolled;
         let tall = r.fixed && !strip && r.page.as_ref().is_some_and(|p| p.beyond.1 > 1.);
-        match key {
-            "left" | "up" if alt => r.ask(Ask::Section(-1)),
-            "right" | "down" if alt => r.ask(Ask::Section(1)),
-            "up" | "k" if tall && !shift && !command => r.ask(Ask::Scroll(0., -80.)),
-            "down" | "j" if tall && !shift && !command => r.ask(Ask::Scroll(0., 80.)),
-            "f" if command => {
-                if some {
-                    self.search_selection(window, cx);
-                } else {
-                    self.show_search(window, cx);
-                }
+        let (style, color) = (self.settings.highlight_style.clone(), self.settings.highlight_styles.get(&self.settings.highlight_style).cloned().unwrap_or_else(|| "yellow".into()));
+        match id {
+            "onSwitchSideBar" => {
+                r.side.next_tab();
+                self.set(|s| s.is_side_bar_visible = true);
             }
-            "f" if shift => self.open_settings(cx),
-            "h" if command && some => self.highlight("highlight", cx),
-            "u" if command && some => self.highlight("underline", cx),
-            "n" if command && any => self.write_note(window, cx),
-            "c" if command => self.copy(cx),
-            "y" if any => self.copy(cx),
-            "b" if command => r.ask(Ask::Bookmark),
-            "w" if command && !event.is_held => self.leave_book(false, window, cx),
-            "=" | "+" if command || shift => self.larger(1),
-            "-" | "_" if command || shift => self.larger(-1),
-            "0" if command => self.larger(0),
-            "r" if some => self.speak(true, cx),
-            "]" | "[" if r.listening.heard.is_some() => r.ask(Ask::Aloud(readest_core::reader::Aloud::Step { on: key == "]", sentence: true })),
-            "}" | "{" if r.listening.heard.is_some() => r.ask(Ask::Aloud(readest_core::reader::Aloud::Step { on: key == "}", sentence: false })),
-            _ if command => {}
-            "j" if shift => self.set(|s| s.scrolled = !s.scrolled),
-            "a" if shift => self.toggle_auto(),
-            "d" if strip => r.ask(Ask::Scroll(0., r.style.height / 2.)),
-            "u" if strip => r.ask(Ask::Scroll(0., -r.style.height / 2.)),
-            "h" | "l" if shift => {
-                r.way = None;
-                r.ask(if key == "h" { Ask::Back } else { Ask::Forward });
+            "onToggleSideBar" => self.set(|s| s.is_side_bar_visible = !s.is_side_bar_visible),
+            "onOpenTableOfContents" => {
+                let there = r.side.show_contents();
+                self.set(|s| s.is_side_bar_visible = !(there && s.is_side_bar_visible));
             }
-            "right" | "down" | "pagedown" | "l" | "j" => r.ask(Ask::Turn(1)),
-            "left" | "up" | "pageup" | "h" | "k" => r.ask(Ask::Turn(-1)),
-            "space" if r.auto.is_some() => {
+            "onShowSearchBar" if !some => self.show_search(window, cx),
+            "onToggleScrollMode" => self.set(|s| s.scrolled = !s.scrolled),
+            "onToggleBookmark" => r.ask(Ask::Bookmark),
+            "onToggleTTS" => self.speak(false, cx),
+            "onTTSPlayPause" if r.auto.is_some() => {
                 if let Some(auto) = &mut r.auto {
                     auto.rests = !auto.rests;
                 }
             }
-            "space" if r.listening.heard.is_some() && !shift => r.ask(Ask::Aloud(readest_core::reader::Aloud::Toggle)),
-            "space" => r.ask(Ask::Turn(if shift { -1 } else { 1 })),
-            "home" => r.ask(Ask::Fraction(0.)),
-            "end" => r.ask(Ask::Fraction(1.)),
-            "t" => self.speak(false, cx),
-            "s" => self.set(|s| s.is_side_bar_visible = !s.is_side_bar_visible),
-            "enter" => r.bars = !r.bars,
-            "escape" if any => r.close_popups(),
-            "escape" if r.auto.is_some() => r.auto = None,
-            "escape" if r.note().is_some() => r.ask(Ask::CloseNote),
-            "escape" if r.bars => r.bars = false,
-            "escape" if self.settings.is_side_bar_visible && !self.settings.is_side_bar_pinned => self.set(|s| s.is_side_bar_visible = false),
-            _ => {}
+            "onTTSPlayPause" if heard => r.ask(Ask::Aloud(Aloud::Toggle)),
+            "onTTSGoNextSentence" | "onTTSGoPreviousSentence" if heard => r.ask(Ask::Aloud(Aloud::Step { on: id == "onTTSGoNextSentence", sentence: true })),
+            "onTTSGoNextParagraph" | "onTTSGoPreviousParagraph" if heard => r.ask(Ask::Aloud(Aloud::Step { on: id == "onTTSGoNextParagraph", sentence: false })),
+            "onTTSHighlightSentence" | "onTTSHighlightParagraph" if heard => {
+                r.silent = true;
+                r.ask(Ask::Aloud(Aloud::Mark { paragraph: id == "onTTSHighlightParagraph", style, color }));
+            }
+            "onToggleAutoScroll" => self.toggle_auto(),
+            "onToggleToolbar" => r.bars = !r.bars,
+            "onHighlightSelection" if some => self.highlight("highlight", cx),
+            "onUnderlineSelection" if some => self.highlight("underline", cx),
+            "onAnnotateSelection" if any => self.write_note(window, cx),
+            "onSearchSelection" if some => self.search_selection(window, cx),
+            "onCopySelection" if any => self.copy(cx),
+            "onTranslateSelection" if any => self.translate_selection(cx),
+            "onDictionarySelection" if any => self.look_up_selection(window, cx),
+            "onReadAloudSelection" if some => self.speak(true, cx),
+            "onAdjustTextSelection" if some => r.ask(Ask::Extend { back: pressed.ends_with("Left"), word: pressed.contains("ctrl") || pressed.contains("alt") }),
+            "onCloseWindow" => {
+                if !held {
+                    self.leave_book(false, window, cx);
+                }
+            }
+            "onGoUp" if tall => r.ask(Ask::Scroll(0., -80.)),
+            "onGoDown" if tall => r.ask(Ask::Scroll(0., 80.)),
+            "onGoRight" | "onGoDown" | "onGoNext" => r.ask(Ask::Turn(1)),
+            "onGoLeft" | "onGoUp" | "onGoPrev" => r.ask(Ask::Turn(-1)),
+            "onGoPrevSection" => r.ask(Ask::Section(-1)),
+            "onGoNextSection" => r.ask(Ask::Section(1)),
+            "onGoHalfPageDown" if strip => r.ask(Ask::Scroll(0., r.style.height / 2.)),
+            "onGoHalfPageUp" if strip => r.ask(Ask::Scroll(0., -r.style.height / 2.)),
+            "onGoBookStart" => r.ask(Ask::Fraction(0.)),
+            "onGoBookEnd" => r.ask(Ask::Fraction(1.)),
+            "onGoBack" | "onGoForward" => {
+                r.way = None;
+                r.ask(if id == "onGoBack" { Ask::Back } else { Ask::Forward });
+            }
+            "onZoomIn" => self.larger(1),
+            "onZoomOut" => self.larger(-1),
+            "onResetZoom" => self.larger(0),
+            _ => return false,
         }
+        true
     }
 
     /// Keys while drawing. The others are as ever.

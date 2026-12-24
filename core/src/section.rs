@@ -603,6 +603,24 @@ impl Section {
         out
     }
 
+    /// The place a letter or a word on from one, or back.
+    pub fn step(&self, from: Place, back: bool, word: bool) -> Option<Place> {
+        let texts = self.texts(self.doc.root_element().id);
+        let mut i = texts.iter().position(|&t| t == from.node)?;
+        let mut at = Some(from.offset);
+        loop {
+            // White space between two paragraphs is laid out nowhere.
+            let text = self.text(texts[i]).filter(|t| !t.trim().is_empty());
+            if let Some((text, at)) = text.zip(at.or(text.map(|t| if back { t.len() } else { 0 }))) {
+                if let Some(offset) = step(text, at, back, word) {
+                    return Some(Place { node: texts[i], offset });
+                }
+            }
+            (i, at) = (if back { i.checked_sub(1)? } else { i + 1 }, None);
+            texts.get(i)?;
+        }
+    }
+
     /// What is at a point of a tile, for ink to be tied to: a letter, or a picture or table as one.
     pub fn content_at(&self, tile: usize, x: f32, y: f32) -> Option<(Place, Place)> {
         const WHOLE: [&str; 7] = ["img", "svg", "image", "video", "canvas", "math", "table"];
@@ -715,6 +733,16 @@ impl Section {
             .filter(|(_, from, to)| from < to)
             .collect()
     }
+}
+
+/// The next edge of a letter or a word in a text, if there is one.
+pub fn step(text: &str, at: usize, back: bool, word: bool) -> Option<usize> {
+    if !word {
+        let mut edges = text.grapheme_indices(true).map(|(i, _)| i).chain([text.len()]);
+        return if back { edges.take_while(|&e| e < at).last() } else { edges.find(|&e| e > at) };
+    }
+    let words = text.split_word_bound_indices().filter(|(_, w)| w.chars().any(char::is_alphanumeric));
+    if back { words.map(|w| w.0).take_while(|&e| e < at).last() } else { words.map(|(i, w)| i + w.len()).find(|&e| e > at) }
 }
 
 /// Where words may be cut, by the language the chapter or its book says it is in. None for one
