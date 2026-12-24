@@ -100,10 +100,10 @@ impl Readest {
                 .items_center()
                 .text_center()
                 .child(div().text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().mt(px(6.)).text_color(t.text.opacity(0.7)).child(about))
+                .child(div().mt(px(6.)).text_color(t.faint(0.7)).child(about))
         };
         let error = form.error.clone().map(|e| div().text_center().text_color(theme::hsla(0xef4444)).child(e));
-        let quiet = |label: &'static str| ui::plate(label, t.base200, t.text);
+        let quiet = |label: &'static str| ui::plate(label, t.base200, t.text, &t);
         let inside = if let Some(devices) = &form.devices {
             let limit = devices.limit.unwrap_or(0);
             let about = format!("The Free plan syncs on up to {limit} devices. Sign out of one of them to sign in on this device.");
@@ -122,7 +122,7 @@ impl Readest {
                                 .flex_1()
                                 .min_w_0()
                                 .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name(d)))
-                                .child(div().text_xs().text_color(t.text.opacity(0.6)).child(format!("Last active {}", d.last_active_at.get(..10).unwrap_or_default()))),
+                                .child(div().text_xs().text_color(t.faint(0.6)).child(format!("Last active {}", d.last_active_at.get(..10).unwrap_or_default()))),
                         )
                         .child(quiet("Sign Out").id(gpui::SharedString::from(d.id.clone())).h_8().px_3().when(form.busy, |el| el.opacity(0.5)).on_click(cx.listener(
                             move |this, _, _, cx| {
@@ -140,25 +140,25 @@ impl Readest {
             div()
                 .child(heading("Approve this sign-in", "Your browser shows Readest's page “Link a Reader”. Check that the code there is this one, and press Link Reader.".into()))
                 .child(div().py_3().text_center().rounded_lg().bg(t.base200).text_size(px(28.)).line_height(px(36.)).font_weight(FontWeight::BOLD).child(code.user_code.clone()))
-                .child(div().text_center().text_xs().text_color(t.text.opacity(0.7)).child(format!("Or open {} on any device signed in to Readest, and enter the code.", code.verification_uri)))
+                .child(div().text_center().text_xs().text_color(t.faint(0.7)).child(format!("Or open {} on any device signed in to Readest, and enter the code.", code.verification_uri)))
                 .child(quiet("Open the Page Again").on_click(cx.listener(move |_, _, _, cx| open_page(&again, cx))))
         } else {
             let line = || div().flex_1().h(px(1.)).bg(t.base300);
             div()
                 .child(heading("Sign in to Readest", "Sync your library, reading progress, and highlights across your devices.".into()))
-                .child(ui::plate("Sign in with Your Browser", t.text, t.base100).h_11().when(form.busy, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| {
+                .child(ui::plate("Sign in with Your Browser", t.text, t.base100, &t).h_11().when(form.busy, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(form) = this.form().filter(|f| !f.busy) {
                         (form.busy, form.error) = (true, None);
                         this.sync.ask(Do::SignInByCode);
                     }
                     cx.notify();
                 })))
-                .child(div().text_center().text_xs().text_color(t.text.opacity(0.7)).child("For Google, Apple, GitHub and Discord accounts too."))
-                .child(div().flex().items_center().gap_3().child(line()).child(div().text_xs().text_color(t.text.opacity(0.5)).child("or continue with email")).child(line()))
+                .child(div().text_center().text_xs().text_color(t.faint(0.7)).child("For Google, Apple, GitHub and Discord accounts too."))
+                .child(div().flex().items_center().gap_3().child(line()).child(div().text_xs().text_color(t.faint(0.5)).child("or continue with email")).child(line()))
                 .child(ui::input(&form.email, &t))
                 .child(ui::input(&form.password, &t))
                 .children(error)
-                .child(ui::plate(if form.busy { "Signing in…" } else { "Sign In" }, t.primary, t.base100).on_click(cx.listener(|this, _, _, cx| {
+                .child(ui::plate(if form.busy { "Signing in…" } else { "Sign In" }, t.primary, t.base100, &t).on_click(cx.listener(|this, _, _, cx| {
                     this.send_password(cx);
                     cx.notify();
                 })))

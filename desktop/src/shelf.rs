@@ -6,15 +6,17 @@ use crate::{
     drags_window,
     field::{Field, Typed},
     theme::{self, Theme},
-    ui::{self, Scroll, icon, item, rule, shadow},
+    stream::{self, Look, On},
+    ui::{self, Raised, Scroll, icon, item, rule},
 };
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
-    ObjectFit, ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, img, prelude::*, px, uniform_list,
+    Anchor, AnyElement, App, ClickEvent, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
+    Pixels, Point, ScrollHandle, SharedString, Stateful, Window, div, img, point, prelude::*, px,
 };
 use readest_core::{
+    bookshelves,
     library::{Book, Settings, Shared, lock},
-    shelf::{self, Item},
+    shelf::{self, Item, Section},
     sync::Do,
 };
 use std::{
@@ -24,20 +26,32 @@ use std::{
 };
 
 /// A cover's height by its width.
-const COVER: f32 = 41. / 28.;
+pub const COVER: f32 = 41. / 28.;
+
+/// The folder, series or author that is open.
+struct Open {
+    shelf: String,
+    by: String,
+    name: String,
+    /// How far down the library was, and each folder this one is in.
+    from: Vec<Pixels>,
+}
 
 pub struct Shelf {
     search: Entity<Field>,
-    /// The folder, series or author that is open; or none.
-    group: String,
-    items: Arc<Vec<Item>>,
+    open: Option<Open>,
+    pub sections: Arc<Vec<Section>>,
     /// Set when `items` have to be worked out again.
     pub stale: bool,
     /// The books picked, in select mode.
     pub picked: Option<HashSet<String>>,
     covers: HashMap<String, PathBuf>,
     count: usize,
-    scroll: UniformListScrollHandle,
+    pub scroll: ScrollHandle,
+    /// How far along the shelves in one row are.
+    along: HashMap<String, ScrollHandle>,
+    /// How covers look off the shelves: as on the default one.
+    look: Look,
 }
 
 /// What a book's progress is shown as.
@@ -53,7 +67,7 @@ impl Shelf {
             match typed {
                 Typed::Changed => {
                     this.shelf.stale = true;
-                    this.shelf.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    this.shelf.scroll.set_offset(Point::default());
                 }
                 Typed::Escape => {
                     this.shelf.search.update(cx, |f, cx| f.set("", cx));
@@ -61,7 +75,7 @@ impl Shelf {
                     this.focus.focus(window, cx);
                 }
                 Typed::Enter => {
-                    let first = this.shelf.items.iter().find_map(|i| if let Item::Book(b) = i { Some(b.hash.clone()) } else { None });
+                    let first = this.shelf.items().find_map(|i| if let Item::Book(b) = i { Some(b.hash.clone()) } else { None });
                     if let Some(hash) = first.filter(|_| !this.shelf.search.read(cx).text().is_empty()) {
                         this.open_book(&hash, window, cx);
                     }
@@ -72,8 +86,8 @@ impl Shelf {
         })
         .detach();
         Self {
-            search, group: String::new(), items: Arc::default(), stale: true, picked: None, covers: HashMap::new(), count: 0,
-            scroll: UniformListScrollHandle::new(),
+            search, open: None, sections: Arc::default(), stale: true, picked: None, covers: HashMap::new(), count: 0,
+            scroll: ScrollHandle::new(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(),
         }
     }
 
@@ -100,8 +114,31 @@ impl Shelf {
     }
 
     /// The folder new books go in: the one that is open.
-    pub fn folder(&self, settings: &Settings) -> Option<String> {
-        (settings.library_group_by == "group" && !self.group.is_empty()).then(|| self.group.clone())
+    pub fn folder(&self) -> Option<String> {
+        self.open.as_ref().filter(|o| o.by == "group").map(|o| o.name.clone())
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub fn along(&self, shelf: &str) -> ScrollHandle {
+        self.along.get(shelf).cloned().unwrap_or_default()
+    }
+
+    fn items(&self) -> impl Iterator<Item = &Item> {
+        self.sections.iter().flat_map(|s| &s.items)
+    }
+
+    /// Out of a folder, to the one it is in.
+    fn leave(&mut self) {
+        self.stale = true;
+        let Some(open) = &mut self.open else { return };
+        self.scroll.set_offset(point(px(0.), open.from.pop().unwrap_or_default()));
+        match open.name.rfind('/').filter(|_| open.by == "group") {
+            Some(up) => open.name.truncate(up),
+            None => self.open = None,
+        }
     }
 
     fn arrange(&mut self, library: &Shared, settings: &Settings, cx: &App) {
@@ -110,13 +147,21 @@ impl Shelf {
         }
         let library = lock(library);
         let query = self.search.read(cx).text();
-        let mut items = shelf::arrange(library.books(), settings, query, &self.group);
-        // The last book left the folder: back out of it.
-        while items.is_empty() && !self.group.is_empty() && query.is_empty() {
-            self.group.truncate(self.group.rfind('/').filter(|_| settings.library_group_by == "group").unwrap_or(0));
-            items = shelf::arrange(library.books(), settings, query, &self.group);
+        self.sections = Arc::new(loop {
+            let open = self.open.as_ref().map(|o| (&*o.shelf, &*o.name));
+            let sections = shelf::sections(library.books(), settings, query, open);
+            if !sections.is_empty() || self.open.is_none() || !query.is_empty() {
+                break sections;
+            }
+            // The last book left the folder: back out of it.
+            self.leave();
+        });
+        self.stale = false;
+        for s in self.sections.iter() {
+            self.along.entry(s.shelf.id.clone()).or_default();
         }
-        self.items = Arc::new(items);
+        let default = bookshelves::shelves(settings).into_iter().find(|s| s.definition.id == bookshelves::DEFAULT);
+        self.look = default.map(|s| Look::of(&s.definition)).unwrap_or_default();
         if let Some(picked) = &mut self.picked {
             picked.retain(|hash| library.books().any(|b| b.hash == *hash));
         }
@@ -141,19 +186,16 @@ impl Readest {
             "f" if m.secondary(cx) => self.shelf.search.focus_handle(cx).focus(window, cx),
             "s" if m.shift => self.pick_mode(self.shelf.picked.is_none()),
             "escape" if self.shelf.picked.is_some() => self.pick_mode(false),
-            "escape" | "backspace" if !self.shelf.group.is_empty() => self.leave_group(),
+            "escape" | "backspace" => self.shelf.leave(),
+            "pageup" | "pagedown" => self.turn_shelf(key == "pagedown", window),
+            "home" => self.shelf.scroll.set_offset(Point::default()),
+            "end" => self.shelf.scroll.scroll_to_bottom(),
             _ => {}
         }
     }
 
     pub fn pick_mode(&mut self, on: bool) {
         self.shelf.picked = on.then(HashSet::new);
-    }
-
-    fn leave_group(&mut self) {
-        let up = self.shelf.group.rfind('/').filter(|_| self.settings.library_group_by == "group").unwrap_or(0);
-        self.shelf.group.truncate(up);
-        self.shelf.stale = true;
     }
 
     /// Picks these, or lets go of them if all are picked.
@@ -187,23 +229,27 @@ impl Readest {
         crate::times::arrived();
         window.on_next_frame(|_, _| crate::times::shown());
         let t = self.theme;
-        let width = f32::from(Self::room(window).width);
-        let body = if self.shelf.count == 0 {
+        let (high, cell, columns) = self.cells(window);
+        let rows = stream::rows(&self.shelf.sections, columns, cell, true, self.steps());
+        let scroll = self.shelf.scroll.clone();
+        let empty = self.shelf.count == 0;
+        let body = if empty {
             self.render_empty(cx).into_any_element()
-        } else if self.settings.library_view_mode == "list" {
-            self.render_list(cx).into_any_element()
+        } else if self.shelf.sections.is_empty() {
+            div().px_6().py_8().text_color(t.faint(0.6)).child("No books").into_any_element()
         } else {
-            self.render_grid(width, cx).into_any_element()
+            self.render_stream("shelf", &self.shelf.sections, &rows, &scroll, (high, cell), false, cx).into_any_element()
         };
-        let bar = Scroll::Area(self.shelf.scroll.0.borrow().base_handle.clone());
+        let searching = !self.shelf.search.read(cx).text().trim().is_empty();
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(t.base200)
+            .bg(if t.eink { t.base100 } else { t.base200 })
             .child(self.render_shelf_header(window, cx))
-            .when(!self.shelf.group.is_empty(), |el| el.child(self.render_group_header(cx)))
-            .child(div().relative().flex_1().min_h_0().child(body).child(ui::scroll_bar("shelf-bar", bar, &t)))
+            .when(self.shelf.is_open() && !searching, |el| el.child(self.render_group_header(cx)))
+            .child(div().relative().flex_1().min_h_0().child(body).child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), &t)))
+            .when(self.steps() && !empty, |el| el.child(self.render_turns(rows, f32::from(scroll.bounds().size.height), cx)))
             .when(self.shelf.picked.is_some() && self.dialog.is_none(), |el| el.child(self.render_pick_bar(cx)))
             .children(match self.menu.clone() {
                 Some(Menu::OnBook(hash, at)) => self.book_menu(&hash, cx).map(|m| ui::menu_at(at, m).into_any_element()),
@@ -219,7 +265,7 @@ impl Readest {
         let (count, picking) = (shelf.count, shelf.picked.is_some());
         let hint = if count > 1 { format!("Search in {count} books...") } else { "Search Books...".into() };
         shelf.search.update(cx, |f, _| f.set_hint(hint));
-        let faint = t.text.opacity(0.5);
+        let faint = t.faint(0.5);
         let search = div()
             .id("search")
             .occlude()
@@ -231,8 +277,8 @@ impl Readest {
             .flex()
             .items_center()
             .rounded_full()
-            .bg(t.base300.opacity(0.45))
-            .child(div().w_8().flex().justify_center().child(icon("FaSearch", 14., t.text.opacity(0.55))))
+            .map(|el| if t.eink { el.lined(&t) } else { el.bg(t.base300.opacity(0.45)) })
+            .child(div().w_8().flex().justify_center().child(icon("FaSearch", 14., t.faint(0.55))))
             .child(div().ml(px(2.)).flex_1().min_w_0().h_5().font_weight(FontWeight::LIGHT).child(shelf.search.clone()))
             .when(typed, |el| {
                 el.child(
@@ -243,7 +289,7 @@ impl Readest {
                     })),
                 )
             })
-            .child(div().mx_2().h_4().w(px(1.)).bg(t.text.opacity(0.35)))
+            .child(div().mx_2().h_4().w(px(1.)).bg(t.faint(0.35)))
             .child(
                 div()
                     .relative()
@@ -271,7 +317,7 @@ impl Readest {
             .gap(px(48.))
             .child(search)
             .child(if picking {
-                ui::link(if all { "Deselect" } else { "Select All" }, t.text.opacity(0.85))
+                ui::link(if all { "Deselect" } else { "Select All" }, t.faint(0.85))
                     .occlude()
                     .w_20()
                     .text_center()
@@ -313,7 +359,7 @@ impl Readest {
         button
             .occlude()
             .border_1()
-            .border_color(if open { t.text.opacity(0.08) } else { gpui::transparent_black() })
+            .border_color(if open { t.faint(0.08) } else { gpui::transparent_black() })
             .when(open, |b| b.bg(t.base300.opacity(0.5)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = Some(menu.clone());
@@ -339,7 +385,7 @@ impl Readest {
             let on = s.library_group_by == by;
             self.pick(label, ui::check(on), cx, move |this, _, _| {
                 this.set(|s| s.library_group_by = by.into());
-                this.shelf.group.clear();
+                this.shelf.open = None;
             })
             .py(low)
         };
@@ -353,10 +399,12 @@ impl Readest {
         };
         ui::menu(&t)
             .min_w(px(215.))
+            .child(self.pick("Bookshelves", "", cx, |this, _, cx| this.open_bookshelves(cx)))
+            .child(rule(&t))
             .child(mode("List", "list", cx))
             .child(mode("Grid", "grid", cx))
             .child(rule(&t))
-            .child(div().px_1().py(low).pl(px(28.)).text_xs().text_color(theme::hsla(0x9ca3af)).child("Columns"))
+            .child(div().px_1().py(low).pl(px(28.)).text_xs().text_color(t.tint(theme::hsla(0x9ca3af), 1.)).child("Columns"))
             .child(
                 div()
                     .flex()
@@ -378,10 +426,7 @@ impl Readest {
             .child(rule(&t))
             .child(self.fold("Group by...", "", 4., cx))
             .when(self.unfolded.contains("Group by..."), |el| {
-                el.child(group("Books", "none", cx))
-                    .child(group("Groups", "group", cx))
-                    .child(group("Series", "series", cx))
-                    .child(group("Authors", "author", cx))
+                el.children(bookshelves::GROUP_LABELS.map(|(by, label)| group(label, by, cx)))
             })
             .child(rule(&t))
             .child(self.fold("Sort by...", "", 4., cx))
@@ -393,7 +438,7 @@ impl Readest {
                     let to = if on { !up } else { up };
                     item(label, ui::check(on), &t)
                         .py(low)
-                        .child(div().px_2().text_color(t.text.opacity(0.5)).child(if up { "↑" } else { "↓" }))
+                        .child(div().px_2().text_color(t.faint(0.5)).child(if up { "↑" } else { "↓" }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set(|s| (s.library_sort_by, s.library_sort_ascending) = (by.into(), to));
                             cx.notify();
@@ -474,7 +519,7 @@ impl Readest {
             .flex_col()
             .items_center()
             .justify_center()
-            .child(icon("PiBooks", 64., t.text.opacity(0.6)))
+            .child(icon("PiBooks", 64., t.faint(0.6)))
             .child(
                 div().mt_10().text_size(px(36.)).line_height(px(45.)).font_weight(FontWeight::SEMIBOLD).text_color(t.quiet).child("Start your library"),
             )
@@ -485,11 +530,11 @@ impl Readest {
                     .text_center()
                     .text_size(px(16.))
                     .line_height(px(26.))
-                    .text_color(t.text.opacity(0.7))
+                    .text_color(t.faint(0.7))
                     .child("Drop a book anywhere on this window, or pick one from your computer."),
             )
             .child(
-                ui::plate("Import Books", t.primary, t.base100)
+                ui::plate("Import Books", t.primary, t.base100, &t)
                     .mt_12()
                     .h_11()
                     .w(px(320.))
@@ -497,7 +542,7 @@ impl Readest {
             )
             .when(self.account.is_none(), |el| {
                 el.child(
-                    ui::link("Sign in to sync your library", t.text.opacity(0.7))
+                    ui::link("Sign in to sync your library", t.faint(0.7))
                         .mt_6()
                         .font_weight(FontWeight::MEDIUM)
                         .underline()
@@ -508,10 +553,19 @@ impl Readest {
 
     fn render_group_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let kind = match self.settings.library_group_by.as_str() {
+        let (by, name) = self.shelf.open.as_ref().map(|o| (&*o.by, &*o.name)).unwrap_or_default();
+        let kind = match by {
             "series" => "Series:",
             "author" => "Author:",
+            "tag" => "Tag:",
+            "subject" => "Subject:",
+            "status" => "Status:",
             _ => "Group:",
+        };
+        let name = match bookshelves::field_of("status").and_then(|f| f.choices.iter().find(|c| by == "status" && c.0 == name)) {
+            Some((_, label)) => label.to_string(),
+            None if by == "group" => name.replace('/', " / "),
+            None => name.to_owned(),
         };
         div()
             .flex_none()
@@ -521,14 +575,14 @@ impl Readest {
             .items_center()
             .gap_2()
             .child(ui::button("MdArrowBack", 20., "Back to library", &t).ml(px(-6.)).on_click(cx.listener(|this, _, _, cx| {
-                this.leave_group();
+                this.shelf.leave();
                 cx.notify();
             })))
             .child(div().text_color(t.quiet).child(kind))
-            .child(div().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(self.shelf.group.replace('/', " / ")))
+            .child(div().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(name))
     }
 
-    fn columns(&self, width: f32) -> usize {
+    pub fn columns(&self, width: f32) -> usize {
         if !self.settings.library_auto_columns {
             return self.settings.library_columns.clamp(1, 12);
         }
@@ -542,42 +596,25 @@ impl Readest {
         }
     }
 
+    /// How high the window is; how wide a tile; and how many are in a row.
+    pub fn cells(&self, window: &Window) -> (f32, f32, usize) {
+        let room = Self::room(window);
+        let columns = self.columns(f32::from(room.width));
+        (f32::from(room.height), ((f32::from(room.width) - 16.) / columns as f32).floor(), columns)
+    }
+
     fn shown_books(&self) -> Vec<String> {
         let of = |i: &Item| match i {
             Item::Book(b) => vec![b.hash.clone()],
             Item::Group { books, .. } => hashes(books),
         };
-        let mut all: Vec<_> = self.shelf.items.iter().flat_map(of).collect();
+        let mut all: Vec<_> = self.shelf.items().flat_map(of).collect();
         all.sort();
         all.dedup();
         all
     }
 
-    fn render_grid(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let columns = self.columns(width);
-        let cell = ((width - 16.) / columns as f32).floor();
-        let items = self.shelf.items.clone();
-        // The last tile adds books.
-        let count = items.len() + 1;
-        uniform_list(
-            "shelf",
-            count.div_ceil(columns),
-            cx.processor(move |this, rows: std::ops::Range<usize>, _, cx| {
-                rows.map(|row| {
-                    let tiles = (row * columns..((row + 1) * columns).min(count)).map(|i| match items.get(i) {
-                        Some(item) => this.render_tile(item, cell, cx).into_any_element(),
-                        None => this.render_add_tile(cell, cx).into_any_element(),
-                    });
-                    div().px_2().flex().children(tiles.collect::<Vec<_>>())
-                })
-                .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.shelf.scroll)
-        .size_full()
-    }
-
-    fn render_add_tile(&self, cell: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn render_add_tile(&self, cell: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let width = cell - 32.;
         let menu = self.menu == Some(Menu::Import(true));
@@ -594,19 +631,24 @@ impl Readest {
                 .items_center()
                 .justify_center()
                 .bg(t.base100.opacity(0.5))
+                .lined(&t)
                 .hover(move |s| s.bg(t.base300.opacity(0.5)))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.menu = Some(Menu::Import(true));
                     cx.notify();
                 }))
-                .child(icon("PiPlus", 40., t.text.opacity(0.6)))
+                .child(icon("PiPlus", 40., t.faint(0.6)))
                 .when(menu, |el| el.child(div().absolute().top_1_2().left_1_2().child(ui::drop_down(Anchor::TopCenter, self.import_menu(cx))))),
         )
     }
 
     /// Makes something of the shelf a book or group to press: to open, to pick, or for its menu.
-    fn pressed(&self, el: Stateful<Div>, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn pressed(&self, el: Stateful<Div>, item: &Item, on: On, cx: &mut Context<Self>) -> Stateful<Div> {
+        if on.inert {
+            return el;
+        }
+        let (shelf, by) = (on.shelf.to_owned(), on.by.to_owned());
         let (all, open) = match item {
             Item::Book(b) => (vec![b.hash.clone()], None),
             Item::Group { name, books, .. } => (hashes(books), Some(name.clone())),
@@ -618,9 +660,12 @@ impl Readest {
                 if this.shelf.picked.is_some() || e.modifiers().secondary(cx) {
                     this.pick_books(&left);
                 } else if let Some(name) = &open {
-                    this.shelf.group = name.clone();
+                    let at = this.shelf.scroll.offset().y;
+                    let open = this.shelf.open.get_or_insert_with(|| Open { shelf: shelf.clone(), by: by.clone(), name: String::new(), from: Vec::new() });
+                    open.name = name.clone();
+                    open.from.push(at);
                     this.shelf.stale = true;
-                    this.shelf.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    this.shelf.scroll.set_offset(Point::default());
                 } else {
                     this.open_book(&left[0], window, cx);
                 }
@@ -635,15 +680,15 @@ impl Readest {
             )
     }
 
-    fn render_tile(&self, item: &Item, cell: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
+    pub fn render_tile(&self, item: &Item, cell: f32, on: On, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (t, look) = (self.theme, on.look);
         let width = cell - 32.;
         let (id, label) = match item {
             Item::Book(b) => (b.hash.clone(), b.title.clone()),
             Item::Group { name, label, .. } => (format!("group {name}"), label.clone()),
         };
         let tile = div()
-            .id(SharedString::from(id))
+            .id(SharedString::from(format!("{} {id}", on.shelf)))
             .role(gpui::Role::Button)
             .aria_label(label.clone())
             .group("tile")
@@ -652,17 +697,21 @@ impl Readest {
             .flex()
             .flex_col()
             .rounded_md()
-            .hover(move |s| s.bg(t.base300.opacity(0.5)))
+            .when(!on.inert, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5))))
             .child(match item {
-                Item::Book(b) => self.render_cover(b, width, false),
-                Item::Group { books, .. } => self.render_covers(books, width),
-            })
+                Item::Book(b) => self.cover(b, width, false, look),
+                Item::Group { books, .. } => self.render_covers(books, width, look),
+            });
+        if look.only {
+            return self.pressed(tile.tooltip(ui::tip(label, &t)), item, on, cx);
+        }
+        let tile = tile
             .child(div().mt_2().truncate().text_xs().line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(label))
             .child(match item {
-                Item::Book(b) => self.render_status(b, cx).into_any_element(),
+                Item::Book(b) => self.render_status(b, look, cx).into_any_element(),
                 Item::Group { .. } => div().h(px(15.)).into_any_element(),
             });
-        self.pressed(tile, item, cx)
+        self.pressed(tile, item, on, cx)
     }
 
     /// The mark of select mode in a cover's corner.
@@ -679,12 +728,25 @@ impl Readest {
         )
     }
 
-    pub fn render_cover(&self, book: &Book, width: f32, plain: bool) -> AnyElement {
-        let path = self.shelf.covers.get(&book.hash).cloned();
-        let series = book.series().and_then(|s| s.1).filter(|_| self.settings.library_group_by == "series" && !plain);
+    /// A cover off the shelves.
+    pub fn render_cover(&self, book: &Book, width: f32) -> AnyElement {
+        self.cover(book, width, true, Look { fit: false, ..self.shelf.look })
+    }
+
+    /// Its picture, or what stands for it.
+    fn face(&self, book: &Book, width: f32, look: Look) -> AnyElement {
+        let radius = px(if look.spine { 0. } else if width < 40. { 2. } else { 4. });
+        let instead = fallback(book, width, (look.hide || look.plain).then_some(self.theme), &self.theme);
+        let Some(path) = self.shelf.covers.get(&book.hash).filter(|_| !look.hide).cloned() else { return instead.draw() };
+        let fit = if look.fit { ObjectFit::Contain } else { ObjectFit::Cover };
+        img(path).size_full().rounded(radius).object_fit(fit).with_fallback(move || instead.clone().draw()).into_any_element()
+    }
+
+    fn cover(&self, book: &Book, width: f32, small: bool, look: Look) -> AnyElement {
+        let series = book.series().and_then(|s| s.1).filter(|_| look.number && !small);
         let radius = px(if width < 40. { 2. } else { 4. });
         let moving = self.transfers.iter().find(|t| t.hash == book.hash && t.done < 1. && t.failed.is_none()).map(|t| t.done);
-        let crop = self.settings.library_cover_fit != "fit" || plain;
+        let has_one = !look.hide && self.shelf.covers.contains_key(&book.hash);
         let t = self.theme;
         div()
             .relative()
@@ -693,34 +755,30 @@ impl Readest {
             .h(px(width * COVER))
             .rounded(radius)
             .overflow_hidden()
-            .when(width > 40., |el| el.shadow(shadow(3., 6., 0.13)))
-            .child(match path {
-                Some(path) => {
-                    let instead = fallback(book, width);
-                    img(path)
-                        .size_full()
-                        .rounded(radius)
-                        .object_fit(if crop { ObjectFit::Cover } else { ObjectFit::Contain })
-                        .with_fallback(move || instead.clone().draw())
-                        .into_any_element()
-                }
-                None => fallback(book, width).draw(),
-            })
+            // One that is whole has its own shape, which isn't the box's.
+            .when(width > 40. && !(look.fit && has_one), |el| el.raised(&t, 3., 6., 0.13))
+            .child(self.face(book, width, look))
+            .when(look.spine && has_one && !look.fit, |el| el.child(stream::spine()))
             .children(series.map(|n| {
-                div().absolute().top_1().right_1().px_1().rounded(px(2.)).bg(t.base100.opacity(0.9)).text_size(px(10.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(format!("#{n}"))
+                let tag = div().absolute().top_1().right_1().px_1().rounded(px(2.)).lined(&t).bg(if t.eink { t.base100 } else { t.base100.opacity(0.9) });
+                tag.text_size(px(10.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(format!("#{n}"))
             }))
             .children(moving.map(|done| {
-                let shade = div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::hsla(0., 0., 0., 0.4));
-                shade.text_color(gpui::white()).font_weight(FontWeight::SEMIBOLD).child(format!("{:.0}%", done * 100.))
+                let shade = div().absolute().inset_0().flex().items_center().justify_center().font_weight(FontWeight::SEMIBOLD);
+                let done = format!("{:.0}%", done * 100.);
+                match t.eink {
+                    true => shade.child(div().px_2().py_1().rounded(px(2.)).lined(&t).bg(t.base100).child(done)),
+                    false => shade.bg(gpui::hsla(0., 0., 0., 0.4)).text_color(gpui::white()).child(done),
+                }
             }))
-            .children(self.render_pick(&[&book.hash]).filter(|_| !plain && width > 40.))
+            .children(self.render_pick(&[&book.hash]).filter(|_| !small && width > 40.))
             .into_any_element()
     }
 
     /// A group's first four covers.
-    fn render_covers(&self, books: &[Arc<Book>], width: f32) -> AnyElement {
+    fn render_covers(&self, books: &[Arc<Book>], width: f32, look: Look) -> AnyElement {
         let t = self.theme;
-        let small = ((width - 16. - 4.) / 2.).floor();
+        let small = ((width - 16. - 4. - if t.eink { 2. } else { 0. }) / 2.).floor();
         let all: Vec<&str> = books.iter().map(|b| &*b.hash).collect();
         div()
             .relative()
@@ -730,34 +788,35 @@ impl Readest {
             .rounded(px(4.))
             .overflow_hidden()
             .bg(t.base100)
-            .shadow(shadow(3., 6., 0.13))
+            .raised(&t, 3., 6., 0.13)
             .flex()
             .flex_wrap()
             .gap_1()
             .children(books.iter().take(4).map(|b| {
                 let cover = div().relative().w(px(small)).h(px((width * COVER - 20.) / 2.)).rounded(px(2.)).overflow_hidden();
-                cover.child(match self.shelf.covers.get(&b.hash) {
-                    Some(path) => img(path.clone()).size_full().rounded(px(2.)).object_fit(ObjectFit::Cover).into_any_element(),
-                    None => fallback(b, small).draw(),
-                })
+                cover.child(self.face(b, small, Look { fit: false, ..look }))
             }))
             .children(self.render_pick(&all))
             .into_any_element()
     }
 
     /// What is under a title: how far it is read, and its buttons.
-    fn render_status(&self, book: &Arc<Book>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_status(&self, book: &Arc<Book>, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let badge = |text: &'static str, light: [u32; 3], dark: [u32; 3]| {
-            let [back, line, front] = if t.dark { dark } else { light }.map(theme::hsla);
+            let [back, line, front] = if t.eink { [t.base100, t.text, t.text] } else { if t.dark { dark } else { light }.map(theme::hsla) };
             div().h(px(14.)).px(px(3.)).flex().items_center().rounded(px(1.)).border_1().border_color(line).bg(back).text_color(front).text_size(px(8.)).font_weight(FontWeight::BOLD).child(text).into_any_element()
         };
         let read = match book.reading_status.as_deref() {
             Some("finished") => Some(badge("FINISHED", [0xd1fae5, 0xa7f3d0, 0x047857], [0x064e3b, 0x065f46, 0x6ee7b7])),
             Some("abandoned") => Some(badge("ON HOLD", [0xf1f5f9, 0xe2e8f0, 0x334155], [0x1e293b, 0x334155, 0xcbd5e1])),
             Some("unread") => None,
-            _ => percent(book).map(|p| div().text_xs().line_height(px(15.)).text_color(t.quiet.opacity(0.7)).child(p).into_any_element()),
+            _ => percent(book).map(|p| div().text_xs().line_height(px(15.)).text_color(t.tint(t.quiet, 0.7)).child(p).into_any_element()),
         };
+        let pages = shelf::pages(book).filter(|_| look.pages).map(|n| {
+            let label = if n == 1. { "1 page".into() } else { format!("{n:.0} pages") };
+            div().truncate().text_xs().line_height(px(15.)).text_color(t.tint(t.quiet, 0.7)).child(label)
+        });
         let cloud = match (book.uploaded_at.is_some(), book.downloaded_at.is_some()) {
             (false, true) => Some(("LiaCloudUploadAltSolid", "Upload Book")),
             (true, false) => Some(("LiaCloudDownloadAltSolid", "Download Book")),
@@ -771,7 +830,7 @@ impl Readest {
             .h(px(15.))
             .flex()
             .items_center()
-            .child(div().flex_1().flex().children(read))
+            .child(div().flex_1().min_w_0().flex().gap_2().children(read).children(pages))
             .child(
                 div()
                     .flex()
@@ -794,19 +853,8 @@ impl Readest {
             )
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let items = self.shelf.items.clone();
-        uniform_list(
-            "shelf",
-            items.len(),
-            cx.processor(move |this, rows: std::ops::Range<usize>, _, cx| rows.map(|i| this.render_line(&items[i], cx)).collect::<Vec<_>>()),
-        )
-        .track_scroll(&self.shelf.scroll)
-        .size_full()
-    }
-
-    fn render_line(&self, item: &Item, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
+    pub fn render_line(&self, item: &Item, on: On, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (t, look) = (self.theme, on.look);
         let (id, inside) = match item {
             Item::Book(b) => {
                 let about = b.meta("description").and_then(|d| d.as_str()).map(crate::dialogs::plain).unwrap_or_default();
@@ -822,11 +870,11 @@ impl Readest {
                     .child(div().truncate().child(b.author.clone()))
                     .children(series.map(|s| div().truncate().child(s)))
                     .child(div().flex_1().min_h_0().child(div().truncate().child(SharedString::from(about.lines().next().unwrap_or_default().to_owned()))))
-                    .child(self.render_status(b, cx));
-                (b.hash.clone(), div().flex().gap_4().child(self.render_cover(b, 80., false)).child(words))
+                    .child(self.render_status(b, look, cx));
+                (b.hash.clone(), div().flex().gap_4().child(self.cover(b, 80., false, look)).child(words))
             }
             Item::Group { name, label, books } => {
-                let covers = books.iter().take(12).map(|b| self.render_cover(b, 77., true));
+                let covers = books.iter().take(12).map(|b| self.cover(b, 77., true, look));
                 let all: Vec<&str> = books.iter().map(|b| &*b.hash).collect();
                 let row = div()
                     .relative()
@@ -835,19 +883,19 @@ impl Readest {
                     .items_center()
                     .gap_4()
                     .child(div().flex().gap_2().overflow_hidden().children(covers))
-                    .child(div().flex_none().max_w(px(160.)).truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text.opacity(0.75)).child(label.clone()))
+                    .child(div().flex_none().max_w(px(160.)).truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(t.faint(0.75)).child(label.clone()))
                     .children(self.render_pick(&all));
                 (format!("group {name}"), row)
             }
         };
         let line = div()
-            .id(SharedString::from(id))
+            .id(SharedString::from(format!("{} {id}", on.shelf)))
             .group("tile")
             .w_full()
             .px_6()
-            .hover(move |s| s.bg(t.base300.opacity(0.5)))
+            .when(!on.inert, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5))))
             .child(div().py_2().border_b_1().border_color(t.base300).child(inside));
-        self.pressed(line, item, cx)
+        self.pressed(line, item, on, cx)
     }
 
     fn book_menu(&self, hash: &str, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -931,7 +979,7 @@ impl Readest {
                 .bg(t.base300)
                 .text_xs()
                 .line_height(px(16.))
-                .shadow(shadow(10., 15., 0.15))
+                .raised(&t, 10., 15., 0.15)
                 .child(act("MdOpenInNew", "Open", one, cx, |this, picked, window, cx| {
                     this.pick_mode(false);
                     this.open_book(&picked[0], window, cx);
@@ -952,37 +1000,42 @@ impl Readest {
     }
 }
 
-/// The cover of a book that has none: its title and author on a color of its own.
+/// The cover of a book that has none: its title and author, on a color of its own or on a plain panel.
 #[derive(Clone)]
 struct Fallback {
     title: SharedString,
     author: SharedString,
     format: SharedString,
     back: gpui::Hsla,
+    front: gpui::Hsla,
     width: f32,
+    plain: Option<Theme>,
 }
 
-fn fallback(book: &Book, width: f32) -> Fallback {
+fn fallback(book: &Book, width: f32, plain: Option<Theme>, t: &Theme) -> Fallback {
     let text = |s: &str| SharedString::from(s.to_owned());
-    Fallback { title: text(&book.title), author: text(&book.author), format: text(&book.format), back: theme::cover(&book.hash), width }
+    let (back, front) = if t.eink { (t.base100, t.text) } else { (theme::cover(&book.hash), theme::hsla(0xfff8e7)) };
+    Fallback { title: text(&book.title), author: text(&book.author), format: text(&book.format), back, front, width, plain }
 }
 
 impl Fallback {
     fn draw(self) -> AnyElement {
-        let front = theme::hsla(0xfff8e7);
-        let w = self.width;
+        let (front, w) = (self.front, self.width);
         let large = w > 110.;
-        div()
-            .relative()
-            .size_full()
-            .rounded(px(if w < 40. { 2. } else { 4. }))
-            .overflow_hidden()
-            .bg(self.back)
+        let base = div().relative().size_full().rounded(px(if w < 40. { 2. } else { 4. })).overflow_hidden().font_family("Bitter Cover").text_center().flex().flex_col();
+        if let Some(t) = self.plain {
+            let words = |size: f32| div().w_full().text_size(px(size)).line_height(px(size * 1.5));
+            return base
+                .bg(t.base100)
+                .text_color(t.quiet)
+                .p(px(w * 0.05))
+                .child(div().h(gpui::relative(0.5)).flex().items_center().child(words(if large { 18. } else { 10. }).line_clamp(3).child(self.title)))
+                .child(div().h(gpui::relative(1. / 6.)))
+                .child(div().h(gpui::relative(1. / 3.)).flex().items_center().child(words(if large { 16. } else { 8. }).truncate().text_color(t.tint(t.quiet, 0.5)).child(self.author)))
+                .into_any_element();
+        }
+        base.bg(self.back)
             .text_color(front)
-            .font_family("Bitter Cover")
-            .text_center()
-            .flex()
-            .flex_col()
             .items_center()
             .p(px(w * 0.1))
             .pl(px(w * 0.14))

@@ -4,17 +4,17 @@ use crate::{
     Readest,
     field::{Field, Typed},
     theme::{self, COLORS, Theme},
-    ui::{self, icon, shadow},
+    ui::{self, Raised, icon},
 };
 use gpui::{
-    AnyElement, Bounds, Context, Corners, Div, Focusable, FontWeight, Hsla, PathBuilder, Pixels, Point, RenderImage, Window, canvas,
+    AnyElement, Bounds, Context, Corners, Div, Focusable, FontWeight, Hsla, ImageId, PathBuilder, Pixels, Point, RenderImage, Window, canvas,
     div, fill, point, prelude::*, px, size,
 };
 use readest_core::{
     reader::{Ask, Shown, Tile},
     section::Rect,
 };
-use std::sync::Arc;
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 const WIDE: f32 = 300.;
 const HIGH: f32 = 44.;
@@ -91,28 +91,63 @@ struct Marks {
     found: Vec<Rect>,
     reached: Vec<Rect>,
     opacity: f32,
-    text: Hsla,
+    t: Theme,
+    negatives: Negatives,
+}
+
+/// Pictures of pages in negative, by the picture's id, for as long as they are marked.
+pub type Negatives = Rc<RefCell<HashMap<ImageId, Arc<RenderImage>>>>;
+
+fn negative(image: &RenderImage) -> Arc<RenderImage> {
+    let size = image.size(0);
+    let mut pixels = image.as_bytes(0).unwrap_or_default().to_vec();
+    pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[..3].iter_mut().for_each(|c| *c = 255 - *c));
+    let buffer = image::RgbaImage::from_raw(i32::from(size.width) as u32, i32::from(size.height) as u32, pixels).expect("a page's pixels");
+    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]))
 }
 
 impl Marks {
     /// Those on a tile that go over its picture, or those that go under it.
     fn paint(&self, tile: &Tile<Arc<RenderImage>>, over: bool, origin: Point<Pixels>, window: &mut Window) {
-        let here = |r: &&Rect| tile.rect.contains(r.x + r.width / 2., r.y + r.height / 2.) && tile.covers(r) == over;
-        for h in &self.highlights {
+        let within_it = |r: &&Rect| tile.rect.contains(r.x + r.width / 2., r.y + r.height / 2.);
+        let here = |r: &&Rect| within_it(r) && tile.covers(r) == over;
+        for h in self.highlights.iter().filter(|h| !self.is_negative(h)) {
             for r in h.rects.iter().filter(here) {
-                mark(&h.style, theme::highlight(&h.color), self.opacity, quad(r, origin), window);
+                mark(&h.style, if self.t.negative { self.t.text } else { theme::highlight(&h.color) }, self.opacity, quad(r, origin), window);
             }
         }
         for r in self.reached.iter().filter(here) {
             window.paint_quad(fill(quad(r, origin), theme::hsla(0x808080).opacity(self.opacity)));
         }
-        for r in self.selection.iter().filter(here) {
-            window.paint_quad(fill(quad(r, origin), self.text.opacity(0.25)));
+        for r in self.selection.iter().filter(here).filter(|_| !self.t.eink) {
+            window.paint_quad(fill(quad(r, origin), self.t.text.opacity(0.25)));
         }
         for r in self.found.iter().filter(here) {
             let red = theme::hsla(0xff0000);
             window.paint_quad(fill(quad(r, origin), red.opacity(0.)).corner_radii(px(3.)).border_widths(px(2.)).border_color(red));
         }
+        // On ink a tint is a grey smear: what is marked shows as the page's negative there.
+        let mut turned: Vec<&Rect> = self.highlights.iter().filter(|h| self.is_negative(h)).flat_map(|h| &h.rects).filter(within_it).collect();
+        if self.t.eink {
+            turned.extend(self.selection.iter().filter(within_it));
+        }
+        if !over || turned.is_empty() {
+            return;
+        }
+        let image = self.negatives.borrow_mut().entry(tile.image.id).or_insert_with(|| negative(&tile.image)).clone();
+        let paper = tile.paper.map_or(self.t.paper, |[r, g, b]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b));
+        let whole = whole(tile, origin, window);
+        for r in turned {
+            let place = quad(r, origin);
+            within(place, window, |window| {
+                window.paint_quad(fill(place, theme::hsla(paper ^ 0xffffff)));
+                let _ = window.paint_image(whole, whole, Corners::default(), image.clone(), 0, false);
+            });
+        }
+    }
+
+    fn is_negative(&self, h: &Shown) -> bool {
+        self.t.negative && !["underline", "squiggly"].contains(&&*h.style)
     }
 }
 
@@ -142,7 +177,8 @@ impl Readest {
             found: page.as_ref().map(|p| p.found.clone()).unwrap_or_default(),
             reached: page.as_ref().filter(|_| r.reached.is_some()).map(|p| p.reached.clone()).unwrap_or_default(),
             opacity: self.settings.highlight_opacity,
-            text: t.text,
+            t,
+            negatives: r.negatives.clone(),
         };
         canvas(|_, _, _| (), move |bounds, _, window, _| {
             area.set(bounds);
@@ -190,12 +226,13 @@ impl Readest {
             found: Vec::new(),
             reached: Vec::new(),
             opacity: self.settings.highlight_opacity,
-            text: t.text,
+            t,
+            negatives: r.negatives.clone(),
         };
         let act = |name: &'static str, label: &'static str| ui::button(name, 18., label, &t).rounded_full().bg(t.base200.opacity(0.8)).occlude().absolute();
         let back = act("MdArrowBack", "Back").left_2().top_2();
         let there = act("MdOutlineArrowOutward", "Jump to Location").right_2().bottom_2();
-        let (fore, thumb) = (popup_color(&t), t.text.opacity(0.3));
+        let (fore, thumb) = (popup_color(&t), t.faint(0.3));
         let text = canvas(|_, _, _| (), move |bounds, _, window, _| {
             within(bounds, window, |window| {
                 let origin = area.get().origin;
@@ -229,9 +266,9 @@ impl Readest {
                         .rounded_lg()
                         .overflow_hidden()
                         .border_1()
-                        .border_color(t.text.opacity(0.2))
+                        .border_color(t.faint(0.2))
                         .bg(fore)
-                        .shadow(shadow(18., 40., 0.25))
+                        .raised(&t, 18., 40., 0.25)
                         .child(text.size_full()),
                 )
                 .child(if above { arrow.bottom(px(-6.)) } else { arrow.top(px(-6.)) })
@@ -366,11 +403,11 @@ impl Readest {
         let middle = (anchor.x + anchor.width / 2.).clamp(16., (width - 16.).max(16.));
         let left = (middle - WIDE / 2.).clamp(10., (width - WIDE - 10.).max(10.));
         let back = popup_color(&t);
-        let line = t.text.opacity(0.2);
+        let line = t.faint(0.2);
         let reading = shown.filter(|h| r.reading && !h.note.is_empty());
         let inside = if let Some(field) = &r.writing {
             let blue = theme::hsla(0x3b82f6);
-            card(back, line)
+            card(back, line, &t)
                 .h(px(EDITOR))
                 .p_4()
                 .flex()
@@ -386,7 +423,7 @@ impl Readest {
                         .child(ui::link("Save", blue).on_click(cx.listener(|this, _, window, cx| this.save_note(window, cx)))),
                 )
         } else if let Some(h) = reading {
-            card(back, line)
+            card(back, line, &t)
                 .p_4()
                 .child(div().id("note").max_h(px(220.)).overflow_y_scroll().child(h.note.clone()))
                 .child(
@@ -400,7 +437,7 @@ impl Readest {
         } else {
             let marked = shown.is_some();
             let act = |name: &'static str, label: &'static str| ui::button(name, 20., label, &t).rounded_md();
-            card(back, line)
+            card(back, line, &t)
                 .h(px(HIGH))
                 .px_2()
                 .flex()
@@ -501,17 +538,17 @@ impl Readest {
 }
 
 fn popup_color(t: &Theme) -> Hsla {
-    if t.dark { t.base100 } else { t.base300 }
+    if t.dark || t.eink { t.base100 } else { t.base300 }
 }
 
-fn card(back: Hsla, line: Hsla) -> Div {
+fn card(back: Hsla, line: Hsla, t: &Theme) -> Div {
     div()
         .occlude()
         .rounded_lg()
         .border_1()
         .border_color(line)
         .bg(back)
-        .shadow(shadow(18., 40., 0.25))
+        .raised(t, 18., 40., 0.25)
         .text_size(px(14.))
         .font_weight(FontWeight::NORMAL)
 }

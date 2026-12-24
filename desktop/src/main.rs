@@ -7,6 +7,7 @@
 
 mod account;
 mod assets;
+mod bookshelves;
 mod dialogs;
 mod field;
 mod page;
@@ -14,7 +15,9 @@ mod reader;
 mod settings;
 mod shelf;
 mod sidebar;
+mod stream;
 mod theme;
+mod themes;
 mod times;
 mod ui;
 
@@ -37,6 +40,7 @@ use std::{
     time::Duration,
 };
 use theme::Theme;
+use ui::Raised;
 
 /// Room around the window for its shadow, where this app draws its frame itself.
 const SHADOW: f32 = 10.;
@@ -51,7 +55,9 @@ pub enum Menu {
     Book,
     Delete,
     More,
-    Choice(&'static str),
+    Choice(SharedString),
+    /// One of the six of the theme being made.
+    Color(usize),
     OnBook(String, Point<Pixels>),
     OnGroup(Vec<String>, Point<Pixels>),
 }
@@ -82,6 +88,7 @@ pub struct Readest {
     /// The settings dialog's last tab, and its style sheet.
     pub tab: settings::Tab,
     pub css: Entity<field::Field>,
+    pub theme_editor: Option<themes::Editor>,
     toast: Option<(SharedString, bool, Task<()>)>,
     adding: usize,
     pub focus: FocusHandle,
@@ -128,6 +135,7 @@ impl Readest {
             library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, reader: None, menu: None,
             unfolded: HashSet::new(), dialog: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("p { color: teal; }", cx).lines()),
+            theme_editor: None,
         };
         let last = this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty());
         if let Some(hash) = last {
@@ -218,7 +226,7 @@ impl Readest {
         }
         self.adding += files.len();
         let dir = lock(&self.library).dir().to_owned();
-        let folder = self.shelf.folder(&self.settings);
+        let folder = self.shelf.folder();
         let (sender, mut added) = mpsc::unbounded();
         cx.background_spawn(async move {
             for file in files {
@@ -357,7 +365,7 @@ impl Readest {
         if let Some(Dialog::SignIn(_)) = self.dialog.take() {
             self.sync.ask(Do::CancelSignIn);
         }
-        self.menu = None;
+        (self.menu, self.theme_editor) = (None, None);
         self.focus.focus(window, cx);
     }
 
@@ -385,6 +393,7 @@ impl Readest {
         match key {
             "f11" => window.toggle_fullscreen(),
             "escape" if self.menu.is_some() => self.menu = None,
+            "escape" if self.theme_editor.is_some() => self.theme_editor = None,
             "escape" if self.dialog.is_some() => self.close_dialog(window, cx),
             "q" if command => cx.quit(),
             "," if command => self.open_settings(cx),
@@ -455,7 +464,7 @@ impl Readest {
             .px_5()
             .py_4()
             .rounded(px(16.))
-            .shadow(ui::shadow(16., 40., 0.3))
+            .raised(&t, 16., 40., 0.3)
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {

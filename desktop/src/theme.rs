@@ -1,7 +1,7 @@
 //! Readest's themes (its styles/themes.ts): three colors each, and shades of them.
 
 use gpui::{Hsla, Rgba, Window, WindowAppearance, rgb};
-use readest_core::library::Settings;
+use readest_core::{library::Settings, replica::CustomTheme};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
@@ -13,12 +13,16 @@ pub struct Theme {
     pub quiet: Hsla,
     pub primary: Hsla,
     pub dark: bool,
+    /// On a screen of electronic ink: lines, not shades; and highlights as the page's negative,
+    /// unless it has colors.
+    pub eink: bool,
+    pub negative: bool,
     pub paper: u32,
     pub ink: u32,
     pub link: u32,
 }
 
-type Colors = (u32, u32, u32);
+pub type Colors = (u32, u32, u32);
 
 /// Name, label, and text, background and accent, in the light and in the dark.
 pub const THEMES: [(&str, &str, Colors, Colors); 11] = [
@@ -44,10 +48,24 @@ pub fn bytes(color: u32) -> [u8; 3] {
     [r, g, b]
 }
 
+/// `#rrggbb`, or one digit for each.
+pub fn read(color: &str) -> Option<u32> {
+    let digits = color.trim().strip_prefix('#').unwrap_or(color.trim());
+    let digits = if digits.len() == 3 { digits.chars().flat_map(|c| [c, c]).collect() } else { digits.to_owned() };
+    u32::from_str_radix(&digits, 16).ok().filter(|_| digits.len() == 6)
+}
+
+/// A theme's colors, in the light and in the dark, whether it is Readest's or the reader's own.
+pub fn colors(name: &str, own: &[CustomTheme]) -> (Colors, Colors) {
+    let of = |c: &readest_core::replica::Colors, or: Colors| (read(&c.fg).unwrap_or(or.0), read(&c.bg).unwrap_or(or.1), read(&c.primary).unwrap_or(or.2));
+    let given = |t: &(&str, &str, Colors, Colors)| (t.2, t.3);
+    let own = || own.iter().find(|t| t.name == name).map(|t| (of(&t.colors.light, THEMES[0].2), of(&t.colors.dark, THEMES[0].3)));
+    THEMES.iter().find(|t| t.0 == name).map(given).or_else(own).unwrap_or(given(&THEMES[0]))
+}
+
 impl Theme {
-    pub fn new(name: &str, dark: bool) -> Self {
-        let theme = THEMES.iter().find(|t| t.0 == name).unwrap_or(&THEMES[0]);
-        let (ink, paper, link) = if dark { theme.3 } else { theme.2 };
+    pub fn new((light, night): (Colors, Colors), dark: bool) -> Self {
+        let (ink, paper, link) = if dark { night } else { light };
         let (bg, fg) = (hsla(paper), hsla(ink));
         let step = |c: Hsla, by: f32, saturation: f32| Hsla {
             l: (c.l + if dark { by } else { -by }).clamp(0., 1.),
@@ -62,6 +80,8 @@ impl Theme {
             quiet: step(fg, -0.2, 0.2),
             primary: hsla(link),
             dark,
+            eink: false,
+            negative: false,
             paper,
             ink,
             link,
@@ -75,7 +95,21 @@ impl Theme {
             "dark" => true,
             _ => system,
         };
-        Self::new(&settings.theme_color, dark)
+        let own = if THEMES.iter().any(|t| t.0 == settings.theme_color) { Vec::new() } else { settings.replicas.themes() };
+        let theme = Self::new(colors(&settings.theme_color, &own), dark);
+        if !settings.is_eink {
+            return theme;
+        }
+        Self { quiet: theme.text, eink: true, negative: !settings.is_color_eink, ..theme }
+    }
+
+    /// A color let through; on ink, that of the text, as there are no lighter ones.
+    pub fn tint(&self, color: Hsla, alpha: f32) -> Hsla {
+        if self.eink { self.text } else { color.opacity(alpha) }
+    }
+
+    pub fn faint(&self, alpha: f32) -> Hsla {
+        self.tint(self.text, alpha)
     }
 }
 
@@ -107,8 +141,8 @@ mod tests {
             let (a, b) = (Rgba::from(c), rgb(want));
             [(a.r, b.r), (a.g, b.g), (a.b, b.b)].iter().all(|(x, y)| (x - y).abs() < 0.01)
         };
-        let light = Theme::new("default", false);
+        let light = Theme::new(colors("default", &[]), false);
         assert!(near(light.base200, 0xf2f2f2) && near(light.base300, 0xe0e0e0) && near(light.quiet, 0x4a4a4a));
-        assert!(near(Theme::new("default", true).base200, 0x2f2f2f));
+        assert!(near(Theme::new(colors("default", &[]), true).base200, 0x2f2f2f));
     }
 }

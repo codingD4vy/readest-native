@@ -15,6 +15,20 @@ pub fn shadow(down: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(down), hsla(0., 0., 0., alpha)).blur_radius(px(blur))]
 }
 
+pub trait Raised: Styled {
+    /// Lifts something off what is behind it: with a shadow, or with a line around it on ink.
+    fn raised(self, t: &Theme, down: f32, blur: f32, alpha: f32) -> Self {
+        if t.eink { self.border_1().border_color(t.text) } else { self.shadow(shadow(down, blur, alpha)) }
+    }
+
+    /// A line around something that only has one on ink.
+    fn lined(self, t: &Theme) -> Self {
+        if t.eink { self.border_1().border_color(t.text) } else { self }
+    }
+}
+
+impl<T: Styled> Raised for T {}
+
 struct Tip(SharedString, Theme);
 
 impl Render for Tip {
@@ -22,7 +36,7 @@ impl Render for Tip {
         let t = self.1;
         // Clear of the pointer.
         div().pt_4().font_family("Inter").child(
-            div().px_2().py_1().rounded_md().bg(t.text).text_color(t.base100).text_xs().shadow(shadow(2., 6., 0.2)).child(self.0.clone()),
+            div().px_2().py_1().rounded_md().bg(t.text).text_color(t.base100).text_xs().raised(&t, 2., 6., 0.2).child(self.0.clone()),
         )
     }
 }
@@ -71,12 +85,14 @@ pub fn round(name: &'static str, across: f32, icon_size: f32, label: impl Into<S
         .cursor_pointer()
         .bg(t.base200)
         .hover(move |s| s.bg(hover))
-        .child(icon(name, icon_size, t.text.opacity(0.85)))
+        .child(icon(name, icon_size, t.faint(0.85)))
 }
 
 /// A button with words on it.
-pub fn plate(label: impl Into<SharedString>, back: Hsla, front: Hsla) -> Stateful<Div> {
+pub fn plate(label: impl Into<SharedString>, back: Hsla, front: Hsla, t: &Theme) -> Stateful<Div> {
     let label = label.into();
+    // A color says nothing on ink.
+    let (back, front) = if !t.eink || back == t.base200 { (back, front) } else { (t.text, t.base100) };
     div()
         .id(label.clone())
         .role(Role::Button)
@@ -90,6 +106,7 @@ pub fn plate(label: impl Into<SharedString>, back: Hsla, front: Hsla) -> Statefu
         .gap_2()
         .rounded_lg()
         .bg(back)
+        .lined(t)
         .text_color(front)
         .text_size(px(14.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -115,7 +132,7 @@ pub fn menu(t: &Theme) -> Stateful<Div> {
         .p(px(10.))
         .rounded(px(14.))
         .bg(t.base100)
-        .shadow(shadow(12., 40., 0.22))
+        .raised(&t, 12., 40., 0.22)
         .text_color(t.text)
         .text_size(px(14.))
         .line_height(px(20.))
@@ -123,7 +140,7 @@ pub fn menu(t: &Theme) -> Stateful<Div> {
 }
 
 pub fn rule(t: &Theme) -> Div {
-    div().h(px(1.)).flex_none().my_1().bg(t.base200)
+    div().h(px(1.)).flex_none().my_1().bg(if t.eink { t.text } else { t.base200 })
 }
 
 /// A line of a menu, with an icon or a check mark (or room for one), 40 high.
@@ -154,7 +171,7 @@ pub fn keys(keys: &'static str, t: &Theme) -> Div {
 }
 
 pub fn switch(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
-    let color = if on { t.text } else { t.text.opacity(0.5) };
+    let color = if on { t.text } else { t.faint(0.5) };
     div()
         .id(label)
         .role(Role::Switch)
@@ -171,13 +188,14 @@ pub fn switch(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
         .border_1()
         .border_color(color)
         .cursor_pointer()
-        .child(div().size_5().rounded_full().bg(color))
+        // On ink the knob is hollow when it is off.
+        .child(div().size_5().rounded_full().map(|el| if t.eink && !on { el.border_1().border_color(color) } else { el.bg(color) }))
 }
 
 /// A list of settings on a card, a line between each two.
 pub fn card(rows: impl IntoIterator<Item = AnyElement>, t: &Theme) -> Div {
     let line = t.base200;
-    div().rounded(px(16.)).overflow_hidden().bg(t.base100).pl(px(17.)).flex().flex_col().children(
+    div().rounded(px(16.)).overflow_hidden().bg(t.base100).lined(t).pl(px(17.)).flex().flex_col().children(
         rows.into_iter().enumerate().map(|(i, row)| {
             div().min_h(px(56.)).pr(px(17.)).flex().items_center().when(i > 0, |d| d.border_t_1().border_color(line)).child(row)
         }),
@@ -190,7 +208,7 @@ pub fn row(label: impl Into<SharedString>, control: impl IntoElement) -> AnyElem
 }
 
 pub fn heading(label: impl Into<SharedString>, t: &Theme) -> Div {
-    div().mt_6().mb_2().pl_4().text_size(px(11.2)).line_height(px(16.8)).font_weight(FontWeight::MEDIUM).text_color(t.text.opacity(0.65)).child(label.into())
+    div().mt_6().mb_2().pl_4().text_size(px(11.2)).line_height(px(16.8)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label.into())
 }
 
 /// A box to type in.
@@ -201,7 +219,7 @@ pub fn input(field: &Entity<Field>, t: &Theme) -> Div {
         .py(px(9.))
         .rounded_lg()
         .border_1()
-        .border_color(t.text.opacity(0.2))
+        .border_color(t.faint(0.2))
         .bg(t.base100)
         .text_color(t.text)
         .text_size(px(14.))
@@ -375,7 +393,7 @@ impl Readest {
 
     /// The shade behind a dialog. A press on it closes that.
     pub fn shade(&self, cx: &mut Context<Self>) -> Div {
-        div().absolute().inset_0().occlude().bg(hsla(0., 0., 0., 0.5)).on_mouse_down(
+        div().absolute().inset_0().occlude().bg(hsla(0., 0., 0., if self.theme.eink { 0. } else { 0.5 })).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
                 this.close_dialog(window, cx);
@@ -432,5 +450,5 @@ pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
         .text_color(t.text)
         .text_size(px(14.))
         .line_height(px(21.))
-        .shadow(shadow(20., 40., 0.3))
+        .raised(&t, 20., 40., 0.3)
 }

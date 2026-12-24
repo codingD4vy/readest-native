@@ -3,8 +3,8 @@
 use crate::{
     Menu, Readest,
     dialogs::Dialog,
-    theme::{THEMES, Theme, hsla},
-    ui::{self, card, heading, icon, row, shadow, switch},
+    theme::{self, THEMES, Theme, hsla},
+    ui::{self, Raised, card, heading, icon, row, switch},
 };
 use gpui::{Anchor, AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, uniform_list};
 use readest_core::{library::Settings, reader};
@@ -39,7 +39,7 @@ impl Tab {
                 full_justification hyphenation margin_top_px margin_bottom_px margin_left_px margin_right_px gap_percent max_column_count
                 max_inline_size show_header show_footer progress_style),
             Tab::Theme => back!(theme_mode theme_color override_color invert_img_color_in_dark apply_theme_to_p_d_f highlight_opacity),
-            Tab::Behavior => back!(disable_click fullscreen_click_area swap_click_area),
+            Tab::Behavior => back!(scrolled disable_click fullscreen_click_area swap_click_area is_eink is_color_eink hide_bookshelf_page_buttons),
             Tab::Custom => back!(user_stylesheet),
         }
     }
@@ -61,35 +61,49 @@ impl Readest {
         })))
     }
 
+    /// One that means something only while another is on.
+    fn toggle_if(&self, on: bool, label: &'static str, is: bool, cx: &mut Context<Self>, set: fn(&mut Settings, bool)) -> AnyElement {
+        if on { self.toggle(label, is, cx, set) } else { div().w_full().opacity(0.4).child(row(label, switch(label, is, &self.theme).cursor_default())).into_any_element() }
+    }
+
     fn number(&self, label: &'static str, value: f32, step: f32, range: (f32, f32), cx: &mut Context<Self>, set: fn(&mut Settings, f32)) -> AnyElement {
         row(label, self.stepper(label, value, step, range, cx, move |this, value, _| this.set(|s| set(s, value))))
     }
 
-    /// A setting that is one of several, on a button that opens them.
+    /// A setting that is one of several.
     fn choice(
         &self, label: &'static str, now: &str, options: Vec<(SharedString, SharedString)>, cx: &mut Context<Self>, set: fn(&mut Settings, String),
     ) -> AnyElement {
-        let t = self.theme;
-        let open = self.menu == Some(Menu::Choice(label));
+        row(label, self.select(label, now, options, false, cx, move |this, value, _| this.set(|s| set(s, value))))
+    }
+
+    /// One of several, on a button that opens them.
+    pub fn select(
+        &self, id: impl Into<SharedString>, now: &str, options: Vec<(SharedString, SharedString)>, boxed: bool, cx: &mut Context<Self>,
+        set: impl Fn(&mut Self, String, &mut Context<Self>) + Clone + 'static,
+    ) -> Div {
+        let (t, id) = (self.theme, id.into());
+        let open = self.menu == Some(Menu::Choice(id.clone()));
         let shown = options.iter().find(|o| o.0 == now).map_or_else(|| SharedString::from(now.to_owned()), |o| o.1.clone());
         let now = now.to_owned();
         let button = div()
-            .id(label)
+            .id(id.clone())
             .role(gpui::Role::ComboBox)
-            .aria_label(label)
+            .aria_label(id.clone())
+            .w_full()
             .h_8()
             .px_3()
             .flex()
             .items_center()
             .gap_2()
             .rounded_lg()
-            .bg(t.base200)
+            .map(|el| if boxed { el.h_10().border_1().border_color(if t.eink { t.text } else { t.base200 }) } else { el.bg(t.base200).lined(&t) })
             .cursor_pointer()
-            .hover(move |s| s.bg(t.base300))
-            .child(shown)
+            .hover(move |s| if boxed { s.border_color(t.base300) } else { s.bg(t.base300) })
+            .child(div().flex_1().min_w_0().truncate().child(shown))
             .child(icon("FiChevronDown", 16., t.text))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.menu = Some(Menu::Choice(label));
+                this.menu = Some(Menu::Choice(id.clone()));
                 cx.notify();
             }));
         let list = open.then(|| {
@@ -100,9 +114,9 @@ impl Readest {
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                     range
                         .map(|i| {
-                            let (value, label) = options[i].clone();
-                            let line = this.pick(label, ui::check(value == now), cx, move |this, _, _| this.set(|s| set(s, value.to_string())));
-                            line.h_8().py_0()
+                            let ((value, label), set) = (options[i].clone(), set.clone());
+                            let line = this.pick(label, ui::check(value == now), cx, move |this, _, cx| set(this, value.to_string(), cx));
+                            line.w_full().h_8().py_0()
                         })
                         .collect::<Vec<_>>()
                 }),
@@ -110,7 +124,7 @@ impl Readest {
             let height = 32. * count.min(9) as f32;
             ui::drop_down(Anchor::TopRight, ui::menu(&t).w(px(260.)).child(lines.h(px(height))))
         });
-        row(label, div().relative().child(button).children(list))
+        div().relative().child(button).children(list)
     }
 
     pub fn render_settings(&self, tab: Tab, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -134,7 +148,7 @@ impl Readest {
                 .when(on, |el| el.bg(t.base300).child(icon(name, 20., t.text)).child(label))
                 .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.6))).child(icon(name, 20., t.text)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tab = to;
+                    (this.tab, this.theme_editor) = (to, None);
                     this.dialog = Some(Dialog::Settings(to));
                     cx.notify();
                 }))
@@ -173,12 +187,15 @@ impl Readest {
         let page = match tab {
             Tab::Font => self.font_tab(cx),
             Tab::Layout => self.layout_tab(cx),
-            Tab::Theme => self.theme_tab(cx),
+            Tab::Theme => match &self.theme_editor {
+                Some(editor) => self.render_theme_editor(editor, cx),
+                None => self.theme_tab(cx),
+            },
             Tab::Behavior => self.behavior_tab(cx),
             Tab::Custom => self.custom_tab(cx),
         };
         // In a book, what a setting does shows behind.
-        let shade = gpui::hsla(0., 0., 0., if self.reader.is_some() { 0.2 } else { 0.5 });
+        let shade = gpui::hsla(0., 0., 0., if t.eink { 0. } else if self.reader.is_some() { 0.2 } else { 0.5 });
         self.shade(cx)
             .bg(shade)
             .flex()
@@ -190,7 +207,8 @@ impl Readest {
                     .bg(t.base200)
                     .h(px(533.))
                     .child(bar)
-                    .child(div().id(("tab", tab as usize)).flex_1().min_h_0().overflow_y_scroll().px(px(59.)).pb_6().child(page)),
+                    .child(div().id(("tab", tab as usize + if self.theme_editor.is_some() { 10 } else { 0 })).flex_1().min_h_0().overflow_y_scroll().px(px(59.)).pb_6().child(page))
+                    .children(self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx))),
             )
             .into_any_element()
     }
@@ -272,20 +290,32 @@ impl Readest {
                 .justify_center()
                 .rounded_full()
                 .cursor_pointer()
-                .when(on, |el| el.bg(t.base300).shadow(shadow(1., 2., 0.06)))
-                .child(icon(name, 20., t.text.opacity(if on { 1. } else { 0.65 })))
+                .when(on, |el| el.bg(t.base300).raised(&t, 1., 2., 0.06))
+                .child(icon(name, 20., t.faint(if on { 1. } else { 0.65 })))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set(|s| s.theme_mode = mode.into());
                     cx.notify();
                 }))
         });
-        let colors = THEMES.map(|(name, label, ..)| {
-            let c = Theme::new(name, t.dark);
+        let own = s.replicas.themes();
+        let given = THEMES.iter().map(|t| (t.0.to_owned(), t.1.to_owned(), None));
+        let all = given.chain(own.iter().map(|o| (o.name.clone(), o.label.clone(), Some(o.clone()))));
+        let colors: Vec<_> = all.map(|(name, label, custom)| {
+            let c = Theme::new(theme::colors(&name, &own), t.dark);
             let on = s.theme_color == name;
+            let label = SharedString::from(label);
+            let edit = custom.filter(|_| on).map(|custom| {
+                let el = div().id("edit-theme").role(gpui::Role::Button).aria_label("Edit Theme").absolute().top_2().right_2().child(icon("BiPencil", 16., c.text));
+                el.on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.edit_theme(Some(&custom), cx);
+                }))
+            });
             div()
-                .id(name)
+                .id(SharedString::from(name.clone()))
                 .role(gpui::Role::Button)
-                .aria_label(label)
+                .aria_label(label.clone())
+                .relative()
                 .w(px(146.))
                 .h(px(80.))
                 .flex()
@@ -295,21 +325,42 @@ impl Readest {
                 .rounded_lg()
                 .bg(c.base100)
                 .text_color(c.text)
-                .shadow(shadow(1., 3., 0.12))
+                .raised(&t, 1., 3., 0.12)
                 .border_2()
                 .border_color(if on { t.text } else { gpui::transparent_black() })
                 .cursor_pointer()
                 .child(div().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child("Aa"))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(div().max_w_full().px_2().truncate().font_weight(FontWeight::SEMIBOLD).child(label))
+                .children(edit)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set(|s| s.theme_color = name.into());
+                    this.set(|s| s.theme_color = name.clone());
                     cx.notify();
                 }))
-        });
+        }).collect();
+        let new = div()
+            .id("new-theme")
+            .role(gpui::Role::Button)
+            .aria_label("Custom")
+            .w(px(146.))
+            .h(px(80.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .rounded_lg()
+            .border_1()
+            .border_dashed()
+            .border_color(t.text)
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.base300.opacity(0.4)))
+            .child(icon("PiPlus", 24., t.text))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Custom"))
+            .on_click(cx.listener(|this, _, _, cx| this.edit_theme(None, cx)));
         div()
             .child(div().px_4().py_3().child(row("Theme Mode", div().flex().children(modes))))
             .child(heading("Theme Color", &t).mt_2())
-            .child(div().flex().flex_wrap().gap_4().children(colors))
+            .child(div().flex().flex_wrap().gap_4().children(colors).child(new))
             .child(heading("Color", &t))
             .child(card([
                 self.toggle("Override Book Color", s.override_color, cx, |s, on| s.override_color = on),
@@ -330,6 +381,12 @@ impl Readest {
                 self.toggle("Click Both Sides", s.fullscreen_click_area, cx, |s, on| s.fullscreen_click_area = on),
                 self.toggle("Swap Click Sides", s.swap_click_area, cx, |s, on| s.swap_click_area = on),
             ], t))
+            .child(heading("Device", t))
+            .child(card([
+                self.toggle("E-Ink Mode", s.is_eink, cx, |s, on| s.is_eink = on),
+                self.toggle_if(s.is_eink, "Color E-Ink Mode", s.is_color_eink, cx, |s, on| s.is_color_eink = on),
+                self.toggle_if(s.is_eink, "Hide Bookshelf Buttons", s.hide_bookshelf_page_buttons, cx, |s, on| s.hide_bookshelf_page_buttons = on),
+            ], t))
             .child(heading("Startup", t))
             .child(card([self.toggle("Open Last Book on Start", s.open_last_books, cx, |s, on| s.open_last_books = on)], t))
             .child(heading("Sync", t))
@@ -339,7 +396,7 @@ impl Readest {
     fn custom_tab(&self, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
         let changed = self.css.read(cx).text() != self.settings.user_stylesheet;
-        let apply: Stateful<Div> = ui::plate("Apply", t.text, t.base100).h_8().px_3();
+        let apply: Stateful<Div> = ui::plate("Apply", t.text, t.base100, &t).h_8().px_3();
         div()
             .child(heading("Custom Content CSS", t).mt_3())
             .child(

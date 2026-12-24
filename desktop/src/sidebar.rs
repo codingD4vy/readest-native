@@ -272,7 +272,7 @@ impl Readest {
             .items_center()
             .border_b_1()
             .border_color(t.base300.opacity(0.6))
-            .child(div().mr_4().child(self.render_cover(&r.book, 32.4, true)))
+            .child(div().mr_4().child(self.render_cover(&r.book, 32.4)))
             .child(
                 div()
                     .flex_1()
@@ -295,10 +295,10 @@ impl Readest {
                     .gap_2()
                     .rounded_lg()
                     .bg(t.base100)
-                    .child(icon("FaSearch", 14., t.text.opacity(0.5)))
+                    .child(icon("FaSearch", 14., t.faint(0.5)))
                     .child(div().flex_1().min_w_0().h_5().font_weight(FontWeight::LIGHT).child(side.field.clone()))
                     .when(typed, |el| {
-                        el.child(div().id("clear").cursor_pointer().child(icon("IoMdCloseCircle", 16., t.text.opacity(0.6))).on_click(cx.listener(|this, _, window, cx| {
+                        el.child(div().id("clear").cursor_pointer().child(icon("IoMdCloseCircle", 16., t.faint(0.6))).on_click(cx.listener(|this, _, window, cx| {
                             this.search_for("", window, cx);
                         })))
                     }),
@@ -373,7 +373,7 @@ impl Readest {
                 let page = r.page.as_ref();
                 let here = page.is_some_and(|p| p.contents == Some(i));
                 let inset = px(20. + 16. * entry.depth as f32);
-                let number = |n: Option<u64>| div().flex_none().pl(px(2.)).pr_1().text_xs().line_height(px(16.)).text_color(t.text.opacity(0.5)).children(n.map(|n| n.to_string()));
+                let number = |n: Option<u64>| div().flex_none().pl(px(2.)).pr_1().text_xs().line_height(px(16.)).text_color(t.faint(0.5)).children(n.map(|n| n.to_string()));
                 let line = div()
                     .id(i)
                     .w_full()
@@ -442,7 +442,7 @@ impl Readest {
             .flex()
             .flex_col()
             .when(notes, |el| {
-                el.child(div().h_10().flex_none().px_3().flex().items_center().text_xs().text_color(t.text.opacity(0.6)).child(if count == 1 { "1 Annotation".into() } else { format!("{count} Annotations") }))
+                el.child(div().h_10().flex_none().px_3().flex().items_center().text_xs().text_color(t.faint(0.6)).child(if count == 1 { "1 Annotation".into() } else { format!("{count} Annotations") }))
             })
             .child(div().relative().flex_1().min_h_0().child(lines.size_full()).child(ui::scroll_bar("rows-bar", Scroll::List(state), &t)))
     }
@@ -460,17 +460,17 @@ impl Readest {
             } else {
                 "No results found"
             };
-            return middle().justify_start().pt_8().text_color(t.text.opacity(0.6)).child(text).into_any_element();
+            return middle().justify_start().pt_8().text_color(t.faint(0.6)).child(text).into_any_element();
         }
         let (name, title) = if side.tab == Tab::Notes { ("PiHighlighterFill", "No Annotations") } else { ("RiBookmark3Line", "No Bookmarks") };
         middle()
-            .child(icon(name, 96., t.text.opacity(0.5)))
+            .child(icon(name, 96., t.faint(0.5)))
             .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child(title))
             .map(|el| {
                 if side.tab == Tab::Notes {
-                    el.child(div().mt_2().text_xs().text_color(t.text.opacity(0.6)).child("Select text to highlight it."))
+                    el.child(div().mt_2().text_xs().text_color(t.faint(0.6)).child("Select text to highlight it."))
                 } else {
-                    el.child(ui::plate("Bookmark This Page", t.text, t.base100).mt_4().h_9().on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark))))
+                    el.child(ui::plate("Bookmark This Page", t.text, t.base100, &t).mt_4().h_9().on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark))))
                 }
             })
             .into_any_element()
@@ -494,7 +494,7 @@ impl Readest {
                     .hover(move |s| s.bg(t.base300))
                     .child(icon("Triangle", 10., t.text).with_transformation(gpui::Transformation::rotate(gpui::percentage(if open { 0.25 } else { 0. }))))
                     .child(div().flex_1().min_w_0().truncate().child(title.clone()))
-                    .child(div().text_xs().text_color(t.text.opacity(0.6)).child(count.to_string()))
+                    .child(div().text_xs().text_color(t.faint(0.6)).child(count.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(r) = &mut this.reader {
                             if !r.side.closed.remove(&of) {
@@ -557,7 +557,7 @@ impl Readest {
             .child(div().size_5().flex_none().flex().items_center().justify_center().rounded_full().bg(t.text.opacity(0.1)).child(icon(
                 if !marked { "MdBookmarkBorder" } else if note.note.is_empty() { "PiHighlighterFill" } else { "PiNotePencil" },
                 12.,
-                t.text.opacity(0.6),
+                t.faint(0.6),
             )))
             .child(
                 div()

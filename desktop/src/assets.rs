@@ -17,20 +17,22 @@ macro_rules! icons {
 }
 
 icons! {
-    "BsPencilSquare" "FaCheck" "FaChevronDown" "FaSearch" "FiBookOpen" "FiChevronDown" "FiCopy" "FiMinus" "FiPlus"
-    "FiSearch" "HiOutlineFolder" "HiOutlineFolderMinus" "HiOutlineFolderPlus" "IoFileTray" "IoIosBuild" "IoIosList"
-    "IoMdCloseCircle" "IoMdExpand" "LiaCloudDownloadAltSolid" "LiaCloudUploadAltSolid" "LiaHandPointerSolid"
-    "LiaInfoCircleSolid" "LuFolderPlus" "MdArrowBack" "MdBookmarkBorder" "MdCheck" "MdCheckCircle"
-    "MdCheckCircleOutline" "MdClose" "MdCloudDownload" "MdCloudSync" "MdCloudUpload" "MdComment" "MdContentCopy"
-    "MdDelete" "MdInfoOutline" "MdMenu" "MdOpenInNew" "MdOutlineArrowOutward" "MdOutlineCancel"
-    "MdOutlineCloudDownload" "MdOutlineCloudUpload" "MdOutlineDelete" "MdOutlineMenu" "MdOutlinePushPin" "MdPushPin"
-    "MdRefresh" "MdSync" "MdSyncProblem" "MdZoomIn" "MdZoomOut" "PiBooks" "PiDotsThreeCircle"
-    "PiDotsThreeVerticalBold" "PiGear" "PiHighlighterFill" "PiMoon" "PiNotePencil" "PiPlus" "PiSelectionAll"
-    "PiSelectionAllFill" "PiSun" "PiUserCircle" "PiUserCircleCheck" "RiArrowGoBackLine" "RiArrowGoForwardLine"
-    "RiArrowLeftDoubleLine" "RiArrowLeftSLine" "RiArrowRightDoubleLine" "RiArrowRightSLine" "RiBookmark3Line"
-    "RiBookmarkFill" "RiBookmarkLine" "RiDashboardLine" "RiDeleteBinLine" "RiFontSize" "TbArrowAutofitWidth"
-    "TbCarouselVertical" "TbColumns1" "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "Triangle"
-    "VscLibrary" "VscSymbolColor" "WinClose" "WinMax" "WinMin" "WinRestore"
+    "BiPencil" "BsPencilSquare" "FaCheck" "FaChevronDown" "FaSearch" "FiBookOpen" "FiChevronDown" "FiCopy" "FiMinus"
+    "FiPlus" "FiSearch" "HiOutlineFolder" "HiOutlineFolderMinus" "HiOutlineFolderPlus" "IoFileTray" "IoIosBuild"
+    "IoIosList" "IoMdCloseCircle" "IoMdCloseCircleOutline" "IoMdExpand" "LiaCloudDownloadAltSolid"
+    "LiaCloudUploadAltSolid" "LiaHandPointerSolid" "LiaInfoCircleSolid" "LuFolderPlus" "MdAdd" "MdArrowBack"
+    "MdBookmarkBorder" "MdCheck" "MdCheckCircle" "MdCheckCircleOutline" "MdChevronLeft" "MdChevronRight" "MdClose"
+    "MdCloudDownload" "MdCloudSync" "MdCloudUpload" "MdCollectionsBookmark" "MdComment" "MdContentCopy" "MdDelete"
+    "MdEdit" "MdHeadphones" "MdHistory" "MdInfoOutline" "MdLibraryBooks" "MdMenu" "MdOpenInNew"
+    "MdOutlineArrowOutward" "MdOutlineCancel" "MdOutlineCloudDownload" "MdOutlineCloudUpload" "MdOutlineDelete"
+    "MdOutlineMenu" "MdOutlinePushPin" "MdPodcasts" "MdPushPin" "MdRefresh" "MdSync" "MdSyncProblem" "MdTaskAlt"
+    "MdZoomIn" "MdZoomOut" "PiBooks" "PiDotsThreeCircle" "PiDotsThreeVerticalBold" "PiGear" "PiHighlighterFill"
+    "PiMoon" "PiNotePencil" "PiPlus" "PiSelectionAll" "PiSelectionAllFill" "PiSun" "PiUserCircle" "PiUserCircleCheck"
+    "RiArrowGoBackLine" "RiArrowGoForwardLine" "RiArrowLeftDoubleLine" "RiArrowLeftSLine" "RiArrowRightDoubleLine"
+    "RiArrowRightSLine" "RiBookmark3Line" "RiBookmarkFill" "RiBookmarkLine" "RiDashboardLine" "RiDeleteBinLine"
+    "RiFontSize" "TbArrowAutofitWidth" "TbCarouselVertical" "TbColumns1" "TbColumns2" "TbLayoutSidebar"
+    "TbLayoutSidebarFilled" "TbSunMoon" "Triangle" "VscLibrary" "VscSymbolColor" "WinClose" "WinMax" "WinMin"
+    "WinRestore"
 }
 
 impl AssetSource for Assets {

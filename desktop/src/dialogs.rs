@@ -6,7 +6,7 @@ use crate::{
     field::{Field, Typed},
     settings::Tab,
     theme,
-    ui::{self, icon, row, shadow},
+    ui::{self, icon, row},
 };
 use gpui::{Anchor, AnyElement, Context, Div, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px, relative};
 use readest_core::{
@@ -26,6 +26,7 @@ pub enum Dialog {
     Transfers,
     About,
     Settings(Tab),
+    Bookshelves(Box<crate::bookshelves::Manager>),
 }
 
 pub struct Groups {
@@ -168,6 +169,7 @@ impl Readest {
             Dialog::Transfers => self.render_transfers(cx),
             Dialog::About => self.render_about(cx),
             Dialog::Settings(tab) => self.render_settings(*tab, window, cx),
+            Dialog::Bookshelves(m) => self.render_bookshelves(m, window, cx),
         })
     }
 
@@ -194,7 +196,7 @@ impl Readest {
                     .when(none, |el| el.text_color(t.quiet).child("Unknown")),
             )
         };
-        let part = |name: &'static str| div().w_full().mt_2().mb_3().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(t.quiet.opacity(0.85)).child(name);
+        let part = |name: &'static str| div().w_full().mt_2().mb_3().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(t.tint(t.quiet, 0.85)).child(name);
         let subjects = match book.meta("subject") {
             Some(v) if v.is_array() => v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_owned())).collect(),
             Some(v) => v.as_str().into_iter().flat_map(|s| s.split(',')).map(|s| s.trim().to_owned()).collect(),
@@ -219,7 +221,7 @@ impl Readest {
             .px_6()
             .pb_6()
             .child(
-                div().h(px(128.)).mb_6().flex().gap_10().child(self.render_cover(book, 87.4, true)).child(
+                div().h(px(128.)).mb_6().flex().gap_10().child(self.render_cover(book, 87.4)).child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -416,7 +418,7 @@ impl Readest {
             .w_auto()
             .bg(t.base200)
             .border_1()
-            .border_color(t.text.opacity(0.1))
+            .border_color(t.faint(0.1))
             .p_4()
             .gap_3()
             .child(div().text_center().font_weight(FontWeight::MEDIUM).child(format!("Set status for {count}")))
@@ -456,11 +458,11 @@ impl Readest {
                 .gap_3()
                 .rounded_lg()
                 .border_1()
-                .border_color(t.text.opacity(0.1))
+                .border_color(t.faint(0.1))
                 .bg(t.base100.opacity(0.6))
                 .cursor_pointer()
                 .child(div().flex_1().child(div().font_weight(FontWeight::MEDIUM).child(label)).child(div().text_xs().text_color(t.quiet).child(about)))
-                .child(div().size_5().rounded_full().border_1().border_color(t.text.opacity(0.5)).flex().items_center().justify_center().when(on, |el| {
+                .child(div().size_5().rounded_full().border_1().border_color(t.faint(0.5)).flex().items_center().justify_center().when(on, |el| {
                     el.child(div().size(px(10.)).rounded_full().bg(t.text))
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -493,11 +495,11 @@ impl Readest {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(ui::plate("Cancel", t.text, t.base100).h_8().px_3().on_click(cx.listener(|this, _, window, cx| {
+                    .child(ui::plate("Cancel", t.text, t.base100, &t).h_8().px_3().on_click(cx.listener(|this, _, window, cx| {
                         this.close_dialog(window, cx);
                         cx.notify();
                     })))
-                    .child(ui::plate(if device_only { "Remove" } else { "Delete" }, theme::hsla(0xffbf00), theme::hsla(0x2b1d00)).h_8().px_3().on_click(cx.listener(
+                    .child(ui::plate(if device_only { "Remove" } else { "Delete" }, theme::hsla(0xffbf00), theme::hsla(0x2b1d00), &t).h_8().px_3().on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.close_dialog(window, cx);
                             this.delete_books(&books, device_only, cx);
@@ -546,7 +548,7 @@ impl Readest {
                         .flex_1()
                         .min_w_0()
                         .child(div().truncate().font_weight(FontWeight::MEDIUM).child(x.title.clone()))
-                        .child(state.text_xs().text_color(t.text.opacity(0.6)))
+                        .child(state.text_xs().text_color(t.faint(0.6)))
                         .when(x.done < 1. && x.failed.is_none(), |el| {
                             el.child(div().mt_1().h(px(6.)).rounded_full().overflow_hidden().bg(t.base300).child(div().h_full().w(relative(x.done)).bg(t.primary)))
                         }),
@@ -580,7 +582,7 @@ impl Readest {
                     .overflow_y_scroll()
                     .p_2()
                     .children(lines)
-                    .when(self.transfers.is_empty(), |el| el.child(div().pt_16().text_center().text_color(t.text.opacity(0.6)).child(none))),
+                    .when(self.transfers.is_empty(), |el| el.child(div().pt_16().text_center().text_color(t.faint(0.6)).child(none))),
             )
             .child(div().px_4().border_t_1().border_color(t.base300).min_h(px(56.)).flex().items_center().child(row(
                 "Upload books when they are added",
@@ -624,7 +626,7 @@ fn pill(label: &'static str, color: gpui::Hsla) -> gpui::Stateful<Div> {
         .bg(color.opacity(0.15))
         .text_color(color)
         .font_weight(FontWeight::MEDIUM)
-        .shadow(shadow(1., 2., 0.05))
+        .shadow(ui::shadow(1., 2., 0.05))
         .cursor_pointer()
         .hover(|s| s.opacity(0.8))
         .child(label)

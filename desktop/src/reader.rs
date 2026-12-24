@@ -7,7 +7,7 @@ use crate::{
     field::{Field, Typed},
     sidebar::{Side, Tab},
     theme::{self, Theme, bytes},
-    ui::{self, icon, item, rule, shadow},
+    ui::{self, Raised, icon, item, rule, shadow},
 };
 use futures::{StreamExt, channel::mpsc as news};
 use gpui::{
@@ -17,7 +17,7 @@ use gpui::{
 };
 use readest_core::{
     epub::TocItem,
-    library::{Book, Note, lock},
+    library::{Book, Note, Settings, lock},
     reader::{self, Ask, Page, Popup, Selection, Shown, Tell, Under},
     section::Image,
     style::{Geometry, PageStyle},
@@ -83,6 +83,7 @@ pub struct Reader {
     slide: Option<f32>,
     number: Option<Entity<Field>>,
     pub side: Side,
+    pub negatives: crate::page::Negatives,
     _news: Task<()>,
 }
 
@@ -122,7 +123,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), fixed: false, notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, press: None, wheel: (0., None), glide: (0., Instant::now()), near: false,
-            bars: false, hint: None, way: None, slide: None, number: None, side: Side::new(window, cx), _news: news,
+            bars: false, hint: None, way: None, slide: None, number: None, side: Side::new(window, cx), negatives: Default::default(), _news: news,
         })
     }
 
@@ -178,7 +179,8 @@ impl Readest {
             ink: bytes(t.ink),
             link: bytes(t.link),
             dark: t.dark,
-            settings: self.settings.clone(),
+            // What is of the library is not the page's to be laid out anew for.
+            settings: Settings { replicas: Default::default(), synced_at: 0, last_synced_at_books: 0, ..self.settings.clone() },
         }
     }
 
@@ -210,6 +212,8 @@ impl Readest {
                         });
                     }));
                 }
+                let kept = |id: &gpui::ImageId| page.tiles.iter().chain(page.note.iter().flat_map(|n| &n.tiles)).any(|t| t.image.id == *id);
+                r.negatives.borrow_mut().retain(|id, _| kept(id));
                 r.page = Some(Arc::from(page));
                 if r.chosen.is_some() && r.shown().is_none() {
                     (r.chosen, r.reading, r.writing) = (None, false, None);
@@ -529,7 +533,7 @@ impl Readest {
                             }),
                         ),
                     )
-                    .child(div().absolute().top_0().bottom_0().left_0().shadow(shadow(0., 24., 0.2)).child(side))
+                    .child(div().absolute().top_0().bottom_0().left_0().raised(&t, 0., 24., 0.2).child(side))
                 })
             }
         })
@@ -592,7 +596,7 @@ impl Readest {
             .px(px(if self.beside() > 0. { 22. } else { 12. }))
             .pr_4()
             .bg(t.base100)
-            .shadow(shadow(1., 2., 0.05))
+            .map(|el| if t.eink { el.border_b_1().border_color(t.text) } else { el.shadow(shadow(1., 2., 0.05)) })
             .flex()
             .items_center()
             .when(Self::room(window).width >= px(640.) && self.page_room(window) >= 350., |el| {
@@ -779,7 +783,7 @@ impl Readest {
             .h(px(FOOTER))
             .px_4()
             .bg(t.base100)
-            .shadow(shadow(-1., 2., 0.05))
+            .map(|el| if t.eink { el.border_t_1().border_color(t.text) } else { el.shadow(shadow(-1., 2., 0.05)) })
             .flex()
             .items_center()
             .gap_4()
@@ -946,7 +950,7 @@ impl Readest {
                     .rounded(px(12.))
                     .bg(t.base200)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .shadow(shadow(10., 15., 0.12))
+                    .raised(&t, 10., 15., 0.12)
                     .child(div().id("way back").px_3().max_w(px(420.)).truncate().cursor_pointer().child(label).on_click(go))
                     .child(div().id("wave").px_2().cursor_pointer().child(icon("MdClose", 18., t.text)).on_click(close)),
             ),
