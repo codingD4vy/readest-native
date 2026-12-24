@@ -5153,6 +5153,7 @@ dependencies = [
  "blitz-paint",
  "blitz-traits",
  "cpal",
+ "data-url",
  "fastrand",
  "hayro",
  "hypher",

@@ -172,7 +172,7 @@ pub fn keys(keys: &'static str, t: &Theme) -> Div {
 }
 
 pub fn switch(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
-    let color = if on { t.text } else { t.faint(0.5) };
+    let t = *t;
     div()
         .id(label)
         .role(Role::Switch)
@@ -181,16 +181,28 @@ pub fn switch(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
         .w(px(48.))
         .h_6()
         .flex_none()
-        .px(px(3.))
-        .flex()
-        .items_center()
-        .when(on, |d| d.justify_end())
-        .rounded_full()
-        .border_1()
-        .border_color(color)
         .cursor_pointer()
-        // On ink the knob is hollow when it is off.
-        .child(div().size_5().rounded_full().map(|el| if t.eink && !on { el.border_1().border_color(color) } else { el.bg(color) }))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |b, _, window, cx| {
+                    // daisyUI's times: the knob slides in 0.2 s, its color follows in 0.3.
+                    let moves = window.use_keyed_state("knob", cx, |_, _| (Fade::eased(200., on), Fade::eased(300., on)));
+                    let ((at, slides), (strong, fades)) = moves.update(cx, |m, _| (m.0.show(on), m.1.show(on)));
+                    if (slides || fades) && !t.eink {
+                        window.request_animation_frame();
+                    }
+                    let (at, strong) = if t.eink { (on as u8 as f32, on as u8 as f32) } else { (at, strong) };
+                    let color = t.text.opacity(0.5 + 0.5 * strong);
+                    window.paint_quad(fill(b, color.opacity(0.)).corner_radii(b.size.height / 2.).border_widths(px(1.)).border_color(color));
+                    let knob = Bounds::new(b.origin + point(px(4. + 20. * at), px(2.)), size(px(20.), px(20.)));
+                    // On ink the knob is hollow when it is off.
+                    let knob = fill(knob, if t.eink && !on { color.opacity(0.) } else { color }).corner_radii(px(10.));
+                    window.paint_quad(if t.eink && !on { knob.border_widths(px(1.)).border_color(color) } else { knob });
+                },
+            )
+            .size_full(),
+        )
 }
 
 /// A list of settings on a card, a line between each two.

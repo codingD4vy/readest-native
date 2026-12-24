@@ -8,11 +8,13 @@ use crate::{
     epub::{self, Book},
     footnote::{self, Reference},
     style::{self, Geometry, PageStyle},
+    tint::{self, Tint},
 };
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{BaseDocument, DocumentConfig, FontContext, NodeId, Point, StyleThreading, node::NodeData};
 use blitz_html::HtmlDocument;
+use peniko::Blob;
 use blitz_traits::{
     net::{NetHandler, NetProvider, Request},
     shell::{ColorScheme, Viewport},
@@ -81,12 +83,51 @@ fn url_path(url: &str) -> Option<String> {
 impl NetProvider for Files {
     fn fetch(&self, _doc: usize, request: Request, handler: Box<dyn NetHandler>) {
         let url = request.url.to_string();
+        if url.starts_with("data:") {
+            // In the page itself, so nothing is asked for.
+            let data = data_url::DataUrl::process(&url).ok().and_then(|d| Some(d.decode_to_vec().ok()?.0));
+            return match data {
+                Some(data) => handler.bytes(url, data.into()),
+                None => handler.error(url, "damaged".into()),
+            };
+        }
         match url_path(&url).ok_or_else(|| "blocked".to_owned()).and_then(|p| self.book.read(&p)) {
             Ok(css) if url.split(['?', '#']).next().is_some_and(|u| u.to_lowercase().ends_with(".css")) => {
                 handler.bytes(url, style::adapt(&epub::decode(&css), &self.style, self.width).into_bytes().into());
             }
+            Ok(svg) if url.split(['?', '#']).next().is_some_and(|u| u.to_lowercase().ends_with(".svg")) => {
+                let source = epub::decode(&svg);
+                let bytes = match Tint::of_svg(&source, &self.style) {
+                    Some(tint) => tint.svg(&source, &self.style).into_bytes(),
+                    None => svg,
+                };
+                handler.bytes(url, bytes.into());
+            }
             Ok(bytes) => handler.bytes(url, bytes.into()),
             Err(e) => handler.error(url, e),
+        }
+    }
+}
+
+/// Gives a chapter's pictures the colors they have on this paper.
+fn tint_pictures(doc: &mut HtmlDocument, style: &PageStyle) {
+    let images = doc.query_selector_all("img").unwrap_or_default().to_vec();
+    // One used often is worked on once.
+    let mut done: Vec<(u64, Tint, Blob<u8>)> = Vec::new();
+    for img in images {
+        let picture = |doc: &HtmlDocument| doc.get_node(img)?.element_data()?.raster_image_data().cloned();
+        let Some(picture) = picture(doc) else { continue };
+        let Some(tint) = Tint::of(Dom(doc), img, style, || tint::is_monochrome(picture.data.as_ref(), picture.width, picture.height)) else { continue };
+        let data = match done.iter().find(|d| d.0 == picture.data.id() && d.1 == tint) {
+            Some(d) => d.2.clone(),
+            None => {
+                let data = Blob::new(Arc::new(tint.picture(picture.data.as_ref())));
+                done.push((picture.data.id(), tint, data.clone()));
+                data
+            }
+        };
+        if let Some(p) = doc.get_node_mut(img).and_then(|n| n.element_data_mut()).and_then(|e| e.raster_image_data_mut()) {
+            p.data = data;
         }
     }
 }
@@ -182,6 +223,7 @@ impl Section {
                 break;
             }
         }
+        tint_pictures(&mut doc, style);
         // Tiles and strips end on whole device pixels, or the letters of the next would be drawn differently.
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
         let height = strip.map_or(style.height, |length| length.min((style.height * style.scale).round() / style.scale));

@@ -868,3 +868,56 @@ fn a_pdf_is_read_aloud() {
     drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A picture of one color, as a PNG in a chapter.
+fn png(color: [u8; 4], size: u32) -> String {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(size, size, image::Rgba(color)).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner().iter().map(|b| format!("%{b:02x}")).collect()
+}
+
+#[test]
+fn pictures_are_inverted_in_the_dark() {
+    let (red, black) = (png([200, 40, 40, 255], 100), png([0, 0, 0, 255], 20));
+    let page = format!("<p>One</p><p><img src='data:image/png,{red}'/></p><p>A <img class='letter' src='data:image/png,{black}'/> in a line</p>");
+    let path = made(&[&page], "p { margin: 0 } p, p * { color: #345 }");
+    let book = Arc::new(Book::open(&path).unwrap());
+    let painted = |change: fn(&mut PageStyle)| {
+        let mut style = PageStyle { dark: true, paper: [34; 3], ink: [224; 3], ..style() };
+        change(&mut style);
+        Section::load(&book, 0, &style, &reader::fonts()).unwrap().paint(0).pixels
+    };
+    // The most colorful pixel there is.
+    let middle = |change| painted(change).chunks(4).max_by_key(|p| p[0].abs_diff(p[1])).unwrap().to_vec();
+    let has = |change, color: [u8; 4]| painted(change).chunks(4).filter(|p| *p == color).count() > 150;
+    assert_eq!(middle(|_| ())[..3], [200, 40, 40]);
+    assert_eq!(middle(|s| s.settings.invert_img_color_in_dark = true)[..3], [55, 215, 215]);
+    // A letter that is a picture has the ink's color in the dark, and is as it is by day.
+    assert!(has(|_| (), [224, 224, 224, 255]) && !has(|_| (), [0, 0, 0, 255]));
+    assert!(has(|s| s.dark = false, [0, 0, 0, 255]));
+}
+
+#[test]
+fn a_pdf_is_inverted_in_the_dark() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(PAPER)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let paper = |change: fn(&mut PageStyle)| {
+        let mut style = PageStyle { dark: true, paper: [34; 3], ink: [224; 3], ..style() };
+        change(&mut style);
+        style
+    };
+    let ui = open(&mut shelf, &hash, paper(|_| ()));
+    let of = |p: &Page<Arc<Image>>| {
+        let lightest = p.tiles[0].image.pixels.chunks(4).map(|p| p[0]).max();
+        (p.tiles[0].paper.unwrap(), lightest.unwrap() > 200)
+    };
+    // As it is; then light on black, at once; and in the theme's colors.
+    assert_eq!(of(&ui.page()), ([255; 3], false));
+    assert_eq!(of(&ui.ask(Ask::Style(Box::new(paper(|s| s.settings.invert_img_color_in_dark = true))))), ([0; 3], true));
+    assert_eq!(of(&ui.ask(Ask::Style(Box::new(paper(|s| s.settings.apply_theme_to_p_d_f = true))))), ([34; 3], true));
+    ui.close();
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
+}

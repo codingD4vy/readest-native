@@ -18,5 +18,6 @@ pub mod shelf;
 pub mod speech;
 pub mod style;
 pub mod sync;
+mod tint;
 
 pub type Result<T> = std::result::Result<T, String>;

@@ -615,12 +615,14 @@ impl<'a, P: Clone> Reader<'a, P> {
             Doc::Epub(_) => {
                 let g = Geometry::new(style);
                 let sheet = style::sheet(style, &g);
-                format!("{g:?} {} {} {} {} {} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
+                // What its pictures are drawn with is in no sheet.
+                let colors = (style.paper, style.ink, s.invert_img_color_in_dark, s.override_color);
+                format!("{g:?} {} {} {} {} {} {colors:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
             }
             Doc::Pdf { .. } => format!(
                 "{} {} {} {} {} {} {} {} {:?}",
                 style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
-                s.apply_theme_to_p_d_f.then_some((style.paper, style.ink)),
+                (s.apply_theme_to_p_d_f.then_some((style.paper, style.ink)), style.dark && s.invert_img_color_in_dark),
             ),
         }
     }
@@ -1572,6 +1574,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let screen = self.screen(at)?;
         let scale = self.places(&screen).get(screen.iter().position(|a| *a == at).unwrap_or(0)).map_or(1.0, |p| p.1) * self.style.scale;
         let colors = self.style.settings.apply_theme_to_p_d_f.then_some((self.style.paper, self.style.ink));
+        let invert = self.style.dark && self.style.settings.invert_img_color_in_dark;
         let (image, paper) = match &mut self.doc {
             Doc::Epub(_) => {
                 let image = self.section(at.0)?.paint(at.1);
@@ -1579,8 +1582,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 (image, paper)
             }
             Doc::Pdf { painter, .. } => {
-                let mut image = painter.paint(at.0, scale, colors);
-                let paper = colors.map_or([255; 3], |c| c.0);
+                let mut image = painter.paint(at.0, scale, colors, invert);
+                let paper = colors.map_or([if invert { 0 } else { 255 }; 3], |c| c.0);
                 take_out_paper(&mut image, paper);
                 (image, Some(paper))
             }

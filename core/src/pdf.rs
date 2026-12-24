@@ -52,7 +52,7 @@ pub fn info(path: &Path) -> Result<Info> {
     let text = |t: &Option<Box<[u8]>>| t.as_deref().map(text_string).unwrap_or_default().trim().to_owned();
     let about = pdf.file.metadata();
     let (width, height) = pdf.size(0);
-    let page = Painter::new(&pdf).paint(0, (400.0 / width).min(600.0 / height), None);
+    let page = Painter::new(&pdf).paint(0, (400.0 / width).min(600.0 / height), None, false);
     let mut cover = std::io::Cursor::new(Vec::new());
     let encoder = image::codecs::png::PngEncoder::new(&mut cover);
     let encoded = image::ImageEncoder::write_image(encoder, &page.pixels, page.width, page.height, image::ExtendedColorType::Rgba8);
@@ -103,6 +103,17 @@ impl Pdf {
         reader.text
     }
 
+    /// Where a page's pictures are, in points.
+    fn pictures(&self, page: usize) -> Vec<kurbo::Rect> {
+        let page = &self.file.pages()[page];
+        let (width, height) = page.render_dimensions();
+        let area = kurbo::Rect::new(0.0, 0.0, width.into(), height.into());
+        let (cache, mut found) = (InterpreterCache::new(), Pictures::default());
+        let mut context = Context::new(page.initial_transform(true).to_kurbo(), area, &cache, page.xref(), InterpreterSettings::default());
+        interpret_page(page, &mut context, &mut found);
+        found.0
+    }
+
     /// The link at a point of a page, in points. One inside the book leads to a page's number.
     pub fn link_at(&self, page: usize, x: f32, y: f32) -> Option<Link> {
         let at = &self.file.pages()[page];
@@ -138,7 +149,8 @@ impl<'a> Painter<'a> {
     }
 
     /// A page at `scale` pixels a point: as it is, or in the theme's background and text colors.
-    pub fn paint(&mut self, page: usize, scale: f32, colors: Option<([u8; 3], [u8; 3])>) -> Image {
+    /// With `invert` its pictures are part of that; on their own, everything is light on dark.
+    pub fn paint(&mut self, page: usize, scale: f32, colors: Option<([u8; 3], [u8; 3])>, invert: bool) -> Image {
         // The cache only grows.
         self.painted += 1;
         if self.painted % 100 == 0 {
@@ -151,7 +163,19 @@ impl<'a> Painter<'a> {
         let painted = render(&self.pdf.file.pages()[page], &self.cache, &InterpreterSettings::default(), &render_settings, &settings);
         let mut pixels = painted.data_as_u8_slice().to_vec();
         if let Some((paper, ink)) = colors {
+            let (width, height) = (usize::from(painted.width()), usize::from(painted.height()));
+            // Photos stay as they are; a picture as large as half the page is a scan of it.
+            let keep = if invert { Vec::new() } else { kept(&self.pdf.pictures(page), scale, width, height) };
+            let rows = |r: &[usize; 4]| { let [x0, y0, x1, y1] = *r; (y0..y1).map(move |y| (y * width + x0) * 4..(y * width + x1) * 4) };
+            let photos: Vec<Vec<u8>> = keep.iter().map(|r| rows(r).flat_map(|row| pixels[row].to_vec()).collect()).collect();
             recolor(&mut pixels, paper, ink);
+            for (r, photo) in keep.iter().zip(&photos) {
+                for (row, was) in rows(r).zip(photo.chunks((r[2] - r[0]) * 4)) {
+                    pixels[row].copy_from_slice(was);
+                }
+            }
+        } else if invert {
+            crate::tint::invert_page(&mut pixels);
         }
         Image { width: painted.width().into(), height: painted.height().into(), opaque: true, pixels }
     }
@@ -364,6 +388,54 @@ impl<'a> Device<'a> for TextReader {
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode, _: bool, _: bool) {}
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
+}
+
+/// Notes down where a page's pictures are.
+#[derive(Default)]
+struct Pictures(Vec<kurbo::Rect>);
+
+impl<'a> Device<'a> for Pictures {
+    fn draw_image(&mut self, image: PdfImage<'a, '_>, props: ImageDrawProps<'a>) {
+        // A stencil is ink, and takes the ink's color.
+        if let PdfImage::Raster(image) = image {
+            self.0.push(props.transform.transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, image.width().into(), image.height().into())));
+        }
+    }
+    fn draw_glyph_run(&mut self, _: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {}
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode, _: bool, _: bool) {}
+    fn pop_clip(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+}
+
+/// The pictures that keep their colors, in whole pixels: left, top, right, bottom. Those that meet
+/// edge to edge are one, or a line of paper would show between them (Readest's pdf.js).
+fn kept(pictures: &[kurbo::Rect], scale: f32, width: usize, height: usize) -> Vec<[usize; 4]> {
+    let mut all: Vec<[f64; 4]> = pictures.iter().map(|r| [r.x0, r.y0, r.x1, r.y1].map(|v| v * f64::from(scale)))
+        .filter(|r| (r[2] - r[0]) * (r[3] - r[1]) < 0.5 * (width * height) as f64)
+        .collect();
+    let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+    'again: loop {
+        for i in 0..all.len() {
+            for j in 0..all.len() {
+                let (a, b) = (all[i], all[j]);
+                let stacked = near(a[0], b[0]) && near(a[2], b[2]) && a[1] <= b[3] + 0.5 && b[1] <= a[3] + 0.5;
+                let beside = near(a[1], b[1]) && near(a[3], b[3]) && a[0] <= b[2] + 0.5 && b[0] <= a[2] + 0.5;
+                if i != j && (stacked || beside) {
+                    all[i] = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+                    all.swap_remove(j);
+                    continue 'again;
+                }
+            }
+        }
+        break;
+    }
+    // Inward: a pixel on the edge is part paper.
+    let whole = |v: f64, most: usize| v.clamp(0.0, most as f64) as usize;
+    all.iter().map(|r| [whole(r[0].ceil(), width), whole(r[1].ceil(), height), whole(r[2].floor(), width), whole(r[3].floor(), height)])
+        .filter(|r| r[2] > r[0] && r[3] > r[1])
+        .collect()
 }
 
 /// Finds which page something in the document leads to.

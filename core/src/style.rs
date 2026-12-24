@@ -230,9 +230,6 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
             blockquote { background-color: transparent; }
             ";
     }
-    if style.dark && s.invert_img_color_in_dark {
-        css += "img { filter: invert(100%); } ";
-    }
     if s.override_color {
         css += &format!(
             "section, aside, blockquote, article, nav, header, footer, main, figure, div, p, font, h1, h2, h3, h4,

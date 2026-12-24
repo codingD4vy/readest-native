@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 type Bezier = (f32, f32, f32, f32);
 const EASE_OUT: Bezier = (0., 0., 0.58, 1.);
+/// CSS's `ease`.
+const EASE: Bezier = (0.25, 0.1, 0.25, 1.);
 /// Tailwind's own.
 const TAILWIND: Bezier = (0.4, 0., 0.2, 1.);
 
@@ -50,11 +52,17 @@ pub struct Fade {
     on: bool,
     since: Option<Instant>,
     lasts: f32,
+    curve: Bezier,
 }
 
 impl Fade {
     pub fn new(lasts: f32) -> Self {
-        Self { from: 0., on: false, since: None, lasts }
+        Self { from: 0., on: false, since: None, lasts, curve: TAILWIND }
+    }
+
+    /// One that is there already, or not, and moves with CSS's `ease`.
+    pub fn eased(lasts: f32, on: bool) -> Self {
+        Self { on, curve: EASE, ..Self::new(lasts) }
     }
 
     /// How much it shows, and whether that changes still.
@@ -74,7 +82,7 @@ impl Fade {
         // As in CSS, what has only part of the way takes only part of the time.
         let lasts = self.lasts * (to - self.from).abs();
         match self.since.map(|s| part(s, 0., lasts.max(1.))) {
-            Some(t) if t < 1. => (self.from + (to - self.from) * curve(TAILWIND, t), true),
+            Some(t) if t < 1. => (self.from + (to - self.from) * curve(self.curve, t), true),
             _ => (to, false),
         }
     }
