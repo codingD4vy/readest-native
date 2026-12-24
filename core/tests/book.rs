@@ -457,8 +457,10 @@ fn pdfs_have_text_highlights_and_contents() {
         id: "theirs".into(), kind: "annotation".into(), cfi: "epubcfi(/6/4!/4/4,/20/1:0,/20/1:9)".into(),
         text: Some("REFERENCES".into()), updated_at: 9, ..Note::default()
     }]);
-    let page = open(&mut shelf, &hash, style()).page();
+    let ui = open(&mut shelf, &hash, style());
+    let page = ui.page();
     assert_eq!((page.number, page.highlights.len(), page.highlights[0].id.as_str()), (2, 1, "theirs"));
+    ui.close(); // Windows doesn't delete a file that is open
     drop(shelf); // it saves
     std::fs::remove_dir_all(dir).unwrap();
 }

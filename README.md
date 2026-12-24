@@ -11,7 +11,7 @@ Readest without a browser, in Rust: its library, reader, settings and sync, for 
 ## Build
 
 ```sh
-./vendor.sh                                 # once: fetches the page engine and patches it
+sh vendor.sh                                # once: fetches the page engine and patches it
 cargo run --release -p readest-native       # or: ... -p readest-native -- book.epub
 cargo test --release
 ```

@@ -4,7 +4,8 @@
 # before the first build: vendor/ is not committed. The last patch is this project's: hyphenation, and text widths rounded up.
 set -e
 cd "$(dirname "$0")"; P=$PWD/patches; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-at() { git init -q "$3"; git -C "$3" fetch -q --depth 1 "$1" "$2"; git -C "$3" -c advice.detachedHead=false checkout -q FETCH_HEAD; }
+# On Windows Git may change line endings, and then no patch fits.
+at() { git init -q "$3"; git -C "$3" config core.autocrlf false; git -C "$3" config core.longpaths true; git -C "$3" fetch -q --depth 1 "$1" "$2"; git -C "$3" -c advice.detachedHead=false checkout -q FETCH_HEAD; }
 at https://github.com/DioxusLabs/blitz f9d0e8c76a5fd9ca10d426ac2c065a4f2ecaecb3 "$T/blitz"
 at https://github.com/servo/stylo 2dca34592ced37c6aa01733e94206a767194cf9d "$T/stylo"
 at https://github.com/DioxusLabs/taffy fca167cf659b8bf48019d0dea90624109a78103f "$T/taffy"
