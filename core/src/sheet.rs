@@ -56,10 +56,15 @@ pub fn markdown(text: &str) -> String {
 
 /// `html` as wide as `width` CSS px, painted at `scale`.
 pub fn sheet(html: &str, width: f32, scale: f32, dark: bool, fonts: &FontContext, files: Files) -> Sheet {
+    sheet_of("", html, width, scale, dark, fonts, files)
+}
+
+/// The same of something at `path`, which its links start from.
+pub fn sheet_of(path: &str, html: &str, width: f32, scale: f32, dark: bool, fonts: &FontContext, files: Files) -> Sheet {
     let size = |v: f32| (v * scale).round() as u32;
     let config = DocumentConfig {
         viewport: Some(Viewport::new(size(width), size(PART), scale, if dark { ColorScheme::Dark } else { ColorScheme::Light })),
-        base_url: Some(ORIGIN.into()),
+        base_url: Some(format!("{ORIGIN}{path}")),
         net_provider: Some(Arc::new(Own(files))),
         font_ctx: Some(fonts.clone()),
         style_threading: StyleThreading::Sequential,

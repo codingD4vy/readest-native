@@ -31,7 +31,7 @@ const READ: &[&str] = &[
 /// A view's there, though here one book can't have its own.
 const VIEW_TOO: &[&str] = &["ttsRate", "ttsSentenceGap", "ttsParagraphGap", "ttsPauseAfterSentence"];
 /// Only this app has these where it has them.
-const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryThemeColor", "ttsPreferredVoices", "ttsFavoriteVoices", "syncBooks"];
+const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryThemeColor", "ttsPreferredVoices", "ttsFavoriteVoices", "syncBooks", "paragraphFontScale", "flashing"];
 /// This device's: neither saved nor taken from a backup. Fonts and pictures have files, which a backup hasn't; services have keys, which
 /// are not to lie about in one.
 const DEVICE: &[&str] = &[

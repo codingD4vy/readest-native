@@ -124,7 +124,7 @@ impl Reading {
 }
 
 impl<P: Clone> Reader<'_, P> {
-    fn lines_of(&mut self, section: usize) -> Result<Vec<Arc<Line>>> {
+    pub(super) fn lines_of(&mut self, section: usize) -> Result<Vec<Arc<Line>>> {
         let lines = match &self.doc {
             Doc::Epub(book) => {
                 let lang = book.metadata.languages.first().cloned();
@@ -167,7 +167,7 @@ impl<P: Clone> Reader<'_, P> {
     }
 
     /// The first sentences at or after a section, and the section to go on with.
-    fn lines_from(&mut self, mut section: usize) -> Result<(Vec<Arc<Line>>, usize)> {
+    pub(super) fn lines_from(&mut self, mut section: usize) -> Result<(Vec<Arc<Line>>, usize)> {
         while section < self.sections_of_book() {
             let lines = self.lines_of(section)?;
             section += 1;
@@ -179,7 +179,7 @@ impl<P: Clone> Reader<'_, P> {
     }
 
     /// The sentence a place is in: the last to begin at or before it.
-    fn line_at(&mut self, lines: &[Arc<Line>], section: usize, place: In) -> Result<usize> {
+    pub(super) fn line_at(&mut self, lines: &[Arc<Line>], section: usize, place: In) -> Result<usize> {
         let order = match place { In::Epub(_) => self.section(section)?.reading_order(), In::Pdf(_) => HashMap::new() };
         let key = |at: In| match at { In::Epub(p) => (order.get(&p.node).copied().unwrap_or(0), p.offset), In::Pdf(at) => (0, at) };
         Ok(lines.iter().rposition(|l| l.section == section && l.whole().is_some_and(|w| key(w.0) <= key(place))).unwrap_or(0))
@@ -235,7 +235,7 @@ impl<P: Clone> Reader<'_, P> {
                 self.step(&mut r, line, on, sentence)?;
                 r.follows = true;
             }
-            Aloud::Back => (r.follows, r.seen) = (true, None),
+            Aloud::Back => (r.follows, r.seen, self.alone.away) = (true, None, false),
             Aloud::Mark { paragraph, style, color } => {
                 let of = |l: &Line| (l.section, l.block);
                 let here = of(&r.lines[line]);
@@ -309,10 +309,11 @@ impl<P: Clone> Reader<'_, P> {
 
     fn start_reading(&mut self, v: Voicing) -> Result<()> {
         self.aloud = None;
+        self.alone.away = false;
         let from = match self.selected.clone().filter(|_| v.selection) {
             Some(Part::Epub(section, a, _)) => Some((section, In::Epub(a))),
             Some(Part::Pdf(page, range)) => Some((page, In::Pdf(range.start))),
-            _ => None,
+            _ => self.alone.here,
         };
         let (section, place) = match (from, &self.doc) {
             (Some((section, place)), _) => (section, Some(place)),
@@ -381,6 +382,14 @@ impl<P: Clone> Reader<'_, P> {
             r.player.add(more);
         }
 
+        if self.alone.here.is_some() {
+            let line = r.lines[now.line].clone();
+            let within = now.word.clone().unwrap_or(0..line.text.len());
+            if let Some((place, _)) = line.places(within) {
+                let through = now.word.is_none().then(|| (&*line, now.at / r.player.lengths(now.line..now.line + 1)[0].0.max(0.1)));
+                self.alone_hears(line.section, place, through)?;
+            }
+        }
         let moved = r.place != (self.at, self.over);
         // A voice that tells its words has them marked, one that doesn't, the sentence.
         let word = now.word.clone().filter(|_| r.by_word);

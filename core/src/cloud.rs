@@ -483,13 +483,17 @@ impl Cloud {
 
     /// Sends a position. The cloud answers with another device's instead if that is newer to it.
     pub fn push_position(&self, of: Of, config: &Config) -> Answer<Vec<(String, Config)>> {
-        let row = json!({
+        let mut row = json!({
             "bookHash": of.hash, "metaHash": of.meta_hash,
             "progress": config.progress, "location": config.location, "updatedAt": config.updated_at,
             // KOReader's kind of position. Not known here, and an old one would mislead it.
             "xpointer": "",
             "baseUpdatedAts": config.sync.configs,
         });
+        // Left out, the cloud keeps what it has of it.
+        if let Some(place) = config.rest.get("rsvpPosition") {
+            row["rsvpPosition"] = place.clone();
+        }
         let answer = self.call("POST", "sync", Some(&json!({ "books": [], "configs": [row], "notes": [] })))?;
         Ok(answer["configs"].as_array().into_iter().flatten().filter_map(|r| position(parse(r)?)).collect())
     }

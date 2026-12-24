@@ -134,6 +134,8 @@ pub struct Reader {
     pub ruler: crate::ruler::Ruler,
     pub links: crate::integrations::Links,
     pub notebook: crate::notebook::Notebook,
+    /// A paragraph or a word is seen by itself.
+    pub solo: Option<crate::solo::Solo>,
     /// What is replaced in the book, in every book or in this.
     pub rules: Vec<readest_core::proofread::Rule>,
     _news: Task<()>,
@@ -196,7 +198,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), rules, _news: news,
+            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, rules, _news: news,
         })
     }
 
@@ -306,7 +308,7 @@ impl Readest {
     pub fn page_style(&self, window: &Window) -> PageStyle {
         let room = Self::room(window);
         let t = Theme::of(&self.settings, true, window);
-        let mut settings = Settings { replicas: Default::default(), synced_at: 0, last_synced_at_books: 0, ..self.settings.clone() };
+        let mut settings = Settings { replicas: Default::default(), flashing: Default::default(), paragraph_font_scale: 1., synced_at: 0, last_synced_at_books: 0, ..self.settings.clone() };
         if let Some(r) = &self.reader {
             settings.proofread_rules = r.rules.clone();
         }
@@ -444,6 +446,7 @@ impl Readest {
                 self.place_moved();
             }
             Tell::Synced => self.hint("Reading Progress Synced", cx),
+            tell @ (Tell::Alone { .. } | Tell::Flashes { .. } | Tell::Flashed(_)) => self.solo_told(tell, cx),
             tell @ (Tell::KoWhere(..) | Tell::KoRemote { .. }) => self.linked(tell, cx),
             Tell::Failed(e) => {
                 // One that never showed a page didn't open: back to the shelf.
@@ -517,6 +520,8 @@ impl Readest {
                 self.set(|s| s.is_side_bar_visible = true);
             }
             "onReloadPage" => self.ask(Ask::Reload),
+            "onToggleParagraphMode" => self.toggle_paragraph(cx),
+            "onStartRSVP" => self.speed_read(cx),
             "onToggleNotebook" => self.toggle_notebook(cx),
             "onToggleSideBar" => self.set(|s| s.is_side_bar_visible = !s.is_side_bar_visible),
             "onOpenTableOfContents" => {
@@ -840,6 +845,7 @@ impl Readest {
     pub fn render_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (style, shows) = (self.page_style(window), self.shows());
         let t = self.theme;
+        self.speed_entry(window, cx);
         let r = self.reader.as_mut().expect("an open book");
         if style != r.style {
             r.style = style.clone();
@@ -942,6 +948,7 @@ impl Readest {
         })
         .children(edge)
         .children(over)
+        .children(self.render_solo(window, cx))
     }
 
     /// What the header and the footer say.
@@ -1394,6 +1401,11 @@ impl Readest {
                 el.child(self.pick("Apply Theme Colors", ui::check(themed), cx, move |this, _, _| this.set(|s| s.apply_theme_to_p_d_f = !themed)))
             })
             .child(rule(&t).bg(t.base300))
+            .when(!r.fixed, |el| {
+                el.child(self.pick("Paragraph Mode", "", cx, |this, _, cx| this.toggle_paragraph(cx)).child(ui::keys("Shift+P", &t)))
+                    .child(self.pick("Speed Reading Mode", "", cx, |this, _, cx| this.speed_read(cx)).child(ui::keys("Shift+V", &t)))
+                    .child(rule(&t).bg(t.base300))
+            })
             .when(r.fixed, |el| {
                 let (label, mark) = toggled("Webtoon Mode", webtoon);
                 el.child(self.pick(label, mark, cx, move |this, _, _| {
@@ -1411,6 +1423,7 @@ impl Readest {
                     let (label, mark) = toggled("Trim White Margins", trim);
                     self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.trim_p_d_f_margins = !trim)).min_h_11()
                 })
+                .child(self.pick("Speed Reading Mode", "", cx, |this, _, cx| this.speed_read(cx)).child(ui::keys("Shift+V", &t)))
                 .child(rule(&t).bg(t.base300))
             })
             .child(if self.account.is_some() {

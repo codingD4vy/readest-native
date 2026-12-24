@@ -24,7 +24,7 @@ const LINE: f32 = 40.;
 type Set = fn(&mut Settings, String);
 
 /// What the interface knows a font by. Bitter's file starts at its thinnest; the covers' is as it is read.
-fn face(name: &SharedString) -> SharedString {
+pub fn face(name: &SharedString) -> SharedString {
     if *name == "Bitter" { "Bitter Cover".into() } else { name.clone() }
 }
 

@@ -526,6 +526,9 @@ impl Worker {
                     // Seen before: the reader has been there, and is where they are now for a reason.
                     if !config.sync.configs.contains(&theirs.updated_at) {
                         config.sync.saw(theirs.updated_at);
+                        if let Some(v) = theirs.rest.get("rsvpPosition").filter(|v| v.is_object()) {
+                            config.rest.insert("rsvpPosition".into(), v.clone());
+                        }
                         let ahead = |l: &String| library::is_ahead(l, config.location.as_deref());
                         if theirs.location.as_ref().is_some_and(ahead) {
                             place = Some(theirs);

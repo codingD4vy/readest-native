@@ -24,7 +24,7 @@ const fn action(id: &'static str, keys: &'static [&'static str], label: &'static
 const SECTIONS: [&str; 7] = ["General", "Navigation", "Text to Speech", "Selection", "Zoom", "Window", "Notes"];
 
 /// In the order they are asked: the first that has something to do does it.
-pub const ACTIONS: [Action; 51] = [
+pub const ACTIONS: [Action; 53] = [
     action("onSwitchSideBar", &["ctrl+Tab", "alt+Tab"], "Switch Sidebar Tab", "General"),
     action("onToggleSideBar", &["s"], "Toggle Sidebar", "General"),
     action("onOpenTableOfContents", &[], "Toggle Table of Contents", "General"),
@@ -43,6 +43,8 @@ pub const ACTIONS: [Action; 51] = [
     action("onTTSHighlightSentence", &["shift+m"], "Highlight Current Sentence", "Text to Speech"),
     action("onTTSHighlightParagraph", &[], "Highlight Current Paragraph", "Text to Speech"),
     action("onToggleAutoScroll", &["shift+a"], "Toggle Auto Scroll", "General"),
+    action("onToggleParagraphMode", &["shift+p"], "Toggle Paragraph Mode", "General"),
+    action("onStartRSVP", &["shift+v"], "Speed Reading Mode", "General"),
     action("onToggleToolbar", &["Enter"], "Toggle Toolbar", "General"),
     action("onHighlightSelection", &["ctrl+h"], "Highlight Selection", "Selection"),
     action("onUnderlineSelection", &["ctrl+u"], "Underline Selection", "Selection"),
@@ -155,7 +157,7 @@ fn keys_of(a: &Action, chosen: &Chosen) -> Vec<String> {
 }
 
 /// What a pressed key is for, in the order to ask.
-fn found(pressed: &str, chosen: &Chosen) -> Vec<&'static str> {
+pub fn found(pressed: &str, chosen: &Chosen) -> Vec<&'static str> {
     let pressed = plain(pressed);
     ACTIONS.iter().filter(|a| keys_of(a, chosen).iter().any(|k| plain(k) == pressed)).map(|a| a.id).collect()
 }
@@ -254,6 +256,9 @@ impl Readest {
     fn act_on(&mut self, pressed: String, event: Option<&KeyDownEvent>, window: &mut Window, cx: &mut Context<Self>) {
         let held = event.is_some_and(|e| e.is_held);
         if pressed == ESCAPE && self.step_back(window, cx) {
+            return cx.notify();
+        }
+        if self.menu.is_none() && self.dialog.is_none() && self.focus.is_focused(window) && self.solo_key(&pressed, event, cx) {
             return cx.notify();
         }
         for id in found(&pressed, &self.settings.custom_shortcuts) {

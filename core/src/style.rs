@@ -137,6 +137,12 @@ pub(crate) fn hex(c: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
+/// The fonts for text, as the reader chose.
+pub fn family(s: &Settings) -> String {
+    let [serif, sans, _] = families(s);
+    if s.default_font == "Serif" { serif.1 } else { sans.1 }
+}
+
 /// The font a generic name stands for, and what to use for letters it lacks.
 fn families(s: &Settings) -> [(&'static str, String); 3] {
     let quoted = |name: &str| format!("\"{}\"", name.replace(['"', '\\', '\n'], ""));

@@ -6,6 +6,7 @@ pub mod cloud;
 pub mod dictionary;
 mod dom;
 pub mod epub;
+pub mod flash;
 pub mod fonts;
 pub mod footnote;
 pub mod ink;

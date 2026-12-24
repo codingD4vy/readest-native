@@ -389,13 +389,17 @@ impl Readest {
         cx.notify();
     }
 
+    pub fn set_rate(&mut self, rate: f32) {
+        self.set(|s| s.tts_rate = rate);
+        let pace = self.pace();
+        self.aloud(Aloud::Pace(pace));
+    }
+
     fn let_go(&mut self, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
         match r.listening.held.take() {
             Some(Held::Speed(at)) => {
-                self.set(|s| s.tts_rate = speed(at));
-                let pace = self.pace();
-                self.aloud(Aloud::Pace(pace));
+                self.set_rate(speed(at));
             }
             Some(Held::Place(at)) => {
                 let all = r.listening.heard.as_ref().map_or(0., |h| h.all);

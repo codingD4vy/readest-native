@@ -20,7 +20,10 @@ impl<P: Clone> Reader<'_, P> {
     pub(super) fn last_before(&mut self, list: &[(usize, Option<String>)]) -> Option<usize> {
         let (i, before) = self.stand().ok()?;
         let (flows, above) = (self.flows(), self.above());
-        (0..list.len()).rev().find(|&k| match &list[k] {
+        // In the book's order, which a list of contents needn't have.
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        order.sort_by_key(|&k| list[k].0);
+        order.into_iter().rev().find(|&k| match &list[k] {
             (section, _) if *section != i => *section < i,
             (_, None) => true,
             (_, Some(f)) => self.section(i).ok().and_then(|s| s.point_of_fragment(f).map(|at| {

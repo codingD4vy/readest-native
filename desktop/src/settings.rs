@@ -8,7 +8,7 @@ mod language;
 mod layout;
 mod voice;
 pub use behavior::QUICK;
-pub use font::FontList;
+pub use font::{FontList, face};
 pub use integrations::Joining;
 pub use language::Naming;
 

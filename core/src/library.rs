@@ -629,6 +629,9 @@ settings! {
     sorted_t_o_c: bool = false,
     /// Words replaced in every book.
     proofread_rules: Vec<crate::proofread::Rule> = Vec::new(),
+    /// How many times the book's letters those of a paragraph seen by itself are.
+    paragraph_font_scale: f32 = 1.0,
+    flashing: crate::flash::Flashing = Default::default(),
     kosync: crate::kosync::Kosync = Default::default(),
     readwise: crate::readwise::Readwise = Default::default(),
     opds_catalogs: Vec<crate::opds::Catalog> = Vec::new(),
@@ -846,6 +849,11 @@ impl Library {
     /// Something else that a book has of its own among its settings.
     pub fn of_book(&self, hash: &str, key: &str) -> Option<Value> {
         self.open.get(hash)?.config().rest.get(OWN)?.get(key).cloned()
+    }
+
+    /// What a book's config has besides, as Readest calls it.
+    pub fn of_config(&self, hash: &str, key: &str) -> Option<Value> {
+        self.open.get(hash)?.config().rest.get(key).cloned()
     }
 
     pub fn set_of_book(&mut self, hash: &str, key: &str, value: Value) {

@@ -28,6 +28,7 @@ mod ruler;
 mod settings;
 mod shelf;
 mod sidebar;
+mod solo;
 mod status;
 mod stream;
 mod texture;

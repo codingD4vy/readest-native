@@ -44,6 +44,8 @@ pub enum Dialog {
     Conflict,
     /// What is replaced in the book.
     Rules,
+    /// Where speed reading is to begin, and whether it was left off somewhere.
+    FlashFrom(bool),
     /// So many highlights are to go.
     Clear(usize),
     /// A text as a code to be photographed.
@@ -204,6 +206,7 @@ impl Readest {
             Dialog::Naming => self.render_naming(cx)?,
             Dialog::Conflict => self.render_conflict(cx)?,
             Dialog::Rules => self.render_rules(cx)?,
+            &Dialog::FlashFrom(saved) => self.render_flash_from(saved, cx),
             &Dialog::Clear(count) => self.render_clear(count, cx),
             Dialog::Code(code) => self.panel("Share as QR Code", 448., div().p_4().flex().justify_center().child(gpui::img(code.clone()).size(px(400.))), cx),
             Dialog::Catalogs => self.render_catalogs(cx),

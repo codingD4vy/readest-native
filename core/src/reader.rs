@@ -28,10 +28,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod alone;
 mod aloud;
 mod count;
 mod ink;
 mod note;
+pub use alone::{Alone, Flash, Flashes, From as FlashFrom};
 pub use aloud::{Aloud, Heard, Timer, Voicing};
 pub use ink::Picked;
 pub use note::Popup;
@@ -44,6 +46,10 @@ pub enum Ask {
     ClearNotes,
     /// The page is made anew.
     Reload,
+    /// A paragraph by itself; None when that ends.
+    Alone(Option<Alone>),
+    /// About words that are flashed one by one.
+    Flash(Flashes),
     /// What the book's notebook says now; and what is selected goes there.
     Notebook(String),
     Excerpt,
@@ -140,6 +146,12 @@ pub enum Tell<P> {
     Page(Box<Page<P>>),
     /// The strip is to be moved this far, in a while: a turn, where those are animated.
     Glide(f32),
+    /// The paragraph that is seen by itself, which it is in its chapter, and of how many.
+    Alone { parts: Vec<P>, height: f32, at: usize, of: usize },
+    /// The words of a chapter, and the first to flash. None at the book's end.
+    Flashes { words: Vec<Flash>, at: usize },
+    /// The voice is at this one of them.
+    Flashed(usize),
     /// A place as KOReader has it, and how far through the book.
     KoWhere(String, f64),
     /// Where another app was: whether the place was found, its page and the one shown, of so many; whether that is newer than
@@ -415,6 +427,9 @@ struct Reader<'a, P> {
     /// Up to where it has been read aloud, where the rest is hidden.
     heard_to: Option<(usize, crate::speech::text::At)>,
     aloud: Option<aloud::Reading>,
+    alone: alone::State,
+    /// The sentence where flashing words was ended.
+    ended: Option<Part>,
     over_page: Option<note::Over<P>>,
     under: Under,
     shown: Vec<Shown>,
@@ -441,7 +456,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, heard_to: None, aloud: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
+            run: None, moving: false, selected: None, found: None, reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -662,6 +677,12 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Bookmark => self.bookmark(),
             Ask::Notebook(text) => self.write_notebook(text),
             Ask::Excerpt => self.excerpt(),
+            Ask::Alone(Some(ask)) => self.alone(ask),
+            Ask::Alone(None) => {
+                self.alone = Default::default();
+                Ok(())
+            }
+            Ask::Flash(ask) => self.flash(ask),
             Ask::ClearNotes => {
                 self.open.config().booknotes.iter_mut().filter(|n| n.kind == "annotation" && n.is_shown()).for_each(Note::delete);
                 self.noted()
@@ -748,7 +769,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.untie_ink();
         self.pictures.clear();
         self.marks.clear();
-        (self.selected, self.found, self.over_page) = (None, None, None);
+        (self.selected, self.found, self.over_page, self.ended) = (None, None, None, None);
         // From where the reader last went, not from this page: sizes tried on the way don't add up.
         let location = self.open.config().location.clone();
         match location {
@@ -2000,11 +2021,18 @@ impl<'a, P: Clone> Reader<'a, P> {
             self.toc().iter().rposition(|t| t.section <= section)
         });
         let (ink, picked) = self.inked()?;
+        let ended = match self.ended.clone() {
+            Some(part) => {
+                let primary = style::hex(self.style.link);
+                Some(Shown { id: String::new(), style: "underline".into(), color: primary, note: String::new(), text: String::new(), rects: self.rects(&part)? }).filter(|s| !s.rects.is_empty())
+            }
+            None => None,
+        };
         let page = Page {
             ink, picked, drawn: self.ink.drawn, tiles, number, numbers, printed, left, progress, found, reached, spoken, ahead, columns, back,
             note: self.popup(),
             contents,
-            highlights: self.shown.clone(),
+            highlights: self.shown.iter().cloned().chain(ended).collect(),
             bookmarked: !self.marks_here("bookmark")?.is_empty(),
             can_go_forward: !self.forward.is_empty(),
             jumps: self.jumps,
