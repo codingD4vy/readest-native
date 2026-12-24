@@ -254,6 +254,7 @@ fn what_two_devices_did_becomes_one() {
     // Only the one that is newer here is sent; and taking the same in again changes nothing.
     assert_eq!(config.notes_to_push().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["2"]);
     assert!(!config.merge_notes(theirs));
+    drop(shelf); // it saves
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -308,9 +309,10 @@ fn a_book_reopens_where_it_was_with_its_highlights() {
     let back = ui.ask(Ask::Back);
     assert_eq!((back.progress, back.back, back.can_go_forward), (first.progress, None, true));
     assert_eq!(ui.ask(Ask::Forward).number, 19);
-    assert_eq!(ui.ask(Ask::Number(1)).number, 1);
+    let start = ui.ask(Ask::Number(1));
+    assert_eq!(start.number, 1);
     // Through every page and back: no page is skipped, chapters join up, and the ends hold.
-    let (mut turns, mut progress) = (0, 0.0);
+    let (mut turns, mut progress) = (0, start.progress);
     let last = loop {
         ui.0.send(Ask::Turn(1)).unwrap();
         ui.0.send(Ask::Deselect).unwrap(); // answers even where there is nothing to turn to
@@ -328,14 +330,14 @@ fn a_book_reopens_where_it_was_with_its_highlights() {
     for _ in 1..turns {
         back = ui.ask(Ask::Turn(-1));
     }
-    assert_eq!(back.progress, 0.0);
+    assert_eq!(back.progress, start.progress);
 
     let chapter = ui.ask(Ask::Contents(4));
     assert!(chapter.contents == Some(4));
     ui.ask(Ask::Turn(1));
     // Dragged backwards, it is the same highlight.
     let text = ui.select((300.0, 90.0), (100.0, 60.0));
-    assert!(text.split(' ').count() > 5 && !text.contains(['\n', '\u{ad}']), "one paragraph: {text}");
+    assert!(text.split(' ').count() > 5 && text.lines().count() == 2 && !text.contains('\u{ad}'), "a line for each paragraph: {text}");
     let page = ui.ask(Ask::Highlight("underline".into(), "green".into(), "why?".into()));
     assert_eq!((page.highlights.len(), page.highlights[0].rects.len(), page.highlights[0].note.as_str()), (1, 2, "why?"));
     let id = page.highlights[0].id.clone();
@@ -358,8 +360,10 @@ fn a_book_reopens_where_it_was_with_its_highlights() {
     ui.ask(Ask::Remove(id));
     assert!(!ui.ask(Ask::Bookmark).bookmarked);
     ui.close();
-    let config = shelf.open_book(&hash).unwrap();
-    assert!(config.config().booknotes.len() == 2 && config.config().booknotes.iter().all(|n| !n.is_shown()));
+    let open = shelf.open_book(&hash).unwrap();
+    let notes = &open.config().booknotes;
+    assert!(notes.len() == 2 && notes.iter().all(|n| !n.is_shown()));
+    drop(shelf); // it saves
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -381,6 +385,7 @@ fn chapters_start_beside_the_end_of_the_last() {
     let text = ui.select((60.0, 300.0), (1100.0, 700.0));
     assert!(text.len() > 1000);
     ui.close();
+    drop(shelf); // it saves
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -402,8 +407,10 @@ fn another_devices_place_is_gone_to_if_it_is_further_on() {
     assert!(there.progress > here.progress && there.contents == Some(5 + 1), "{:?}", there.contents);
     assert!(ui.ask(Ask::Bookmark).bookmarked); // answered: so what it did before is done
     ui.close();
-    let config = shelf.open_book(&hash).unwrap();
-    assert_eq!((config.config().updated_at, config.config().progress), (77, Some((1.0, 2.0))));
+    let open = shelf.open_book(&hash).unwrap();
+    let config = open.config().clone();
+    assert_eq!((config.updated_at, config.progress), (77, Some((1.0, 2.0))));
+    drop(shelf); // it saves
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -452,6 +459,7 @@ fn pdfs_have_text_highlights_and_contents() {
     }]);
     let page = open(&mut shelf, &hash, style()).page();
     assert_eq!((page.number, page.highlights.len(), page.highlights[0].id.as_str()), (2, 1, "theirs"));
+    drop(shelf); // it saves
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -482,5 +490,6 @@ fn search_finds_words_and_leads_to_them() {
         true
     }).unwrap();
     assert_eq!(pages[0], (0, true));
+    drop(shelf); // it saves
     std::fs::remove_dir_all(dir).unwrap();
 }

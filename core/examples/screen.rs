@@ -29,32 +29,39 @@ fn main() {
     let (tell, told) = mpsc::channel();
     let t = Instant::now();
     let asks = reader::open(Path::new(&a[0]).to_owned(), open, style, Arc::new, move |t| drop(tell.send(t)));
-    let next = |what: &str, t: Instant| -> Page<Arc<Image>> {
+    let next = |what: &str, t: Instant| -> Option<Page<Arc<Image>>> {
         loop {
             match told.recv().unwrap() {
+                // Nowhere to turn to: only what was asked after it is answered.
+                Tell::Selection(_) => return None,
                 Tell::Page(p) => {
                     println!("{what}: {:?}, page {} of {}, {} tiles", t.elapsed(), p.number, p.numbers, p.tiles.len());
-                    return *p;
+                    return Some(*p);
                 }
                 Tell::Failed(e) => panic!("{e}"),
                 _ => {}
             }
         }
     };
-    let mut page = next("opened", t);
+    let mut page = next("opened", t).unwrap();
     let ask = |what: &str, ask: Ask| {
         let t = Instant::now();
         asks.send(ask).unwrap();
-        next(what, t)
+        asks.send(Ask::Deselect).unwrap();
+        let page = next(what, t);
+        if page.is_some() {
+            while !matches!(told.recv().unwrap(), Tell::Selection(_)) {}
+        }
+        page
     };
     if let Some(cfi) = value("at") {
-        page = ask("went there", Ask::Go(reader::Spot::Cfi(cfi.into())));
+        page = ask("went there", Ask::Go(reader::Spot::Cfi(cfi.into()))).unwrap();
     }
     if let Some(zoom) = value("zoom") {
-        page = ask("zoomed", Ask::Zoom(zoom.parse().unwrap()));
+        page = ask("zoomed", Ask::Zoom(zoom.parse().unwrap())).unwrap();
     }
     for _ in 0..value("turns").map_or(0, |n| n.parse().unwrap()) {
-        page = ask("turned", Ask::Turn(1));
+        page = ask("turned", Ask::Turn(1)).unwrap_or(page);
     }
     let size = |v: f32| (v * scale).round() as u32;
     let mut out = image::RgbImage::from_pixel(size(width), size(height), image::Rgb(paper));
