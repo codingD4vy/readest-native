@@ -132,7 +132,7 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
         a:any-link {{ text-decoration: none; }}
         #pg-header * {{ color: inherit !important; }}
         .calibre {{ color: unset; background-color: unset; }}
-        .chapterHeader, .chapterHeader * {{ border-color: unset; background-color: transparent !important; }}
+        .chapterHeader, .chapterHeader * {{ border-color: unset; background-color: {paper} !important; }}
         ",
         serif = families[0].1,
         sans = families[1].1,
@@ -142,6 +142,7 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
         five = size * 1.5,
         six = size * 2.0,
         seven = size * 3.0,
+        paper = hex(style.paper),
         cell = height * 0.8,
     );
     if s.override_font {
@@ -316,6 +317,7 @@ pub fn adapt(css: &str, style: &PageStyle, width: f32) -> String {
         Ok(px) if px > width => format!("{}width: 100%", &c[1]),
         _ => c[0].to_owned(),
     });
+    let css = RULE.replace_all(&css, |c: &Captures| format!("{}{}", &c[1], no_overhang(&c[2])));
     // One plain font for the whole body says no more than that the book has none.
     RULE.replace_all(&css, |c: &Captures| {
         let selector = c[1].trim();
@@ -329,6 +331,33 @@ pub fn adapt(css: &str, style: &PageStyle, width: f32) -> String {
 }
 
 /// A chapter's source with the styles in it changed, and Readest's sheet after them.
+/// A band with a background and a side margin below 0 is made for the padding of another reader's
+/// pages (Duokan's): here it would go over the next column, so it ends where its own does.
+fn no_overhang(block: &str) -> String {
+    let (mut paints, mut left, mut right) = (false, false, false);
+    for part in block.trim_matches(['{', '}']).split(';') {
+        let Some((name, value)) = part.split_once(':') else { continue };
+        let value = value.split('!').next().unwrap_or_default().trim().to_lowercase();
+        let below = |v: Option<&str>| v.is_some_and(|v| v.starts_with('-'));
+        match name.trim().to_lowercase().as_str() {
+            "background" | "background-color" | "background-image" => paints |= !["none", "transparent", ""].contains(&value.as_str()),
+            "margin-left" => left = below(Some(&value)),
+            "margin-right" => right = below(Some(&value)),
+            "margin" if !value.contains('(') => {
+                let sides: Vec<&str> = value.split_whitespace().collect();
+                right = below(sides.get(1).or(sides.first()).copied());
+                left = below(sides.get(3).or(sides.get(1)).or(sides.first()).copied());
+            }
+            _ => {}
+        }
+    }
+    if !paints || !(left || right) {
+        return block.to_owned();
+    }
+    let (left, right) = (if left { " margin-left: 0 !important;" } else { "" }, if right { " margin-right: 0 !important;" } else { "" });
+    format!("{};{left}{right} }}", block.trim_end_matches('}'))
+}
+
 pub fn dress(source: &str, sheet: &str, style: &PageStyle, width: f32) -> String {
     let source = STYLE_ELEMENT.replace_all(source, |c: &Captures| format!("{}{}{}", &c[1], adapt(&c[2], style, width), &c[3]));
     let source = STYLE_ATTRIBUTE.replace_all(&source, |c: &Captures| {
@@ -372,6 +401,8 @@ mod tests {
             &style(700.0, false), 500.0,
         );
         assert_eq!(css, "p{font-size: max(1rem, 8px);font-family:'My Serif',var(--serif);color: #171717}body{font-family: unset;}h1{font-size: max(1.2rem, 8px);background:#fff url(x)}");
+        let band = adapt("p{margin:0 -2em;background:red}q{margin-left:-1em}", &style(700.0, false), 500.0);
+        assert_eq!(band, "p{margin:0 -2em;background:red; margin-left: 0 !important; margin-right: 0 !important; }q{margin-left:-1em}");
         let dark = adapt("p{color:#003300;background-color:white;width:900px}q{color:#0000ff80}", &style(700.0, true), 500.0);
         assert_eq!(dark, "p{color: #c3f6c3;background-color: transparent;width: 100%}q{color:#0000ff80}");
         let page = dress("<html><head><style>p{color:black}</style></head><body><p style=\"color: black\">x</p></body></html>", "S", &style(700.0, false), 500.0);

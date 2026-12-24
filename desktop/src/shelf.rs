@@ -310,6 +310,7 @@ impl Readest {
             .when(open, |b| b.bg(t.base300.opacity(0.5)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = Some(menu.clone());
+                this.unfolded.clear();
                 cx.notify();
             }))
     }

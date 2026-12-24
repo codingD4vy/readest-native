@@ -10,7 +10,10 @@ use gpui::{
     AnyElement, Bounds, Context, Corners, Div, Focusable, FontWeight, Hsla, PathBuilder, Pixels, Window, canvas, div, fill, point,
     prelude::*, px, size,
 };
-use readest_core::{reader::Ask, section::Rect};
+use readest_core::{
+    reader::{Ask, Tile},
+    section::Rect,
+};
 
 const WIDE: f32 = 300.;
 const HIGH: f32 = 44.;
@@ -71,8 +74,8 @@ impl Readest {
             area.set(bounds);
             let Some(page) = &page else { return };
             let quad = |r: &Rect| Bounds::new(bounds.origin + point(px(r.x), px(r.y)), size(px(r.width), px(r.height)));
-            let marks = |on: &Rect, window: &mut Window| {
-                let here = |r: &&Rect| on.contains(r.x + r.width / 2., r.y + r.height / 2.);
+            let marks = |tile: &Tile<_>, over: bool, window: &mut Window| {
+                let here = |r: &&Rect| tile.rect.contains(r.x + r.width / 2., r.y + r.height / 2.) && tile.covers(r) == over;
                 for h in &page.highlights {
                     for r in h.rects.iter().filter(here) {
                         mark(&h.style, theme::highlight(&h.color), opacity, quad(r), window);
@@ -96,17 +99,13 @@ impl Readest {
                         let beside = Rect { x: left, y: 0., width: right - left, height: f32::from(bounds.size.height) };
                         window.paint_quad(fill(quad(&beside), theme::hsla(r << 16 | g << 8 | b)));
                     }
-                    if !tile.opaque {
-                        marks(&tile.rect, window);
-                    }
+                    marks(tile, false, window);
                     // At its own size: while the window is resized the last page stays sharp, not stretched.
                     let pixels = tile.image.size(0);
                     let own = |v: gpui::DevicePixels| px(i32::from(v) as f32 / window.scale_factor());
                     let whole = Bounds::new(quad(&tile.rect).origin, size(own(pixels.width), own(pixels.height)));
                     let _ = window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false);
-                    if tile.opaque {
-                        marks(&tile.rect, window);
-                    }
+                    marks(tile, true, window);
                 }
             });
             crate::times::shown();

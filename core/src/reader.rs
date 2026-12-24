@@ -118,12 +118,44 @@ pub struct Page<P> {
 #[derive(Clone)]
 pub struct Tile<P> {
     pub image: P,
-    /// Highlights and the selection go over the picture, not under it.
-    pub opaque: bool,
+    covered: Arc<Covered>,
     /// The color of a chapter that paints its own page, for the room beside it.
     pub paper: Option<[u8; 3]>,
     /// In the page area, CSS px. Outside of it when larger.
     pub rect: Rect,
+}
+
+/// Where a picture has a background of its own, of a PDF's page or a box in a chapter. What is
+/// marked is under the letters, but over such a background, or it wouldn't be seen.
+struct Covered {
+    columns: usize,
+    /// CSS px between the spots looked at.
+    step: f32,
+    spots: Vec<bool>,
+}
+
+impl Covered {
+    fn of(image: &Image, rect_width: f32) -> Self {
+        const STEP: usize = 8;
+        let (width, height) = (image.width as usize, image.height as usize);
+        let spot = |x: usize, y: usize| image.pixels[(y * width + x) * 4 + 3] == 255;
+        let spots = (0..height).step_by(STEP).flat_map(|y| (0..width).step_by(STEP).map(move |x| spot(x, y))).collect();
+        Self { columns: width.div_ceil(STEP), step: STEP as f32 * rect_width / width.max(1) as f32, spots }
+    }
+}
+
+impl<P> Tile<P> {
+    /// Whether what is marked in this place (of the page area) goes over the picture.
+    pub fn covers(&self, r: &Rect) -> bool {
+        let c = &self.covered;
+        let at = |v: f32| (v / c.step).round().max(0.0) as usize;
+        let (x, y) = (r.x - self.rect.x, r.y - self.rect.y);
+        let row = |y: usize| c.spots.chunks(c.columns.max(1)).nth(y).unwrap_or_default();
+        let spots = (at(y)..=at(y + r.height)).flat_map(|y| row(y).iter().take(at(x + r.width) + 1).skip(at(x)));
+        // Letters cover some of it anyway, a background most.
+        let (on, all) = spots.fold((0, 0), |(on, all), spot| (on + usize::from(*spot), all + 1));
+        on * 2 > all
+    }
 }
 
 /// A highlight on the page shown.
@@ -192,9 +224,9 @@ pub fn fonts() -> FontContext {
     FONTS.lock().unwrap().clone()
 }
 
-/// The names of the fonts there are, in order.
+/// The names of the fonts there are, in order. The bundled Bitter also goes by its lightest weight.
 pub fn font_names() -> Vec<String> {
-    let mut names: Vec<_> = fonts().collection.family_names().filter(|n| !n.starts_with('.')).map(str::to_owned).collect();
+    let mut names: Vec<_> = fonts().collection.family_names().filter(|n| !n.starts_with('.') && *n != "Bitter Thin").map(str::to_owned).collect();
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup();
     names
@@ -222,8 +254,8 @@ struct Mark {
     tiles: Range<usize>,
 }
 
-/// A picture, whether it is opaque, and the paper of a chapter that paints its own.
-type Painted<P> = (P, bool, Option<[u8; 3]>);
+/// A picture, where it has a background, and the paper of a chapter that paints its own.
+type Painted<P> = (P, Arc<Covered>, Option<[u8; 3]>);
 
 struct Reader<'a, P> {
     doc: Doc<'a>,
@@ -1048,9 +1080,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             Doc::Epub(_) => self.section(at.0)?.paint(at.1),
             Doc::Pdf { painter, .. } => painter.paint(at.0, scale, colors),
         };
-        let opaque = image.opaque;
-        let paper = (opaque && matches!(self.doc, Doc::Epub(_))).then(|| [image.pixels[0], image.pixels[1], image.pixels[2]]);
-        let picture = ((self.picture)(image), opaque, paper);
+        let paper = (image.opaque && matches!(self.doc, Doc::Epub(_))).then(|| [image.pixels[0], image.pixels[1], image.pixels[2]]);
+        let covered = Arc::new(Covered::of(&image, image.width as f32 / self.style.scale));
+        let picture = ((self.picture)(image), covered, paper);
         self.pictures.insert(at, picture.clone());
         Ok(picture)
     }
@@ -1062,8 +1094,8 @@ impl<'a, P: Clone> Reader<'a, P> {
         let places = self.places(&screen);
         let mut tiles = Vec::new();
         for (&at, (rect, _)) in screen.iter().zip(places) {
-            let (image, opaque, paper) = self.painted(at)?;
-            tiles.push(Tile { image, opaque, paper, rect });
+            let (image, covered, paper) = self.painted(at)?;
+            tiles.push(Tile { image, covered, paper, rect });
         }
         self.shown = self.highlights()?;
         let found = match self.found.clone() {

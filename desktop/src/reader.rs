@@ -438,7 +438,7 @@ impl Readest {
             .children(self.render_bubbles(cx))
             .when(!selecting, |el| el.children(self.render_popup(cx)))
             .children(self.render_way_back(cx))
-            .when(bars, |el| el.child(self.render_header(window, cx)).child(self.render_footer(cx)));
+            .when(bars, |el| el.child(self.render_header(window, cx)).child(self.render_footer(window, cx)));
         let side = s.is_side_bar_visible.then(|| self.render_side(window, cx).into_any_element());
         div().size_full().relative().flex().bg(t.base100).map(|el| {
             if beside > 0. {
@@ -520,13 +520,16 @@ impl Readest {
             .shadow(shadow(1., 2., 0.05))
             .flex()
             .items_center()
-            .child(
-                div().absolute().inset_0().flex().items_center().justify_center().child(
-                    div().max_w_1_2().truncate().text_xs().line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(r.book.title.clone()),
-                ),
-            )
+            .when(Self::room(window).width >= px(640.) && self.page_room(window) >= 350., |el| {
+                el.child(
+                    div().absolute().inset_0().flex().items_center().justify_center().child(
+                        div().max_w_1_2().truncate().text_xs().line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(r.book.title.clone()),
+                    ),
+                )
+            })
             .child(
                 div()
+                    .bg(t.base100)
                     .flex()
                     .gap_4()
                     .when(!self.settings.is_side_bar_visible, |el| el.child(self.side_button(cx).occlude()))
@@ -649,8 +652,14 @@ impl Readest {
             .child(self.pick("Settings", "PiGear", cx, |this, _, cx| this.open_settings(cx)).child(ui::keys("Shift+F", &t)))
     }
 
-    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// How wide the pages' part of the window is.
+    fn page_room(&self, window: &Window) -> f32 {
+        f32::from(Self::room(window).width) - self.beside()
+    }
+
+    fn render_footer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
+        let roomy = self.page_room(window) >= 500.;
         let r = self.reader.as_ref().expect("an open book");
         let page = r.page.clone();
         let (back, forward) = page.as_ref().map_or((false, false), |p| (p.back.is_some(), p.can_go_forward));
@@ -674,10 +683,12 @@ impl Readest {
             .flex()
             .items_center()
             .gap_4()
-            .child(act("RiArrowLeftDoubleLine", "Previous Section", true, || Ask::Section(-1), cx))
+            .when(roomy, |el| el.child(act("RiArrowLeftDoubleLine", "Previous Section", true, || Ask::Section(-1), cx)))
             .child(act("RiArrowLeftSLine", "Previous Page", true, || Ask::Turn(-1), cx))
-            .child(act("RiArrowGoBackLine", "Go Back", back, || Ask::Back, cx))
-            .child(act("RiArrowGoForwardLine", "Go Forward", forward, || Ask::Forward, cx))
+            .when(roomy, |el| {
+                el.child(act("RiArrowGoBackLine", "Go Back", back, || Ask::Back, cx))
+                    .child(act("RiArrowGoForwardLine", "Go Forward", forward, || Ask::Forward, cx))
+            })
             .child(match &r.number {
                 Some(field) => ui::input(field, &t).w(px(75.)).h_7().px_2().py(px(3.)).into_any_element(),
                 None => div()
@@ -694,7 +705,7 @@ impl Readest {
             })
             .child(self.render_slider(cx))
             .child(act("RiArrowRightSLine", "Next Page", true, || Ask::Turn(1), cx))
-            .child(act("RiArrowRightDoubleLine", "Next Section", true, || Ask::Section(1), cx))
+            .when(roomy, |el| el.child(act("RiArrowRightDoubleLine", "Next Section", true, || Ask::Section(1), cx)))
     }
 
     fn type_number(&mut self, window: &mut Window, cx: &mut Context<Self>) {
