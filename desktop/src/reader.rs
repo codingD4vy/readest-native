@@ -1,47 +1,72 @@
-//! An open book: its page, contents, selection and highlights.
+//! An open book: its page, Readest's bars over it, and what keys, clicks and menus do in it.
 
-use crate::{Readest, theme};
+use crate::{
+    Menu, Readest,
+    dialogs::Dialog,
+    drags_window,
+    field::{Field, Typed},
+    sidebar::{Side, Tab},
+    theme::{self, Theme, bytes},
+    ui::{self, icon, item, rule, shadow},
+};
 use futures::{StreamExt, channel::mpsc as news};
 use gpui::{
-    AnyElement, Bounds, ClipboardItem, Context, Corners, CursorStyle, Div, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollDelta, ScrollStrategy, ScrollEvent,
-    SharedString, Stateful, Task, UniformListScrollHandle, Window, canvas, div, fill, point, prelude::*, px, relative, size,
-    uniform_list,
+    Anchor, Bounds, ClipboardItem, Context, CursorStyle, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, SharedString, Stateful, Task,
+    Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use readest_core::{
     epub::TocItem,
-    library::{Entry, Settings},
-    reader::{self, Ask, Page, Selection, Tell},
-    section::{Image, PageStyle, Rect},
+    library::{Book, Note, lock},
+    reader::{self, Ask, Page, Selection, Shown, Tell},
+    section::Image,
+    style::{Geometry, PageStyle},
+    sync::Do,
 };
 use std::{
+    cell::Cell,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
-const BAR: f32 = 44.;
-const FOOT: f32 = 32.;
-const CONTENTS: f32 = 300.;
-/// Two pages side by side from this width.
-const SPREAD: f32 = 960.;
-/// The widest a page's text gets.
-const MEASURE: f32 = 720.;
+const HEADER: f32 = 44.;
+const FOOTER: f32 = 52.;
+
+pub type Shot = Page<Arc<RenderImage>>;
 
 pub struct Reader {
-    pub book: Entry,
-    ask: mpsc::Sender<Ask>,
-    contents: Arc<Vec<TocItem>>,
-    pub page: Option<Page<Arc<RenderImage>>>,
-    style: PageStyle,
-    show_contents: bool,
-    contents_scroll: UniformListScrollHandle,
-    selection: Option<Selection>,
-    /// The highlight whose menu is open, in the page's list.
-    chosen: Option<usize>,
+    pub book: Book,
+    pub path: PathBuf,
+    asks: mpsc::Sender<Ask>,
+    pub contents: Arc<Vec<TocItem>>,
+    pub numbers: Arc<Vec<u64>>,
+    /// A PDF: pages of a fixed size.
+    pub fixed: bool,
+    pub notes: Arc<Vec<Note>>,
+    pub page: Option<Arc<Shot>>,
+    pub style: PageStyle,
+    /// Where the page is in the window.
+    pub area: Rc<Cell<Bounds<Pixels>>>,
+    pub selection: Option<Selection>,
+    /// The highlight whose popup is open.
+    pub chosen: Option<String>,
+    /// Its note being read, or one being written.
+    pub reading: bool,
+    pub writing: Option<Entity<Field>>,
     /// Where a press began, and whether it became a drag.
     press: Option<((f32, f32), bool)>,
     wheel: (f32, Option<Instant>),
+    /// The bars show while the pointer is where they are, or after a click in the middle.
+    near: bool,
+    bars: bool,
+    hint: Option<(SharedString, Task<()>)>,
+    /// The way back from a jump was waved off.
+    waved: bool,
+    slide: Option<f32>,
+    number: Option<Entity<Field>>,
+    pub side: Side,
     _news: Task<()>,
 }
 
@@ -61,140 +86,237 @@ fn picture(image: Image) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]))
 }
 
-fn style(settings: &Settings, show_contents: bool, window: &Window) -> PageStyle {
-    let t = theme::of(settings.dark);
-    let area = window.viewport_size();
-    let width = (f32::from(area.width) - if show_contents { CONTENTS } else { 0. }).max(200.);
-    let height = (f32::from(area.height) - BAR - FOOT).max(200.);
-    let columns = if width >= SPREAD { 2 } else { 1 };
-    let each = width / columns as f32;
-    PageStyle {
-        width,
-        height,
-        scale: window.scale_factor(),
-        columns,
-        margin: 20.,
-        gap: (each - MEASURE).max(if each < 500. { 40. } else { 88. }),
-        font_size: settings.font_size,
-        line_height: settings.line_height,
-        justify: settings.justify,
-        dark: settings.dark,
-        text: t.css_text.into(),
-        link: t.css_link.into(),
-    }
-}
-
 impl Reader {
-    pub fn open(book: Entry, dir: PathBuf, settings: &Settings, window: &mut Window, cx: &mut Context<Readest>) -> Self {
-        let style = style(settings, false, window);
+    pub fn open(app: &Readest, book: Book, window: &mut Window, cx: &mut Context<Readest>) -> Result<Self, String> {
+        let (path, open) = {
+            let mut library = lock(&app.library);
+            (library.book_path(&book), library.open_book(&book.hash)?)
+        };
+        let style = app.page_style(window);
         let (sender, mut told) = news::unbounded();
-        let ask = reader::open(dir, style.clone(), picture, move |t| drop(sender.unbounded_send(t)));
+        let asks = reader::open(path.clone(), open, style.clone(), picture, move |t| drop(sender.unbounded_send(t)));
+        app.sync.ask(Do::Opened(book.hash.clone(), asks.clone()));
         let news = cx.spawn_in(window, async move |this, cx| {
             while let Some(tell) = told.next().await {
-                if this.update_in(cx, |this, _, cx| this.told(tell, cx)).is_err() {
+                if this.update_in(cx, |this, window, cx| this.told(tell, window, cx)).is_err() {
                     break;
                 }
             }
         });
-        Self {
-            book, ask, contents: Arc::default(), page: None, style, show_contents: false,
-            contents_scroll: UniformListScrollHandle::new(), selection: None, chosen: None, press: None, wheel: (0., None), _news: news,
+        Ok(Self {
+            book, path, asks, contents: Arc::default(), numbers: Arc::default(), fixed: false, notes: Arc::default(), page: None, style,
+            area: Rc::default(), selection: None, chosen: None, reading: false, writing: None, press: None, wheel: (0., None), near: false,
+            bars: false, hint: None, waved: false, slide: None, number: None, side: Side::new(window, cx), _news: news,
+        })
+    }
+
+    pub fn ask(&self, ask: Ask) {
+        let _ = self.asks.send(ask); // a book that failed to open has said so
+    }
+
+    /// The highlight whose popup is open, if it is on this page.
+    pub fn shown(&self) -> Option<&Shown> {
+        let id = self.chosen.as_ref()?;
+        self.page.as_ref()?.highlights.iter().find(|h| h.id == *id)
+    }
+
+    /// Closes what is open over the page.
+    pub fn close_popups(&mut self) {
+        (self.chosen, self.reading, self.writing) = (None, false, None);
+        if self.selection.take().is_some() {
+            self.ask(Ask::Deselect);
         }
     }
 
-    fn ask(&self, ask: Ask) {
-        let _ = self.ask.send(ask); // a book that failed to open has said so
-    }
-
-    /// The page area's left edge and top.
-    fn origin(&self) -> Point<Pixels> {
-        point(px(if self.show_contents { CONTENTS } else { 0. }), px(BAR))
-    }
-
     fn at(&self, p: Point<Pixels>) -> (f32, f32) {
-        let o = self.origin();
+        let o = self.area.get().origin;
         (f32::from(p.x - o.x), f32::from(p.y - o.y))
+    }
+
+    pub fn chapter(&self, i: Option<usize>) -> String {
+        i.and_then(|i| self.contents.get(i)).map(|c| c.label.clone()).unwrap_or_default()
     }
 }
 
 impl Readest {
-    fn told(&mut self, tell: Tell<Arc<RenderImage>>, cx: &mut Context<Self>) {
+    /// How wide the sidebar is beside the page; one that isn't pinned is over it.
+    pub fn beside(&self) -> f32 {
+        let s = &self.settings;
+        if s.is_side_bar_visible && s.is_side_bar_pinned { s.side_bar_width } else { 0. }
+    }
+
+    pub fn page_style(&self, window: &Window) -> PageStyle {
+        let room = Self::room(window);
+        let t = Theme::of(&self.settings, window);
+        PageStyle {
+            width: (f32::from(room.width) - self.beside()).max(120.),
+            height: f32::from(room.height).max(120.),
+            scale: window.scale_factor(),
+            paper: bytes(t.paper),
+            ink: bytes(t.ink),
+            link: bytes(t.link),
+            dark: t.dark,
+            settings: self.settings.clone(),
+        }
+    }
+
+    fn told(&mut self, tell: Tell<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
         match tell {
-            Tell::Opened { title, contents } => {
-                if !title.is_empty() {
-                    r.book.title = title;
-                }
-                r.contents = Arc::new(contents);
+            Tell::Opened { contents, fixed } => {
+                r.side.list.reset(contents.len());
+                (r.contents, r.fixed) = (Arc::new(contents), fixed);
             }
+            Tell::Numbers(numbers) => r.numbers = Arc::new(numbers),
             Tell::Page(page) => {
                 crate::times::arrived();
-                if let Some(i) = page.contents.filter(|_| r.page.as_ref().and_then(|p| p.contents) != page.contents) {
-                    r.contents_scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+                let here = r.page.as_ref().map(|p| (p.contents, p.number));
+                if here != Some((page.contents, page.number)) {
+                    r.side.turned(page.contents, here.is_none_or(|h| h.0 != page.contents));
                 }
-                (r.page, r.chosen, r.selection) = (Some(page), None, None);
-            }
-            Tell::Selection(selection) => r.selection = selection,
-            Tell::Highlight(i) => r.chosen = Some(i),
-            Tell::Blank(x) => {
-                // The outer thirds turn the page; the middle does nothing.
-                let w = r.style.width;
-                if x < w / 3. {
-                    r.ask(Ask::Turn(-1));
-                } else if x > w * 2. / 3. {
-                    r.ask(Ask::Turn(1));
+                if page.jumped && r.page.as_ref().is_none_or(|p| !p.jumped) {
+                    r.waved = false;
+                }
+                r.page = Some(Arc::from(page));
+                if r.chosen.is_some() && r.shown().is_none() {
+                    (r.chosen, r.reading, r.writing) = (None, false, None);
                 }
             }
+            Tell::Selection(selection) => {
+                if selection.is_some() {
+                    (r.chosen, r.reading, r.writing) = (None, false, None);
+                }
+                r.selection = selection;
+            }
+            Tell::Highlight(id) => (r.chosen, r.reading, r.writing) = (Some(id), false, None),
+            Tell::Blank(x) => self.clicked(x),
             Tell::Web(url) => cx.open_url(&url),
-            Tell::Failed(e) => self.message = Some(e.into()),
+            Tell::Notes(notes) => {
+                r.notes = Arc::new(notes);
+                r.side.noted();
+            }
+            Tell::Moved(at, of) => {
+                let hash = r.book.hash.clone();
+                r.book.progress = Some((at, of));
+                lock(&self.library).read(&hash, (at, of));
+                self.shelf.stale = true;
+                self.sync.ask(Do::Changed);
+            }
+            Tell::Synced => {
+                let gone = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(r) = &mut this.reader {
+                            r.hint = None;
+                        }
+                        cx.notify();
+                    });
+                });
+                r.hint = Some(("Reading Progress Synced".into(), gone));
+            }
+            Tell::Failed(e) => {
+                // One that never showed a page didn't open: back to the shelf.
+                if r.page.is_none() {
+                    self.close_book();
+                    self.focus.focus(window, cx);
+                }
+                self.say(e, true, cx);
+            }
         }
         cx.notify();
     }
 
-    pub fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
-        let mut settings = self.library.settings().clone();
-        change(&mut settings);
-        settings.font_size = settings.font_size.clamp(10., 40.);
-        self.library.set_settings(settings);
-        cx.notify();
+    /// A click on the page itself: the sides turn it, the middle shows the bars.
+    fn clicked(&mut self, x: f32) {
+        let s = self.settings.clone();
+        let Some(r) = &mut self.reader else { return };
+        let across = x / r.style.width;
+        if s.disable_click || (0.375..=0.625).contains(&across) {
+            r.bars = !r.bars;
+        } else if r.bars {
+            r.bars = false;
+        } else {
+            r.ask(Ask::Turn(if s.fullscreen_click_area || (across > 0.5) != s.swap_click_area { 1 } else { -1 }));
+        }
     }
 
-    pub fn reader_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn reader_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
         crate::times::asked();
+        let (key, m) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let (command, shift, alt) = (m.secondary(cx), m.shift, m.alt);
         let Some(r) = &mut self.reader else { return };
-        let (key, control) = (event.keystroke.key.as_str(), event.keystroke.modifiers.secondary(cx));
+        let (some, any) = (r.selection.is_some(), r.selection.is_some() || r.chosen.is_some());
+        // A PDF larger than the window is moved over first.
+        let tall = r.fixed && r.page.as_ref().is_some_and(|p| p.tiles.iter().any(|t| t.rect.height > r.style.height + 1.));
         match key {
-            "right" | "down" | "pagedown" | "space" if !event.keystroke.modifiers.shift => r.ask(Ask::Turn(1)),
-            "left" | "up" | "pageup" | "space" => r.ask(Ask::Turn(-1)),
+            "left" | "up" if alt => r.ask(Ask::Section(-1)),
+            "right" | "down" if alt => r.ask(Ask::Section(1)),
+            "up" | "k" if tall && !shift && !command => r.ask(Ask::Scroll(0., -80.)),
+            "down" | "j" if tall && !shift && !command => r.ask(Ask::Scroll(0., 80.)),
+            "f" if command => {
+                if some {
+                    self.search_selection(window, cx);
+                } else {
+                    self.show_search(window, cx);
+                }
+            }
+            "f" if shift => self.open_settings(cx),
+            "h" if command && some => self.highlight("highlight", cx),
+            "u" if command && some => self.highlight("underline", cx),
+            "n" if command && any => self.write_note(window, cx),
+            "c" if command => self.copy(cx),
+            "y" if any => self.copy(cx),
+            "b" if command => r.ask(Ask::Bookmark),
+            "w" if command => self.close_book(),
+            "=" | "+" if command || shift => self.larger(1),
+            "-" | "_" if command || shift => self.larger(-1),
+            "0" if command => self.larger(0),
+            _ if command => {}
+            "h" if shift => r.ask(Ask::Back),
+            "l" if shift => r.ask(Ask::Forward),
+            "right" | "down" | "pagedown" | "l" | "j" => r.ask(Ask::Turn(1)),
+            "left" | "up" | "pageup" | "h" | "k" => r.ask(Ask::Turn(-1)),
+            "space" => r.ask(Ask::Turn(if shift { -1 } else { 1 })),
             "home" => r.ask(Ask::Fraction(0.)),
             "end" => r.ask(Ask::Fraction(1.)),
-            "backspace" => r.ask(Ask::Back),
-            "c" if control => self.copy(cx),
-            "t" => r.show_contents = !r.show_contents,
-            "h" if r.selection.is_some() => r.ask(Ask::Highlight("yellow".into())),
-            "d" => self.change(cx, |s| s.dark = !s.dark),
-            "=" | "+" => self.change(cx, |s| s.font_size += 1.),
-            "-" => self.change(cx, |s| s.font_size -= 1.),
-            "escape" if r.selection.is_some() || r.chosen.is_some() => {
-                r.chosen = None;
-                r.ask(Ask::Deselect);
-            }
+            "s" => self.set(|s| s.is_side_bar_visible = !s.is_side_bar_visible),
+            "enter" => r.bars = !r.bars,
+            "escape" if any => r.close_popups(),
+            "escape" if r.bars => r.bars = false,
+            "escape" if self.settings.is_side_bar_visible && !self.settings.is_side_bar_pinned => self.set(|s| s.is_side_bar_visible = false),
             "escape" => self.close_book(),
             _ => {}
         }
     }
 
-    fn copy(&mut self, cx: &mut Context<Self>) {
-        let Some(r) = &mut self.reader else { return };
-        let chosen = r.chosen.and_then(|i| Some(r.page.as_ref()?.highlights.get(i)?.text.clone()));
-        if let Some(text) = r.selection.as_ref().map(|s| s.text.clone()).or(chosen) {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            r.chosen = None;
-            r.ask(Ask::Deselect);
+    /// Larger letters, or a larger PDF; smaller; or, at 0, as they were.
+    pub fn larger(&mut self, by: i32) {
+        let Some(r) = &self.reader else { return };
+        if r.fixed {
+            let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
+            r.ask(Ask::Zoom(if by == 0 { 1. } else { ((zoom + 0.1 * by as f32) * 10.).round() / 10. }));
+        } else {
+            self.set(|s| {
+                let to = if by == 0 { 16. } else { s.default_font_size + by as f32 };
+                s.default_font_size = to.clamp(s.minimum_font_size, 120.);
+            });
         }
     }
 
-    fn press(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        let Some(r) = &mut self.reader else { return };
+        if let Some(text) = r.selection.as_ref().map(|s| s.text.clone()).or(r.shown().map(|h| h.text.clone())) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            r.close_popups();
+            self.say("Copied to clipboard", false, cx);
+        }
+    }
+
+    fn press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
         let Some(r) = &mut self.reader else { return };
         let at = r.at(e.position);
         if e.click_count == 2 {
@@ -206,9 +328,14 @@ impl Readest {
         cx.notify();
     }
 
-    fn drag(&mut self, e: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn moved(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
         let to = r.at(e.position);
+        let near = r.press.is_none() && (to.1 < HEADER || to.1 > r.style.height - FOOTER);
+        if near != r.near {
+            r.near = near;
+            cx.notify();
+        }
         let Some((from, dragging)) = &mut r.press else { return };
         if e.pressed_button != Some(MouseButton::Left) {
             r.press = None;
@@ -217,7 +344,6 @@ impl Readest {
         *dragging |= (from.0 - to.0).hypot(from.1 - to.1) > 4.;
         if *dragging {
             let from = *from;
-            r.chosen = None;
             r.ask(Ask::Select { from, to });
         }
     }
@@ -226,8 +352,7 @@ impl Readest {
         let Some(r) = &mut self.reader else { return };
         if let Some((at, false)) = r.press.take() {
             if r.selection.is_some() || r.chosen.is_some() {
-                r.chosen = None;
-                r.ask(Ask::Deselect);
+                r.close_popups();
             } else {
                 r.ask(Ask::Tap(at.0, at.1));
             }
@@ -235,262 +360,487 @@ impl Readest {
         cx.notify();
     }
 
-    fn wheel(&mut self, e: &ScrollEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let command = e.modifiers.secondary(cx);
         let Some(r) = &mut self.reader else { return };
-        let by = match e.delta {
-            ScrollDelta::Lines(d) => (d.x + d.y) * 40.,
-            ScrollDelta::Pixels(d) => f32::from(d.x + d.y),
+        let (x, y) = match e.delta {
+            ScrollDelta::Lines(d) => (d.x * 40., d.y * 40.),
+            ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
         };
+        // Over a PDF larger than the window it moves that, until its end.
+        let page = r.page.clone();
+        let edge = |back: bool| {
+            let tiles = || page.iter().flat_map(|p| &p.tiles);
+            if back { tiles().all(|t| t.rect.y >= -1.) } else { tiles().all(|t| t.rect.y + t.rect.height <= r.style.height + 1.) }
+        };
+        if r.fixed && !command && !edge(y > 0.) {
+            r.wheel = (0., Some(Instant::now()));
+            return r.ask(Ask::Scroll(-x, -y));
+        }
         // A touchpad sends a stream: one page per 40 px, and no more than eight pages a second.
+        let by = x + y;
         let (sum, last) = &mut r.wheel;
         *sum = if sum.signum() == by.signum() { *sum + by } else { by };
         if sum.abs() >= 40. && last.is_none_or(|l| l.elapsed() > Duration::from_millis(120)) {
-            let turn = if *sum < 0. { 1 } else { -1 };
+            let on = *sum < 0.;
             (*sum, *last) = (0., Some(Instant::now()));
-            r.ask(Ask::Turn(turn));
+            if command {
+                self.larger(if on { -1 } else { 1 });
+            } else {
+                r.ask(Ask::Turn(if on { 1 } else { -1 }));
+            }
         }
-    }
-
-    pub fn button(&self, id: &'static str, label: impl Into<SharedString>, _: &Context<Self>) -> Stateful<Div> {
-        let t = theme::of(self.library.settings().dark);
-        div().id(id).px_3().py_1().rounded_md().cursor_pointer().hover(|s| s.bg(t.hover)).child(label.into())
     }
 
     pub fn render_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = theme::of(self.library.settings().dark);
-        let settings = self.library.settings().clone();
+        let style = self.page_style(window);
+        let t = self.theme;
         let r = self.reader.as_mut().expect("an open book");
-        let style = style(&settings, r.show_contents, window);
         if style != r.style {
             r.style = style.clone();
-            r.ask(Ask::Style(style));
+            r.ask(Ask::Style(Box::new(style)));
         }
         let r = self.reader.as_ref().expect("an open book");
-        let page = r.page.clone();
-        let chapter = page.as_ref().and_then(|p| r.contents.get(p.contents?)).map(|c| c.label.clone()).unwrap_or_default();
-        let place = page.as_ref().map(|p| format!("{} / {}", p.page + 1, p.pages)).unwrap_or_default();
-        let progress = page.as_ref().map_or(0., |p| p.progress as f32);
-        let back = page.as_ref().is_some_and(|p| p.can_go_back);
+        let menu = matches!(self.menu, Some(Menu::Page));
+        let bars = r.near || r.bars || menu || r.slide.is_some() || r.number.is_some();
         let selecting = r.press.is_some_and(|p| p.1);
-        let menu = if selecting { None } else { self.menu(cx) };
-        let r = self.reader.as_ref().expect("an open book");
-        let selection = r.selection.as_ref().map(|s| s.rects.clone()).unwrap_or_default();
-        let shown = (r.show_contents && !r.contents.is_empty()).then(|| self.render_contents(cx));
+        let s = &self.settings;
+        let beside = self.beside();
+        let page = div()
+            .id("page")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .cursor(CursorStyle::Arrow)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+            .on_mouse_move(cx.listener(Self::moved))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
+            .on_scroll(cx.listener(Self::wheel))
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                if let Some(r) = this.reader.as_mut().filter(|_| !inside) {
+                    r.near = false;
+                    cx.notify();
+                }
+            }))
+            .child(self.render_page())
+            .children(self.render_around(bars))
+            .when(r.page.as_ref().is_some_and(|p| p.bookmarked), |el| el.child(crate::page::ribbon()))
+            .children(self.render_bubbles(cx))
+            .when(!selecting, |el| el.children(self.render_popup(cx)))
+            .children(self.render_way_back(cx))
+            .when(bars, |el| el.child(self.render_header(window, cx)).child(self.render_footer(cx)));
+        let side = s.is_side_bar_visible.then(|| self.render_side(window, cx).into_any_element());
+        div().size_full().relative().flex().bg(t.base100).map(|el| {
+            if beside > 0. {
+                el.children(side).child(page)
+            } else {
+                el.child(page).when_some(side, |el, side| {
+                    el.child(
+                        div().absolute().inset_0().occlude().bg(gpui::hsla(0., 0., 0., 0.2)).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.set(|s| s.is_side_bar_visible = false);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(div().absolute().top_0().bottom_0().left_0().shadow(shadow(0., 24., 0.2)).child(side))
+                })
+            }
+        })
+    }
 
-        div()
-            .size_full()
+    /// The chapter's title over the page, and the page's number under it.
+    fn render_around(&self, bars: bool) -> Vec<Div> {
+        let (t, s) = (&self.theme, &self.settings);
+        let r = self.reader.as_ref().expect("an open book");
+        let Some(page) = r.page.as_ref().filter(|_| !bars) else { return Vec::new() };
+        let g = Geometry::new(&r.style);
+        let left = if r.fixed { 24. } else { g.left + g.text_left };
+        let all = g.left * 2. + g.tile * g.columns as f32;
+        let right = if r.fixed { 24. } else { r.style.width - all + g.left + g.tile - g.text_left - g.text_width };
+        let line = |top: bool, height: f32| {
+            let line = div().absolute().left(px(left)).right(px(right)).h(px(height)).flex().items_center().text_xs().line_height(px(18.)).font_weight(FontWeight::LIGHT);
+            // Over a PDF's own page.
+            let line = if r.fixed { line.text_color(theme::hsla(0x808080)) } else { line.text_color(t.text) };
+            if top { line.top_0() } else { line.bottom_0() }
+        };
+        let place = match s.progress_style.as_str() {
+            "percentage" => format!("{:.0}%", page.progress * 100.),
+            _ => format!("{} / {}", page.number, page.numbers),
+        };
+        let mut lines = Vec::new();
+        if s.show_header && !r.fixed {
+            lines.push(line(true, s.margin_top_px.max(18.)).child(div().flex_1().truncate().child(r.chapter(page.contents))));
+        }
+        if let Some((hint, _)) = &r.hint {
+            lines.push(line(true, s.margin_top_px.max(18.)).justify_end().child(div().px_2().rounded_md().bg(t.base100).child(hint.clone())));
+        }
+        if s.show_footer {
+            lines.push(line(false, s.margin_bottom_px.max(18.)).justify_end().child(place));
+        }
+        lines
+    }
+
+    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let r = self.reader.as_ref().expect("an open book");
+        let marked = r.page.as_ref().is_some_and(|p| p.bookmarked);
+        let act = |name: &'static str, size: f32, label: &'static str| ui::button(name, size, label, &t).occlude();
+        let close = ui::round("WinClose", 24., 16., "Close Book", &t).occlude().bg(t.base200.opacity(0.35)).on_click(cx.listener(|this, _, _, cx| {
+            this.close_book();
+            cx.notify();
+        }));
+        let own = self.window_buttons(window).is_some();
+        let turn = |name: &'static str, label: &'static str, area: gpui::WindowControlArea, does: fn(&mut Window)| {
+            ui::round(name, 24., 16., label, &t).occlude().bg(t.base200.opacity(0.35)).window_control_area(area).when(!cfg!(windows), |b| b.on_click(move |_, w, _| does(w)))
+        };
+        let whole = window.is_maximized() || window.is_fullscreen();
+        drags_window(div().id("header"))
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(HEADER))
+            .px(px(if self.beside() > 0. { 22. } else { 12. }))
+            .pr_4()
+            .bg(t.base100)
+            .shadow(shadow(1., 2., 0.05))
             .flex()
-            .flex_col()
+            .items_center()
             .child(
-                div()
-                    .h(px(BAR))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .child(self.button("shelf", "‹ Books", cx).on_click(cx.listener(|this, _, _, cx| {
-                        this.close_book();
-                        cx.notify();
-                    })))
-                    .child(self.button("contents", "Contents", cx).on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(r) = &mut this.reader {
-                            r.show_contents = !r.show_contents;
-                        }
-                        cx.notify();
-                    })))
-                    .when(back, |el| {
-                        el.child(self.button("back", "Go back", cx).on_click(cx.listener(|this, _, _, _| {
-                            if let Some(r) = &this.reader {
-                                r.ask(Ask::Back);
-                            }
-                        })))
-                    })
-                    .child(div().flex_1().truncate().text_center().text_color(t.quiet).child(self.reader.as_ref().unwrap().book.title.clone()))
-                    .child(self.button("smaller", "A−", cx).on_click(cx.listener(|this, _, _, cx| this.change(cx, |s| s.font_size -= 1.))))
-                    .child(self.button("larger", "A+", cx).on_click(cx.listener(|this, _, _, cx| this.change(cx, |s| s.font_size += 1.))))
-                    .child(
-                        self.button("theme", if settings.dark { "Light" } else { "Dark" }, cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.change(cx, |s| s.dark = !s.dark))),
-                    ),
-            )
-            .child(
-                div().flex_1().min_h_0().flex().children(shown).child(
-                    div()
-                        .id("page")
-                        .relative()
-                        .flex_1()
-                        .h_full()
-                        .cursor(CursorStyle::Arrow)
-                        .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
-                        .on_mouse_move(cx.listener(Self::drag))
-                        .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
-                        .on_scroll(cx.listener(Self::wheel))
-                        .child(
-                            canvas(|_, _, _| (), move |bounds, _, window, _| {
-                                let quad = |r: &Rect| Bounds::new(bounds.origin + point(px(r.x), px(r.y)), size(px(r.width), px(r.height)));
-                                let Some(page) = &page else { return };
-                                let marks = |window: &mut Window| {
-                                    for h in &page.highlights {
-                                        for r in &h.rects {
-                                            window.paint_quad(fill(quad(r), theme::highlight(&h.color, 0.4)));
-                                        }
-                                    }
-                                    for r in &selection {
-                                        window.paint_quad(fill(quad(r), t.selection));
-                                    }
-                                };
-                                if !page.opaque {
-                                    marks(window);
-                                }
-                                // At its own size: while the window is resized the last page stays sharp, not stretched.
-                                let pixels = page.image.size(0);
-                                let own = |v: gpui::DevicePixels| px(i32::from(v) as f32 / window.scale_factor());
-                                let whole = Bounds::new(bounds.origin, size(own(pixels.width), own(pixels.height)));
-                                let _ = window.paint_image(whole, whole, Corners::default(), page.image.clone(), 0, false);
-                                if page.opaque {
-                                    marks(window);
-                                }
-                                crate::times::shown();
-                            })
-                            .size_full(),
-                        )
-                        .children(menu),
+                div().absolute().inset_0().flex().items_center().justify_center().child(
+                    div().max_w_1_2().truncate().text_xs().line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(r.book.title.clone()),
                 ),
             )
             .child(
                 div()
-                    .h(px(FOOT))
-                    .flex_none()
                     .flex()
-                    .flex_col()
-                    .text_xs()
-                    .text_color(t.quiet)
+                    .gap_4()
+                    .when(!self.settings.is_side_bar_visible, |el| el.child(self.side_button(cx).occlude()))
+                    .child(act("VscLibrary", 18., "Go to Library").on_click(cx.listener(|this, _, _, cx| {
+                        this.close_book();
+                        cx.notify();
+                    })))
                     .child(
-                        // Taller than its line, so that it can be hit.
+                        act(if marked { "RiBookmarkFill" } else { "RiBookmarkLine" }, 18., if marked { "Remove Bookmark" } else { "Add Bookmark" })
+                            .on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark))),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
                         div()
-                            .id("progress")
-                            .h(px(10.))
-                            .flex()
-                            .items_end()
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, e: &MouseDownEvent, window, _| {
-                                    if let Some(r) = &this.reader {
-                                        r.ask(Ask::Fraction(f64::from(e.position.x / window.viewport_size().width)));
-                                    }
-                                }),
-                            )
-                            .child(div().h(px(2.)).w_full().bg(t.line).child(div().h_full().w(relative(progress)).bg(t.accent))),
+                            .relative()
+                            .child(self.bar_icon("MdOutlineMenu", 20., "View Options", Menu::Page, t.text, cx))
+                            .when(self.menu == Some(Menu::Page), |el| el.child(ui::drop_down(Anchor::TopRight, self.page_menu(cx)))),
                     )
                     .child(
                         div()
-                            .flex_1()
                             .flex()
-                            .items_center()
-                            .gap_4()
-                            .px_4()
-                            .child(div().flex_1().truncate().child(chapter))
-                            .child(place)
-                            .child(format!("{:.0}%", progress * 100.)),
+                            .gap_2()
+                            .when(own, |el| {
+                                el.child(turn("WinMin", "Minimize", gpui::WindowControlArea::Min, |w| w.minimize_window())).child(turn(
+                                    if whole { "WinRestore" } else { "WinMax" },
+                                    "Maximize or Restore",
+                                    gpui::WindowControlArea::Max,
+                                    |w| if w.is_fullscreen() { w.toggle_fullscreen() } else { w.zoom_window() },
+                                ))
+                            })
+                            .child(close),
                     ),
             )
     }
 
-    /// The colors and actions for the selection, or for the highlight tapped.
-    fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = theme::of(self.library.settings().dark);
-        let r = self.reader.as_ref()?;
-        let shown = r.chosen.and_then(|i| r.page.as_ref()?.highlights.get(i));
-        let rects = shown.map(|h| &h.rects).or(r.selection.as_ref().map(|s| &s.rects))?;
-        let index = shown.map(|h| h.index);
-        let (first, last) = (rects.first()?, rects.last()?);
-        let width = if index.is_some() { 300. } else { 240. };
-        // Above the text, or below it at the page's top.
-        let top = if first.y > 52. { first.y - 48. } else { last.y + last.height + 8. };
-        let left = (first.x + first.width / 2. - width / 2.).clamp(8., (r.style.width - width - 8.).max(8.));
-        let dots = theme::HIGHLIGHTS.map(|(name, _)| {
-            div()
-                .id(name)
-                .size_6()
-                .rounded_full()
-                .cursor_pointer()
-                .bg(theme::highlight(name, 1.))
-                .border_2()
-                .border_color(if shown.is_some_and(|h| h.color == name) { t.text } else { t.panel })
-                .hover(|s| s.border_color(t.quiet))
-                .on_click(cx.listener(move |this, _, _, _| {
-                    if let Some(r) = &this.reader {
-                        r.ask(match index {
-                            Some(i) => Ask::Recolor(i, name.into()),
-                            None => Ask::Highlight(name.into()),
-                        });
-                    }
-                }))
-        });
-        let menu = div()
-            .id("menu")
-            .occlude()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(width))
-            .h(px(40.))
-            .px_2()
-            .flex()
-            .items_center()
-            .justify_between()
-            .rounded_lg()
-            .bg(t.panel)
-            .border_1()
-            .border_color(t.line)
-            .shadow_md()
-            .children(dots)
-            .child(self.button("copy", "Copy", cx).on_click(cx.listener(|this, _, _, cx| this.copy(cx))))
-            .when_some(index, |el, i| {
-                el.child(self.button("remove", "Delete", cx).on_click(cx.listener(move |this, _, _, _| {
-                    if let Some(r) = &this.reader {
-                        r.ask(Ask::Remove(i));
-                    }
-                })))
-            });
-        Some(menu.into_any_element())
+    pub fn ask(&self, ask: Ask) {
+        if let Some(r) = &self.reader {
+            r.ask(ask);
+        }
     }
 
-    fn render_contents(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = theme::of(self.library.settings().dark);
+    pub fn side_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = self.settings.is_side_bar_visible;
+        ui::button(if on { "TbLayoutSidebarFilled" } else { "TbLayoutSidebar" }, 20., "Toggle Sidebar", &self.theme).on_click(cx.listener(|this, _, _, cx| {
+            this.set(|s| s.is_side_bar_visible = !s.is_side_bar_visible);
+            cx.notify();
+        }))
+    }
+
+    /// The menu of the page: a PDF's size and pages, the sync, and the looks.
+    fn page_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (t, s) = (self.theme, &self.settings);
         let r = self.reader.as_ref().expect("an open book");
-        let (items, here) = (r.contents.clone(), r.page.as_ref().and_then(|p| p.contents));
-        div().w(px(CONTENTS)).flex_none().h_full().bg(t.panel).border_r_1().border_color(t.line).child(
-            uniform_list(
-                "contents-list",
-                items.len(),
-                cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .map(|i| {
-                            div()
-                                .id(i)
-                                .h(px(34.))
-                                .flex()
-                                .items_center()
-                                .pl(px(16. + 14. * items[i].depth as f32))
-                                .pr_4()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(t.hover))
-                                .when(here == Some(i), |el| el.font_weight(FontWeight::SEMIBOLD).text_color(t.accent))
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    if let Some(r) = &this.reader {
-                                        r.ask(Ask::Contents(i));
-                                    }
-                                }))
-                                .child(div().flex_1().min_w_0().truncate().child(items[i].label.clone()))
-                        })
-                        .collect::<Vec<_>>()
-                }),
+        let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
+        let round = |name: &'static str, label: &'static str, on: bool| {
+            ui::button(name, 20., label, &t).size_9().rounded_full().when(on, |b| b.bg(t.base300.opacity(0.75)))
+        };
+        let (mode, mode_icon) = self.theme_mode();
+        let set = |name, label, on: bool, cx: &mut Context<Self>, change: fn(&mut readest_core::library::Settings)| {
+            round(name, label, on).on_click(cx.listener(move |this, _, _, cx| {
+                this.set(change);
+                cx.notify();
+            }))
+        };
+        let (cover, themed) = (s.keep_cover_spread, s.apply_theme_to_p_d_f);
+        let two = s.spread_mode != "none";
+        ui::menu(&t)
+            .bg(t.base200)
+            .min_w(px(266.))
+            .when(r.fixed, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(round("MdZoomOut", "Zoom Out", false).on_click(cx.listener(|this, _, _, _| this.larger(-1))))
+                        .child(ui::link(format!("{:.0}%", zoom * 100.), t.text).on_click(cx.listener(|this, _, _, _| this.larger(0))))
+                        .child(round("MdZoomIn", "Zoom In", false).on_click(cx.listener(|this, _, _, _| this.larger(1)))),
+                )
+                .child(
+                    div()
+                        .my_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(set("TbColumns1", "Single Page", !two, cx, |s| s.spread_mode = "none".into()))
+                        .child(set("TbColumns2", "Auto Spread", two, cx, |s| s.spread_mode = "auto".into()))
+                        .child(div().w(px(1.)).h_6().bg(t.base300))
+                        .child(set("IoMdExpand", "Fit Page", s.zoom_mode != "fit-width", cx, |s| s.zoom_mode = "fit-page".into()))
+                        .child(set("TbArrowAutofitWidth", "Fit Width", s.zoom_mode == "fit-width", cx, |s| s.zoom_mode = "fit-width".into())),
+                )
+                .child(if two {
+                    self.pick("Separate Cover Page", ui::check(cover), cx, move |this, _, _| this.set(|s| s.keep_cover_spread = !cover))
+                } else {
+                    item("Separate Cover Page", ui::check(cover), &t).opacity(0.4).cursor_default()
+                })
+                .child(self.pick("Apply Theme Colors", ui::check(themed), cx, move |this, _, _| this.set(|s| s.apply_theme_to_p_d_f = !themed)))
+                .child(rule(&t).bg(t.base300))
+            })
+            .child(if self.account.is_some() {
+                self.pick(self.synced(), "MdSync", cx, |this, _, _| {
+                    this.sync.ask(Do::Book);
+                    this.sync.ask(Do::Library);
+                })
+            } else {
+                self.pick("Sign in to Sync", "MdSyncProblem", cx, |this, window, cx| this.sign_in(window, cx))
+            })
+            .child(rule(&t).bg(t.base300))
+            .child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()).child(ui::keys("F11", &t)))
+            .child(item(mode, mode_icon, &t).on_click(cx.listener(|this, _, _, cx| {
+                this.next_theme_mode();
+                cx.notify();
+            })))
+            .child(self.pick("Settings", "PiGear", cx, |this, _, cx| this.open_settings(cx)).child(ui::keys("Shift+F", &t)))
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let r = self.reader.as_ref().expect("an open book");
+        let page = r.page.clone();
+        let (back, forward) = page.as_ref().map_or((false, false), |p| (p.back.is_some(), p.can_go_forward));
+        let act = |name: &'static str, label: &'static str, on: bool, ask: fn() -> Ask, cx: &mut Context<Self>| {
+            let el = ui::button(name, 20., label, &t);
+            if on { el.on_click(cx.listener(move |this, _, _, _| this.ask(ask()))) } else { el.opacity(0.5).cursor_default() }
+        };
+        let place = page.as_ref().map(|p| format!("{} / {}", p.number, p.numbers)).unwrap_or_default();
+        div()
+            .id("footer")
+            .occlude()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .h(px(FOOTER))
+            .px_4()
+            .bg(t.base100)
+            .shadow(shadow(-1., 2., 0.05))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(act("RiArrowLeftDoubleLine", "Previous Section", true, || Ask::Section(-1), cx))
+            .child(act("RiArrowLeftSLine", "Previous Page", true, || Ask::Turn(-1), cx))
+            .child(act("RiArrowGoBackLine", "Go Back", back, || Ask::Back, cx))
+            .child(act("RiArrowGoForwardLine", "Go Forward", forward, || Ask::Forward, cx))
+            .child(match &r.number {
+                Some(field) => ui::input(field, &t).w(px(75.)).h_7().px_2().py(px(3.)).into_any_element(),
+                None => div()
+                    .id("number")
+                    .role(gpui::Role::Button)
+                    .aria_label("Go to Page")
+                    .tooltip(ui::tip("Go to Page", &t))
+                    .min_w(px(75.))
+                    .text_center()
+                    .cursor_text()
+                    .child(place)
+                    .on_click(cx.listener(|this, _, window, cx| this.type_number(window, cx)))
+                    .into_any_element(),
+            })
+            .child(self.render_slider(cx))
+            .child(act("RiArrowRightSLine", "Next Page", true, || Ask::Turn(1), cx))
+            .child(act("RiArrowRightDoubleLine", "Next Section", true, || Ask::Section(1), cx))
+    }
+
+    fn type_number(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = cx.new(|cx| Field::new("Page", cx));
+        cx.subscribe_in(&field, window, |this, field, typed: &Typed, window, cx| {
+            if let Typed::Enter = typed
+                && let Ok(n) = field.read(cx).text().trim().parse()
+            {
+                this.ask(Ask::Number(n));
+            }
+            if !matches!(typed, Typed::Changed) {
+                if let Some(r) = &mut this.reader {
+                    r.number = None;
+                }
+                this.focus.focus(window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        field.focus_handle(cx).focus(window, cx);
+        // Left for something else, it is gone.
+        cx.on_blur(&field.focus_handle(cx), window, |this, _, cx| {
+            if let Some(r) = &mut this.reader {
+                r.number = None;
+            }
+            cx.notify();
+        })
+        .detach();
+        if let Some(r) = &mut self.reader {
+            r.number = Some(field);
+        }
+        cx.notify();
+    }
+
+    fn render_slider(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let r = self.reader.as_ref().expect("an open book");
+        let at = r.slide.unwrap_or_else(|| r.page.as_ref().map_or(0., |p| p.progress as f32));
+        let app = cx.entity();
+        // A browser's range input, which Readest's is.
+        let blue = theme::hsla(if t.dark { 0x99c8ff } else { 0x0075ff });
+        let (track, line) = if t.dark { (theme::hsla(0x3b3b3b), theme::hsla(0x858585)) } else { (theme::hsla(0xefefef), theme::hsla(0xb2b2b2)) };
+        div().id("slider").role(gpui::Role::Slider).aria_label("Jump to Location").aria_numeric_value(f64::from(at)).flex_1().h_4().mx_2().cursor_pointer().child(
+            canvas(
+                |_, _, _| (),
+                move |b, _, window, _| {
+                    let bar = Bounds::new(b.origin + point(px(0.), px(4.)), size(b.size.width, px(8.)));
+                    window.paint_quad(fill(bar, track).corner_radii(px(4.)).border_widths(px(1.)).border_color(line));
+                    let x = (b.size.width - px(16.)) * at;
+                    window.paint_quad(fill(Bounds::new(bar.origin, size(x + px(8.), px(8.))), blue).corner_radii(px(4.)));
+                    window.paint_quad(fill(Bounds::new(b.origin + point(x, px(0.)), size(px(16.), px(16.))), blue).corner_radii(px(8.)));
+                    let to = move |p: Point<Pixels>| ((p.x - b.origin.x - px(8.)) / (b.size.width - px(16.))).clamp(0., 1.);
+                    let slide = move |app: &Entity<Self>, to: Option<f32>, cx: &mut gpui::App| {
+                        app.update(cx, |this, cx| {
+                            if let Some(r) = &mut this.reader {
+                                if let Some(to) = to {
+                                    r.ask(Ask::Fraction(f64::from(to)));
+                                }
+                                r.slide = to;
+                            }
+                            cx.notify();
+                        });
+                    };
+                    let down = app.clone();
+                    window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
+                        if phase.bubble() && e.button == MouseButton::Left && b.contains(&e.position) {
+                            slide(&down, Some(to(e.position)), cx);
+                        }
+                    });
+                    let moved = app.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                        if phase.capture() && moved.read(cx).reader.as_ref().is_some_and(|r| r.slide.is_some()) {
+                            slide(&moved, (e.pressed_button == Some(MouseButton::Left)).then(|| to(e.position)), cx);
+                        }
+                    });
+                    let up = app.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase.capture() && up.read(cx).reader.as_ref().is_some_and(|r| r.slide.is_some()) {
+                            slide(&up, None, cx);
+                        }
+                    });
+                },
             )
-            .track_scroll(&r.contents_scroll)
             .size_full(),
         )
+    }
+
+    /// After a jump: the way back.
+    fn render_way_back(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let t = self.theme;
+        let r = self.reader.as_ref()?;
+        let page = r.page.as_ref().filter(|p| p.jumped && !r.waved && r.slide.is_none())?;
+        let chapter = r.chapter(page.back?);
+        let label = if chapter.is_empty() { "Go Back".to_owned() } else { format!("Go Back · {chapter}") };
+        Some(
+            div().absolute().left_0().right_0().bottom(px(56.)).flex().justify_center().px_4().child(
+                div()
+                    .occlude()
+                    .h_10()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .rounded(px(12.))
+                    .bg(t.base200)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .shadow(shadow(10., 15., 0.12))
+                    .child(div().id("way back").px_3().max_w(px(420.)).truncate().cursor_pointer().child(label).on_click(cx.listener(|this, _, _, _| this.ask(Ask::Back))))
+                    .child(div().id("wave").px_2().cursor_pointer().child(icon("MdClose", 18., t.text)).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(r) = &mut this.reader {
+                            r.waved = true;
+                        }
+                        cx.notify();
+                    }))),
+            ),
+        )
+    }
+
+    /// Saves the highlights and notes as a Markdown file.
+    pub fn export_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &self.reader else { return };
+        let mut out = format!("# {}\n\n{}\n", r.book.title, r.book.author);
+        let mut chapter = None;
+        for note in r.side.in_order(r).iter().filter(|n| n.kind == "annotation") {
+            let of = r.side.contents_of(r, note);
+            if chapter != Some(of) {
+                chapter = Some(of);
+                out += &format!("\n## {}\n", of.map_or_else(String::new, |i| r.chapter(Some(i))));
+            }
+            let text = note.text.as_deref().unwrap_or_default().replace('\n', "\n> ");
+            out += &format!("\n> {text}\n");
+            if !note.note.is_empty() {
+                out += &format!("\n{}\n", note.note);
+            }
+        }
+        let name: String = r.book.title.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { ' ' }).collect();
+        let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default();
+        let chosen = cx.prompt_for_new_path(&dir, Some(&format!("{}.md", name.trim())));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else { return };
+            let saved = std::fs::write(&path, out);
+            let _ = this.update(cx, |this, cx| match saved {
+                Ok(()) => this.say("Annotations exported", false, cx),
+                Err(e) => this.say(format!("Can't write {}: {e}", path.display()), true, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn show_tab(&mut self, tab: Tab) {
+        if let Some(r) = &mut self.reader {
+            r.side.show(tab);
+        }
+        self.set(|s| s.is_side_bar_visible = true);
+    }
+
+    pub fn show_about(&mut self) {
+        self.dialog = Some(Dialog::About);
     }
 }

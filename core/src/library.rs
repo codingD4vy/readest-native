@@ -833,6 +833,13 @@ fn thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+/// A folder's id, as Readest makes it of its name.
+pub(crate) fn group_id(name: &str) -> String {
+    let mut md5 = Md5::new();
+    md5.update(name);
+    hex(md5)[..7].to_owned()
+}
+
 /// Readest's book hash (its utils/md5.ts `partialMD5`): the MD5 of 1 KB at 0, 1K, 4K, 16K, ... 1G.
 /// JavaScript's shift wraps the first and last offsets, which come out as 0 or as these.
 pub fn hash(path: &Path) -> std::io::Result<String> {

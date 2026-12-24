@@ -1,0 +1,612 @@
+//! The sidebar of an open book: its contents, highlights and bookmarks, and the search in it.
+
+use crate::{
+    Menu, Readest,
+    drags_window,
+    field::{Field, Typed},
+    reader::Reader,
+    theme,
+    ui::{self, Scroll, icon},
+};
+use futures::{StreamExt, channel::mpsc};
+use gpui::{
+    Anchor, AnyElement, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, HighlightStyle, ListAlignment, ListState, SharedString,
+    StyledText, Task, Window, div, list, prelude::*, px,
+};
+use readest_core::{
+    cfi,
+    library::Note,
+    reader::{Ask, Spot},
+    search::{self, Found},
+};
+use std::{collections::HashSet, sync::Arc};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tab {
+    Contents,
+    Notes,
+    Bookmarks,
+}
+
+pub struct Side {
+    pub tab: Tab,
+    /// The rows of the contents.
+    pub list: ListState,
+    /// The rows of the notes, bookmarks or search results.
+    rows: ListState,
+    searching: bool,
+    field: Entity<Field>,
+    found: Arc<Vec<(usize, Vec<Found>)>>,
+    /// Chapters of results that are closed.
+    closed: HashSet<usize>,
+    /// Still looking; ends the search when it is dropped.
+    task: Option<Task<()>>,
+}
+
+#[derive(Clone)]
+enum Row {
+    Chapter(usize, String, usize),
+    Found(usize, usize),
+    Note(Box<Note>),
+}
+
+impl Side {
+    pub fn new(window: &mut Window, cx: &mut Context<Readest>) -> Self {
+        let field = cx.new(|cx| Field::new("Search...", cx));
+        cx.subscribe_in(&field, window, |this, field, typed: &Typed, window, cx| {
+            match typed {
+                Typed::Changed | Typed::Enter => {
+                    let text = field.read(cx).text().trim().to_owned();
+                    this.search(text, matches!(typed, Typed::Enter), window, cx);
+                }
+                Typed::Escape => this.leave_search(window, cx),
+                Typed::Next(_) => this.focus.focus(window, cx),
+            }
+            cx.notify();
+        })
+        .detach();
+        let list = || ListState::new(0, ListAlignment::Top, px(400.));
+        Self { tab: Tab::Contents, list: list(), rows: list(), searching: false, field, found: Arc::default(), closed: HashSet::new(), task: None }
+    }
+
+    pub fn show(&mut self, tab: Tab) {
+        (self.tab, self.searching) = (tab, false);
+        self.rows.reset(0);
+    }
+
+    /// The page turned; into another chapter, that comes into view.
+    pub fn turned(&mut self, contents: Option<usize>, chapter: bool) {
+        let Some(i) = contents else { return };
+        let count = self.list.item_count();
+        if chapter {
+            // The row for where the reader is moved.
+            self.list.reset(count);
+            self.list.scroll_to(gpui::ListOffset { item_ix: i.saturating_sub(4), offset_in_item: px(0.) });
+        }
+    }
+
+    pub fn noted(&mut self) {
+        self.rows.reset(0);
+    }
+
+    /// The notes in the book's order.
+    pub fn in_order(&self, r: &Reader) -> Vec<Note> {
+        let mut notes: Vec<Note> = r.notes.to_vec();
+        notes.sort_by(|a, b| match (a.cfi.is_empty(), b.cfi.is_empty()) {
+            (false, false) if !r.fixed => cfi::compare(&a.cfi, &b.cfi),
+            _ => a.page.unwrap_or(0.).total_cmp(&b.page.unwrap_or(0.)),
+        });
+        notes
+    }
+
+    /// The contents entry a note is under.
+    pub fn contents_of(&self, r: &Reader, note: &Note) -> Option<usize> {
+        let section = if r.fixed || note.cfi.is_empty() { note.page.map(|p| p as usize - 1) } else { cfi::section(&note.cfi) };
+        section.and_then(|s| self.entry(r, s))
+    }
+
+    fn entry(&self, r: &Reader, section: usize) -> Option<usize> {
+        r.contents.iter().rposition(|c| c.section <= section)
+    }
+
+    fn rows(&self, r: &Reader) -> Vec<Row> {
+        let mut rows = Vec::new();
+        if self.searching {
+            let mut last = None;
+            for (i, (section, found)) in self.found.iter().enumerate() {
+                let of = self.entry(r, *section).unwrap_or(usize::MAX);
+                if last != Some(of) {
+                    let count = self.found.iter().filter(|f| self.entry(r, f.0).unwrap_or(usize::MAX) == of).map(|f| f.1.len()).sum();
+                    let title = r.contents.get(of).map_or_else(|| format!("Page {}", section + 1), |c| c.label.clone());
+                    rows.push(Row::Chapter(of, title, count));
+                    last = Some(of);
+                }
+                if !self.closed.contains(&of) {
+                    rows.extend((0..found.len()).map(|k| Row::Found(i, k)));
+                }
+            }
+            return rows;
+        }
+        let kind = if self.tab == Tab::Notes { "annotation" } else { "bookmark" };
+        let mut last = None;
+        let notes = self.in_order(r);
+        let notes: Vec<_> = notes.into_iter().filter(|n| n.kind == kind).collect();
+        for note in &notes {
+            let of = self.contents_of(r, note).unwrap_or(usize::MAX);
+            if last != Some(of) {
+                let count = notes.iter().filter(|n| self.contents_of(r, n).unwrap_or(usize::MAX) == of).count();
+                rows.push(Row::Chapter(of, r.contents.get(of).map(|c| c.label.clone()).unwrap_or_default(), count));
+                last = Some(of);
+            }
+            if !self.closed.contains(&of) {
+                rows.push(Row::Note(Box::new(note.clone())));
+            }
+        }
+        rows
+    }
+}
+
+impl Readest {
+    pub fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set(|s| s.is_side_bar_visible = true);
+        let Some(r) = &mut self.reader else { return };
+        (r.side.searching, r.side.closed) = (true, HashSet::new());
+        r.side.rows.reset(0);
+        r.side.field.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_search(window, cx);
+        let Some(r) = &self.reader else { return };
+        r.side.field.update(cx, |f, cx| f.set(text, cx));
+        self.search(text.to_owned(), true, window, cx);
+    }
+
+    fn leave_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = &mut self.reader {
+            (r.side.searching, r.side.task) = (false, None);
+            r.side.rows.reset(0);
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Looks for words in the book on another thread, once the typing pauses.
+    fn search(&mut self, text: String, at_once: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &mut self.reader else { return };
+        (r.side.found, r.side.task) = (Arc::default(), None);
+        r.side.rows.reset(0);
+        // One letter is in every line, except in scripts where it is a word.
+        if text.is_empty() || (text.len() == 1 && !at_once) {
+            return;
+        }
+        let path = r.path.clone();
+        r.side.task = Some(cx.spawn_in(window, async move |this, cx| {
+            if !at_once {
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+            }
+            let (sender, mut found) = mpsc::unbounded();
+            let looking = cx.background_spawn(async move {
+                // Ends when nothing listens any more.
+                search::search(&path, &text, |section, results| sender.unbounded_send((section, results)).is_ok())
+            });
+            while let Some(results) = found.next().await {
+                let going = this.update(cx, |this, cx| {
+                    if let Some(r) = &mut this.reader {
+                        Arc::make_mut(&mut r.side.found).push(results);
+                    }
+                    cx.notify();
+                });
+                if going.is_err() {
+                    return;
+                }
+            }
+            let result = looking.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(r) = &mut this.reader {
+                    r.side.task = None;
+                }
+                if let Err(e) = result {
+                    this.say(e, true, cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn render_side(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let r = self.reader.as_ref().expect("an open book");
+        let side = &r.side;
+        let pinned = self.settings.is_side_bar_pinned;
+        let searching = side.searching;
+        let menu = self.menu == Some(Menu::Book);
+        let header = drags_window(div().id("side-header")).h_11().flex_none().pl_3().pr_2().flex().items_center().child(self.side_button(cx).occlude()).child(div().flex_1()).child(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(ui::button("FiSearch", 18., "Search", &t).occlude().when(searching, |b| b.bg(t.base300.opacity(0.7))).on_click(cx.listener(
+                    move |this, _, window, cx| if searching { this.leave_search(window, cx) } else { this.show_search(window, cx) },
+                )))
+                .child(div().relative().child(self.bar_icon("MdOutlineMenu", 20., "Book Menu", Menu::Book, t.text, cx)).when(menu, |el| {
+                    let hash = r.book.hash.clone();
+                    let some = r.notes.iter().any(|n| n.kind == "annotation");
+                    let export = if some {
+                        self.pick("Export Annotations", "", cx, |this, window, cx| this.export_notes(window, cx))
+                    } else {
+                        ui::item("Export Annotations", "", &t).opacity(0.4).cursor_default()
+                    };
+                    el.child(ui::drop_down(
+                        Anchor::TopCenter,
+                        ui::menu(&t)
+                            .min_w(px(220.))
+                            .child(self.pick("Show Book Details", "", cx, move |this, _, cx| this.show_details(&hash, cx)))
+                            .child(export)
+                            .child(ui::rule(&t))
+                            .child(self.pick("About Readest", "", cx, |this, _, _| this.show_about())),
+                    ))
+                }))
+                .child(
+                    ui::round(if pinned { "MdPushPin" } else { "MdOutlinePushPin" }, 24., 15., if pinned { "Unpin Sidebar" } else { "Pin Sidebar" }, &t)
+                        .occlude()
+                        .ml_1()
+                        .mr_1()
+                        .when(pinned, |b| b.bg(t.base300))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set(|s| s.is_side_bar_pinned = !s.is_side_bar_pinned);
+                            cx.notify();
+                        })),
+                ),
+        );
+        let hash = r.book.hash.clone();
+        let card = div()
+            .h(px(81.))
+            .flex_none()
+            .px_3()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(t.base300.opacity(0.6))
+            .child(div().mr_4().child(self.render_cover(&r.book, 32.4, true)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().line_clamp(2).font_weight(FontWeight::SEMIBOLD).child(r.book.title.clone()))
+                    .child(div().truncate().text_xs().line_height(px(16.)).child(r.book.author.clone())),
+            )
+            .child(ui::button("MdInfoOutline", 18., "Show Book Details", &t).mr(px(-4.)).on_click(cx.listener(move |this, _, _, cx| {
+                this.show_details(&hash, cx);
+                cx.notify();
+            })));
+        let typed = !side.field.read(cx).text().is_empty();
+        let search = searching.then(|| {
+            div().h_12().flex_none().p_2().child(
+                div()
+                    .h_8()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_lg()
+                    .bg(t.base100)
+                    .child(icon("FaSearch", 14., t.text.opacity(0.5)))
+                    .child(div().flex_1().min_w_0().h_5().font_weight(FontWeight::LIGHT).child(side.field.clone()))
+                    .when(typed, |el| {
+                        el.child(div().id("clear").cursor_pointer().child(icon("IoMdCloseCircle", 16., t.text.opacity(0.6))).on_click(cx.listener(|this, _, window, cx| {
+                            this.search_for("", window, cx);
+                        })))
+                    }),
+            )
+        });
+        let body = match side.tab {
+            Tab::Contents if !searching => self.render_contents(cx).into_any_element(),
+            _ => self.render_rows(window, cx).into_any_element(),
+        };
+        let tab = |name: &'static str, label: &'static str, tab: Tab, cx: &mut Context<Self>| {
+            let on = side.tab == tab;
+            div()
+                .id(label)
+                .role(gpui::Role::Tab)
+                .aria_label(label)
+                .aria_selected(on)
+                .tooltip(ui::tip(label, &t))
+                .flex_1()
+                .m(px(6.))
+                .h_10()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_lg()
+                .cursor_pointer()
+                .when(on, |el| el.bg(t.base300.opacity(0.85)))
+                .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5))))
+                .child(icon(name, 20., t.text))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(r) = &mut this.reader {
+                        r.side.show(tab);
+                    }
+                    cx.notify();
+                }))
+        };
+        div()
+            .id("sidebar")
+            .occlude()
+            .w(px(self.settings.side_bar_width))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(t.base200)
+            .child(header)
+            .children(search)
+            .child(card)
+            .child(div().relative().flex_1().min_h_0().child(body))
+            .when(!searching, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .border_t_1()
+                        .border_color(t.base300.opacity(0.5))
+                        .child(tab("IoIosList", "TOC", Tab::Contents, cx))
+                        .child(tab("PiNotePencil", "Annotate", Tab::Notes, cx))
+                        .child(tab("MdBookmarkBorder", "Bookmark", Tab::Bookmarks, cx)),
+                )
+            })
+    }
+
+    fn render_contents(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let r = self.reader.as_ref().expect("an open book");
+        let state = r.side.list.clone();
+        let lines = list(
+            state.clone(),
+            cx.processor(move |this, i: usize, _, cx| {
+                let Some(r) = &this.reader else { return div().into_any_element() };
+                let Some(entry) = r.contents.get(i) else { return div().into_any_element() };
+                let page = r.page.as_ref();
+                let here = page.is_some_and(|p| p.contents == Some(i));
+                let inset = px(20. + 16. * entry.depth as f32);
+                let number = |n: Option<u64>| div().flex_none().pl_1().pr_1().text_xs().line_height(px(16.)).text_color(t.text.opacity(0.5)).children(n.map(|n| n.to_string()));
+                let line = div()
+                    .id(i)
+                    .w_full()
+                    .px_2()
+                    .pt(px(1.))
+                    .child(
+                        div()
+                            .id(SharedString::from(entry.label.clone()))
+                            .role(gpui::Role::Button)
+                            .aria_label(entry.label.clone())
+                            .pl(inset)
+                            .pr_1()
+                            .py_2()
+                            .flex()
+                            .items_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(t.base300.opacity(0.75)))
+                            .when(here, |el| el.font_weight(FontWeight::MEDIUM))
+                            .child(div().flex_1().min_w_0().child(entry.label.clone()))
+                            .child(number(r.numbers.get(i).copied()))
+                            .on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Contents(i)))),
+                    )
+                    .when(here, |el| {
+                        el.child(
+                            div()
+                                .mt(px(1.))
+                                .pl(px(20.))
+                                .pr_1()
+                                .py_2()
+                                .flex()
+                                .items_center()
+                                .rounded_md()
+                                .bg(t.base300.opacity(0.85))
+                                .child(icon("FiBookOpen", 16., t.text))
+                                .child(div().ml_2().flex_1().child("Current position"))
+                                .child(number(page.map(|p| p.number))),
+                        )
+                    });
+                line.into_any_element()
+            }),
+        );
+        div().size_full().child(lines.size_full()).child(ui::scroll_bar("contents-bar", Scroll::List(state), &t))
+    }
+
+    fn render_rows(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let r = self.reader.as_ref().expect("an open book");
+        let side = &r.side;
+        let rows = Arc::new(side.rows(r));
+        let state = side.rows.clone();
+        if state.item_count() != rows.len() {
+            state.splice(state.item_count().min(rows.len())..state.item_count(), rows.len().saturating_sub(state.item_count()));
+        }
+        if rows.is_empty() {
+            return div().size_full().child(self.render_nothing(cx));
+        }
+        let count = rows.iter().filter(|r| matches!(r, Row::Note(_))).count();
+        let notes = side.tab == Tab::Notes && !side.searching;
+        let lines = list(
+            state.clone(),
+            cx.processor(move |this, i: usize, _, cx| match rows.get(i) {
+                Some(row) => div().w_full().px_4().child(this.render_row(row, cx)).into_any_element(),
+                None => div().into_any_element(),
+            }),
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(notes, |el| {
+                el.child(div().h_10().flex_none().px_3().flex().items_center().text_xs().text_color(t.text.opacity(0.6)).child(if count == 1 { "1 Annotation".into() } else { format!("{count} Annotations") }))
+            })
+            .child(div().relative().flex_1().min_h_0().child(lines.size_full()).child(ui::scroll_bar("rows-bar", Scroll::List(state), &t)))
+    }
+
+    fn render_nothing(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let r = self.reader.as_ref().expect("an open book");
+        let side = &r.side;
+        let middle = || div().size_full().px_4().flex().flex_col().items_center().justify_center().text_center();
+        if side.searching {
+            let text = if side.task.is_some() {
+                "Searching…"
+            } else if side.field.read(cx).text().is_empty() {
+                ""
+            } else {
+                "No results found"
+            };
+            return middle().justify_start().pt_8().text_color(t.text.opacity(0.6)).child(text).into_any_element();
+        }
+        let (name, title) = if side.tab == Tab::Notes { ("PiHighlighterFill", "No Annotations") } else { ("RiBookmark3Line", "No Bookmarks") };
+        middle()
+            .child(icon(name, 96., t.text.opacity(0.5)))
+            .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child(title))
+            .map(|el| {
+                if side.tab == Tab::Notes {
+                    el.child(div().mt_2().text_xs().text_color(t.text.opacity(0.6)).child("Select text to highlight it."))
+                } else {
+                    el.child(ui::plate("Bookmark This Page", t.text, t.base100).mt_4().h_9().on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark))))
+                }
+            })
+            .into_any_element()
+    }
+
+    fn render_row(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let r = self.reader.as_ref().expect("an open book");
+        match row {
+            Row::Chapter(of, title, count) => {
+                let (of, open) = (*of, !r.side.closed.contains(of));
+                div()
+                    .id(("chapter", of))
+                    .mt_1()
+                    .p_1()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.base300))
+                    .child(icon("MdChevronRight", 16., t.text).with_transformation(gpui::Transformation::rotate(gpui::percentage(if open { 0.25 } else { 0. }))))
+                    .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                    .child(div().text_xs().text_color(t.text.opacity(0.6)).child(count.to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(r) = &mut this.reader {
+                            if !r.side.closed.remove(&of) {
+                                r.side.closed.insert(of);
+                            }
+                            r.side.rows.reset(0);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            Row::Found(i, k) => {
+                let Some(found) = r.side.found.get(*i).and_then(|f| f.1.get(*k)) else { return div().into_any_element() };
+                let before = found.before.trim_start();
+                // A few words of it, so that what was found is on the first line.
+                let cut = before.char_indices().rev().nth(24).map_or(0, |c| c.0);
+                let cut = before[cut..].find(' ').filter(|_| cut > 0).map_or(cut, |s| cut + s + 1);
+                let before = format!("…{}", &before[cut..]);
+                let text = format!("{before}{}{}", found.text, found.after);
+                let red = HighlightStyle { color: Some(theme::hsla(0xef4444)), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+                let text = StyledText::new(text).with_highlights([(before.len()..before.len() + found.text.len(), red)]);
+                let spot = found.spot.clone();
+                div()
+                    .id(SharedString::from(format!("found {i} {k}")))
+                    .my_1()
+                    .p_2()
+                    .rounded_lg()
+                    .bg(t.base100)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.base300))
+                    .font_weight(FontWeight::LIGHT)
+                    .child(div().line_clamp(3).child(text))
+                    .on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Go(spot.clone()))))
+                    .into_any_element()
+            }
+            Row::Note(note) => self.render_note(note, cx),
+        }
+    }
+
+    fn render_note(&self, note: &Note, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let (style, color) = (note.style.as_deref().unwrap_or("highlight"), theme::highlight(note.color.as_deref().unwrap_or("yellow")));
+        let marked = note.kind == "annotation";
+        let text = note.text.clone().unwrap_or_default();
+        let whole = 0..text.len();
+        let look = match style {
+            "highlight" => HighlightStyle { background_color: Some(color.opacity(self.settings.highlight_opacity)), ..Default::default() },
+            _ => HighlightStyle {
+                underline: Some(gpui::UnderlineStyle { thickness: px(2.), color: Some(color.opacity(0.8)), wavy: style == "squiggly" }),
+                ..Default::default()
+            },
+        };
+        let words = if marked && !text.is_empty() { StyledText::new(text.clone()).with_highlights([(whole, look)]).into_any_element() } else { text.clone().into_any_element() };
+        let act = |name: &'static str, label: &'static str, color: gpui::Hsla| div().id(label).role(gpui::Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).cursor_pointer().hover(|s| s.opacity(0.6)).child(icon(name, 18., color));
+        let (go, id) = (note.id.clone(), note.id.clone());
+        let page = note.page.map(|p| format!("p {p:.0}")).unwrap_or_default();
+        let card: Div = div()
+            .flex()
+            .gap_2()
+            .child(div().size_5().flex_none().flex().items_center().justify_center().rounded_full().bg(t.text.opacity(0.1)).child(icon(
+                if !marked { "MdBookmarkBorder" } else if note.note.is_empty() { "PiHighlighterFill" } else { "PiNotePencil" },
+                12.,
+                t.text.opacity(0.6),
+            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(!note.note.is_empty(), |el| el.child(div().mb_1().child(note.note.clone())))
+                    .child(div().line_clamp(3).when(!note.note.is_empty(), |el| el.pl_2().border_l_2().border_color(t.base300).text_xs()).child(words)),
+            );
+        div()
+            .id(SharedString::from(note.id.clone()))
+            .group("note")
+            .my_2()
+            .p_2()
+            .rounded_lg()
+            .bg(t.base100)
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.base300.opacity(0.55)))
+            .child(card)
+            .child(
+                div()
+                    .mt_2()
+                    .h_5()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .text_xs()
+                    .text_color(theme::hsla(0x6b7280))
+                    .child(div().flex_1().truncate().child(page))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_4()
+                            .invisible()
+                            .group_hover("note", |s| s.visible())
+                            .when(marked, |el| {
+                                el.child(act("MdContentCopy", "Copy", t.text).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                    this.say("Copied to clipboard", false, cx);
+                                })))
+                            })
+                            .child(act("MdDelete", "Delete", theme::hsla(0xef4444)).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.ask(Ask::Remove(id.clone()));
+                                cx.notify();
+                            }))),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Go(Spot::Note(go.clone())))))
+            .into_any_element()
+    }
+}

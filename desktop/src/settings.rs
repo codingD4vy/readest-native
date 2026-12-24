@@ -1,0 +1,358 @@
+//! The settings dialog: Font, Layout, Theme, Behavior and Custom, as in Readest.
+
+use crate::{
+    Menu, Readest,
+    dialogs::Dialog,
+    theme::{THEMES, Theme, hsla},
+    ui::{self, card, heading, icon, row, shadow, switch},
+};
+use gpui::{Anchor, AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, uniform_list};
+use readest_core::{library::Settings, reader};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tab {
+    Font,
+    Layout,
+    Theme,
+    Behavior,
+    Custom,
+}
+
+const TABS: [(Tab, &str, &str); 5] = [
+    (Tab::Font, "RiFontSize", "Font"),
+    (Tab::Layout, "RiDashboardLine", "Layout"),
+    (Tab::Theme, "VscSymbolColor", "Theme"),
+    (Tab::Behavior, "LiaHandPointerSolid", "Behavior"),
+    (Tab::Custom, "IoIosBuild", "Custom"),
+];
+
+impl Tab {
+    /// Puts back what Readest starts with.
+    fn reset(self, s: &mut Settings) {
+        let d = Settings::default();
+        macro_rules! back {
+            ($($name:ident)*) => {{ $(s.$name = d.$name;)* }};
+        }
+        match self {
+            Tab::Font => back!(default_font serif_font sans_serif_font monospace_font default_font_size minimum_font_size font_weight override_font),
+            Tab::Layout => back!(use_book_layout override_layout paragraph_margin line_height word_spacing letter_spacing text_indent
+                full_justification hyphenation margin_top_px margin_bottom_px margin_left_px margin_right_px gap_percent max_column_count
+                max_inline_size show_header show_footer progress_style),
+            Tab::Theme => back!(theme_mode theme_color override_color invert_img_color_in_dark apply_theme_to_p_d_f highlight_opacity),
+            Tab::Behavior => back!(disable_click fullscreen_click_area swap_click_area),
+            Tab::Custom => back!(user_stylesheet),
+        }
+    }
+}
+
+impl Readest {
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        let css = self.settings.user_stylesheet.clone();
+        self.css.update(cx, |f, cx| f.set(css, cx));
+        self.menu = None;
+        self.dialog = Some(Dialog::Settings(self.tab));
+    }
+
+    /// A setting that is on or off.
+    fn toggle(&self, label: &'static str, on: bool, cx: &mut Context<Self>, set: fn(&mut Settings, bool)) -> AnyElement {
+        row(label, switch(label, on, &self.theme).on_click(cx.listener(move |this, _, _, cx| {
+            this.set(|s| set(s, !on));
+            cx.notify();
+        })))
+    }
+
+    fn number(&self, label: &'static str, value: f32, step: f32, range: (f32, f32), cx: &mut Context<Self>, set: fn(&mut Settings, f32)) -> AnyElement {
+        row(label, self.stepper(label, value, step, range, cx, move |this, value, _| this.set(|s| set(s, value))))
+    }
+
+    /// A setting that is one of several, on a button that opens them.
+    fn choice(
+        &self, label: &'static str, now: &str, options: Vec<(SharedString, SharedString)>, cx: &mut Context<Self>, set: fn(&mut Settings, String),
+    ) -> AnyElement {
+        let t = self.theme;
+        let open = self.menu == Some(Menu::Choice(label));
+        let shown = options.iter().find(|o| o.0 == now).map_or_else(|| SharedString::from(now.to_owned()), |o| o.1.clone());
+        let now = now.to_owned();
+        let button = div()
+            .id(label)
+            .role(gpui::Role::ComboBox)
+            .aria_label(label)
+            .h_8()
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded_lg()
+            .bg(t.base200)
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.base300))
+            .child(shown)
+            .child(icon("FiChevronDown", 16., t.text))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = Some(Menu::Choice(label));
+                cx.notify();
+            }));
+        let list = open.then(|| {
+            let count = options.len();
+            let lines = uniform_list(
+                "options",
+                count,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .map(|i| {
+                            let (value, label) = options[i].clone();
+                            let line = this.pick(label, ui::check(value == now), cx, move |this, _, _| this.set(|s| set(s, value.to_string())));
+                            line.h_8().py_0()
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            );
+            let height = 32. * count.min(9) as f32;
+            ui::drop_down(Anchor::TopRight, ui::menu(&t).w(px(260.)).child(lines.h(px(height))))
+        });
+        row(label, div().relative().child(button).children(list))
+    }
+
+    pub fn render_settings(&self, tab: Tab, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let tabs = TABS.map(|(to, name, label)| {
+            let on = to == tab;
+            div()
+                .id(label)
+                .role(gpui::Role::Tab)
+                .aria_label(label)
+                .aria_selected(on)
+                .tooltip(ui::tip(label, &t))
+                .h_8()
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_lg()
+                .cursor_pointer()
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(on, |el| el.bg(t.base300).child(icon(name, 20., t.text)).child(label))
+                .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.6))).child(icon(name, 20., t.text)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tab = to;
+                    this.dialog = Some(Dialog::Settings(to));
+                    cx.notify();
+                }))
+        });
+        let more = self.menu == Some(Menu::More);
+        let bar = div()
+            .h(px(48.))
+            .flex_none()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(tabs)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .relative()
+                    .child(ui::button("PiDotsThreeVerticalBold", 20., "Settings Menu", &t).on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = Some(Menu::More);
+                        cx.notify();
+                    })))
+                    .when(more, |el| {
+                        let reset = self.pick("Reset These Settings", "", cx, move |this, _, cx| {
+                            this.set(|s| tab.reset(s));
+                            if tab == Tab::Custom {
+                                this.css.update(cx, |f, cx| f.set("", cx));
+                            }
+                        });
+                        el.child(ui::drop_down(Anchor::TopRight, ui::menu(&t).child(reset)))
+                    }),
+            )
+            .child(ui::round("MdClose", 24., 16., "Close", &t).bg(t.base300.opacity(0.65)).ml_2().mr_2().on_click(cx.listener(|this, _, window, cx| {
+                this.close_dialog(window, cx);
+                cx.notify();
+            })));
+        let page = match tab {
+            Tab::Font => self.font_tab(cx),
+            Tab::Layout => self.layout_tab(cx),
+            Tab::Theme => self.theme_tab(cx),
+            Tab::Behavior => self.behavior_tab(cx),
+            Tab::Custom => self.custom_tab(cx),
+        };
+        self.shade(cx)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .child(
+                ui::dialog_box(590., &t)
+                    .bg(t.base200)
+                    .h(px(533.))
+                    .child(bar)
+                    .child(div().id(("tab", tab as usize)).flex_1().min_h_0().overflow_y_scroll().px(px(59.)).pb_6().child(page)),
+            )
+            .into_any_element()
+    }
+
+    fn font_tab(&self, cx: &mut Context<Self>) -> Div {
+        let (t, s) = (&self.theme, &self.settings);
+        let fonts: Vec<(SharedString, SharedString)> = reader::font_names().into_iter().map(|f| (f.clone().into(), f.into())).collect();
+        let kinds = [("Serif", "Serif Font"), ("Sans-serif", "Sans-Serif Font")].map(|(v, l)| (v.into(), l.into())).to_vec();
+        div()
+            .child(div().px_4().py_3().child(self.toggle("Override Book Font", s.override_font, cx, |s, on| s.override_font = on)))
+            .child(heading("Font Size", t).mt_2())
+            .child(card([
+                self.number("Default Font Size", s.default_font_size, 1., (s.minimum_font_size, 120.), cx, |s, v| s.default_font_size = v),
+                self.number("Minimum Font Size", s.minimum_font_size, 1., (1., 120.), cx, |s, v| {
+                    (s.minimum_font_size, s.default_font_size) = (v, s.default_font_size.max(v));
+                }),
+            ], t))
+            .child(heading("Font Weight", t))
+            .child(card([self.number("Font Weight", s.font_weight, 100., (100., 900.), cx, |s, v| s.font_weight = v)], t))
+            .child(heading("Preferred Font", t))
+            .child(card([
+                self.choice("Font Category", &s.default_font, kinds, cx, |s, v| s.default_font = v),
+                self.choice("Serif Font", &s.serif_font, fonts.clone(), cx, |s, v| s.serif_font = v),
+                self.choice("Sans-Serif Font", &s.sans_serif_font, fonts.clone(), cx, |s, v| s.sans_serif_font = v),
+                self.choice("Monospace Font", &s.monospace_font, fonts, cx, |s, v| s.monospace_font = v),
+            ], t))
+    }
+
+    fn layout_tab(&self, cx: &mut Context<Self>) -> Div {
+        let (t, s) = (&self.theme, &self.settings);
+        let mut paragraph = vec![self.toggle("Use Book Layout", s.use_book_layout, cx, |s, on| s.use_book_layout = on)];
+        if !s.use_book_layout {
+            paragraph.extend([
+                self.number("Paragraph Margin", s.paragraph_margin, 0.1, (0., 4.), cx, |s, v| s.paragraph_margin = v),
+                self.number("Line Spacing", s.line_height, 0.1, (1., 3.), cx, |s, v| s.line_height = v),
+                self.number("Word Spacing", s.word_spacing, 0.5, (-4., 8.), cx, |s, v| s.word_spacing = v),
+                self.number("Letter Spacing", s.letter_spacing, 0.5, (-2., 4.), cx, |s, v| s.letter_spacing = v),
+                self.number("Text Indent", s.text_indent, 1., (-2., 4.), cx, |s, v| s.text_indent = v),
+                self.toggle("Full Justification", s.full_justification, cx, |s, on| s.full_justification = on),
+                self.toggle("Hyphenation", s.hyphenation, cx, |s, on| s.hyphenation = on),
+            ]);
+        }
+        let styles = [("fraction", "Page Number"), ("percentage", "Percentage")].map(|(v, l)| (v.into(), l.into())).to_vec();
+        div()
+            .child(div().px_4().py_3().child(self.toggle("Override Book Layout", s.override_layout, cx, |s, on| s.override_layout = on)))
+            .child(heading("Paragraph", t).mt_2())
+            .child(card(paragraph, t))
+            .child(heading("Page", t))
+            .child(card([
+                self.number("Top Margin (px)", s.margin_top_px, 4., (16., 144.), cx, |s, v| s.margin_top_px = v),
+                self.number("Bottom Margin (px)", s.margin_bottom_px, 4., (16., 144.), cx, |s, v| s.margin_bottom_px = v),
+                self.number("Left Margin (px)", s.margin_left_px, 4., (0., 144.), cx, |s, v| s.margin_left_px = v),
+                self.number("Right Margin (px)", s.margin_right_px, 4., (0., 144.), cx, |s, v| s.margin_right_px = v),
+                self.number("Additional Margin (%)", s.gap_percent, 1., (0., 30.), cx, |s, v| s.gap_percent = v),
+                self.number("Maximum Number of Columns", s.max_column_count as f32, 1., (1., 4.), cx, |s, v| s.max_column_count = v as usize),
+                self.number("Maximum Column Width", s.max_inline_size, 50., (200., 9999.), cx, |s, v| s.max_inline_size = v),
+            ], t))
+            .child(heading("Header & Footer", t))
+            .child(card([
+                self.toggle("Show Header", s.show_header, cx, |s, on| s.show_header = on),
+                self.toggle("Show Footer", s.show_footer, cx, |s, on| s.show_footer = on),
+                self.choice("Reading Progress Style", &s.progress_style, styles, cx, |s, v| s.progress_style = v),
+            ], t))
+    }
+
+    fn theme_tab(&self, cx: &mut Context<Self>) -> Div {
+        let (t, s) = (self.theme, &self.settings);
+        let modes = [("auto", "TbSunMoon", "Auto Mode"), ("light", "PiSun", "Light Mode"), ("dark", "PiMoon", "Dark Mode")].map(|(mode, name, label)| {
+            let on = s.theme_mode == mode;
+            div()
+                .id(mode)
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .tooltip(ui::tip(label, &t))
+                .w(px(44.))
+                .h(px(36.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .when(on, |el| el.bg(t.base300).shadow(shadow(1., 2., 0.06)))
+                .child(icon(name, 20., t.text.opacity(if on { 1. } else { 0.65 })))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|s| s.theme_mode = mode.into());
+                    cx.notify();
+                }))
+        });
+        let colors = THEMES.map(|(name, label, ..)| {
+            let c = Theme::new(name, t.dark);
+            let on = s.theme_color == name;
+            div()
+                .id(name)
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .w(px(146.6))
+                .h(px(80.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .rounded_lg()
+                .bg(c.base100)
+                .text_color(c.text)
+                .shadow(shadow(1., 3., 0.12))
+                .border_2()
+                .border_color(if on { t.text } else { gpui::transparent_black() })
+                .cursor_pointer()
+                .child(div().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child("Aa"))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|s| s.theme_color = name.into());
+                    cx.notify();
+                }))
+        });
+        div()
+            .child(div().px_4().py_3().child(row("Theme Mode", div().flex().children(modes))))
+            .child(heading("Theme Color", &t).mt_2())
+            .child(div().flex().flex_wrap().gap_4().children(colors))
+            .child(heading("Color", &t))
+            .child(card([
+                self.toggle("Override Book Color", s.override_color, cx, |s, on| s.override_color = on),
+                self.toggle("Invert Image In Dark Mode", s.invert_img_color_in_dark, cx, |s, on| s.invert_img_color_in_dark = on),
+                self.toggle("Apply Theme Colors to PDFs", s.apply_theme_to_p_d_f, cx, |s, on| s.apply_theme_to_p_d_f = on),
+                self.number("Highlight Opacity", s.highlight_opacity, 0.1, (0.1, 1.), cx, |s, v| s.highlight_opacity = v),
+            ], &t))
+    }
+
+    fn behavior_tab(&self, cx: &mut Context<Self>) -> Div {
+        let (t, s) = (&self.theme, &self.settings);
+        div()
+            .child(heading("Pagination", t).mt_3())
+            .child(card([
+                self.toggle("Click to Paginate", !s.disable_click, cx, |s, on| s.disable_click = !on),
+                self.toggle("Click Both Sides", s.fullscreen_click_area, cx, |s, on| s.fullscreen_click_area = on),
+                self.toggle("Swap Click Sides", s.swap_click_area, cx, |s, on| s.swap_click_area = on),
+            ], t))
+            .child(heading("Startup", t))
+            .child(card([self.toggle("Open Last Book on Start", s.open_last_books, cx, |s, on| s.open_last_books = on)], t))
+            .child(heading("Sync", t))
+            .child(card([self.toggle("Upload Books When Added", s.auto_upload, cx, |s, on| s.auto_upload = on)], t))
+    }
+
+    fn custom_tab(&self, cx: &mut Context<Self>) -> Div {
+        let t = &self.theme;
+        let changed = self.css.read(cx).text() != self.settings.user_stylesheet;
+        let apply: Stateful<Div> = ui::plate("Apply", t.text, t.base100).h_8().px_3();
+        div()
+            .child(heading("Custom Content CSS", t).mt_3())
+            .child(
+                div()
+                    .h(px(300.))
+                    .p_4()
+                    .rounded(px(16.))
+                    .bg(t.base100)
+                    .font_family(if cfg!(windows) { "Consolas" } else { "monospace" })
+                    .child(self.css.clone()),
+            )
+            .child(div().mt_3().flex().justify_end().child(apply.when(!changed, |b| b.opacity(0.5)).when(changed, |b| {
+                b.on_click(cx.listener(|this, _, _, cx| {
+                    let css = this.css.read(cx).text().to_owned();
+                    this.set(|s| s.user_stylesheet = css);
+                    cx.notify();
+                }))
+            })))
+            .child(div().mt_3().px_4().text_xs().text_color(hsla(0x808080)).child("Rules here go over the book's own."))
+    }
+}

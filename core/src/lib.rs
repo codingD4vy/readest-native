@@ -8,6 +8,7 @@ pub mod pdf;
 pub mod reader;
 pub mod search;
 pub mod section;
+pub mod shelf;
 pub mod style;
 pub mod sync;
 

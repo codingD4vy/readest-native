@@ -154,25 +154,27 @@ pub fn open<P: Clone + 'static>(
     tell: impl Fn(Tell<P>) + Send + 'static,
 ) -> mpsc::Sender<Ask> {
     let (sender, asks) = mpsc::channel();
-    let run = move || -> Result<()> {
-        let pdf;
-        let doc = if crate::pdf::is_pdf(&path) {
-            pdf = Pdf::open(&path)?;
-            Doc::Pdf { pdf: &pdf, painter: Painter::new(&pdf), texts: HashMap::new() }
-        } else {
-            Doc::Epub(Arc::new(Book::open(&path)?))
+    let run = move || {
+        let run = || -> Result<()> {
+            let pdf;
+            let doc = if crate::pdf::is_pdf(&path) {
+                pdf = Pdf::open(&path)?;
+                Doc::Pdf { pdf: &pdf, painter: Painter::new(&pdf), texts: HashMap::new() }
+            } else {
+                Doc::Epub(Arc::new(Book::open(&path)?))
+            };
+            Reader::new(doc, open, style, &picture, &tell)?.run(asks);
+            Ok(())
         };
-        Reader::new(doc, open, style, &picture, &tell)?.run(asks);
-        Ok(())
+        if let Err(e) = run() {
+            tell(Tell::Failed(e));
+        }
     };
     thread::Builder::new()
         .name("book".into())
         // Layout recurses through a page's elements; some books nest them deep.
         .stack_size(32 << 20)
-        .spawn(move || {
-            // The callbacks are moved into `run`, so what it can't do is told from in there.
-            let _ = run();
-        })
+        .spawn(run)
         .expect("a thread for the book");
     sender
 }
@@ -242,6 +244,8 @@ struct Reader<'a, P> {
     back: Vec<String>,
     forward: Vec<String>,
     jumped: bool,
+    /// Whether the last thing asked for was a place on the slider.
+    sliding: bool,
     selected: Option<Part>,
     found: Option<Part>,
     shown: Vec<Shown>,
@@ -261,14 +265,11 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts(), style, look, sections: HashMap::new(), pictures: HashMap::new(),
             marks: HashMap::new(), at: (0, 0), zoom: 1.0, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumped: false,
-            selected: None, found: None, shown: Vec::new(), numbered: false, picture, tell,
+            sliding: false, selected: None, found: None, shown: Vec::new(), numbered: false, picture, tell,
         };
         let location = reader.open.config().location.clone();
         let shown = location.map_or(Ok(()), |l| reader.go_to_cfi(&l)).and_then(|()| reader.show());
-        if let Err(e) = shown {
-            (reader.tell)(Tell::Failed(e.clone()));
-            return Err(e);
-        }
+        shown?;
         reader.tell_notes();
         Ok(reader)
     }
@@ -305,6 +306,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         if !matches!(ask, Ask::Style(_) | Ask::Synced(_) | Ask::SyncedFraction(_) | Ask::NotesChanged | Ask::Scroll(..) | Ask::Select { .. }) {
             self.jumped = false;
         }
+        let sliding = std::mem::replace(&mut self.sliding, matches!(ask, Ask::Fraction(_)));
         match ask {
             Ask::Style(style) => self.restyle(*style),
             Ask::Turn(by) => self.turn(by),
@@ -328,7 +330,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.moved()
             }
             Ask::Fraction(fraction) => {
-                self.remember();
+                // A slider being dragged is one jump, not one for each place it passes.
+                if sliding { self.jumped = true } else { self.remember() }
                 self.go_to_fraction(fraction)?;
                 self.moved()
             }

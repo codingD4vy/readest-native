@@ -1,62 +1,211 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! Readest, native: a shelf and a reader in one window. The books live in readest-core; this draws
-//! them and passes on clicks and keys.
+//! Readest, native: its library and its reader in one window. The books, their pages and the sync
+//! are readest-core's; this draws what it says and passes on clicks and keys.
 //!
-//!   readest-native [BOOK.epub...]     adds the books, and opens the last
-//!   READEST_NATIVE_HOME=DIR           keeps the library there
+//!   readest-native [BOOK...]     adds the books, and opens the last
+//!   READEST_NATIVE_HOME=DIR      keeps the library there
 
+mod account;
+mod assets;
+mod dialogs;
+mod field;
+mod page;
 mod reader;
+mod settings;
 mod shelf;
+mod sidebar;
 mod theme;
 mod times;
+mod ui;
 
+use dialogs::Dialog;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    App, Bounds, Context, ExternalPaths, FocusHandle, KeyDownEvent, PathPromptOptions, SharedString, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, Bounds, Context, CursorStyle, Decorations, Edges, Entity, ExternalPaths, FocusHandle, FontWeight, HitboxBehavior, KeyDownEvent,
+    MouseButton, PathPromptOptions, Pixels, Point, ResizeEdge, SharedString, Size, Task, TitlebarOptions, Window, WindowBounds,
+    WindowControlArea, WindowDecorations, WindowOptions, canvas, div, point, prelude::*, px, size,
 };
-use readest_core::library::{self, Entry, Library};
-use std::path::PathBuf;
+use readest_core::{
+    cloud::Account,
+    library::{self, Library, Settings, Shared, lock},
+    sync::{Do, News, Sync},
+};
+use std::{collections::HashSet, path::PathBuf, time::Duration};
+use theme::Theme;
+
+/// Room around the window for its shadow, where this app draws its frame itself.
+const SHADOW: f32 = 10.;
+
+/// The menu that is open. The last ones are at where the mouse was pressed.
+#[derive(Clone, PartialEq)]
+pub enum Menu {
+    Import(bool),
+    View,
+    App,
+    Page,
+    Book,
+    Delete,
+    More,
+    Choice(&'static str),
+    OnBook(String, Point<Pixels>),
+    OnGroup(Vec<String>, Point<Pixels>),
+}
+
+pub struct Transfer {
+    pub hash: String,
+    pub title: String,
+    pub up: bool,
+    pub done: f32,
+    pub failed: Option<String>,
+}
 
 pub struct Readest {
-    pub library: Library,
-    pub books: Vec<Entry>,
-    /// Typed on the shelf: narrows it.
-    pub filter: String,
-    /// Asked about before it is deleted.
-    pub deleting: Option<String>,
+    pub library: Shared,
+    pub sync: Sync,
+    pub settings: Settings,
+    pub theme: Theme,
+    pub account: Option<Account>,
+    pub syncing: bool,
+    pub transfers: Vec<Transfer>,
+    /// Opened as soon as it is downloaded.
+    pub wanted: Option<String>,
+    pub shelf: shelf::Shelf,
     pub reader: Option<reader::Reader>,
-    pub message: Option<SharedString>,
+    pub menu: Option<Menu>,
+    pub unfolded: HashSet<&'static str>,
+    pub dialog: Option<Dialog>,
+    /// The settings dialog's last tab, and its style sheet.
+    pub tab: settings::Tab,
+    pub css: Entity<field::Field>,
+    toast: Option<(SharedString, bool, Task<()>)>,
     adding: usize,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
 }
 
 impl Readest {
-    fn new(library: Library, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(library: Library, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Result<Self, String> {
+        let settings = library.settings().clone();
+        let library = library.shared();
+        let (sender, mut news) = mpsc::unbounded();
+        let sync = Sync::start(library.clone(), move |n| drop(sender.unbounded_send(n)))?;
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(news) = news.next().await {
+                if this.update_in(cx, |this, window, cx| this.news(news, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         cx.on_app_quit(|this, _| {
             this.close_book();
-            this.library.flush();
+            this.sync.stop();
+            lock(&this.library).flush();
             async {}
         })
         .detach();
-        let books = library.books();
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |this, window, _| {
+            if window.is_window_active() {
+                this.sync.ask(if this.reader.is_some() { Do::Book } else { Do::Library });
+            }
+        })
+        .detach();
         let mut this = Self {
-            library, books, filter: String::new(), deleting: None, reader: None, message: None, adding: 0, focus,
+            theme: Theme::of(&settings, window),
+            shelf: shelf::Shelf::new(window, cx),
+            account: sync.cloud.account(),
+            library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, reader: None, menu: None,
+            unfolded: HashSet::new(), dialog: None, toast: None, adding: 0, tab: settings::Tab::Font,
+            css: cx.new(|cx| field::Field::new("p { color: teal; }", cx).lines()),
         };
+        let last = this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty());
+        if let Some(hash) = last {
+            this.open_book(&hash, window, cx);
+        }
         this.add(files, true, window, cx);
-        this
+        Ok(this)
+    }
+
+    pub fn set(&mut self, change: impl FnOnce(&mut Settings)) {
+        let mut library = lock(&self.library);
+        library.set(change);
+        self.settings = library.settings().clone();
+        self.shelf.stale = true;
+    }
+
+    /// A message for a few seconds; a failure stays longer.
+    pub fn say(&mut self, message: impl Into<SharedString>, failed: bool, cx: &mut Context<Self>) {
+        let time = Duration::from_secs(if failed { 8 } else { 3 });
+        let gone = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(time).await;
+            let _ = this.update(cx, |this, cx| {
+                this.toast = None;
+                cx.notify();
+            });
+        });
+        self.toast = Some((message.into(), failed, gone));
+        cx.notify();
+    }
+
+    fn news(&mut self, news: News, window: &mut Window, cx: &mut Context<Self>) {
+        let title = |this: &Self, hash: &str| lock(&this.library).book(hash).map(|b| b.title.clone()).unwrap_or_default();
+        match news {
+            News::Account(account) => {
+                if account.is_some() && matches!(self.dialog, Some(Dialog::SignIn(_))) {
+                    self.close_dialog(window, cx);
+                    self.say("Signed in. Your library is syncing.", false, cx);
+                }
+                self.account = account;
+                // Signing out starts the sync over: what the settings say of it changed.
+                self.settings = lock(&self.library).settings().clone();
+            }
+            News::Code(code) => self.told_code(code, cx),
+            News::TooManyDevices(devices) => self.told_devices(devices, cx),
+            News::SignInFailed(e) => self.told_sign_in_failed(e),
+            News::Syncing(on) => self.syncing = on,
+            News::Shelf => {
+                self.shelf.changed(&self.library, cx);
+                self.settings = lock(&self.library).settings().clone();
+            }
+            News::Synced(_) => self.settings = lock(&self.library).settings().clone(),
+            News::Transfer { hash, done } => match self.transfers.iter_mut().find(|t| t.hash == hash && t.failed.is_none()) {
+                Some(t) => t.done = done.unwrap_or(1.),
+                None => {
+                    if let Some(done) = done {
+                        let up = lock(&self.library).book(&hash).is_some_and(|b| b.downloaded_at.is_some());
+                        self.transfers.push(Transfer { title: title(self, &hash), hash, up, done, failed: None });
+                    }
+                }
+            },
+            News::Downloaded(hash) => {
+                self.shelf.changed(&self.library, cx);
+                if self.wanted.take_if(|w| *w == hash).is_some() && self.reader.is_none() {
+                    self.open_book(&hash, window, cx);
+                } else {
+                    self.say(format!("Book downloaded: {}", title(self, &hash)), false, cx);
+                }
+            }
+            News::Failed(e) => {
+                if let Some(t) = self.transfers.iter_mut().find(|t| t.done < 1. && e.starts_with(&t.title)) {
+                    t.failed = Some(e[t.title.len()..].trim_start_matches(": ").to_owned());
+                }
+                self.wanted = None;
+                self.say(e, true, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// Copies books in, off this thread; then opens the last of them, if asked.
-    fn add(&mut self, files: Vec<PathBuf>, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn add(&mut self, files: Vec<PathBuf>, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if files.is_empty() {
             return;
         }
         self.adding += files.len();
-        self.message = None;
-        let dir = self.library.dir().to_owned();
+        let dir = lock(&self.library).dir().to_owned();
+        let folder = self.shelf.folder(&self.settings);
         let (sender, mut added) = mpsc::unbounded();
         cx.background_spawn(async move {
             for file in files {
@@ -65,140 +214,343 @@ impl Readest {
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
-            let mut last = None;
+            let (mut last, mut count) = (None, 0);
             while let Some(book) = added.next().await {
                 let _ = this.update(cx, |this, cx| {
                     this.adding -= 1;
                     match book {
                         Ok(book) => {
-                            last = Some(book.hash.clone());
-                            this.library.add(book);
-                            this.books = this.library.books();
+                            let hash = book.hash.clone();
+                            {
+                                let mut library = lock(&this.library);
+                                library.add(book);
+                                if folder.is_some() {
+                                    library.set_group(std::slice::from_ref(&hash), folder.as_deref());
+                                }
+                            }
+                            this.shelf.changed(&this.library, cx);
+                            if this.account.is_some() {
+                                this.sync.ask(Do::Changed);
+                                if this.settings.auto_upload {
+                                    this.sync.ask(Do::Upload(hash.clone()));
+                                }
+                            }
+                            (last, count) = (Some(hash), count + 1);
                         }
-                        Err(e) => this.message = Some(e.into()),
+                        Err(e) => this.say(e, true, cx),
                     }
                     cx.notify();
                 });
             }
-            if let (true, Some(hash)) = (open, last) {
-                let _ = this.update_in(cx, |this, window, cx| this.open_book(&hash, window, cx));
-            }
+            let _ = this.update_in(cx, |this, window, cx| match last {
+                Some(hash) if open => this.open_book(&hash, window, cx),
+                Some(_) => this.say(if count == 1 { "1 book imported".to_owned() } else { format!("{count} books imported") }, false, cx),
+                None => {}
+            });
         })
         .detach();
         cx.notify();
     }
 
-    pub fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let options = PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Add books".into()) };
-        let chosen = cx.prompt_for_paths(options);
+    pub fn choose_files(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = Some(if folder { "Import folder" } else { "Import books" }.into());
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: !folder, directories: folder, multiple: !folder, prompt });
         cx.spawn_in(window, async move |this, cx| {
             let result = chosen.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(Ok(Some(files))) => this.add(files, false, window, cx),
-                Ok(Err(e)) => {
-                    this.message = Some(format!("Can't show the file picker: {e}. You can drop books on this window.").into());
-                    cx.notify();
-                }
+                Ok(Ok(Some(paths))) => this.add_all(paths, false, window, cx),
+                Ok(Err(e)) => this.say(format!("Can't show the file picker: {e}. You can drop books on this window."), true, cx),
                 _ => {}
             });
         })
         .detach();
     }
 
+    /// Books, and the books in folders.
+    fn add_all(&mut self, paths: Vec<PathBuf>, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (folders, mut files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
+        let mut folders: Vec<_> = folders.into_iter().map(|f| (f, 0)).collect();
+        while let Some((folder, depth)) = folders.pop() {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let (path, kind) = (entry.path(), entry.file_type());
+                let known = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("epub") || e.eq_ignore_ascii_case("pdf"));
+                if kind.as_ref().is_ok_and(|k| k.is_file()) && known {
+                    files.push(path);
+                } else if kind.is_ok_and(|k| k.is_dir()) && depth < 8 {
+                    folders.push((path, depth + 1));
+                }
+            }
+        }
+        if files.is_empty() {
+            return self.say("No EPUB or PDF files there.", true, cx);
+        }
+        files.sort();
+        self.add(files, open, window, cx);
+    }
+
+    /// Opens a book, or gets it from the cloud first.
     pub fn open_book(&mut self, hash: &str, window: &mut Window, cx: &mut Context<Self>) {
         times::asked();
-        let Some(book) = self.books.iter().find(|b| b.hash == hash).cloned() else { return };
-        self.message = None;
-        self.reader = Some(reader::Reader::open(book, self.library.book_dir(hash), self.library.settings(), window, cx));
+        let Some(book) = lock(&self.library).book(hash).cloned() else { return };
+        if !book.can_open() {
+            return self.say(format!("This version opens EPUB and PDF books, not {} yet.", book.format), true, cx);
+        }
+        if book.downloaded_at.is_none() {
+            if self.account.is_none() {
+                return self.sign_in(window, cx);
+            }
+            self.wanted = Some(book.hash.clone());
+            self.sync.ask(Do::Download(book.hash));
+            return cx.notify();
+        }
+        self.dialog = None;
+        self.menu = None;
+        match reader::Reader::open(self, book, window, cx) {
+            Ok(reader) => {
+                self.reader = Some(reader);
+                let hash = Some(hash.to_owned());
+                self.set(|s| s.last_open_book = hash);
+            }
+            Err(e) => self.say(e, true, cx),
+        }
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
-    /// Back to the shelf. The book's thread saves its notes and ends.
+    /// Back to the shelf. The book's thread saves its place and notes, and ends.
     pub fn close_book(&mut self) {
-        if let Some(reader) = self.reader.take() {
-            if let Some(page) = &reader.page {
-                self.library.set_progress(&reader.book.hash, page.progress);
-            }
-            self.books = self.library.books();
+        if self.reader.take().is_some() {
+            self.sync.ask(Do::Closed);
+            self.set(|s| s.last_open_book = None);
+            self.menu = None;
+        }
+    }
+
+    pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Dialog::SignIn(_)) = self.dialog.take() {
+            self.sync.ask(Do::CancelSignIn);
+        }
+        self.menu = None;
+        self.focus.focus(window, cx);
+    }
+
+    /// Off, light, dark, or as the system is.
+    pub fn next_theme_mode(&mut self) {
+        let next = match self.settings.theme_mode.as_str() {
+            "auto" => "light",
+            "light" => "dark",
+            _ => "auto",
+        };
+        self.set(|s| s.theme_mode = next.into());
+    }
+
+    pub fn theme_mode(&self) -> (&'static str, &'static str) {
+        match self.settings.theme_mode.as_str() {
+            "light" => ("Light Mode", "PiSun"),
+            "dark" => ("Dark Mode", "PiMoon"),
+            _ => ("Auto Mode", "TbSunMoon"),
         }
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
-        if key == "f11" {
-            return window.toggle_fullscreen();
-        }
-        if self.reader.is_some() {
-            self.reader_key(event, window, cx);
-        } else {
-            match key {
-                "escape" if self.deleting.is_some() => self.deleting = None,
-                "escape" => self.filter.clear(),
-                "backspace" => drop(self.filter.pop()),
-                "enter" => {
-                    if let Some(hash) = self.shown().first().map(|b| b.hash.clone()) {
-                        self.open_book(&hash, window, cx);
-                    }
-                }
-                "o" if event.keystroke.modifiers.secondary(cx) => self.choose_files(window, cx),
-                // ponytail: plain keys only; typing Chinese or Japanese here needs an input method, so a text field.
-                _ => {
-                    let m = event.keystroke.modifiers;
-                    if let Some(text) = event.keystroke.key_char.as_ref().filter(|_| !m.control && !m.platform) {
-                        self.filter += text;
-                    }
-                }
-            }
+        let (key, m) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let command = m.secondary(cx);
+        match key {
+            "f11" => window.toggle_fullscreen(),
+            "escape" if self.menu.is_some() => self.menu = None,
+            "escape" if self.dialog.is_some() => self.close_dialog(window, cx),
+            "q" if command => cx.quit(),
+            "," if command => self.open_settings(cx),
+            _ if self.menu.is_some() || self.dialog.is_some() => return,
+            _ if self.reader.is_some() => self.reader_key(event, window, cx),
+            "w" if command => cx.quit(),
+            "o" if command => self.choose_files(false, window, cx),
+            _ => self.shelf_key(event, window, cx),
         }
         cx.notify();
     }
+
+    /// What of the window is this app's own frame: its shadow, on Linux.
+    fn frame(window: &Window) -> Edges<Pixels> {
+        let side = |tiled: bool| px(if tiled { 0. } else { SHADOW });
+        match window.window_decorations() {
+            Decorations::Client { tiling } => {
+                Edges { top: side(tiling.top), right: side(tiling.right), bottom: side(tiling.bottom), left: side(tiling.left) }
+            }
+            Decorations::Server => Edges::default(),
+        }
+    }
+
+    /// The window without its frame.
+    pub fn room(window: &Window) -> Size<Pixels> {
+        let (all, frame) = (window.viewport_size(), Self::frame(window));
+        size(all.width - frame.left - frame.right, all.height - frame.top - frame.bottom)
+    }
+
+    /// The buttons a window has at its top right, where the system draws none.
+    pub fn window_buttons(&self, window: &Window) -> Option<impl IntoElement + use<>> {
+        let own = cfg!(windows) || matches!(window.window_decorations(), Decorations::Client { .. });
+        let t = &self.theme;
+        let button = |name: &'static str, label: &'static str, area: WindowControlArea, press: fn(&mut Window, &mut App)| {
+            ui::round(name, 24., 16., label, t)
+                .bg(t.base200.opacity(0.35))
+                .occlude()
+                .window_control_area(area)
+                // Windows does it itself, for its snap menu.
+                .when(!cfg!(windows), |b| b.on_click(move |_, window, cx| press(window, cx)))
+        };
+        let whole = window.is_maximized() || window.is_fullscreen();
+        own.then(|| {
+            div()
+                .id("window-buttons")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .child(button("WinMin", "Minimize", WindowControlArea::Min, |w, _| w.minimize_window()))
+                .child(button(if whole { "WinRestore" } else { "WinMax" }, "Maximize or Restore", WindowControlArea::Max, |w, _| {
+                    if w.is_fullscreen() { w.toggle_fullscreen() } else { w.zoom_window() }
+                }))
+                .child(button("WinClose", "Close", WindowControlArea::Close, |w, _| w.remove_window()))
+        })
+    }
+
+    fn render_toast(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let t = &self.theme;
+        let adding = || (self.adding > 0).then(|| (format!("Importing {} books…", self.adding).into(), false));
+        let wanted = || self.wanted.as_ref().map(|_| ("Downloading book…".into(), false));
+        let (message, failed): (SharedString, bool) = self.toast.as_ref().map(|t| (t.0.clone(), t.1)).or_else(adding).or_else(wanted)?;
+        let card = div()
+            .id("toast")
+            .role(gpui::Role::Alert)
+            .aria_label(message.clone())
+            .occlude()
+            .px_5()
+            .py_4()
+            .rounded(px(16.))
+            .shadow(ui::shadow(16., 40., 0.3))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toast = None;
+                cx.notify();
+            }))
+            .child(message);
+        Some(if failed {
+            let red = theme::hsla(0xef4444);
+            div().absolute().top(px(52.)).right_4().child(card.max_w(px(360.)).bg(red).text_color(theme::hsla(0xffffff)))
+        } else {
+            let place = div().absolute().inset_0().flex().items_center().justify_center();
+            place.child(card.max_w(px(560.)).bg(t.base300).text_color(t.text))
+        })
+    }
+}
+
+/// Which edge of the window a point in its frame is at.
+fn edge_at(p: Point<Pixels>, all: Size<Pixels>) -> Option<ResizeEdge> {
+    let near = px(SHADOW + 2.);
+    let (top, bottom) = (p.y < near, p.y > all.height - near);
+    let (left, right) = (p.x < near, p.x > all.width - near);
+    Some(match (top, bottom, left, right) {
+        (true, _, true, _) => ResizeEdge::TopLeft,
+        (true, _, _, true) => ResizeEdge::TopRight,
+        (_, true, true, _) => ResizeEdge::BottomLeft,
+        (_, true, _, true) => ResizeEdge::BottomRight,
+        (true, ..) => ResizeEdge::Top,
+        (_, true, ..) => ResizeEdge::Bottom,
+        (_, _, true, _) => ResizeEdge::Left,
+        (_, _, _, true) => ResizeEdge::Right,
+        _ => return None,
+    })
+}
+
+/// Makes the top of the window what it is moved by.
+pub fn drags_window<E: InteractiveElement>(bar: E) -> E {
+    bar.window_control_area(WindowControlArea::Drag).on_mouse_down(MouseButton::Left, |e, window, _| {
+        if cfg!(windows) {
+            // The system moves and maximizes it.
+        } else if e.click_count == 2 {
+            window.zoom_window();
+        } else {
+            window.start_window_move();
+        }
+    })
 }
 
 impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::of(self.library.settings().dark);
-        if let Some(e) = self.library.failure() {
-            self.message = Some(e.into());
+        self.theme = Theme::of(&self.settings, window);
+        let t = self.theme;
+        if let Some(e) = lock(&self.library).failure() {
+            self.toast = Some((e.into(), true, Task::ready(())));
         }
-        let adding = (self.adding > 0).then(|| format!("Adding {} books…", self.adding).into());
-        let message = self.message.clone().or(adding);
-        div()
+        let frame = Self::frame(window);
+        window.set_client_inset(px(SHADOW));
+        let screen = if self.reader.is_some() {
+            self.render_reader(window, cx).into_any_element()
+        } else {
+            self.render_shelf(window, cx).into_any_element()
+        };
+        let app = div()
             .id("app")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| this.add(files.paths().to_vec(), false, window, cx)))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| this.add_all(files.paths().to_vec(), false, window, cx)))
+            .relative()
             .size_full()
-            .flex()
-            .flex_col()
-            .bg(t.page)
+            .overflow_hidden()
+            .bg(t.base100)
+            .font_family("Inter")
             .text_color(t.text)
-            .text_sm()
-            .child(if self.reader.is_some() {
-                self.render_reader(window, cx).into_any_element()
-            } else {
-                self.render_shelf(window, cx).into_any_element()
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .child(screen)
+            .children(self.render_dialog(window, cx))
+            // A press beside an open menu closes it, and does nothing else.
+            .when(self.menu.is_some(), |el| {
+                el.child(div().absolute().inset_0().occlude().on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                })))
             })
-            .when_some(message, |el, message: SharedString| {
-                el.child(
-                    div()
-                        .id("message")
-                        .absolute()
-                        .bottom_8()
-                        .left_8()
-                        .max_w(px(520.))
-                        .px_4()
-                        .py_2()
-                        .rounded_md()
-                        .bg(t.text)
-                        .text_color(t.page)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.message = None;
-                            cx.notify();
-                        }))
-                        .child(message),
-                )
+            .children(self.render_toast(cx));
+        let framed = frame != Edges::default();
+        div()
+            .size_full()
+            .pt(frame.top)
+            .pr(frame.right)
+            .pb(frame.bottom)
+            .pl(frame.left)
+            .when(framed, |el| {
+                let edges = canvas(
+                    |_, window, _| {
+                        let all = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
+                        window.insert_hitbox(all, HitboxBehavior::Normal)
+                    },
+                    |_, hitbox, window, _| {
+                        let Some(edge) = edge_at(window.mouse_position(), window.viewport_size()) else { return };
+                        let cursor = match edge {
+                            ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+                            ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+                            ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+                            ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+                        };
+                        window.set_cursor_style(cursor, &hitbox);
+                    },
+                );
+                el.child(edges.absolute().size_full())
+                    .on_mouse_move(|e, window, _| {
+                        if edge_at(e.position, window.viewport_size()).is_some() {
+                            window.refresh();
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Left, |e, window, _| {
+                        if let Some(edge) = edge_at(e.position, window.viewport_size()) {
+                            window.start_window_resize(edge);
+                        }
+                    })
             })
+            .child(app.when(framed, |el| el.shadow(ui::shadow(0., 8., 0.35))))
     }
 }
 
@@ -210,26 +562,30 @@ fn main() {
         .map(PathBuf::from)
         .or_else(|| Some(dirs::data_dir()?.join("readest-native")));
     let library = dir.ok_or_else(|| "This system names no folder for app data".to_owned()).and_then(Library::open);
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         // A library that can't be read is left as it is, and this says why.
-        let library = library.unwrap_or_else(|e| {
+        let give_up = |e: String| -> ! {
             eprintln!("{e}");
             std::process::exit(1)
-        });
+        };
+        let library = library.unwrap_or_else(|e| give_up(e));
+        assets::add_fonts(cx);
         let bounds = Bounds::centered(None, size(px(1180.), px(820.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("Readest".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("Readest".into()), appears_transparent: true, ..Default::default() }),
+            window_decorations: Some(WindowDecorations::Client),
             window_min_size: Some(size(px(360.), px(360.))),
             app_id: Some("readest-native".into()),
             ..Default::default()
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let window = cx.open_window(options, |window, cx| cx.new(|cx| Readest::new(library, files, window, cx)));
+        let window = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| Readest::new(library, files, window, cx).unwrap_or_else(|e| give_up(e)))
+        });
         cx.spawn(async move |_| {
             if let Err(e) = window.await {
-                eprintln!("Can't open a window: {e}");
-                std::process::exit(1);
+                give_up(format!("Can't open a window: {e}"));
             }
         })
         .detach();
