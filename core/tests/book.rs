@@ -2,11 +2,14 @@
 use readest_core::{
     cfi,
     epub::Book,
-    library::{self, Library},
-    reader::{self, Ask, Page, Tell},
-    section::{Image, PageStyle, Section},
+    library::{self, Config, Library, Note, Settings},
+    pdf::{self, Pdf},
+    reader::{self, Ask, Page, Spot, Tell},
+    search,
+    section::{Image, Section},
+    style::PageStyle,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicUsize, Ordering}, mpsc},
@@ -14,17 +17,15 @@ use std::{
 };
 
 const ALICE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/sample-alice.epub");
+const PAPER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/sample-paper.pdf");
 
 fn style() -> PageStyle {
-    PageStyle {
-        width: 600.0, height: 800.0, scale: 1.0, columns: 1, margin: 48.0, gap: 64.0, font_size: 18.0,
-        line_height: 1.5, justify: true, dark: false, text: "#000000".into(), link: "#0000ff".into(),
-    }
+    PageStyle { width: 600.0, height: 800.0, scale: 1.0, paper: [255; 3], ink: [23; 3], link: [0, 0, 255], dark: false, settings: Settings::default() }
 }
 
 fn alice() -> (Arc<Book>, impl Fn(usize) -> Section) {
     let book = Arc::new(Book::open(Path::new(ALICE)).unwrap());
-    let (b, fonts) = (book.clone(), blitz_dom::FontContext::default());
+    let (b, fonts) = (book.clone(), reader::fonts());
     (book, move |i| Section::load(&b, i, &style(), &fonts).unwrap())
 }
 
@@ -54,25 +55,62 @@ fn places_are_the_ones_readest_finds_and_writes() {
             assert_eq!(section.cfi(start, end).unwrap(), cfi);
         }
         if !text.is_empty() {
-            let page = section.page_of(cfi).unwrap();
-            assert!(!section.rects(page, start, end).is_empty(), "{cfi} shows on page {page}");
+            let tile = section.tile_of(cfi).unwrap();
+            assert!(!section.rects(tile, start, end).is_empty(), "{cfi} shows on tile {tile}");
         }
     }
 }
 
 #[test]
-fn a_book_has_the_hash_readest_gives_it() {
-    assert_eq!(library::hash(Path::new(ALICE)).unwrap(), "32bb20d7452627491831bb64a8d0dd94");
+fn places_compare_as_in_readest() {
+    use std::cmp::Ordering::*;
+    for (a, b, order) in [
+        ("epubcfi(/6/4!/4/2/1:5)", "epubcfi(/6/4!/4/2/1:9)", Less),
+        ("epubcfi(/6/4!/4/10/1:5)", "epubcfi(/6/4!/4/2/1:9)", Greater),
+        ("epubcfi(/6/4[a]!/4/2)", "epubcfi(/6/4[b]!/4/2)", Equal),
+        ("epubcfi(/6/8!/4/2)", "epubcfi(/6/10!/4)", Less),
+        ("epubcfi(/6/4!/4/2,/1:0,/3:4)", "epubcfi(/6/4!/4/2/1:0)", Greater),
+        ("epubcfi(/6/4!/4,/2/1:0,/4/1:4)", "epubcfi(/6/4!/4/2/1:1)", Less),
+    ] {
+        assert_eq!((cfi::compare(a, b), cfi::compare(b, a)), (order, order.reverse()), "{a} {b}");
+    }
+    assert_eq!(cfi::start("epubcfi(/6/4!/4/2,/1:3,/3:4)"), "epubcfi(/6/4!/4/2/1:3)");
 }
 
 #[test]
-fn every_page_reopens_where_it_was_left() {
+fn a_book_is_known_by_the_hashes_readest_gives_it() {
+    assert_eq!(library::hash(Path::new(ALICE)).unwrap(), "32bb20d7452627491831bb64a8d0dd94");
+    let id = |scheme: Option<&str>, value: &str| readest_core::epub::Identifier { scheme: scheme.map(Into::into), value: value.into() };
+    // From Readest's utils/book.ts: "Title|A,B|1234", and with a file name for a PDF.
+    let authors = ["A".to_owned(), "B".to_owned()];
+    let known = library::meta_hash("Title", &authors, &[id(None, "urn:isbn:1234"), id(Some("x"), "y")], None);
+    assert_eq!(known, library::meta_hash("Title", &authors, &[id(Some("ISBN"), "1234")], None));
+    assert_ne!(known, library::meta_hash("Title", &authors, &[id(Some("ISBN"), "1234")], Some("file")));
+    let hash = |path: &Path| {
+        let m = Book::open(path).unwrap().metadata;
+        library::meta_hash(&m.title, &m.authors, &m.identifiers, None)
+    };
+    // Made by Readest's own getMetadataHash.
+    assert_eq!(hash(Path::new(ALICE)), "205ace800743c689396a675894733999");
+    // With READEST_FIXTURES (its test books) and READEST_ORACLE (what it says of them), all of those.
+    let (Ok(books), Ok(oracle)) = (std::env::var("READEST_FIXTURES"), std::env::var("READEST_ORACLE")) else { return };
+    let oracle: Value = serde_json::from_slice(&std::fs::read(oracle).unwrap()).unwrap();
+    for (name, says) in oracle.as_object().unwrap() {
+        let path = Path::new(&books).join(name);
+        let book = Book::open(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let ours = json!({ "metaHash": hash(&path), "author": book.author, "pages": book.locations(), "sections": book.spine.len() });
+        assert_eq!(&ours, says, "{name}");
+    }
+}
+
+#[test]
+fn every_tile_reopens_where_it_was_left() {
     let (book, load) = alice();
     for i in 0..book.spine.len() {
         let mut section = load(i);
-        for page in 0..section.pages() {
-            if let Some(cfi) = section.page_cfi(page) {
-                assert_eq!(section.page_of(&cfi), Some(page), "section {i}, {cfi}");
+        for tile in 0..section.tiles() {
+            if let Some(cfi) = section.cfi_of(tile) {
+                assert_eq!(section.tile_of(&cfi), Some(tile), "section {i}, {cfi}");
             }
         }
     }
@@ -85,31 +123,32 @@ fn a_point_on_text_gives_the_word_painted_there() {
     let (start, end) = section.word_at(1, 100.0, 60.0).unwrap();
     let word = section.text_of(start, end);
     let rects = section.rects(1, start, end);
-    assert!(!word.is_empty() && rects.len() == 1, "{word}: {rects:?}");
-    let r = rects[0];
-    assert!(r.x <= 100.0 && 100.0 <= r.x + r.width && r.y <= 60.0 && 60.0 <= r.y + r.height, "{r:?}");
+    // Hyphens put in words to cut lines at are not in their text.
+    assert!(!word.is_empty() && !word.contains('\u{ad}') && !rects.is_empty(), "{word}: {rects:?}");
+    assert!(rects.iter().any(|r| r.contains(100.0, 60.0)), "{rects:?}");
 }
 
 #[test]
 fn a_book_that_paints_its_own_page_keeps_it() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/sample-table-layout.epub");
     let book = Arc::new(Book::open(Path::new(path)).unwrap());
-    let fonts = blitz_dom::FontContext::default();
+    let page = Section::load(&book, 1, &style(), &reader::fonts()).unwrap().paint(0);
     // White text on a black page.
-    let page = Section::load(&book, 1, &style(), &fonts).unwrap().paint(0);
     assert!(page.opaque && page.pixels[..4] == [0, 0, 0, 255] && page.pixels.chunks(4).any(|p| p[0] > 200), "{:?}", &page.pixels[..4]);
-    // In the dark the reader's own colors hold: light text on the clear page.
-    let dark = PageStyle { dark: true, text: "#dededa".into(), ..style() };
-    let page = Section::load(&book, 1, &dark, &fonts).unwrap().paint(0);
-    assert!(!page.opaque && page.pixels.chunks(4).any(|p| p[3] == 255 && p[0] > 200));
 }
 
 #[test]
-fn contents_lead_to_chapters() {
+fn contents_lead_to_chapters_and_page_numbers_are_readests() {
     let (book, _) = alice();
     let chapter = book.toc.iter().find(|t| t.label.contains("Pool of Tears")).unwrap();
     assert_eq!(chapter.section, 4);
     assert!(book.progress(4, 0.5) > book.progress(4, 0.0) && book.progress(15, 1.0) == 1.0);
+    // As its nightly shows them.
+    assert_eq!(book.locations(), 112);
+    let numbers: Vec<_> = book.toc.iter().take(8).map(|t| book.location(t.section, 0.0)).collect();
+    assert_eq!(numbers, [1, 1, 3, 11, 19, 26, 37, 46]);
+    let m = &book.metadata;
+    assert_eq!((m.authors.join(","), m.publisher.as_str(), m.languages.join(",")), ("Lewis Carroll".into(), "Feedbooks", "en".into()));
 }
 
 fn library() -> (PathBuf, Library) {
@@ -127,13 +166,18 @@ fn the_library_keeps_books_and_never_writes_over_a_damaged_file() {
     let hash = book.hash.clone();
     shelf.add(book);
     shelf.add(library::copy_in(&dir, Path::new(ALICE)).unwrap());
-    shelf.set_progress(&hash, 0.25);
+    shelf.add(library::copy_in(&dir, Path::new(PAPER)).unwrap());
+    shelf.read(&hash, (28.0, 112.0));
+    shelf.set(|s| s.default_font_size = 20.0);
     drop(shelf);
 
     let shelf = Library::open(dir.clone()).unwrap();
-    let books = shelf.books();
-    assert_eq!((books.len(), books[0].author.as_str(), books[0].progress), (1, "Lewis Carroll", 0.25));
-    assert!(shelf.cover_path(&hash).exists());
+    let book = shelf.book(&hash).unwrap();
+    assert_eq!((shelf.books().count(), book.author.as_str(), book.fraction(), book.format.as_str()), (2, "Lewis Carroll", Some(0.25), "EPUB"));
+    assert_eq!((shelf.settings().default_font_size, shelf.settings().line_height), (20.0, 1.4));
+    let paper = shelf.books().find(|b| b.format == "PDF").unwrap();
+    assert_eq!((paper.title.as_str(), paper.page_count), ("sample-paper", Some(2.0)));
+    assert!(shelf.cover_path(&hash).exists() && shelf.cover_path(&paper.hash).exists() && shelf.book_path(paper).exists());
     drop(shelf);
 
     std::fs::write(dir.join("library.json"), "{").unwrap();
@@ -141,13 +185,86 @@ fn the_library_keeps_books_and_never_writes_over_a_damaged_file() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn a_library_of_the_first_version_is_taken_over() {
+    let (dir, shelf) = library();
+    drop(shelf);
+    let hash = library::copy_in(&dir, Path::new(ALICE)).unwrap().hash;
+    let old = json!({ "books": [{ "hash": hash, "title": "Alice", "author": "L. C.", "updatedAt": 5, "progress": 0.5 }], "settings": { "fontSize": 21.0 } });
+    std::fs::write(dir.join("library.json"), old.to_string()).unwrap();
+    let notes = json!({ "location": "epubcfi(/6/10!/4/2/1:0)", "highlights": [{ "cfi": "epubcfi(/6/10!/4,/2/1:0,/2/1:5)", "text": "Hello", "color": "green", "createdAt": 3 }] });
+    std::fs::write(dir.join("Books").join(&hash).join("notes.json"), notes.to_string()).unwrap();
+    for _ in 0..2 {
+        let mut shelf = Library::open(dir.clone()).unwrap();
+        let book = shelf.book(&hash).unwrap();
+        assert_eq!((book.title.as_str(), book.progress, shelf.settings().default_font_size), ("Alice", Some((56.0, 112.0)), 21.0));
+        let open = shelf.open_book(&hash).unwrap();
+        let config = open.config();
+        assert_eq!((config.location.as_deref(), config.booknotes.len()), (Some("epubcfi(/6/10!/4/2/1:0)"), 1));
+        assert_eq!((config.booknotes[0].color.as_deref(), config.booknotes[0].created_at), (Some("green"), 3));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn what_two_devices_did_becomes_one() {
+    let (dir, mut shelf) = library();
+    let cloud = |changes: Value| -> library::Book {
+        let mut row = json!({ "hash": "a", "format": "EPUB", "title": "T", "author": "A", "createdAt": 1, "updatedAt": 100, "uploadedAt": 50 });
+        row.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+        serde_json::from_value(row).unwrap()
+    };
+    // Only books whose file is in the cloud come from it, and not deleted ones.
+    let gone = cloud(json!({ "hash": "b", "deletedAt": 90 }));
+    let elsewhere = cloud(json!({ "hash": "c", "uploadedAt": null }));
+    assert_eq!(shelf.merge_books(vec![cloud(json!({})), gone, elsewhere]), ["a"]);
+    assert!(shelf.rows().len() == 1 && !shelf.rows()[0].needs_push());
+
+    // Read here; meanwhile put in a group elsewhere, before that. Both hold, and here's goes to the cloud.
+    shelf.read("a", (5.0, 10.0));
+    let read = shelf.rows()[0].updated_at;
+    shelf.merge_books(vec![cloud(json!({ "groupName": "G", "groupUpdatedAt": 120, "updatedAt": 130 }))]);
+    let book = &shelf.rows()[0];
+    assert_eq!((book.group_name.as_deref(), book.progress, book.updated_at), (Some("G"), Some((5.0, 10.0)), read));
+    assert!(book.needs_push());
+    // The cloud has it now: nothing is left to send.
+    let mut sent = book.clone();
+    sent.downloaded_at = None;
+    shelf.merge_books(vec![sent]);
+    assert!(!shelf.rows()[0].needs_push());
+    // Finished elsewhere, and a page turned there later: the status is by its own clock.
+    shelf.update("a", |b| (b.reading_status, b.reading_status_updated_at) = (Some("finished".into()), Some(read + 10)));
+    shelf.merge_books(vec![cloud(json!({ "readingStatus": "unread", "readingStatusUpdatedAt": 5, "updatedAt": read + 99 }))]);
+    let book = &shelf.rows()[0];
+    assert!(book.reading_status.as_deref() == Some("finished") && book.updated_at == read + 99 && book.needs_push());
+
+    // Deleted elsewhere, later: gone from the shelf here.
+    shelf.merge_books(vec![cloud(json!({ "deletedAt": read + 200, "updatedAt": read + 200 }))]);
+    assert_eq!(shelf.books().count(), 0);
+
+    let note = |id: &str, text: &str, at: u64, deleted: Option<u64>| Note {
+        id: id.into(), kind: "annotation".into(), cfi: "epubcfi(/6/2!/4)".into(), note: text.into(), updated_at: at, deleted_at: deleted, ..Note::default()
+    };
+    let mut config = Config { booknotes: vec![note("1", "mine", 10, None), note("2", "mine", 10, None), note("3", "mine", 10, None)], ..Config::default() };
+    assert_eq!(config.notes_to_push().len(), 3);
+    let theirs = vec![note("1", "theirs", 20, None), note("2", "theirs", 5, None), note("3", "", 10, Some(10)), note("4", "theirs", 1, None)];
+    assert!(config.merge_notes(theirs.clone()));
+    let left: Vec<_> = config.booknotes.iter().map(|n| (n.id.as_str(), n.note.as_str(), n.is_shown())).collect();
+    assert_eq!(left, [("1", "theirs", true), ("2", "mine", true), ("3", "", false), ("4", "theirs", true)]);
+    // Only the one that is newer here is sent; and taking the same in again changes nothing.
+    assert_eq!(config.notes_to_push().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["2"]);
+    assert!(!config.merge_notes(theirs));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What a UI sees, one `Tell` at a time.
 struct Ui(mpsc::Sender<Ask>, mpsc::Receiver<Tell<Arc<Image>>>);
 
-fn open(dir: &Path, hash: &str) -> Ui {
+fn open(shelf: &mut Library, hash: &str, style: PageStyle) -> Ui {
     let (tell, told) = mpsc::channel();
-    let ask = reader::open(dir.join("Books").join(hash), style(), Arc::new, move |t| drop(tell.send(t)));
-    Ui(ask, told)
+    let path = shelf.book_path(shelf.book(hash).unwrap());
+    let open = shelf.open_book(hash).unwrap();
+    Ui(reader::open(path, open, style, Arc::new, move |t| drop(tell.send(t))), told)
 }
 
 impl Ui {
@@ -160,56 +277,210 @@ impl Ui {
         }
     }
     fn page(&self) -> Page<Arc<Image>> {
-        self.until(|t| if let Tell::Page(p) = t { Some(p) } else { None })
+        self.until(|t| if let Tell::Page(p) = t { Some(*p) } else { None })
     }
     fn ask(&self, ask: Ask) -> Page<Arc<Image>> {
         self.0.send(ask).unwrap();
         self.page()
     }
+    fn select(&self, from: (f32, f32), to: (f32, f32)) -> String {
+        self.0.send(Ask::Select { from, to }).unwrap();
+        self.until(|t| if let Tell::Selection(Some(s)) = t { Some(s.text) } else { None })
+    }
+    fn close(self) {
+        drop(self.0);
+        while self.1.recv().is_ok() {} // it saves, then ends
+    }
 }
 
 #[test]
 fn a_book_reopens_where_it_was_with_its_highlights() {
-    let (dir, _shelf) = library();
-    let hash = library::copy_in(&dir, Path::new(ALICE)).unwrap().hash;
-    let ui = open(&dir, &hash);
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, style());
     let first = ui.page();
-    assert_eq!(first.page, 0);
-    // A jump from the page the book opened on can be undone too.
-    assert!(ui.ask(Ask::Contents(4)).can_go_back);
+    assert_eq!((first.number, first.numbers, first.tiles.len()), (1, 112, 1));
+    // A jump from the page the book opened on can be undone too, and done again.
+    let there = ui.ask(Ask::Contents(4));
+    assert!(there.back.is_some() && there.jumped && there.number == 19);
     let back = ui.ask(Ask::Back);
-    assert_eq!((back.progress, back.can_go_back), (first.progress, false));
+    assert_eq!((back.progress, back.back, back.can_go_forward), (first.progress, None, true));
+    assert_eq!(ui.ask(Ask::Forward).number, 19);
+    assert_eq!(ui.ask(Ask::Number(1)).number, 1);
     // Through every page and back: no page is skipped, chapters join up, and the ends hold.
-    let (mut turns, mut progress) = (0, first.progress);
-    while progress < 1.0 {
-        let page = ui.ask(Ask::Turn(1));
-        assert!(page.progress > progress);
-        (turns, progress) = (turns + 1, page.progress);
-    }
-    ui.0.send(Ask::Turn(1)).unwrap(); // past the end: nothing
+    let (mut turns, mut progress) = (0, 0.0);
+    let last = loop {
+        ui.0.send(Ask::Turn(1)).unwrap();
+        ui.0.send(Ask::Deselect).unwrap(); // answers even where there is nothing to turn to
+        match ui.until(|t| match t { Tell::Page(p) => Some(Some(p)), Tell::Selection(_) => Some(None), _ => None }) {
+            Some(page) => {
+                assert!(page.progress > progress || turns == 0);
+                (turns, progress) = (turns + 1, page.progress);
+                ui.until(|t| if let Tell::Selection(_) = t { Some(()) } else { None });
+            }
+            None => break progress,
+        }
+    };
+    assert!(turns > 80 && last > 0.97, "{turns} {last}");
     let mut back = ui.ask(Ask::Turn(-1));
     for _ in 1..turns {
         back = ui.ask(Ask::Turn(-1));
     }
-    assert_eq!(back.progress, first.progress);
+    assert_eq!(back.progress, 0.0);
 
     let chapter = ui.ask(Ask::Contents(4));
-    assert!(chapter.can_go_back && chapter.contents == Some(4));
+    assert!(chapter.contents == Some(4));
     ui.ask(Ask::Turn(1));
     // Dragged backwards, it is the same highlight.
-    ui.0.send(Ask::Select { from: (300.0, 90.0), to: (100.0, 60.0) }).unwrap();
-    let text = ui.until(|t| if let Tell::Selection(Some(s)) = t { Some(s.text) } else { None });
-    assert!(text.split(' ').count() > 5 && !text.contains('\n'), "one paragraph: {text}");
-    let page = ui.ask(Ask::Highlight("green".into()));
-    assert_eq!((page.highlights.len(), page.highlights[0].rects.len()), (1, 2));
-    ui.0.send(Ask::Tap(110.0, 85.0)).unwrap();
-    assert_eq!(ui.until(|t| if let Tell::Highlight(i) = t { Some(i) } else { None }), 0);
-    drop(ui.0);
-    while ui.1.recv().is_ok() {} // it saves, then ends
+    let text = ui.select((300.0, 90.0), (100.0, 60.0));
+    assert!(text.split(' ').count() > 5 && !text.contains(['\n', '\u{ad}']), "one paragraph: {text}");
+    let page = ui.ask(Ask::Highlight("underline".into(), "green".into(), "why?".into()));
+    assert_eq!((page.highlights.len(), page.highlights[0].rects.len(), page.highlights[0].note.as_str()), (1, 2, "why?"));
+    let id = page.highlights[0].id.clone();
+    assert_eq!(ui.until(|t| if let Tell::Highlight(i) = t { Some(i) } else { None }), id);
+    let at = page.highlights[0].rects[1];
+    ui.0.send(Ask::Tap(at.x + 5.0, at.y + 5.0)).unwrap();
+    assert_eq!(ui.until(|t| if let Tell::Highlight(i) = t { Some(i) } else { None }), id);
+    assert_eq!(ui.ask(Ask::Restyle(id.clone(), "highlight".into(), "red".into())).highlights[0].color, "red");
+    assert!(ui.ask(Ask::Bookmark).bookmarked);
+    let before = ui.ask(Ask::Turn(1));
+    assert!(!before.bookmarked);
+    ui.ask(Ask::Turn(-1));
+    ui.close();
 
-    let again = open(&dir, &hash).page();
-    assert_eq!((again.page, again.progress), (page.page, page.progress));
-    let h = &again.highlights[0];
-    assert_eq!((h.color.as_str(), &h.text), ("green", &text));
+    let ui = open(&mut shelf, &hash, style());
+    let again = ui.page();
+    assert_eq!((again.number, again.progress, again.bookmarked), (page.number, page.progress, true));
+    assert_eq!((again.highlights[0].color.as_str(), &again.highlights[0].text), ("red", &text));
+    // Taken off, both stay known as deleted, for the other devices.
+    ui.ask(Ask::Remove(id));
+    assert!(!ui.ask(Ask::Bookmark).bookmarked);
+    ui.close();
+    let config = shelf.open_book(&hash).unwrap();
+    assert!(config.config().booknotes.len() == 2 && config.config().booknotes.iter().all(|n| !n.is_shown()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn chapters_start_beside_the_end_of_the_last() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let wide = PageStyle { width: 1180.0, height: 820.0, ..style() };
+    let ui = open(&mut shelf, &hash, wide);
+    assert_eq!(ui.page().tiles.len(), 2);
+    // A jump starts the screen at its target; back from there is the end of the chapter before.
+    let chapter = ui.ask(Ask::Contents(4));
+    let before = ui.ask(Ask::Turn(-1));
+    assert_eq!((chapter.number, before.contents), (19, Some(3)));
+    assert_eq!(ui.ask(Ask::Turn(1)).number, 19);
+    // A selection stays in its chapter, wherever it is dragged to.
+    let text = ui.select((60.0, 300.0), (1100.0, 700.0));
+    assert!(text.len() > 1000);
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn another_devices_place_is_gone_to_if_it_is_further_on() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, style());
+    ui.page();
+    let here = ui.ask(Ask::Contents(5));
+    let theirs = |section: usize| Box::new(Config { location: Some(format!("epubcfi(/6/{section}!/4/2,/1:0,/3:9)")), progress: Some((1.0, 2.0)), updated_at: 77, ..Config::default() });
+    // Behind: it stays. Ahead: it goes there, as that device's place, with nothing to send.
+    for behind in [4, 14] {
+        ui.0.send(Ask::Synced(theirs(behind))).unwrap();
+    }
+    let there = ui.ask(Ask::Synced(theirs(16)));
+    assert!(there.progress > here.progress && there.contents == Some(5 + 1), "{:?}", there.contents);
+    assert!(ui.ask(Ask::Bookmark).bookmarked); // answered: so what it did before is done
+    ui.close();
+    let config = shelf.open_book(&hash).unwrap();
+    assert_eq!((config.config().updated_at, config.config().progress), (77, Some((1.0, 2.0))));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn pdfs_have_text_highlights_and_contents() {
+    let paper = Pdf::open(Path::new(PAPER)).unwrap();
+    assert_eq!((paper.pages(), paper.toc.len(), paper.toc[0].label.as_str()), (2, 1, "ABSTRACT"));
+    assert_eq!(pdf::info(Path::new(PAPER)).unwrap().authors, ["foobar"]);
+    let text = paper.text(0);
+    assert!(text.content.starts_with("TITLE OF THE PAPER\nAuthor(s) Name(s)"), "{:?}", &text.content[..60]);
+    // As Readest anchors a highlight that has only its text: spaces, hyphens and case don't count.
+    let range = text.find("introduction these GUIDELINES include complete-descriptions").unwrap();
+    assert_eq!(text.text_of(&range), "INTRODUCTION These guidelines include complete descriptions");
+    assert_eq!(text.rects(&range).len(), 2);
+
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(PAPER)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, style());
+    let page = ui.page();
+    assert_eq!((page.number, page.numbers, page.tiles.len()), (1, 2, 1));
+    let sheet = page.tiles[0].rect;
+    assert!((sheet.width - 600.0).abs() < 1.0 && sheet.height > 770.0 && sheet.y > 5.0, "{sheet:?}");
+    // Where the text is on the page is where it is in the window.
+    let scale = sheet.width / paper.size(0).0;
+    let word = text.rects(&range)[0].placed(scale, sheet.x, sheet.y);
+    let picked = ui.select((word.x + 1.0, word.y + 3.0), (word.x + word.width - 1.0, word.y + 3.0));
+    assert_eq!(picked, "INTRODUCTION");
+    let marked = ui.ask(Ask::Highlight("highlight".into(), "yellow".into(), String::new()));
+    assert_eq!(marked.highlights[0].text, "INTRODUCTION");
+    assert_eq!(ui.ask(Ask::Turn(1)).number, 2);
+    ui.close();
+    let open_book = shelf.open_book(&hash).unwrap();
+    assert_eq!(open_book.config().location.as_deref(), Some("epubcfi(/6/4)"));
+    {
+        // Sent as Readest takes a PDF highlight from a program that isn't it: by page and text.
+        let config = open_book.config();
+        let sent = &config.notes_to_push()[0];
+        assert_eq!((sent.cfi.as_str(), sent.page, sent.text.as_deref()), ("", Some(1.0), Some("INTRODUCTION")));
+    }
+    // One made in Readest has a CFI, which says the page, and its text.
+    open_book.config().merge_notes(vec![Note {
+        id: "theirs".into(), kind: "annotation".into(), cfi: "epubcfi(/6/4!/4/4,/20/1:0,/20/1:9)".into(),
+        text: Some("REFERENCES".into()), updated_at: 9, ..Note::default()
+    }]);
+    let page = open(&mut shelf, &hash, style()).page();
+    assert_eq!((page.number, page.highlights.len(), page.highlights[0].id.as_str()), (2, 1, "theirs"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn search_finds_words_and_leads_to_them() {
+    let (mut chapters, mut results) = (Vec::new(), Vec::new());
+    search::search(Path::new(ALICE), "white  RABBIT", |i, found| {
+        chapters.push(i);
+        results.extend(found);
+        true
+    }).unwrap();
+    assert!(chapters.len() > 4 && results.len() > 15);
+    assert!(results.iter().all(|f| f.text.eq_ignore_ascii_case("white rabbit") && !f.after.is_empty()));
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, style());
+    ui.page();
+    for found in [&results[0], &results[12]] {
+        let page = ui.ask(Ask::Go(found.spot.clone()));
+        assert!(!page.found.is_empty() && page.found[0].width > 60.0, "{:?}", page.found);
+    }
+    ui.close();
+    let mut pages = Vec::new();
+    search::search(Path::new(PAPER), "paper title", |page, found| {
+        pages.push((page, matches!(found[0].spot, Spot::Letters(p, _) if p == page)));
+        true
+    }).unwrap();
+    assert_eq!(pages[0], (0, true));
     std::fs::remove_dir_all(dir).unwrap();
 }

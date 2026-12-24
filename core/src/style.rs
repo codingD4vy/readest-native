@@ -1,0 +1,380 @@
+//! How book pages look, by Readest's rules: where its columns go (foliate-js's paginator.js), the
+//! sheet it adds after a book's own, and what it changes in those (utils/style.ts in Readest).
+
+use crate::library::Settings;
+use regex::{Captures, Regex};
+use std::sync::LazyLock;
+
+/// The room for pages, the theme's colors, and what the reader set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageStyle {
+    /// The page area in CSS px, and device pixels per CSS px.
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+    pub paper: [u8; 3],
+    pub ink: [u8; 3],
+    pub link: [u8; 3],
+    pub dark: bool,
+    pub settings: Settings,
+}
+
+/// Where the columns are. Each has a tile of the page, as high as the page, with its text in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geometry {
+    pub columns: usize,
+    /// Where the first tile starts, and how wide each is.
+    pub left: f32,
+    pub tile: f32,
+    pub text_left: f32,
+    pub text_width: f32,
+    pub text_top: f32,
+    pub text_height: f32,
+}
+
+impl Geometry {
+    pub fn new(style: &PageStyle) -> Self {
+        let s = &style.settings;
+        // Without the line above or below the page, that margin is small.
+        let top = if s.show_header { s.margin_top_px } else { 16.0 };
+        let bottom = if s.show_footer { s.margin_bottom_px } else { 16.0 };
+        let (left, right) = (s.margin_left_px, s.margin_right_px);
+        let width = style.width.floor();
+        let wide = (width / s.max_inline_size.max(100.0)).ceil().max(1.0) as usize;
+        let columns = wide.min(s.max_column_count.max(1));
+        let n = columns as f32;
+        let gap = (s.gap_percent / 100.0).clamp(0.0, 0.9);
+        // Room beside the columns, at least as much as a gap between two takes on each side.
+        let outer = |margin: f32| (n - 1.0) * (margin / 4.0 + gap * width / 4.0);
+        let most = s.max_inline_size * s.max_column_count as f32 - gap * width;
+        let middle = (width - left - right - outer(left) - outer(right)).min(most).max(50.0);
+        let all = left + middle + right;
+        let spare = ((width - all - outer(left) - outer(right)) / 2.0).max(0.0);
+        let gap = gap / (1.0 - gap) * all;
+        let side = |margin: f32| if columns > 1 { margin / 4.0 + gap / 4.0 } else { margin / 2.0 + gap / 2.0 };
+        // On whole device pixels, or the letters of two tiles would be drawn differently.
+        let snap = |v: f32| (v * style.scale).round() / style.scale;
+        let tile = snap(all / n);
+        Self {
+            columns,
+            left: snap(outer(left) + spare),
+            tile,
+            text_left: side(left),
+            text_width: (tile - side(left) - side(right)).max(50.0),
+            text_top: top,
+            text_height: (style.height - top - bottom).max(50.0),
+        }
+    }
+}
+
+pub(crate) fn hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+/// The font a generic name stands for, and what to use for letters it lacks.
+fn families(s: &Settings) -> [(&'static str, String); 3] {
+    let quoted = |name: &str| format!("\"{}\"", name.replace(['"', '\\', '\n'], ""));
+    let list = |first: &str, rest: &[&str], generic: &str| {
+        let names = [first].into_iter().chain(rest.iter().copied().filter(|r| *r != first));
+        names.map(quoted).chain([generic.to_owned()]).collect::<Vec<_>>().join(", ")
+    };
+    [
+        ("serif", list(&s.serif_font, &["Bitter", "Literata", "Merriweather", "Noto Serif", "Georgia", "Times New Roman"], "serif")),
+        ("sans-serif", list(&s.sans_serif_font, &["Roboto", "Noto Sans", "Open Sans", "Segoe UI", "Helvetica"], "sans-serif")),
+        ("monospace", list(&s.monospace_font, &["Consolas", "Fira Code", "Cascadia Mono", "DejaVu Sans Mono", "Courier New"], "monospace")),
+    ]
+}
+
+/// The rules nothing in a book may change: what makes it pages.
+pub fn frame(g: &Geometry) -> String {
+    let (width, height, gap) = (g.text_width, g.text_height, g.tile - g.text_width);
+    let (left, top) = (g.text_left, g.text_top);
+    format!(
+        "html {{ margin: 0 !important; border: 0 !important; box-sizing: content-box !important;
+            width: {width}px !important; min-width: 0 !important; max-width: none !important;
+            height: {height}px !important; min-height: 0 !important; max-height: none !important;
+            padding: {top}px 0 0 {left}px !important; overflow: hidden !important; position: static !important;
+            column-width: {width}px !important; column-gap: {gap}px !important; column-fill: auto !important; }}
+        body {{ width: auto !important; min-width: 0 !important; max-width: none !important; height: auto !important;
+            max-height: none !important; margin: 0 !important; padding: 0 !important; position: static !important; }}"
+    )
+}
+
+/// Readest's sheet, which comes after the book's own.
+pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
+    let s = &style.settings;
+    let (ink, link) = (hex(style.ink), hex(style.link));
+    let (size, least, weight) = (s.default_font_size, s.minimum_font_size, s.font_weight);
+    let families = families(s);
+    let default = if s.default_font == "Serif" { "serif" } else { "sans-serif" };
+    let (width, height) = (g.text_width, g.text_height);
+    let mut css = format!(
+        "html {{ --serif: {serif}; --sans-serif: {sans}; --monospace: {mono}; --font-weight: {weight}; }}
+        html, body {{ font-size: {size}px !important; font-weight: {weight}; color: {ink}; }}
+        :where(html) {{ font-family: var(--{default}); overflow-wrap: break-word; }}
+        :where(pre, code, kbd) {{ font-family: var(--monospace); }}
+        font[size=\"1\"] {{ font-size: {least}px; }} font[size=\"2\"] {{ font-size: {two}px; }}
+        font[size=\"3\"] {{ font-size: {size}px; }} font[size=\"4\"] {{ font-size: {four}px; }}
+        font[size=\"5\"] {{ font-size: {five}px; }} font[size=\"6\"] {{ font-size: {six}px; }}
+        font[size=\"7\"] {{ font-size: {seven}px; }}
+        svg:where(:not([width])), img:where(:not([width])) {{ width: auto; }}
+        svg:where(:not([height])), img:where(:not([height])) {{ height: auto; }}
+        figure > div:has(img) {{ height: auto !important; }}
+        div:has(> img, > svg) {{ max-width: 100% !important; }}
+        img, svg {{ max-width: 100%; max-height: {height}px; object-fit: contain; }}
+        td:has(img), td :has(img) {{ max-height: {cell}px; }}
+        table {{ max-width: {width}px; }}
+        table:has(> colgroup) {{ table-layout: fixed; }}
+        td, th {{ overflow-wrap: break-word; }}
+        pre, code {{ white-space: pre-wrap !important; }}
+        p {{ display: block; }}
+        sup img, img[class*=\"gaiji\"] {{ height: 1em; }}
+        a:any-link {{ text-decoration: none; }}
+        #pg-header * {{ color: inherit !important; }}
+        .calibre {{ color: unset; background-color: unset; }}
+        .chapterHeader, .chapterHeader * {{ border-color: unset; background-color: transparent !important; }}
+        ",
+        serif = families[0].1,
+        sans = families[1].1,
+        mono = families[2].1,
+        two = least * 1.5,
+        four = size * 1.2,
+        five = size * 1.5,
+        six = size * 2.0,
+        seven = size * 3.0,
+        cell = height * 0.8,
+    );
+    if s.override_font {
+        css += &format!(
+            "html body {{ font-family: var(--{default}) !important; }}
+            html body :is(pre, code, kbd) {{ font-family: var(--monospace) !important; }}
+            body *:not(pre, code, kbd, .code):not(pre *, code *, kbd *, .code *) {{ font-family: revert !important; }}
+            p, li, div, pre, dd {{ font-size: max(1rem, {least}px) !important; }}
+            "
+        );
+    }
+    if !s.use_book_layout {
+        css += &paragraphs(s);
+    }
+    if style.dark {
+        css += "a:any-link { color: lightblue; }
+            blockquote { background-color: transparent; }
+            ";
+    }
+    if style.dark && s.invert_img_color_in_dark {
+        css += "img { filter: invert(100%); } ";
+    }
+    if s.override_color {
+        css += &format!(
+            "section, aside, blockquote, article, nav, header, footer, main, figure, div, p, font, h1, h2, h3, h4,
+            h5, h6, li, span, pre, table, colgroup, col, thead, tbody, tfoot, tr, th, td, caption {{
+                background-color: transparent !important; color: {ink} !important; border-color: {ink} !important; }}
+            table, th, td {{ background-image: none !important; }}
+            a:any-link {{ color: {link} !important; }}
+            a:any-link * {{ color: inherit !important; }}
+            "
+        );
+    }
+    css += &s.user_stylesheet;
+    css
+}
+
+/// The Paragraph part of the Layout settings.
+fn paragraphs(s: &Settings) -> String {
+    let must = if s.override_layout { "!important" } else { "" };
+    let (align, justified) = if s.full_justification { ("justify", "") } else { ("start", "text-align: initial !important;") };
+    let (margin, line, words, letters, indent) = (s.paragraph_margin, s.line_height, s.word_spacing, s.letter_spacing, s.text_indent);
+    // Lists and headings keep the book's spacing.
+    let mut css = format!(
+        "html {{ orphans: 2; widows: 2; }}
+        html, body {{ text-align: {align}; }}
+        [align=\"left\"] {{ text-align: left; }} [align=\"right\"] {{ text-align: right; }}
+        [align=\"center\"] {{ text-align: center; }} [align=\"justify\"] {{ text-align: justify; }}
+        body {{ line-height: unset; }}
+        :is(hgroup, header) p {{ text-align: unset; }}
+        p, blockquote, dd, div:not(:has(*:not(a, abbr, b, bdi, bdo, big, br, cite, code, del, dfn, em, font, i, img, ins, kbd, mark, q, rp, rt, ruby, s, samp, small, span, strike, strong, sub, sup, svg, svg *, time, tt, u, var, wbr))) {{
+            line-height: {line} {must}; word-spacing: {words}px {must}; letter-spacing: {letters}px {must}; text-indent: {indent}em {must}; }}
+        li {{ line-height: {line} {must}; }}
+        blockquote[align=\"center\"], div[align=\"center\"], p[align=\"center\"], dd[align=\"center\"], li p, ol p, ul p, td p {{
+            text-indent: initial !important; }}
+        p {{ margin: {margin}em 0 {must}; }}
+        :lang(zh), :lang(ja), :lang(ko) {{ widows: 1; orphans: 1; }}
+        div.left *, p.left * {{ text-align: left; }} div.right *, p.right * {{ text-align: right; }}
+        div.center *, p.center * {{ text-align: center; }} div.justify *, p.justify * {{ text-align: justify; }}
+        .nonindent, .noindent {{ text-indent: unset !important; }}
+        "
+    );
+    if s.override_layout {
+        css += &format!(
+            "div {{ margin-top: {margin}em !important; margin-bottom: {margin}em !important; }}
+            p, blockquote, dd {{ {justified} }}
+            ul, ol {{ padding-inline-start: min(1.5em, 40px); }}
+            "
+        );
+    }
+    css
+}
+
+macro_rules! pattern {
+    ($name:ident, $text:expr) => {
+        static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($text).expect("a pattern"));
+    };
+}
+pattern!(RULE, r"([^{}]+)(\{[^{}]*\})");
+pattern!(FONT_SIZE, r"(?i)(^|[;{\s])font-size\s*:\s*(xxx-large|xx-large|x-large|xx-small|x-small|large|medium|small|\d*\.?\d+(?:px|pt)\b)");
+pattern!(FONT_FAMILY, r"(?i)(^|[;{\s])(font-family\s*:\s*)([^;{}]*)");
+pattern!(NORMAL_WEIGHT, r"(?i)(^|[;{\s])font-weight\s*:\s*normal");
+pattern!(COLOR, r"(?i)(^|[;{\s])color\s*:\s*(#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|[a-z]+)");
+pattern!(BACKGROUND, r"(?i)(^|[;{\s])background(-color)?\s*:\s*(#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|[a-z]+)");
+pattern!(WIDTH, r"(?i)(^|[;{\s])width\s*:\s*(\d+(?:\.\d+)?)px");
+pattern!(STYLE_ELEMENT, r"(?is)(<style\b[^>]*>)(.*?)(</style\s*>)");
+pattern!(STYLE_ATTRIBUTE, r#"(?i)(\sstyle\s*=\s*)("[^"]*"|'[^']*')"#);
+
+/// A CSS color, if it is written as one: none with any transparency.
+fn color(text: &str) -> Option<[u8; 3]> {
+    let text = text.trim().to_lowercase();
+    let named = [
+        ("black", [0; 3]), ("white", [255; 3]), ("navy", [0, 0, 128]), ("darkblue", [0, 0, 139]), ("maroon", [128, 0, 0]),
+        ("darkred", [139, 0, 0]), ("green", [0, 128, 0]), ("darkgreen", [0, 100, 0]), ("blue", [0, 0, 255]), ("purple", [128, 0, 128]),
+        ("indigo", [75, 0, 130]), ("brown", [165, 42, 42]), ("dimgray", [105; 3]), ("dimgrey", [105; 3]), ("darkslategray", [47, 79, 79]),
+        ("ivory", [255, 255, 240]), ("snow", [255, 250, 250]), ("whitesmoke", [245; 3]), ("ghostwhite", [248, 248, 255]),
+        ("beige", [245, 245, 220]), ("linen", [250, 240, 230]), ("lightgray", [211; 3]), ("lightgrey", [211; 3]), ("lightyellow", [255, 255, 224]),
+    ];
+    if let Some((_, c)) = named.iter().find(|(name, _)| *name == text) {
+        return Some(*c);
+    }
+    if let Some(digits) = text.strip_prefix('#') {
+        let one = |i: usize| u8::from_str_radix(digits.get(i..=i)?, 16).ok().map(|v| v * 17);
+        let two = |i: usize| u8::from_str_radix(digits.get(i..i + 2)?, 16).ok();
+        return match digits.len() {
+            3 => Some([one(0)?, one(1)?, one(2)?]),
+            6 => Some([two(0)?, two(2)?, two(4)?]),
+            8 if digits.ends_with("ff") => Some([two(0)?, two(2)?, two(4)?]),
+            _ => None,
+        };
+    }
+    let parts: Vec<f32> = text.strip_prefix("rgb")?.trim_start_matches(['a', '(']).trim_end_matches(')')
+        .split([',', ' ', '/']).filter(|p| !p.is_empty()).map_while(|p| p.parse().ok()).collect();
+    let channel = |v: f32| v.clamp(0.0, 255.0) as u8;
+    match parts[..] {
+        [r, g, b] => Some([channel(r), channel(g), channel(b)]),
+        [r, g, b, a] if a >= 0.99 => Some([channel(r), channel(g), channel(b)]),
+        _ => None,
+    }
+}
+
+fn brightness(c: [u8; 3]) -> f32 {
+    0.299 * f32::from(c[0]) + 0.587 * f32::from(c[1]) + 0.114 * f32::from(c[2])
+}
+
+/// Changes a book's own rules (a sheet's, or an element's) so that the reader's settings apply:
+/// sizes are relative to theirs, plain font names mean the fonts they chose, and black is the
+/// theme's ink. On a dark page light boxes go, and colors too dark to read are lightened.
+pub fn adapt(css: &str, style: &PageStyle, width: f32) -> String {
+    let s = &style.settings;
+    let least = s.minimum_font_size;
+    let css = FONT_SIZE.replace_all(css, |c: &Captures| {
+        let size = c[2].to_lowercase();
+        let number = |unit: &str| size.strip_suffix(unit).and_then(|n| n.parse::<f32>().ok());
+        let rem = match size.as_str() {
+            "xx-small" => 0.6,
+            "x-small" => 0.75,
+            "small" => 0.875,
+            "medium" => 1.0,
+            "large" => 1.2,
+            "x-large" => 1.5,
+            "xx-large" => 2.0,
+            "xxx-large" => 3.0,
+            _ => number("px").map(|n| n / 16.0).or(number("pt").map(|n| n / 12.0)).unwrap_or(1.0),
+        };
+        format!("{}font-size: max({rem}rem, {least}px)", &c[1])
+    });
+    let css = FONT_FAMILY.replace_all(&css, |c: &Captures| {
+        let (list, important) = c[3].split_once('!').map_or((&c[3], ""), |(l, _)| (l, " !important"));
+        let names = list.split(',').map(|name| match name.trim().to_lowercase().as_str() {
+            generic @ ("serif" | "sans-serif" | "monospace") => format!("var(--{generic})"),
+            _ => name.to_owned(),
+        });
+        format!("{}{}{}{important}", &c[1], &c[2], names.collect::<Vec<_>>().join(","))
+    });
+    let css = NORMAL_WEIGHT.replace_all(&css, "${1}font-weight: var(--font-weight)");
+    let css = COLOR.replace_all(&css, |c: &Captures| match color(&c[2]) {
+        Some([0, 0, 0]) => format!("{}color: {}", &c[1], hex(style.ink)),
+        Some(dark) if style.dark && brightness(dark) < 128.0 => {
+            // As bright as it was dark, by the same step for each channel: the hue stays.
+            let step = 255.0 - 2.0 * brightness(dark);
+            format!("{}color: {}", &c[1], hex(dark.map(|v| (f32::from(v) + step).min(255.0) as u8)))
+        }
+        _ => c[0].to_owned(),
+    });
+    let css = BACKGROUND.replace_all(&css, |c: &Captures| match color(&c[3]) {
+        Some(light) if style.dark && brightness(light) > 0.85 * 255.0 => format!("{}background-color: transparent", &c[1]),
+        _ => c[0].to_owned(),
+    });
+    // A box wider than the page is as wide as the page.
+    let css = WIDTH.replace_all(&css, |c: &Captures| match c[2].parse::<f32>() {
+        Ok(px) if px > width => format!("{}width: 100%", &c[1]),
+        _ => c[0].to_owned(),
+    });
+    // One plain font for the whole body says no more than that the book has none.
+    RULE.replace_all(&css, |c: &Captures| {
+        let selector = c[1].trim();
+        let is_body = selector.split(',').any(|s| s.trim().eq_ignore_ascii_case("body"));
+        if is_body && ["serif", "sans-serif"].iter().any(|g| c[2].contains(&format!("font-family: var(--{g});")) || c[2].contains(&format!("font-family:var(--{g});"))) {
+            let block = c[2].replace("var(--serif)", "unset").replace("var(--sans-serif)", "unset");
+            return format!("{}{block}", &c[1]);
+        }
+        c[0].to_owned()
+    }).into_owned()
+}
+
+/// A chapter's source with the styles in it changed, and Readest's sheet after them.
+pub fn dress(source: &str, sheet: &str, style: &PageStyle, width: f32) -> String {
+    let source = STYLE_ELEMENT.replace_all(source, |c: &Captures| format!("{}{}{}", &c[1], adapt(&c[2], style, width), &c[3]));
+    let source = STYLE_ATTRIBUTE.replace_all(&source, |c: &Captures| {
+        let (quote, value) = (&c[2][..1], &c[2][1..c[2].len() - 1]);
+        // Written into the attribute as it was: what changed has no quotes or signs in it.
+        format!("{}{quote}{}{quote}", &c[1], adapt(value, style, width))
+    });
+    let added = format!("<style type=\"text/css\">/*<![CDATA[*/\n{sheet}\n/*]]>*/</style>");
+    let lower = source.to_ascii_lowercase();
+    match lower.find("</head").or_else(|| lower.find("<body")) {
+        Some(at) => format!("{}{added}{}", &source[..at], &source[at..]),
+        None => format!("{added}{source}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(width: f32, dark: bool) -> PageStyle {
+        PageStyle {
+            width, height: 820.0, scale: 1.0, paper: [255; 3], ink: if dark { [224; 3] } else { [23; 3] }, link: [0, 0, 238], dark,
+            settings: Settings::default(),
+        }
+    }
+
+    #[test]
+    fn columns_are_where_readest_has_them() {
+        // Measured in Readest's nightly at the same size, with its default settings.
+        let g = Geometry::new(&style(1180.0, false));
+        assert_eq!((g.columns, g.text_top, g.text_height), (2, 44.0, 732.0));
+        assert!((g.left + g.text_left - 37.8).abs() < 1.0, "{g:?}");
+        assert!((g.text_width - 533.2).abs() < 1.0, "{g:?}");
+        assert_eq!(Geometry::new(&style(700.0, false)).columns, 1);
+    }
+
+    #[test]
+    fn books_rules_follow_the_readers() {
+        let css = adapt(
+            "p{font-size:12pt;font-family:'My Serif',serif;color:#000}body{font-family: serif;}h1{font-size:LARGE;background:#fff url(x)}",
+            &style(700.0, false), 500.0,
+        );
+        assert_eq!(css, "p{font-size: max(1rem, 8px);font-family:'My Serif',var(--serif);color: #171717}body{font-family: unset;}h1{font-size: max(1.2rem, 8px);background:#fff url(x)}");
+        let dark = adapt("p{color:#003300;background-color:white;width:900px}q{color:#0000ff80}", &style(700.0, true), 500.0);
+        assert_eq!(dark, "p{color: #c3f6c3;background-color: transparent;width: 100%}q{color:#0000ff80}");
+        let page = dress("<html><head><style>p{color:black}</style></head><body><p style=\"color: black\">x</p></body></html>", "S", &style(700.0, false), 500.0);
+        assert!(page.contains("p{color: #171717}</style><style") && page.contains("S\n/*]]>*/</style></head>") && page.contains("style=\"color: #171717\""), "{page}");
+    }
+}

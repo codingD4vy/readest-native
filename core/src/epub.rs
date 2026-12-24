@@ -3,16 +3,20 @@
 use crate::Result;
 use percent_encoding::percent_decode_str;
 use roxmltree::{Document, Node, ParsingOptions};
+use serde_json::{Map, Value, json};
 use std::{collections::HashMap, fs::File, io::BufReader, io::Read, path::Path, sync::Mutex};
 use zip::ZipArchive;
 
 /// No file in a book unpacks to more than this (a zip bomb would).
 const MAX_FILE: u64 = 256 << 20;
 
+/// Bytes of text to a page, in Readest's page numbers.
+const LOCATION: u64 = 1500;
+
 pub struct Book {
     pub title: String,
     pub author: String,
-    pub language: String,
+    pub metadata: Metadata,
     pub spine: Vec<SpineItem>,
     pub toc: Vec<TocItem>,
     pub cover: Option<String>,
@@ -25,8 +29,75 @@ pub struct SpineItem {
     pub xhtml: bool,
     /// The CFI steps to this item in the package document: `/6/4[id]`.
     pub cfi: String,
-    /// Unpacked bytes, for progress through the book.
+    /// Unpacked bytes, for progress through the book: none where it isn't in the reading order.
     pub size: u64,
+}
+
+/// What the package document says of the book, read as foliate-js does: an edition's identity
+/// in Readest is made of it.
+#[derive(Clone, Debug, Default)]
+pub struct Metadata {
+    pub title: String,
+    pub authors: Vec<String>,
+    pub identifiers: Vec<Identifier>,
+    pub languages: Vec<String>,
+    pub publisher: String,
+    pub published: String,
+    pub description: String,
+    pub subjects: Vec<String>,
+    pub series: String,
+    pub series_index: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Identifier {
+    pub scheme: Option<String>,
+    pub value: String,
+}
+
+impl Identifier {
+    pub fn normalized(&self) -> String {
+        let v = &self.value;
+        match () {
+            _ if self.scheme.is_some() => v.clone(),
+            _ if v.contains("urn:") => v.rsplit(':').next().unwrap_or_default().to_owned(),
+            _ => v.split_once(':').map_or(v.as_str(), |(_, rest)| rest).to_owned(),
+        }
+    }
+}
+
+impl Metadata {
+    /// Readest's `BookMetadata`.
+    pub fn to_json(&self) -> Value {
+        let some = |s: &str| (!s.is_empty()).then(|| Value::from(s));
+        // One of something is itself, not a list.
+        let list = |all: Vec<Value>| match all.len() {
+            0 => None,
+            1 => all.into_iter().next(),
+            _ => Some(Value::from(all)),
+        };
+        let texts = |all: &[String]| list(all.iter().map(|s| Value::from(s.as_str())).collect());
+        let ids = self.identifiers.iter().map(|id| match &id.scheme {
+            Some(scheme) => json!({ "scheme": scheme, "value": id.value }),
+            None => Value::from(id.value.as_str()),
+        });
+        let series = some(&self.series).map(|name| match some(&self.series_index) {
+            Some(position) => json!({ "series": { "name": name, "position": position } }),
+            None => json!({ "series": { "name": name } }),
+        });
+        let fields = [
+            ("title", some(&self.title)),
+            ("author", texts(&self.authors)),
+            ("identifier", list(ids.collect())),
+            ("language", texts(&self.languages)),
+            ("publisher", some(&self.publisher)),
+            ("published", some(&self.published)),
+            ("description", some(&self.description)),
+            ("subject", texts(&self.subjects)),
+            ("belongsTo", series),
+        ];
+        fields.into_iter().filter_map(|(k, v)| Some((k.to_owned(), v?))).collect::<Map<_, _>>().into()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -54,8 +125,9 @@ impl Book {
         .ok_or("The EPUB names no package document")?;
         let opf = read(&mut zip, &opf_path)?;
         let (mut book, nav, ncx) = xml(&opf, |d| package(d, &opf_path))??;
+        // `size` says so far whether the item is in the reading order.
         for item in &mut book.0 {
-            item.size = index(&zip, &item.path)
+            item.size *= index(&zip, &item.path)
                 .and_then(|i| Some(zip.by_index_raw(i).ok()?.size()))
                 .unwrap_or(0);
         }
@@ -74,8 +146,10 @@ impl Book {
                     }
                 });
             }
-        let (spine, title, author, language, cover) = book;
-        Ok(Self { title, author, language, spine, toc, cover, zip: Mutex::new(zip) })
+        let (spine, metadata, cover) = book;
+        let title = metadata.title.clone();
+        let author = list_names(&metadata.authors, metadata.languages.first().map_or("en", |l| l));
+        Ok(Self { title, author, metadata, spine, toc, cover, zip: Mutex::new(zip) })
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
@@ -88,9 +162,104 @@ impl Book {
         let at = size(&self.spine[..i]) + self.spine[i].size as f64 * fraction;
         (at / size(&self.spine).max(1.0)).clamp(0.0, 1.0)
     }
+
+    /// How far into a section the element with an id is, 0 to 1, by where its source has it.
+    pub fn fragment_at(&self, section: usize, id: &str) -> f64 {
+        let Some(source) = self.spine.get(section).and_then(|s| self.read(&s.path).ok()) else { return 0.0 };
+        let source = String::from_utf8_lossy(&source);
+        let at = ["id", "name"].iter().flat_map(|a| ['"', '\''].map(|q| format!("{a}={q}{id}{q}"))).find_map(|a| source.find(&a));
+        at.unwrap_or(0) as f64 / source.len().max(1) as f64
+    }
+
+    /// Readest's page numbers: how many there are,
+    pub fn locations(&self) -> u64 {
+        self.spine.iter().map(|s| s.size).sum::<u64>().div_ceil(LOCATION).max(1)
+    }
+
+    /// and the one, from 1, at `fraction` of section `i`.
+    pub fn location(&self, i: usize, fraction: f64) -> u64 {
+        let before: u64 = self.spine[..i].iter().map(|s| s.size).sum();
+        ((before as f64 + self.spine[i].size as f64 * fraction) as u64 / LOCATION + 1).min(self.locations())
+    }
 }
 
-type Package = (Vec<SpineItem>, String, String, String, Option<String>);
+/// "A, B, and C" in English, plainly "A, B, C" in the rest.
+fn list_names(names: &[String], language: &str) -> String {
+    match names {
+        [a, b] if language.starts_with("en") => format!("{a} and {b}"),
+        [first @ .., last] if !first.is_empty() && language.starts_with("en") => format!("{}, and {last}", first.join(", ")),
+        _ => names.join(", "),
+    }
+}
+
+type Package = (Vec<SpineItem>, Metadata, Option<String>);
+
+/// White space as HTML has it: a no-break space is not.
+fn squeeze(s: &str) -> String {
+    s.split(['\t', '\n', '\x0C', '\r', ' ']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn metadata(root: Node) -> Metadata {
+    const DC: &str = "http://purl.org/dc/elements/1.1/";
+    const OPF: &str = "http://www.idpf.org/2007/opf";
+    let Some(node) = find(root, "metadata") else { return Metadata::default() };
+    let dc = |name: &'static str| {
+        all(node, name).filter(|n| n.tag_name().namespace().is_none_or(|ns| ns == DC)).collect::<Vec<_>>()
+    };
+    let text = |n: &Node| squeeze(&texts(*n));
+    let first = |name| dc(name).first().map(text).unwrap_or_default();
+    // EPUB 3 says more of an element in others that name its id; EPUB 2 in attributes.
+    let refined = |n: &Node, property: &str| {
+        let id = n.attribute("id")?;
+        let about = |m: &Node| m.attribute("refines").is_some_and(|r| r.strip_prefix('#') == Some(id));
+        all(node, "meta").find(|m| about(m) && m.attribute("property") == Some(property)).map(|m| text(&m))
+    };
+    let role = |n: &Node| refined(n, "role").or_else(|| n.attribute((OPF, "role")).map(str::to_owned)).unwrap_or_default();
+    let titles = dc("title");
+    let title = titles.iter().find(|t| refined(t, "title-type").as_deref() == Some("main")).or(titles.first());
+    // Someone in another known role isn't the author, creator or not.
+    let known = ["art", "clr", "edt", "ill", "nrt", "trl", "pbl"];
+    let creators = dc("creator").into_iter().filter(|n| !known.contains(&role(n).as_str()));
+    let contributors = dc("contributor").into_iter().filter(|n| role(n) == "aut");
+    let identifiers = dc("identifier").iter().map(|n| {
+        let (value, lower) = (text(n), text(n).to_lowercase());
+        let plain = |value| Identifier { scheme: None, value };
+        if lower.starts_with("urn:") {
+            return plain(value);
+        }
+        if lower.starts_with("doi:") {
+            return plain(format!("urn:{value}"));
+        }
+        match n.attribute((OPF, "scheme")).filter(|_| refined(n, "identifier-type").is_none()) {
+            Some(s) if ["doi", "isbn", "uuid"].contains(&s.to_lowercase().as_str()) => plain(format!("urn:{s}:{value}")),
+            Some(s) => Identifier { scheme: Some(s.to_owned()), value },
+            None => plain(value),
+        }
+    }).collect();
+    let named = |name: &str| all(node, "meta").find(|m| m.attribute("name") == Some(name)).and_then(|m| m.attribute("content"));
+    let collection = all(node, "meta").find(|m| {
+        m.attribute("property") == Some("belongs-to-collection") && refined(m, "collection-type").as_deref() == Some("series")
+    });
+    let (series, series_index) = match collection {
+        Some(c) => (text(&c), refined(&c, "group-position").unwrap_or_default()),
+        None => (squeeze(named("calibre:series").unwrap_or_default()), named("calibre:series_index").unwrap_or_default().to_owned()),
+    };
+    let dates = dc("date");
+    let published = dates.iter().find(|d| d.attribute((OPF, "event")) == Some("publication")).or(dates.first());
+    Metadata {
+        title: title.map(text).unwrap_or_default(),
+        authors: creators.chain(contributors).map(|n| text(&n)).filter(|n| !n.is_empty()).collect(),
+        identifiers,
+        languages: dc("language").iter().map(text).filter(|l| !l.is_empty()).collect(),
+        publisher: first("publisher"),
+        published: published.map(text).unwrap_or_default(),
+        description: first("description"),
+        subjects: dc("subject").iter().map(text).filter(|s| !s.is_empty()).collect(),
+        // Calibre writes 1.0 for 1.
+        series_index: series_index.trim_end_matches(".0").to_owned(),
+        series,
+    }
+}
 
 fn package(d: &Document, opf_path: &str) -> Result<(Package, Option<String>, Option<String>)> {
     let root = d.root_element();
@@ -121,19 +290,13 @@ fn package(d: &Document, opf_path: &str) -> Result<(Package, Option<String>, Opt
                 path: item.path.clone(),
                 xhtml: item.media_type != "text/html",
                 cfi: step(spine_node) + &step(r),
-                size: 0,
+                size: u64::from(r.attribute("linear") != Some("no")),
             })
         })
         .collect();
     if spine.is_empty() {
         return Err("The EPUB has no chapters".into());
     }
-    let text = |name| {
-        find(root, name)
-            .map(|n| n.descendants().filter_map(|t| t.is_text().then(|| t.text()).flatten()).collect::<String>())
-            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
-            .unwrap_or_default()
-    };
     let has = |i: &&ManifestItem, p: &str| i.properties.split_whitespace().any(|x| x == p);
     let is_image = |i: &&ManifestItem| i.media_type.starts_with("image/");
     let cover_id = all(root, "meta")
@@ -151,7 +314,7 @@ fn package(d: &Document, opf_path: &str) -> Result<(Package, Option<String>, Opt
         .and_then(|id| manifest.get(id))
         .or_else(|| manifest.values().find(|i| i.media_type == "application/x-dtbncx+xml"))
         .map(|i| i.path.clone());
-    Ok(((spine, text("title"), text("creator"), text("language"), cover), nav, ncx))
+    Ok(((spine, metadata(root), cover), nav, ncx))
 }
 
 fn entry(label: String, href: &str, from: &str, sections: &HashMap<&str, usize>, depth: usize) -> Option<TocItem> {

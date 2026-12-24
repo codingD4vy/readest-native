@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
-description = "Opens, lays out, paints and annotates EPUBs with no browser. No UI: the desktop and Android apps share it."
+description = "Opens, lays out, paints and annotates EPUBs and PDFs with no browser, and syncs with Readest. No UI: the desktop and Android apps share it."
 
 [dependencies]
 blitz-dom = { path = "../vendor/blitz/packages/blitz-dom", default-features = false, features = ["floats", "svg", "woff", "system-fonts"] }
@@ -13,11 +13,19 @@ blitz-paint = { path = "../vendor/blitz/packages/blitz-paint", default-features 
 blitz-traits = { path = "../vendor/blitz/packages/blitz-traits", default-features = false }
 anyrender = { git = "https://github.com/DioxusLabs/anyrender", branch = "main" }
 anyrender_vello_cpu = { git = "https://github.com/DioxusLabs/anyrender", branch = "main", default-features = false }
+fastrand = "2"
+hayro = "0.10"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+hypher = "0.1"
+jiff = "0.2"
 md-5 = "0.10"
+memmap2 = "0.9"
 percent-encoding = "2"
+regex = "1"
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+unicode-normalization = "0.1"
 unicode-segmentation = "1"
+ureq = { version = "3", features = ["json"] }
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }

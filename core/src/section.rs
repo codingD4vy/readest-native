@@ -1,9 +1,11 @@
-//! One spine item laid out in pages: painting, and mapping between points, text and pages.
+//! One spine item laid out in columns, each a tile of a page: painting them, and mapping between
+//! points, text and tiles.
 
 use crate::{
     Result,
     cfi::{self, Place},
     epub::{self, Book},
+    style::{self, Geometry, PageStyle},
 };
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
@@ -16,25 +18,6 @@ use blitz_traits::{
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct PageStyle {
-    /// The page area in CSS px, and device pixels per CSS px.
-    pub width: f32,
-    pub height: f32,
-    pub scale: f32,
-    /// Columns side by side: 2 is an open book.
-    pub columns: usize,
-    pub margin: f32,
-    pub gap: f32,
-    pub font_size: f32,
-    pub line_height: f32,
-    pub justify: bool,
-    pub dark: bool,
-    /// Text and link colors, `#rrggbb`. Text's overrides the book's when `dark`.
-    pub text: String,
-    pub link: String,
-}
-
 /// Pixels of a page, premultiplied RGBA. Clear where nothing is printed, so that highlights go
 /// under the text; `opaque` when the book paints the whole page, and they must go over it.
 pub struct Image {
@@ -44,13 +27,24 @@ pub struct Image {
     pub pixels: Vec<u8>,
 }
 
-/// In the page area, CSS px.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// In CSS px, or a PDF page's points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
+}
+
+impl Rect {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        self.x <= x && x <= self.x + self.width && self.y <= y && y <= self.y + self.height
+    }
+
+    /// Made `scale` times as large, then moved.
+    pub fn placed(self, scale: f32, x: f32, y: f32) -> Self {
+        Self { x: self.x * scale + x, y: self.y * scale + y, width: self.width * scale, height: self.height * scale }
+    }
 }
 
 pub enum Link {
@@ -59,8 +53,13 @@ pub enum Link {
     Web(String),
 }
 
-/// Serves a book's own files. Anything else a page asks for is refused: a book makes no requests.
-struct Files(Arc<Book>);
+/// Serves a book's own files, its style sheets by the reader's settings. Anything else a page asks
+/// for is refused: a book makes no requests.
+struct Files {
+    book: Arc<Book>,
+    style: PageStyle,
+    width: f32,
+}
 
 const ORIGIN: &str = "epub://book/";
 
@@ -71,7 +70,10 @@ fn url_path(url: &str) -> Option<String> {
 impl NetProvider for Files {
     fn fetch(&self, _doc: usize, request: Request, handler: Box<dyn NetHandler>) {
         let url = request.url.to_string();
-        match url_path(&url).ok_or_else(|| "blocked".to_owned()).and_then(|p| self.0.read(&p)) {
+        match url_path(&url).ok_or_else(|| "blocked".to_owned()).and_then(|p| self.book.read(&p)) {
+            Ok(css) if url.split(['?', '#']).next().is_some_and(|u| u.to_lowercase().ends_with(".css")) => {
+                handler.bytes(url, style::adapt(&epub::decode(&css), &self.style, self.width).into_bytes().into());
+            }
             Ok(bytes) => handler.bytes(url, bytes.into()),
             Err(e) => handler.error(url, e),
         }
@@ -81,26 +83,40 @@ impl NetProvider for Files {
 pub struct Section {
     pub index: usize,
     doc: HtmlDocument,
-    style: PageStyle,
+    /// Of a tile, in CSS px, and device pixels per CSS px.
+    width: f32,
+    height: f32,
+    scale: f32,
     base_cfi: String,
+}
+
+/// The document alone, for looking through its text: nothing is loaded or laid out.
+pub fn parse(book: &Book, index: usize) -> Result<HtmlDocument> {
+    let item = book.spine.get(index).ok_or("No such chapter")?;
+    let source = epub::decode(&book.read(&item.path)?);
+    let config = DocumentConfig::default();
+    Ok(if item.xhtml { HtmlDocument::from_xml(&source, config) } else { HtmlDocument::from_html(&source, config) })
 }
 
 impl Section {
     pub fn load(book: &Arc<Book>, index: usize, style: &PageStyle, fonts: &FontContext) -> Result<Self> {
         let item = book.spine.get(index).ok_or("No such chapter")?;
+        let g = Geometry::new(style);
         let source = epub::decode(&book.read(&item.path)?);
-        let s = style;
+        let source = style::dress(&source, &style::sheet(style, &g), style, g.text_width);
+        let size = |v: f32| (v * style.scale).round() as u32;
         let config = DocumentConfig {
             viewport: Some(Viewport::new(
-                (s.width * s.scale).round() as u32,
-                (s.height * s.scale).round() as u32,
-                s.scale,
-                if s.dark { ColorScheme::Dark } else { ColorScheme::Light },
+                size(g.tile),
+                size(style.height),
+                style.scale,
+                if style.dark { ColorScheme::Dark } else { ColorScheme::Light },
             )),
             base_url: Some(format!("{ORIGIN}{}", item.path)),
-            net_provider: Some(Arc::new(Files(book.clone()))),
+            net_provider: Some(Arc::new(Files { book: book.clone(), style: style.clone(), width: g.text_width })),
             font_ctx: Some(fonts.clone()),
             style_threading: StyleThreading::Sequential,
+            hyphenate: style.settings.hyphenation.then(|| hyphenate(&source, book)).flatten(),
             ..DocumentConfig::default()
         };
         let mut doc = if item.xhtml {
@@ -108,7 +124,7 @@ impl Section {
         } else {
             HtmlDocument::from_html(&source, config)
         };
-        doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(&css(style)));
+        doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(&style::frame(&g)));
         // Stylesheets ask for more of them (@import), fonts and images as they load.
         for _ in 0..8 {
             doc.resolve(0.0);
@@ -116,47 +132,47 @@ impl Section {
                 break;
             }
         }
-        Ok(Self { index, doc, style: style.clone(), base_cfi: item.cfi.clone() })
+        Ok(Self { index, doc, width: g.tile, height: style.height, scale: style.scale, base_cfi: item.cfi.clone() })
     }
 
-    pub fn pages(&self) -> usize {
-        let columns = self.doc.tree().columns().map_or(1, |c| c.slices.len());
-        columns.div_ceil(self.style.columns).max(1)
+    /// How many columns the chapter takes.
+    pub fn tiles(&self) -> usize {
+        self.doc.tree().columns().map_or(1, |c| c.slices.len()).max(1)
     }
 
-    fn scroll_to(&mut self, page: usize) {
-        self.doc.set_viewport_scroll(Point { x: f64::from(self.style.width) * page as f64, y: 0.0 });
+    fn scroll_to(&mut self, tile: usize) {
+        self.doc.set_viewport_scroll(Point { x: f64::from(self.width) * tile as f64, y: 0.0 });
     }
 
-    /// Hit tests take the chapter's coordinates; boxes come back in the page scrolled to.
-    fn in_chapter(&self, page: usize, x: f32) -> f32 {
-        x + self.style.width * page as f32
+    /// Hit tests take the chapter's coordinates; boxes come back in the tile scrolled to.
+    fn in_chapter(&self, tile: usize, x: f32) -> f32 {
+        x + self.width * tile as f32
     }
 
-    pub fn paint(&mut self, page: usize) -> Image {
-        self.scroll_to(page);
-        let size = |v: f32| (v * self.style.scale).round() as u32;
-        let (width, height) = (size(self.style.width), size(self.style.height));
+    pub fn paint(&mut self, tile: usize) -> Image {
+        self.scroll_to(tile);
+        let size = |v: f32| (v * self.scale).round() as u32;
+        let (width, height) = (size(self.width), size(self.height));
         let mut pixels = Vec::new();
         VelloCpuImageRenderer::new(width, height).render_to_vec(
             |scene| {
-                blitz_paint::paint_scene(scene, &mut self.doc, f64::from(self.style.scale), width, height, 0, 0);
+                blitz_paint::paint_scene(scene, &mut self.doc, f64::from(self.scale), width, height, 0, 0);
             },
             &mut pixels,
         );
         Image { width, height, opaque: pixels.get(3) == Some(&255), pixels }
     }
 
-    /// The text nearest a point on `page`.
-    pub fn place_at(&self, page: usize, x: f32, y: f32) -> Option<Place> {
-        let (node, offset) = self.doc.caret_position_from_point(self.in_chapter(page, x), y)?;
+    /// The text nearest a point on `tile`.
+    pub fn place_at(&self, tile: usize, x: f32, y: f32) -> Option<Place> {
+        let (node, offset) = self.doc.caret_position_from_point(self.in_chapter(tile, x), y)?;
         Some(Place { node, offset })
     }
 
     /// The word at a point that is on it.
-    pub fn word_at(&mut self, page: usize, x: f32, y: f32) -> Option<(Place, Place)> {
-        self.scroll_to(page);
-        let (node, offset) = self.doc.caret_position_on_text(self.in_chapter(page, x), y)?;
+    pub fn word_at(&mut self, tile: usize, x: f32, y: f32) -> Option<(Place, Place)> {
+        self.scroll_to(tile);
+        let (node, offset) = self.doc.caret_position_on_text(self.in_chapter(tile, x), y)?;
         // The caret is at the nearer edge of a letter: at a word's end it could be in the next one.
         self.text(node)?.split_word_bound_indices().find_map(|(from, word)| {
             let to = from + word.len();
@@ -171,10 +187,10 @@ impl Section {
         })
     }
 
-    /// Where a range is on `page`, a box for each line.
-    pub fn rects(&mut self, page: usize, start: Place, end: Place) -> Vec<Rect> {
-        self.scroll_to(page);
-        let (width, height) = (self.style.width, self.style.height);
+    /// Where a range is on `tile`, a box for each line.
+    pub fn rects(&mut self, tile: usize, start: Place, end: Place) -> Vec<Rect> {
+        self.scroll_to(tile);
+        let (width, height) = (self.width, self.height);
         self.text_between(start, end)
             .into_iter()
             .flat_map(|(node, a, b)| self.doc.text_rects(node, a, b))
@@ -213,18 +229,18 @@ impl Section {
         cfi::find(&self.doc, cfi)
     }
 
-    /// The page a CFI starts on.
-    pub fn page_of(&mut self, cfi: &str) -> Option<usize> {
+    /// The tile a CFI starts on.
+    pub fn tile_of(&mut self, cfi: &str) -> Option<usize> {
         let (start, _) = self.find(cfi)?;
-        self.page_of_place(start)
+        self.tile_of_place(start)
     }
 
-    pub fn page_of_fragment(&mut self, fragment: &str) -> Option<usize> {
+    pub fn tile_of_fragment(&mut self, fragment: &str) -> Option<usize> {
         let node = self.doc.get_fragment_target(fragment)?;
-        self.page_of_place(Place { node, offset: 0 })
+        self.tile_of_place(Place { node, offset: 0 })
     }
 
-    fn page_of_place(&mut self, place: Place) -> Option<usize> {
+    pub fn tile_of_place(&mut self, place: Place) -> Option<usize> {
         self.scroll_to(0);
         // The text from there on: a place in collapsed white space has no box of its own.
         let texts = self.texts(self.doc.root_element().id);
@@ -235,29 +251,40 @@ impl Section {
         });
         // No text: an image.
         let x = x.or_else(|| self.doc.get_client_bounding_rect(place.node))?.x;
-        Some(((x.max(0.0) as f32 / self.style.width) as usize).min(self.pages() - 1))
+        Some(((x.max(0.0) as f32 / self.width) as usize).min(self.tiles() - 1))
     }
 
-    /// A CFI for the first text on `page`: where to come back to.
-    pub fn page_cfi(&mut self, page: usize) -> Option<String> {
-        self.scroll_to(page);
-        let place = self.texts(self.doc.root_element().id).into_iter().find_map(|node| {
+    /// The first text on `tile`.
+    pub fn first_on(&mut self, tile: usize) -> Option<Place> {
+        self.scroll_to(tile);
+        self.texts(self.doc.root_element().id).into_iter().find_map(|node| {
             let content = self.text(node)?;
             let on_page = |r: &blitz_dom::BoundingRect| r.width > 0.0 && r.x + r.width > 0.0;
             self.doc.text_rects(node, 0, content.len()).iter().any(on_page).then_some(())?;
-            // The first letter not on an earlier page: letters go on through the pages in order.
+            // The first letter not on an earlier tile: letters go on through the tiles in order.
             let letters: Vec<usize> = content.char_indices().map(|(i, _)| i).collect();
             let at = letters.partition_point(|&i| {
                 let next = i + content[i..].chars().next().map_or(0, char::len_utf8);
                 self.doc.text_rects(node, i, next).last().is_none_or(|r| r.x + r.width <= 0.0)
             });
             Some(Place { node, offset: *letters.get(at)? })
-        })?;
+        })
+    }
+
+    /// A CFI for the first text on `tile`: where to come back to. None on one with only images.
+    pub fn cfi_of(&mut self, tile: usize) -> Option<String> {
+        let place = self.first_on(tile)?;
         cfi::point(&self.doc, &self.base_cfi, place)
     }
 
-    pub fn link_at(&self, page: usize, x: f32, y: f32) -> Option<Link> {
-        let mut node = self.doc.get_node(self.doc.hit(self.in_chapter(page, x), y)?.node_id);
+    /// Some of the text from a place on, for a bookmark.
+    pub fn text_from(&self, place: Place, letters: usize) -> String {
+        let rest = self.text(place.node).unwrap_or_default().get(place.offset..).unwrap_or_default();
+        rest.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(letters).collect()
+    }
+
+    pub fn link_at(&self, tile: usize, x: f32, y: f32) -> Option<Link> {
+        let mut node = self.doc.get_node(self.doc.hit(self.in_chapter(tile, x), y)?.node_id);
         while let Some(n) = node {
             if let Some(href) = n.element_data().filter(|e| &*e.name.local == "a").and_then(|e| {
                 e.attrs().iter().find(|a| &*a.name.local == "href").map(|a| a.value.to_string())
@@ -318,39 +345,26 @@ impl Section {
     }
 }
 
-/// How pages are cut, over whatever the book says; and defaults under it.
-fn css(s: &PageStyle) -> String {
-    let width = s.width / s.columns as f32 - s.gap;
-    let height = s.height - 2.0 * s.margin;
-    let (margin, half, gap) = (s.margin, s.gap / 2.0, s.gap);
-    let align = if s.justify { "justify" } else { "start" };
-    let colors = if s.dark {
-        let text = &s.text;
-        format!(
-            "html {{ background: transparent !important; color: {text} !important; }}
-            body, body * {{ background-color: transparent !important; color: inherit !important; }}"
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        "html {{ margin: 0 !important; border: 0 !important; box-sizing: content-box !important;
-            width: {width}px !important; min-width: 0 !important; max-width: none !important;
-            height: {height}px !important; min-height: 0 !important; max-height: none !important;
-            padding: {margin}px {half}px !important; overflow: hidden !important;
-            column-width: {width}px !important; column-gap: {gap}px !important; column-fill: auto !important;
-            color: {text}; font-family: serif; font-size: {size}px;
-            line-height: {line}; orphans: 2; widows: 2; }}
-        body {{ margin: 0 !important; padding: 0 !important; width: auto !important; max-width: none !important;
-            height: auto !important; }}
-        {colors}
-        p, li, blockquote, dd {{ text-align: {align}; }}
-        a:any-link {{ color: {link} !important; text-decoration: none; }}
-        img, svg, video {{ max-width: 100% !important; max-height: {height}px !important; object-fit: contain; }}
-        pre {{ white-space: pre-wrap !important; }}",
-        text = s.text,
-        link = s.link,
-        size = s.font_size,
-        line = s.line_height,
-    )
+/// Where words may be cut, by the language the chapter or its book says it is in. None for one
+/// without rules here.
+fn hyphenate(source: &str, book: &Book) -> Option<blitz_dom::Hyphenate> {
+    let root = source.find("<html").map(|at| &source[at..]).unwrap_or_default();
+    let root = &root[..root.find('>').unwrap_or(0)];
+    let attribute = root.split("lang=").nth(1).and_then(|l| l.get(1..)?.split(['"', '\'']).next());
+    let language = attribute.filter(|l| !l.is_empty()).or(book.metadata.languages.first().map(|l| l.as_str()))?;
+    let code: [u8; 2] = language.to_lowercase().get(..2)?.as_bytes().try_into().ok()?;
+    let language = hypher::Lang::from_iso(code)?;
+    Some(Arc::new(move |word: &str| {
+        // As browsers have it: words of 5 letters on, 2 of them before the cut and 2 after.
+        if word.chars().count() < 5 {
+            return Vec::new();
+        }
+        let mut at = 0;
+        let mut cuts: Vec<_> = hypher::hyphenate_bounded(word, language, 2, 2).map(|part| {
+            at += part.len();
+            at
+        }).collect();
+        cuts.pop();
+        cuts
+    }))
 }

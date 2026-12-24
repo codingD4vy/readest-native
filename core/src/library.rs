@@ -1,101 +1,518 @@
-//! Books on this device and what the reader did in them. A book is known by the same hash as in
-//! Readest, and places are CFIs, so that the two can sync.
+//! Books on this device and what the reader did in them. Books, notes and settings have the
+//! fields and names Readest gives them, so that syncing with its cloud is a merge.
 //!
-//!   library.json          the shelf
-//!   Books/HASH/book.epub, cover.jpg, notes.json
+//!   library.json   the shelf
+//!   settings.json
+//!   Books/HASH/    book.epub or .pdf, cover.png as the cloud has it, cover.jpg small, config.json
 
-use crate::{Result, epub::Book};
+use crate::{Result, cfi, epub, pdf};
 use md5::{Digest, Md5};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, MutexGuard, mpsc},
     thread::{self, JoinHandle},
     time::{SystemTime, UNIX_EPOCH},
 };
+use unicode_normalization::UnicodeNormalization;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Entry {
-    pub hash: String,
-    pub title: String,
-    pub author: String,
-    /// Milliseconds since 1970: when it was last opened, or added.
-    pub updated_at: u64,
-    /// 0 to 1.
-    #[serde(default)]
-    pub progress: f64,
+/// The cloud sends null for what it doesn't have.
+fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> std::result::Result<T, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Highlight {
-    pub cfi: String,
-    pub text: String,
-    /// `yellow`, `red`, `green`, `blue` or `violet`, as Readest names them.
-    pub color: String,
-    pub created_at: u64,
-}
-
+/// Readest's `Book`. Times are milliseconds since 1970.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Notes {
-    pub location: Option<String>,
-    pub highlights: Vec<Highlight>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Settings {
-    pub font_size: f32,
-    pub line_height: f32,
-    pub justify: bool,
-    pub dark: bool,
+pub struct Book {
+    #[serde(deserialize_with = "or_default")]
+    pub hash: String,
+    /// The same for every edition of a book: Readest carries progress between those.
+    pub meta_hash: Option<String>,
+    #[serde(deserialize_with = "or_default")]
+    pub format: String,
+    #[serde(deserialize_with = "or_default")]
+    pub title: String,
+    /// The title when it was added, which names its file in the cloud.
+    pub source_title: Option<String>,
+    pub original_filename: Option<String>,
+    #[serde(deserialize_with = "or_default")]
+    pub author: String,
+    pub group_id: Option<String>,
+    pub group_name: Option<String>,
+    pub group_updated_at: Option<u64>,
+    pub tags: Option<Vec<String>>,
+    /// Page and pages, from 1.
+    pub progress: Option<(f64, f64)>,
+    /// `unread`, `reading`, `finished` or `abandoned`.
+    pub reading_status: Option<String>,
+    pub reading_status_updated_at: Option<u64>,
+    pub cover_hash: Option<String>,
+    pub cover_updated_at: Option<u64>,
+    pub page_count: Option<f64>,
+    pub metadata: Option<Value>,
+    pub metadata_updated_at: Option<u64>,
+    #[serde(deserialize_with = "or_default")]
+    pub created_at: u64,
+    #[serde(deserialize_with = "or_default")]
+    pub updated_at: u64,
+    pub deleted_at: Option<u64>,
+    pub uploaded_at: Option<u64>,
+    /// These are this device's, and not sent: whether the file is here,
+    pub downloaded_at: Option<u64>,
+    /// the `changed_at` the cloud last had,
+    #[serde(deserialize_with = "or_default")]
+    pub synced: u64,
+    /// and whether its config.json has something the cloud doesn't.
+    pub unsynced: bool,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self { font_size: 18.0, line_height: 1.5, justify: true, dark: false }
+impl Book {
+    pub fn changed_at(&self) -> u64 {
+        self.stamps().into_iter().max().unwrap_or(0)
+    }
+
+    fn stamps(&self) -> [u64; 6] {
+        let some = Option::unwrap_or_default;
+        [
+            self.updated_at,
+            some(self.deleted_at),
+            some(self.group_updated_at),
+            some(self.metadata_updated_at),
+            some(self.cover_updated_at),
+            some(self.reading_status_updated_at),
+        ]
+    }
+
+    /// Marks the row changed, later than the cloud's copy even if that is from a clock ahead of this one.
+    pub fn touch(&mut self) {
+        self.updated_at = now().max(self.updated_at + 1);
+    }
+
+    pub fn needs_push(&self) -> bool {
+        self.synced != self.changed_at()
+    }
+
+    pub fn file_name(&self) -> String {
+        format!("book.{}", self.format.to_lowercase())
+    }
+
+    pub fn can_open(&self) -> bool {
+        matches!(self.format.as_str(), "EPUB" | "PDF")
+    }
+
+    /// 0 to 1.
+    pub fn fraction(&self) -> Option<f64> {
+        self.progress.filter(|p| p.1 > 0.0).map(|(at, of)| (at / of).clamp(0.0, 1.0))
+    }
+
+    pub fn meta(&self, key: &str) -> Option<&Value> {
+        self.metadata.as_ref()?.get(key).filter(|v| !v.is_null())
+    }
+
+    /// Series and place in it.
+    pub fn series(&self) -> Option<(String, Option<String>)> {
+        let text = |v: &Value| v.as_str().map(str::to_owned).or_else(|| v.as_f64().map(|n| n.to_string()));
+        if let Some(name) = self.meta("series").and_then(text).filter(|s| !s.is_empty()) {
+            return Some((name, self.meta("seriesIndex").and_then(text)));
+        }
+        let series = self.meta("belongsTo")?.get("series")?;
+        let series = series.get(0).unwrap_or(series);
+        Some((series.get("name").and_then(text)?, series.get("position").and_then(text)))
+    }
+
+    /// This row and the cloud's as one. The later row wins, but status, cover, metadata and group
+    /// each have a clock of their own, as in Readest: a page turned elsewhere undoes no edit here.
+    fn merged(&self, cloud: Book) -> Book {
+        let here = self.clone();
+        let cloud_wins = cloud.updated_at >= here.updated_at;
+        let mut book = if cloud_wins { cloud.clone() } else { here.clone() };
+        (book.downloaded_at, book.unsynced) = (here.downloaded_at, here.unsynced);
+        let later = |a: Option<u64>, b: Option<u64>| a.unwrap_or(0) > b.unwrap_or(0);
+
+        let status = if later(cloud.reading_status_updated_at, here.reading_status_updated_at) { &cloud } else { &here };
+        book.reading_status = status.reading_status.clone();
+        book.reading_status_updated_at = status.reading_status_updated_at;
+
+        let cover = if later(cloud.cover_updated_at, here.cover_updated_at) { &cloud } else { &here };
+        (book.cover_hash, book.cover_updated_at) = (cover.cover_hash.clone(), cover.cover_updated_at);
+
+        let edited = [(&cloud, &here), (&here, &cloud)].into_iter().find(|(a, b)| later(a.metadata_updated_at, b.metadata_updated_at));
+        if let Some((edited, _)) = edited {
+            (book.title, book.author, book.tags) = (edited.title.clone(), edited.author.clone(), edited.tags.clone());
+            (book.metadata, book.metadata_updated_at) = (edited.metadata.clone(), edited.metadata_updated_at);
+        }
+
+        let grouped = |b: &Book| [&b.group_id, &b.group_name].into_iter().flatten().any(|s| !s.is_empty());
+        let clock = |b: &Book| b.group_updated_at.unwrap_or(0);
+        let group = match clock(&cloud).cmp(&clock(&here)) {
+            std::cmp::Ordering::Greater => &cloud,
+            std::cmp::Ordering::Less => &here,
+            // Neither was moved since: a group says more than none.
+            _ if grouped(&cloud) != grouped(&here) => if grouped(&cloud) { &cloud } else { &here },
+            _ => if cloud_wins { &cloud } else { &here },
+        };
+        book.group_id = group.group_id.clone();
+        book.group_name = group.group_name.clone();
+        book.group_updated_at = group.group_updated_at;
+
+        let other = if cloud_wins { &here } else { &cloud };
+        book.metadata = book.metadata.or(other.metadata.clone());
+        book.meta_hash = book.meta_hash.or(other.meta_hash.clone());
+        book.page_count = book.page_count.or(other.page_count);
+        book.source_title = book.source_title.or(other.source_title.clone());
+        book.original_filename = book.original_filename.or(other.original_filename.clone());
+        // Something of this device's won: the cloud hasn't got it yet.
+        book.synced = if book.stamps() == cloud.stamps() { book.changed_at() } else { 0 };
+        book
+    }
+
+    /// As the cloud takes it.
+    pub fn to_push(&self) -> Value {
+        let mut row = serde_json::to_value(self).unwrap_or_default();
+        if let Some(row) = row.as_object_mut() {
+            for key in ["downloadedAt", "synced", "unsynced"] {
+                row.remove(key);
+            }
+        }
+        row
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+/// Readest's `BookNote`: a highlight, with a note or none, or a bookmark.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Note {
+    #[serde(deserialize_with = "or_default")]
+    pub id: String,
+    /// `annotation` or `bookmark`; the rest are kept but not shown.
+    #[serde(rename = "type", deserialize_with = "or_default")]
+    pub kind: String,
+    /// Empty where only the page and text are known.
+    #[serde(deserialize_with = "or_default")]
+    pub cfi: String,
+    pub page: Option<f64>,
+    pub text: Option<String>,
+    /// `highlight`, `underline` or `squiggly`.
+    pub style: Option<String>,
+    /// `red`, `yellow`, `green`, `blue`, `violet` or `#rrggbb`.
+    pub color: Option<String>,
+    #[serde(deserialize_with = "or_default")]
+    pub note: String,
+    #[serde(deserialize_with = "or_default")]
+    pub created_at: u64,
+    #[serde(deserialize_with = "or_default")]
+    pub updated_at: u64,
+    pub deleted_at: Option<u64>,
+    /// What else came with it (a KOReader position, ink), to give back as it was.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+impl Note {
+    pub fn new(kind: &str, cfi: String, text: String) -> Self {
+        let created_at = now();
+        Self {
+            id: id(),
+            kind: kind.into(),
+            cfi,
+            text: Some(text),
+            created_at,
+            updated_at: created_at,
+            ..Self::default()
+        }
+    }
+
+    pub fn changed_at(&self) -> u64 {
+        self.updated_at.max(self.deleted_at.unwrap_or(0))
+    }
+
+    /// Later than its last change, wherever that was made.
+    pub fn touch(&mut self) {
+        self.updated_at = now().max(self.changed_at() + 1);
+    }
+
+    pub fn delete(&mut self) {
+        self.deleted_at = Some(now().max(self.changed_at() + 1));
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.deleted_at.is_none()
+    }
+}
+
+/// Readest's `BookConfig`: where the reader is in a book, and the notes made in it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Config {
+    pub progress: Option<(f64, f64)>,
+    pub location: Option<String>,
+    #[serde(deserialize_with = "or_default")]
+    pub updated_at: u64,
+    #[serde(deserialize_with = "or_default")]
+    pub booknotes: Vec<Note>,
+    /// This device's, and not sent.
+    pub sync: Synced,
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// What the cloud is known to have of a book's config.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct Shelf {
-    books: Vec<Entry>,
-    settings: Settings,
+pub struct Synced {
+    /// `updated_at` of the positions seen there or sent, the last few. The cloud keeps a position
+    /// that isn't among them: it is another device's, and this one hasn't seen it.
+    pub configs: Vec<u64>,
+    /// `changed_at` of each note.
+    pub notes: HashMap<String, u64>,
+}
+
+impl Synced {
+    pub fn saw(&mut self, updated_at: u64) {
+        if updated_at != 0 && !self.configs.contains(&updated_at) {
+            self.configs.push(updated_at);
+            let extra = self.configs.len().saturating_sub(8);
+            self.configs.drain(..extra);
+        }
+    }
+}
+
+impl Config {
+    pub fn notes_to_push(&self) -> Vec<Note> {
+        let is_new = |n: &&Note| self.sync.notes.get(&n.id) != Some(&n.changed_at());
+        self.booknotes.iter().filter(is_new).cloned().collect()
+    }
+
+    pub fn position_to_push(&self) -> bool {
+        self.location.is_some() && self.updated_at != 0 && !self.sync.configs.contains(&self.updated_at)
+    }
+
+    pub fn needs_push(&self) -> bool {
+        self.position_to_push() || !self.notes_to_push().is_empty()
+    }
+
+    /// Takes over another device's place, as that device's: there is nothing to send back.
+    pub fn go(&mut self, theirs: &Config) {
+        self.location = theirs.location.clone();
+        self.progress = theirs.progress.or(self.progress);
+        self.updated_at = theirs.updated_at;
+    }
+
+    /// Takes in notes from the cloud: the latest change to each wins, and a tie goes to a deletion.
+    /// True if any was new.
+    pub fn merge_notes(&mut self, cloud: Vec<Note>) -> bool {
+        let mut changed = false;
+        for note in cloud {
+            if note.id.is_empty() {
+                continue;
+            }
+            self.sync.notes.insert(note.id.clone(), note.changed_at());
+            let Some(here) = self.booknotes.iter_mut().find(|n| n.id == note.id) else {
+                self.booknotes.push(note);
+                changed = true;
+                continue;
+            };
+            let (theirs, ours) = (note.changed_at(), here.changed_at());
+            if theirs > ours || theirs == ours && note.deleted_at.is_some() && here.deleted_at.is_none() {
+                let cfi = if note.cfi.is_empty() { std::mem::take(&mut here.cfi) } else { note.cfi.clone() };
+                *here = Note { cfi, ..note };
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// An open book's config. The reader's thread and the one that syncs both change it.
+#[derive(Clone)]
+pub struct Open {
+    pub hash: String,
+    path: PathBuf,
+    config: Arc<Mutex<Config>>,
+    saving: Arc<Mutex<()>>,
+}
+
+impl Open {
+    /// Don't take the library while holding this.
+    pub fn config(&self) -> MutexGuard<'_, Config> {
+        self.config.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let _one_at_a_time = self.saving.lock();
+        let config = self.config().clone();
+        store(&self.path, &config)
+    }
+}
+
+macro_rules! settings {
+    ($($(#[$doc:meta])* $name:ident: $type:ty = $default:expr,)*) => {
+        /// Settings under Readest's names, with its defaults.
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        pub struct Settings {
+            $($(#[$doc])* pub $name: $type,)*
+        }
+        impl Default for Settings {
+            fn default() -> Self {
+                Self { $($name: $default,)* }
+            }
+        }
+    };
+}
+
+settings! {
+    // Fonts
+    /// `Serif` or `Sans-serif`: which of the two a book gets.
+    default_font: String = "Serif".into(),
+    serif_font: String = "Bitter".into(),
+    sans_serif_font: String = "Roboto".into(),
+    monospace_font: String = "Consolas".into(),
+    default_font_size: f32 = 16.0,
+    minimum_font_size: f32 = 8.0,
+    font_weight: f32 = 400.0,
+    override_font: bool = false,
+    // Layout
+    use_book_layout: bool = false,
+    override_layout: bool = false,
+    paragraph_margin: f32 = 0.6,
+    line_height: f32 = 1.4,
+    word_spacing: f32 = 0.0,
+    letter_spacing: f32 = 0.0,
+    text_indent: f32 = 0.0,
+    full_justification: bool = true,
+    hyphenation: bool = true,
+    margin_top_px: f32 = 44.0,
+    margin_bottom_px: f32 = 44.0,
+    margin_left_px: f32 = 16.0,
+    margin_right_px: f32 = 16.0,
+    /// The gap between columns, in percent of the window.
+    gap_percent: f32 = 5.0,
+    max_column_count: usize = 2,
+    /// The widest a column gets.
+    max_inline_size: f32 = 720.0,
+    max_block_size: f32 = 1440.0,
+    show_header: bool = true,
+    show_footer: bool = true,
+    /// `fraction` or `percentage`.
+    progress_style: String = "fraction".into(),
+    // Color
+    /// `auto`, `light` or `dark`.
+    theme_mode: String = "auto".into(),
+    theme_color: String = "default".into(),
+    override_color: bool = false,
+    invert_img_color_in_dark: bool = false,
+    apply_theme_to_p_d_f: bool = false,
+    highlight_opacity: f32 = 0.4,
+    /// The style picked last, and the color picked last for each.
+    highlight_style: String = "highlight".into(),
+    highlight_styles: HashMap<String, String> = [("highlight", "yellow"), ("underline", "green"), ("squiggly", "blue")]
+        .map(|(style, color)| (style.into(), color.into()))
+        .into(),
+    // Behavior
+    disable_click: bool = false,
+    fullscreen_click_area: bool = false,
+    swap_click_area: bool = false,
+    /// `fit-page` or `fit-width`, for PDFs.
+    zoom_mode: String = "fit-page".into(),
+    /// `auto` or `none`: two pages side by side where they fit.
+    spread_mode: String = "auto".into(),
+    keep_cover_spread: bool = true,
+    user_stylesheet: String = String::new(),
+    // Sidebar
+    is_side_bar_pinned: bool = true,
+    is_side_bar_visible: bool = true,
+    side_bar_width: f32 = 240.0,
+    // Library
+    library_view_mode: String = "grid".into(),
+    library_auto_columns: bool = true,
+    library_columns: usize = 6,
+    /// `crop` or `fit`.
+    library_cover_fit: String = "crop".into(),
+    /// `none`, `group`, `series` or `author`.
+    library_group_by: String = "group".into(),
+    /// `updated`, `created`, `title`, `author`, `series`, `format`.
+    library_sort_by: String = "updated".into(),
+    library_sort_ascending: bool = false,
+    open_last_books: bool = false,
+    last_open_book: Option<String> = None,
+    auto_upload: bool = true,
+    /// The end of the cloud's changes this device has.
+    last_synced_at_books: u64 = 0,
+    /// When a sync last went through.
+    synced_at: u64 = 0,
 }
 
 /// The shelf in memory. A thread writes it to disk, so that no call waits for that; `flush`
 /// before the app ends.
 pub struct Library {
     dir: PathBuf,
-    shelf: Shelf,
-    writer: Option<(mpsc::Sender<Shelf>, JoinHandle<()>)>,
+    books: Vec<Book>,
+    settings: Settings,
+    open: HashMap<String, Open>,
+    writer: Option<(mpsc::Sender<Save>, JoinHandle<()>)>,
     failed: Arc<Mutex<Option<String>>>,
+}
+
+enum Save {
+    Books(Vec<Book>),
+    Settings(Settings),
+}
+
+/// The library as the app's threads share it.
+pub type Shared = Arc<Mutex<Library>>;
+
+pub fn lock(library: &Shared) -> MutexGuard<'_, Library> {
+    library.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+/// Seven letters and digits, as Readest makes them.
+fn id() -> String {
+    (0..7).map(|_| fastrand::char(if fastrand::bool() { 'a'..='z' } else { '0'..='9' })).collect()
+}
+
 impl Library {
     pub fn open(dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(dir.join("Books")).map_err(|e| format!("Can't use {}: {e}", dir.display()))?;
-        let path = dir.join("library.json");
-        let shelf = load(&path)?.unwrap_or_default();
-        let (sender, shelves) = mpsc::channel::<Shelf>();
+        let books_path = dir.join("library.json");
+        let settings_path = dir.join("settings.json");
+        let books = match load::<Value>(&books_path)? {
+            Some(old @ Value::Object(_)) => upgrade(&dir, &old, &settings_path)?,
+            Some(books) => serde_json::from_value(books).map_err(|e| format!("{} is damaged: {e}", books_path.display()))?,
+            None => Vec::new(),
+        };
+        let settings = load(&settings_path)?.unwrap_or_default();
+        let (sender, saves) = mpsc::channel::<Save>();
         let failed = Arc::new(Mutex::new(None));
         let failure = failed.clone();
         let writer = thread::spawn(move || {
-            while let Ok(shelf) = shelves.recv() {
-                let latest = shelves.try_iter().last().unwrap_or(shelf);
-                *failure.lock().unwrap() = store(&path, &latest).err();
+            while let Ok(save) = saves.recv() {
+                let (mut books, mut settings) = (None, None);
+                for save in [save].into_iter().chain(saves.try_iter()) {
+                    match save {
+                        Save::Books(b) => books = Some(b),
+                        Save::Settings(s) => settings = Some(s),
+                    }
+                }
+                let saved = books.map_or(Ok(()), |b| store(&books_path, &b))
+                    .and(settings.map_or(Ok(()), |s| store(&settings_path, &s)));
+                *failure.lock().unwrap() = saved.err();
             }
         });
-        Ok(Self { dir, shelf, writer: Some((sender, writer)), failed })
+        Ok(Self { dir, books, settings, open: HashMap::new(), writer: Some((sender, writer)), failed })
+    }
+
+    pub fn shared(self) -> Shared {
+        Arc::new(Mutex::new(self))
     }
 
     /// Waits until everything is on disk.
@@ -111,26 +528,39 @@ impl Library {
         self.failed.lock().unwrap().clone()
     }
 
-    fn save(&self) {
+    fn save(&self, save: Save) {
         if let Some((sender, _)) = &self.writer {
-            let _ = sender.send(self.shelf.clone());
+            let _ = sender.send(save);
         }
     }
 
-    /// The shelf, last read first.
-    pub fn books(&self) -> Vec<Entry> {
-        let mut books = self.shelf.books.clone();
-        books.sort_by_key(|b| std::cmp::Reverse(b.updated_at));
-        books
+    fn save_books(&self) {
+        self.save(Save::Books(self.books.clone()));
+    }
+
+    /// Everything on the shelf: books that were deleted are gone from it, but not from `rows`.
+    pub fn books(&self) -> impl Iterator<Item = &Book> {
+        self.books.iter().filter(|b| b.deleted_at.is_none())
+    }
+
+    pub fn rows(&self) -> &[Book] {
+        &self.books
+    }
+
+    pub fn book(&self, hash: &str) -> Option<&Book> {
+        self.books.iter().find(|b| b.hash == hash)
     }
 
     pub fn settings(&self) -> &Settings {
-        &self.shelf.settings
+        &self.settings
     }
 
-    pub fn set_settings(&mut self, settings: Settings) {
-        self.shelf.settings = settings;
-        self.save();
+    pub fn set(&mut self, change: impl FnOnce(&mut Settings)) {
+        let before = self.settings.clone();
+        change(&mut self.settings);
+        if self.settings != before {
+            self.save(Save::Settings(self.settings.clone()));
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -141,32 +571,131 @@ impl Library {
         book_dir(&self.dir, hash)
     }
 
+    pub fn book_path(&self, book: &Book) -> PathBuf {
+        self.book_dir(&book.hash).join(book.file_name())
+    }
+
     pub fn cover_path(&self, hash: &str) -> PathBuf {
         self.book_dir(hash).join("cover.jpg")
     }
 
-    /// Puts a book `copy_in` copied on the shelf, if it isn't there.
-    pub fn add(&mut self, book: Entry) {
-        if !self.shelf.books.iter().any(|b| b.hash == book.hash) {
-            self.shelf.books.push(book);
-            self.save();
+    /// Changes a book's row.
+    pub fn update(&mut self, hash: &str, change: impl FnOnce(&mut Book)) {
+        if let Some(b) = self.books.iter_mut().find(|b| b.hash == hash) {
+            change(b);
+            self.save_books();
         }
     }
 
-    /// Notes that a book was read, and how far.
-    pub fn set_progress(&mut self, hash: &str, progress: f64) {
-        if let Some(b) = self.shelf.books.iter_mut().find(|b| b.hash == hash) {
-            (b.progress, b.updated_at) = (progress, now());
-            self.save();
+    /// Puts a book `copy_in` copied on the shelf; one that was there stays as it is, but has its file.
+    pub fn add(&mut self, mut book: Book) {
+        match self.books.iter_mut().find(|b| b.hash == book.hash) {
+            Some(here) => {
+                here.downloaded_at = book.downloaded_at;
+                here.page_count = here.page_count.or(book.page_count);
+                here.metadata = here.metadata.take().or(book.metadata);
+                if here.deleted_at.take().is_some() {
+                    here.created_at = book.created_at;
+                }
+                here.touch();
+            }
+            None => {
+                book.synced = 0;
+                self.books.push(book);
+            }
         }
+        self.save_books();
     }
 
-    /// Takes a book off the shelf, with its file and notes.
-    pub fn remove(&mut self, hash: &str) -> Result<()> {
-        fs::remove_dir_all(self.book_dir(hash)).map_err(|e| format!("Can't delete the book: {e}"))?;
-        self.shelf.books.retain(|b| b.hash != hash);
-        self.save();
+    /// The config of a book, one for all who have it open.
+    pub fn open_book(&mut self, hash: &str) -> Result<Open> {
+        if let Some(open) = self.open.get(hash) {
+            return Ok(open.clone());
+        }
+        let path = self.book_dir(hash).join("config.json");
+        let config = load(&path)?.unwrap_or_default();
+        let open = Open { hash: hash.into(), path, config: Arc::new(Mutex::new(config)), saving: Arc::default() };
+        self.open.insert(hash.into(), open.clone());
+        Ok(open)
+    }
+
+    /// Forgets the configs nobody has open.
+    pub fn close_books(&mut self) {
+        self.open.retain(|_, open| Arc::strong_count(&open.config) > 1);
+    }
+
+    /// Notes that a book was read, and how far: `progress` is the page and pages.
+    pub fn read(&mut self, hash: &str, progress: (f64, f64)) {
+        self.update(hash, |b| {
+            let status = b.reading_status.as_deref();
+            let finished = progress.0 >= progress.1 && progress.1 > 0.0;
+            if finished && status != Some("finished") {
+                b.reading_status = Some("finished".into());
+                b.reading_status_updated_at = Some(now().max(b.reading_status_updated_at.unwrap_or(0) + 1));
+            } else if status == Some("unread") {
+                b.reading_status = None;
+                b.reading_status_updated_at = Some(now().max(b.reading_status_updated_at.unwrap_or(0) + 1));
+            }
+            b.progress = Some(progress);
+            b.unsynced = true;
+            b.touch();
+        });
+    }
+
+    /// Deletes a book's file from this device. Its place and notes stay, for when it is back.
+    pub fn delete_file(&mut self, hash: &str) -> Result<()> {
+        let Some(book) = self.book(hash) else { return Ok(()) };
+        let path = self.book_path(book);
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Can't delete the book: {e}")),
+            _ => {}
+        }
+        self.update(hash, |b| b.downloaded_at = None);
         Ok(())
+    }
+
+    /// Takes a book off the shelf here, and wherever else the cloud tells of it.
+    pub fn delete(&mut self, hash: &str) -> Result<()> {
+        self.delete_file(hash)?;
+        let _ = fs::remove_file(self.cover_path(hash));
+        let _ = fs::remove_file(self.book_dir(hash).join("cover.png"));
+        self.update(hash, |b| {
+            b.deleted_at = Some(now());
+            b.uploaded_at = None;
+            b.touch();
+        });
+        Ok(())
+    }
+
+    /// Takes in rows from the cloud. Returns the books whose cover is there and not here, or newer.
+    pub fn merge_books(&mut self, cloud: Vec<Book>) -> Vec<String> {
+        let mut covers = Vec::new();
+        for row in cloud {
+            if row.hash.is_empty() {
+                continue;
+            }
+            let has_cover = self.book_dir(&row.hash).join("cover.jpg").exists();
+            match self.books.iter_mut().find(|b| b.hash == row.hash) {
+                Some(here) => {
+                    let newer = row.cover_updated_at > here.cover_updated_at && row.cover_hash != here.cover_hash;
+                    if row.deleted_at.is_none() && row.uploaded_at.is_some() && (!has_cover || newer) {
+                        covers.push(row.hash.clone());
+                    }
+                    *here = here.merged(row);
+                }
+                // One that never was in the cloud can't be read here: it isn't shown, as in Readest.
+                None if row.uploaded_at.is_some() && row.deleted_at.is_none() => {
+                    if !has_cover {
+                        covers.push(row.hash.clone());
+                    }
+                    let synced = row.changed_at();
+                    self.books.push(Book { synced, downloaded_at: None, unsynced: false, ..row });
+                }
+                None => {}
+            }
+        }
+        self.save_books();
+        covers
     }
 }
 
@@ -180,23 +709,99 @@ fn book_dir(library: &Path, hash: &str) -> PathBuf {
     library.join("Books").join(hash)
 }
 
+/// Version 0.1 kept the shelf and settings in one file, and highlights in notes.json.
+fn upgrade(dir: &Path, old: &Value, settings_path: &Path) -> Result<Vec<Book>> {
+    let mut books = Vec::new();
+    for row in old["books"].as_array().into_iter().flatten() {
+        let mut book: Book = serde_json::from_value(json!({
+            "hash": row["hash"], "title": row["title"], "author": row["author"], "format": "EPUB",
+            "createdAt": row["updatedAt"], "updatedAt": row["updatedAt"], "downloadedAt": row["updatedAt"],
+        })).unwrap_or_default();
+        let dir = book_dir(dir, &book.hash);
+        if let Ok(epub) = epub::Book::open(&dir.join("book.epub")) {
+            describe(&mut book, &epub);
+            let pages = epub.locations() as f64;
+            book.progress = row["progress"].as_f64().filter(|p| *p > 0.0).map(|p| ((p * pages).ceil().max(1.0), pages));
+        }
+        if let Some(notes) = load::<Value>(&dir.join("notes.json"))? {
+            let mut config = Config { location: notes["location"].as_str().map(str::to_owned), progress: book.progress, updated_at: book.updated_at, ..Config::default() };
+            for h in notes["highlights"].as_array().into_iter().flatten() {
+                let text = |key: &str| h[key].as_str().unwrap_or_default().to_owned();
+                let mut note = Note::new("annotation", text("cfi"), text("text"));
+                note.created_at = h["createdAt"].as_u64().unwrap_or(note.created_at);
+                (note.updated_at, note.style, note.color) = (note.created_at, Some("highlight".into()), Some(text("color")));
+                config.booknotes.push(note);
+            }
+            store(&dir.join("config.json"), &config)?;
+            book.unsynced = true;
+        }
+        books.push(book);
+    }
+    let mut settings = Settings::default();
+    if let Some(size) = old["settings"]["fontSize"].as_f64() {
+        settings.default_font_size = size as f32;
+    }
+    store(settings_path, &settings)?;
+    store(&dir.join("library.json"), &books)?;
+    Ok(books)
+}
+
+/// Fills in what the file itself says about a book.
+fn describe(book: &mut Book, epub: &epub::Book) {
+    let m = &epub.metadata;
+    book.meta_hash = Some(meta_hash(&m.title, &m.authors, &m.identifiers, None));
+    book.source_title = Some(book.title.clone());
+    book.page_count = Some(epub.locations() as f64);
+    book.metadata = Some(m.to_json());
+}
+
 /// Copies a book into a library's folder, unless it is there. Slow: not for a UI's thread.
-pub fn copy_in(library: &Path, path: &Path) -> Result<Entry> {
-    let book = Book::open(path)?;
-    let io = |e| format!("Can't add {}: {e}", path.display());
-    let hash = hash(path).map_err(io)?;
-    let dir = book_dir(library, &hash);
+pub fn copy_in(library: &Path, path: &Path) -> Result<Book> {
+    let io = |e: std::io::Error| format!("Can't add {}: {e}", path.display());
+    let file_name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut book = Book { created_at: now(), original_filename: Some(file_name), ..Book::default() };
+    (book.updated_at, book.downloaded_at) = (book.created_at, Some(book.created_at));
+    let cover = if pdf::is_pdf(path) {
+        let info = pdf::info(path)?;
+        book.format = "PDF".into();
+        book.title = stem.clone();
+        book.author = info.authors.join(", ");
+        // Titles of PDFs often say nothing, so Readest adds the file's name to what tells them apart.
+        let title = if info.title.trim().is_empty() { stem.clone() } else { info.title.clone() };
+        book.meta_hash = Some(meta_hash(&title, &info.authors, &[], Some(&stem)));
+        book.source_title = Some(title.clone());
+        book.page_count = Some(info.pages as f64);
+        book.metadata = Some(json!({ "title": title, "author": info.authors.join(", ") }));
+        info.cover
+    } else {
+        let epub = epub::Book::open(path)?;
+        book.format = "EPUB".into();
+        book.title = if epub.title.is_empty() { stem } else { epub.title.clone() };
+        book.author = epub.author.clone();
+        describe(&mut book, &epub);
+        epub.cover.as_ref().and_then(|c| epub.read(c).ok())
+    };
+    book.hash = hash(path).map_err(io)?;
+    let dir = book_dir(library, &book.hash);
     fs::create_dir_all(&dir).map_err(io)?;
-    if !dir.join("book.epub").exists() {
+    let to = dir.join(book.file_name());
+    if !to.exists() {
         fs::copy(path, dir.join("book.part")).map_err(io)?;
-        fs::rename(dir.join("book.part"), dir.join("book.epub")).map_err(io)?;
+        fs::rename(dir.join("book.part"), &to).map_err(io)?;
     }
-    if let Some(cover) = book.cover.as_ref().and_then(|c| book.read(c).ok()).and_then(|c| thumbnail(&c)) {
-        fs::write(dir.join("cover.jpg"), cover).map_err(io)?;
+    if let Some(cover) = cover {
+        book.cover_hash = save_cover(&dir, &cover);
     }
-    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let title = if book.title.is_empty() { name } else { book.title.clone() };
-    Ok(Entry { hash, title, author: book.author.clone(), updated_at: now(), progress: 0.0 })
+    Ok(book)
+}
+
+/// Keeps a cover as it came, for the cloud, and a small one for the shelf. Its hash, if it is a picture.
+pub(crate) fn save_cover(dir: &Path, cover: &[u8]) -> Option<String> {
+    let small = thumbnail(cover)?;
+    fs::write(dir.join("cover.png"), cover).ok()?;
+    fs::write(dir.join("cover.jpg"), small).ok()?;
+    hash(&dir.join("cover.png")).ok()
 }
 
 /// None when there is no file. A file that can't be read is an error: writing over it would lose it.
@@ -212,6 +817,7 @@ pub(crate) fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 pub(crate) fn store(path: &Path, value: &impl Serialize) -> Result<()> {
     let part = path.with_extension("part");
     let write = || {
+        fs::create_dir_all(path.parent().unwrap_or(path))?;
         let mut file = File::create(&part)?;
         file.write_all(&serde_json::to_vec_pretty(value)?)?;
         file.sync_all()?;
@@ -243,5 +849,36 @@ pub fn hash(path: &Path) -> std::io::Result<String> {
         Read::by_ref(&mut file).take(1024).read_to_end(&mut chunk)?;
         md5.update(&chunk);
     }
-    Ok(md5.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex(md5))
+}
+
+fn hex(md5: Md5) -> String {
+    md5.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What Readest knows the editions of one book by (its utils/book.ts `getMetadataHash`).
+pub fn meta_hash(title: &str, authors: &[String], identifiers: &[epub::Identifier], file: Option<&str>) -> String {
+    let preferred = ["uuid", "calibre", "isbn"].iter().find_map(|scheme| {
+        identifiers.iter().find(|id| match &id.scheme {
+            Some(s) => s.to_lowercase() == *scheme,
+            None => id.value.to_lowercase().contains(scheme),
+        })
+    });
+    let ids: Vec<_> = match preferred {
+        Some(id) => vec![id.normalized()],
+        None => identifiers.iter().map(|id| id.normalized()).filter(|v| !v.is_empty()).collect(),
+    };
+    let mut source = format!("{title}|{}|{}", authors.join(","), ids.join(","));
+    if let Some(file) = file {
+        source += &format!("|{file}");
+    }
+    let mut md5 = Md5::new();
+    md5.update(source.nfc().collect::<String>());
+    hex(md5)
+}
+
+/// Whether a position from the cloud is further on than this one. Pages are cut differently
+/// everywhere, so only where they start counts.
+pub(crate) fn is_ahead(cloud: &str, here: Option<&str>) -> bool {
+    here.is_none_or(|here| cfi::compare(&cfi::start(here), &cfi::start(cloud)).is_lt())
 }

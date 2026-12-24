@@ -1,0 +1,636 @@
+//! Readest's servers: signing in, rows of books, positions and notes, and book files. Calls
+//! block: they are for `sync`'s threads.
+
+use crate::{
+    Result,
+    library::{self, Book, Config, Note, now},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
+use std::{
+    fmt, fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
+
+/// Rows of books in one answer, and in one request.
+const PAGE: usize = 1000;
+const BATCH: usize = 100;
+
+/// Where the servers are: Readest's own, unless a `server.json` in the data folder names another.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Server {
+    /// `https://web.readest.com/api`
+    pub api: String,
+    /// The hosts of the sign-in service: the first that can be reached answers.
+    pub auth: Vec<String>,
+    /// The sign-in service's public key.
+    pub key: String,
+    /// `r2` or `s3`, which name files differently.
+    #[serde(default)]
+    pub storage: Option<String>,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            api: "https://web.readest.com/api".into(),
+            // Some networks block the second.
+            auth: vec!["https://auth-cf.readest.com".into(), "https://vbsyxfusjjqdxkjqlysc.supabase.co".into()],
+            // Public: it is in every copy of Readest, and allows nothing without a sign-in.
+            key: include_str!("cloud-key.txt").trim().into(),
+            storage: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Account {
+    pub id: String,
+    pub email: String,
+    pub name: Option<String>,
+    access_token: String,
+    refresh_token: String,
+    /// Seconds since 1970.
+    expires_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Error {
+    /// No answer: worth trying again later.
+    Offline,
+    /// The sign-in has ended.
+    SignedOut,
+    Other(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Error::Offline => f.write_str("Can't reach Readest. Is this device online?"),
+            Error::SignedOut => f.write_str("Please sign in to Readest again."),
+            Error::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+impl From<Error> for String {
+    fn from(e: Error) -> Self {
+        e.to_string()
+    }
+}
+
+impl From<ureq::Error> for Error {
+    fn from(e: ureq::Error) -> Self {
+        use ureq::Error::*;
+        match e {
+            Timeout(_) | HostNotFound | ConnectionFailed | Io(_) | ConnectProxyFailed(_) => Error::Offline,
+            e => Error::Other(e.to_string()),
+        }
+    }
+}
+
+type Answer<T> = std::result::Result<T, Error>;
+
+/// A sign-in to approve in a browser that is signed in to Readest.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Code {
+    device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub interval: u64,
+    pub expires_in: u64,
+}
+
+/// A device signed in to the account.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub id: String,
+    pub client: Option<String>,
+    pub os: Option<String>,
+    pub last_active_at: String,
+    pub current: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Devices {
+    pub devices: Vec<Device>,
+    /// How many the account's plan syncs on.
+    pub limit: Option<usize>,
+    /// This one is too many: another has to be signed out first.
+    pub blocked: bool,
+}
+
+/// What of a book is asked for.
+#[derive(Clone, Copy)]
+pub struct Of<'a> {
+    pub hash: &'a str,
+    pub meta_hash: Option<&'a str>,
+}
+
+pub struct Cloud {
+    server: Server,
+    custom: bool,
+    agent: ureq::Agent,
+    /// For files, which take as long as they take.
+    files: ureq::Agent,
+    path: PathBuf,
+    account: Mutex<Option<Account>>,
+}
+
+impl Cloud {
+    pub fn open(dir: &Path) -> Result<Self> {
+        let custom: Option<Server> = library::load(&dir.join("server.json"))?;
+        let path = dir.join("account.json");
+        // A damaged sign-in is no more than a sign-in to do again.
+        let account = library::load(&path).unwrap_or_default();
+        let system = if cfg!(windows) { "Windows NT 10.0; Win64; x64" } else if cfg!(target_os = "android") { "Linux; Android" } else { "X11; Linux x86_64" };
+        let config = || {
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .user_agent(format!("Mozilla/5.0 ({system}) Readest-Native/{}", env!("CARGO_PKG_VERSION")))
+                .timeout_connect(Some(Duration::from_secs(10)))
+        };
+        Ok(Self {
+            custom: custom.is_some(),
+            server: custom.unwrap_or_default(),
+            agent: config().timeout_global(Some(Duration::from_secs(20))).build().into(),
+            files: config().timeout_recv_response(Some(Duration::from_secs(60))).build().into(),
+            path,
+            account: Mutex::new(account),
+        })
+    }
+
+    pub fn account(&self) -> Option<Account> {
+        self.account.lock().unwrap().clone()
+    }
+
+    fn keep(&self, account: Option<Account>) {
+        let kept = match &account {
+            Some(a) => library::store(&self.path, a),
+            None => fs::remove_file(&self.path).map_err(|e| e.to_string()),
+        };
+        // It holds the keys to the account: for this user's eyes only. (On Windows its folder is.)
+        #[cfg(unix)]
+        if kept.is_ok() && account.is_some() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600));
+        }
+        let _ = kept;
+        *self.account.lock().unwrap() = account;
+    }
+
+    /// Asks the sign-in service, by the first of its hosts that answers.
+    fn auth(&self, path: &str, token: Option<&str>, body: &Value) -> Answer<Value> {
+        let mut last = Error::Offline;
+        for host in &self.server.auth {
+            let mut request = self.agent.post(format!("{host}/auth/v1/{path}")).header("apikey", &self.server.key);
+            if let Some(token) = token {
+                request = request.header("Authorization", format!("Bearer {token}"));
+            }
+            match request.send_json(body).map_err(Error::from) {
+                Err(Error::Offline) => last = Error::Offline,
+                Err(e) => return Err(e),
+                Ok(mut answer) => {
+                    let status = answer.status().as_u16();
+                    let body: Value = answer.body_mut().read_json().unwrap_or_default();
+                    if status < 300 {
+                        return Ok(body);
+                    }
+                    let why = ["msg", "error_description", "message", "error"].iter().find_map(|k| body[k].as_str());
+                    return Err(Error::Other(why.map_or(format!("Readest's sign-in answered {status}"), str::to_owned)));
+                }
+            }
+        }
+        Err(last)
+    }
+
+    fn account_of(session: &Value) -> Answer<Account> {
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let (user, meta) = (&session["user"], &session["user"]["user_metadata"]);
+        let account = Account {
+            id: text(&user["id"]),
+            email: text(&user["email"]),
+            name: ["full_name", "name"].iter().find_map(|k| meta[k].as_str()).map(str::to_owned),
+            access_token: text(&session["access_token"]),
+            refresh_token: text(&session["refresh_token"]),
+            expires_at: session["expires_at"].as_u64().unwrap_or(now() / 1000 + session["expires_in"].as_u64().unwrap_or(3600)),
+        };
+        if account.id.is_empty() || account.access_token.is_empty() {
+            return Err(Error::Other("Readest's sign-in answered without an account".into()));
+        }
+        Ok(account)
+    }
+
+    /// Finishes a sign-in, unless the account is on as many devices as its plan has. Then it says
+    /// which, and this one stays signed out until one of them is.
+    fn admit(&self, account: Account) -> Answer<std::result::Result<(), (Account, Devices)>> {
+        // As in Readest, a sign-in is not held up when the devices can't be listed.
+        if let Ok(devices) = self.devices(&account)
+            && devices.blocked {
+                return Ok(Err((account, devices)));
+            }
+        self.keep(Some(account));
+        Ok(Ok(()))
+    }
+
+    pub fn sign_in(&self, email: &str, password: &str) -> Answer<std::result::Result<(), (Account, Devices)>> {
+        let session = self.auth("token?grant_type=password", None, &json!({ "email": email, "password": password }))?;
+        self.admit(Self::account_of(&session)?)
+    }
+
+    pub fn device_code(&self) -> Answer<Code> {
+        let answer = self.api("POST", "auth/device/code", None, Some(&json!({})))?;
+        serde_json::from_value(answer).map_err(|e| Error::Other(format!("Readest's sign-in isn't understood: {e}")))
+    }
+
+    /// None until the code is approved.
+    pub fn poll(&self, code: &Code) -> Answer<Option<std::result::Result<(), (Account, Devices)>>> {
+        match self.api("POST", "auth/device/token", None, Some(&json!({ "device_code": code.device_code, "grant": "session" }))) {
+            Ok(session) => self.admit(Self::account_of(&session)?).map(Some),
+            Err(Error::Other(e)) if e == "authorization_pending" => Ok(None),
+            Err(Error::Offline) => Ok(None),
+            Err(Error::Other(e)) if e == "expired_token" => Err(Error::Other("The code expired. Please try again.".into())),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn devices(&self, account: &Account) -> Answer<Devices> {
+        let answer = self.api("GET", "auth/sessions", Some(&account.access_token), None)?;
+        serde_json::from_value(answer).map_err(|e| Error::Other(e.to_string()))
+    }
+
+    /// Signs another device out, and then this one in if that made room.
+    pub fn sign_out_device(&self, account: Account, id: &str) -> Answer<std::result::Result<(), (Account, Devices)>> {
+        let answer = self.api("DELETE", "auth/sessions", Some(&account.access_token), Some(&json!({ "id": id })))?;
+        match serde_json::from_value::<Devices>(answer) {
+            Ok(devices) if devices.blocked => Ok(Err((account, devices))),
+            _ => {
+                self.keep(Some(account));
+                Ok(Ok(()))
+            }
+        }
+    }
+
+    pub fn sign_out(&self) {
+        if let Some(account) = self.account() {
+            // This device's session only. Without a connection it runs out by itself.
+            let _ = self.auth("logout?scope=local", Some(&account.access_token), &json!({}));
+        }
+        self.keep(None);
+    }
+
+    /// A token that lasts a while yet.
+    fn token(&self) -> Answer<String> {
+        let mut account = self.account.lock().unwrap();
+        let Some(old) = account.clone() else { return Err(Error::SignedOut) };
+        if old.expires_at > now() / 1000 + 60 {
+            return Ok(old.access_token);
+        }
+        match self.auth("token?grant_type=refresh_token", None, &json!({ "refresh_token": old.refresh_token })) {
+            Ok(session) => {
+                let new = Self::account_of(&session)?;
+                *account = Some(new.clone());
+                drop(account);
+                let token = new.access_token.clone();
+                // The old one works no more: this one must not get lost.
+                self.keep(Some(new));
+                Ok(token)
+            }
+            Err(Error::Offline) => Err(Error::Offline),
+            Err(_) => {
+                drop(account);
+                self.keep(None);
+                Err(Error::SignedOut)
+            }
+        }
+    }
+
+    fn api(&self, method: &str, path: &str, token: Option<&str>, body: Option<&Value>) -> Answer<Value> {
+        let url = format!("{}/{path}", self.server.api);
+        let bearer = token.map(|t| format!("Bearer {t}"));
+        let request = ureq::http::Request::builder().method(method).uri(&url).header("Content-Type", "application/json");
+        let request = bearer.iter().fold(request, |r, b| r.header("Authorization", b));
+        let bad = |e: ureq::http::Error| Error::Other(e.to_string());
+        let mut answer = match body {
+            Some(body) => self.agent.run(request.body(serde_json::to_vec(body).unwrap_or_default()).map_err(bad)?)?,
+            None => self.agent.run(request.body(()).map_err(bad)?)?,
+        };
+        let status = answer.status().as_u16();
+        let body: Value = answer.body_mut().with_config().limit(256 << 20).read_json().map_err(|_| match status {
+            // A proxy's or outage's page, not Readest.
+            200..300 | 500.. => Error::Offline,
+            _ => Error::Other(format!("Readest answered {status}")),
+        })?;
+        match (status, body["error"].as_str()) {
+            (200..300, _) => Ok(body),
+            (401 | 403, Some("Not authenticated")) => Err(Error::SignedOut),
+            (_, Some(e)) => Err(Error::Other(e.to_owned())),
+            _ => Err(Error::Other(format!("Readest answered {status}"))),
+        }
+    }
+
+    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Answer<Value> {
+        self.api(method, path, Some(&self.token()?), body)
+    }
+
+    fn pull<T: DeserializeOwned>(&self, kind: &str, since: u64, of: Option<Of>, limit: Option<usize>) -> Answer<(Vec<T>, u64, usize)> {
+        let mut path = format!("sync?since={since}&type={kind}");
+        if let Some(of) = of {
+            path += &format!("&book={}&meta_hash={}", of.hash, of.meta_hash.unwrap_or_default());
+        } else {
+            path += "&book=&meta_hash=";
+        }
+        if let Some(limit) = limit {
+            path += &format!("&limit={limit}");
+        }
+        let answer = self.call("GET", &path, None)?;
+        let rows = answer[kind].as_array().map_or(&[][..], |r| r);
+        let latest = rows.iter().map(|r| {
+            let at = |key: &str| r[key].as_str().and_then(millis).unwrap_or(0);
+            if r["synced_at"].is_string() { at("synced_at") } else { at("updated_at").max(at("deleted_at")) }
+        });
+        // A row this version can't read must not stop the others.
+        Ok((rows.iter().filter_map(|r| parse(r)).collect(), latest.max().unwrap_or(0), rows.len()))
+    }
+
+    /// A page of books changed since; where to go on from; and whether there is more.
+    pub fn books(&self, since: u64) -> Answer<(Vec<Book>, u64, bool)> {
+        let (books, latest, count) = self.pull("books", since, None, Some(PAGE))?;
+        Ok((books, latest.max(since), count >= PAGE && latest > since))
+    }
+
+    /// Positions in a book's editions: each with the hash of its book.
+    pub fn positions(&self, of: Of) -> Answer<Vec<(String, Config)>> {
+        let (rows, ..) = self.pull::<Value>("configs", 0, Some(of), None)?;
+        Ok(rows.into_iter().filter_map(position).collect())
+    }
+
+    pub fn notes(&self, of: Of, since: u64) -> Answer<(Vec<Note>, u64)> {
+        let (rows, latest, _) = self.pull::<Value>("notes", since, Some(of), None)?;
+        let rows = rows.into_iter().filter(|r| r["bookHash"].as_str() == Some(of.hash) || of.meta_hash.is_some());
+        Ok((rows.filter_map(note).collect(), latest))
+    }
+
+    /// Sends changed books, and returns the rows the cloud has after it.
+    pub fn push_books(&self, books: &[Book]) -> Answer<Vec<Book>> {
+        let mut kept = Vec::new();
+        for batch in books.chunks(BATCH) {
+            let rows: Vec<_> = batch.iter().map(Book::to_push).collect();
+            let answer = self.call("POST", "sync", Some(&json!({ "books": rows, "configs": [], "notes": [] })))?;
+            kept.extend(answer["books"].as_array().into_iter().flatten().filter_map(|r| parse(r)));
+        }
+        Ok(kept)
+    }
+
+    /// Sends a position. The cloud answers with another device's instead if that is newer to it.
+    pub fn push_position(&self, of: Of, config: &Config) -> Answer<Vec<(String, Config)>> {
+        let row = json!({
+            "bookHash": of.hash, "metaHash": of.meta_hash,
+            "progress": config.progress, "location": config.location, "updatedAt": config.updated_at,
+            // KOReader's kind of position. Not known here, and an old one would mislead it.
+            "xpointer": "",
+            "baseUpdatedAts": config.sync.configs,
+        });
+        let answer = self.call("POST", "sync", Some(&json!({ "books": [], "configs": [row], "notes": [] })))?;
+        Ok(answer["configs"].as_array().into_iter().flatten().filter_map(|r| position(parse(r)?)).collect())
+    }
+
+    pub fn push_notes(&self, of: Of, notes: &[Note]) -> Answer<Vec<Note>> {
+        let mut kept = Vec::new();
+        for batch in notes.chunks(BATCH) {
+            let rows: Vec<_> = batch.iter().map(|n| {
+                let mut row = serde_json::to_value(n).unwrap_or_default();
+                (row["bookHash"], row["metaHash"]) = (of.hash.into(), of.meta_hash.into());
+                row
+            }).collect();
+            let answer = self.call("POST", "sync", Some(&json!({ "books": [], "configs": [], "notes": rows })))?;
+            kept.extend(answer["notes"].as_array().into_iter().flatten().filter_map(|r| note(parse(r)?)));
+        }
+        Ok(kept)
+    }
+
+    /// A book's file as the cloud names it.
+    fn file(&self, book: &Book) -> String {
+        let extension = book.format.to_lowercase();
+        let s3 = match self.server.storage.as_deref() {
+            Some(kind) => kind == "s3",
+            None => self.custom,
+        };
+        let name = if s3 { book.hash.clone() } else { safe_name(book.source_title.as_deref().unwrap_or(&book.title)) };
+        format!("Readest/Books/{}/{name}.{extension}", book.hash)
+    }
+
+    fn cover(hash: &str) -> String {
+        format!("Readest/Books/{hash}/cover.png")
+    }
+
+    fn upload(&self, name: &str, path: &Path, hash: &str, progress: &dyn Fn(u64, u64)) -> Answer<()> {
+        let io = |e: std::io::Error| Error::Other(format!("Can't read {}: {e}", path.display()));
+        let file = fs::File::open(path).map_err(io)?;
+        let size = file.metadata().map_err(io)?.len();
+        let answer = self.call("POST", "storage/upload", Some(&json!({ "fileName": name, "fileSize": size, "bookHash": hash })))?;
+        let url = answer["uploadUrl"].as_str().ok_or(Error::Other("Readest gave no place to upload to".into()))?;
+        let mut body = Counted { inner: file, done: 0, size, progress };
+        let answer = self.files.put(url).header("Content-Length", size.to_string()).send(ureq::SendBody::from_reader(&mut body))?;
+        match answer.status().as_u16() {
+            200..300 => Ok(()),
+            status => Err(Error::Other(format!("The upload was refused ({status})"))),
+        }
+    }
+
+    /// Puts a book's file and cover in the cloud, for the other devices.
+    pub fn upload_book(&self, book: &Book, dir: &Path, progress: &dyn Fn(u64, u64)) -> Answer<()> {
+        let cover = dir.join("cover.png");
+        if cover.exists() {
+            self.upload(&Self::cover(&book.hash), &cover, &book.hash, &|_, _| {})?;
+        }
+        self.upload(&self.file(book), &dir.join(book.file_name()), &book.hash, progress)
+    }
+
+    fn fetch(&self, url: &str, to: &mut dyn Write, progress: &dyn Fn(u64, u64)) -> Answer<()> {
+        let mut answer = self.files.get(url).call()?;
+        let status = answer.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(Error::Other(format!("The download was refused ({status})")));
+        }
+        let size = answer.body().content_length().unwrap_or(0);
+        let mut body = Counted { inner: answer.body_mut().with_config().limit(u64::MAX).reader(), done: 0, size, progress };
+        std::io::copy(&mut body, to).map_err(|_| Error::Offline)?;
+        Ok(())
+    }
+
+    /// Gets a book's file into `dir`.
+    pub fn download_book(&self, book: &Book, dir: &Path, progress: &dyn Fn(u64, u64)) -> Answer<()> {
+        let account = self.account().ok_or(Error::SignedOut)?;
+        let key = format!("{}/{}", account.id, self.file(book));
+        let answer = self.call("GET", &format!("storage/download?fileKey={}", encode(&key)), None)?;
+        let url = answer["downloadUrl"].as_str().ok_or(Error::Other("Readest gave no place to download from".into()))?;
+        let io = |e: std::io::Error| Error::Other(format!("Can't save the book: {e}"));
+        fs::create_dir_all(dir).map_err(io)?;
+        let part = dir.join("book.part");
+        let mut file = fs::File::create(&part).map_err(io)?;
+        self.fetch(url, &mut file, progress)?;
+        file.sync_all().map_err(io)?;
+        drop(file);
+        if library::hash(&part).map_err(io)? != book.hash {
+            let _ = fs::remove_file(&part);
+            return Err(Error::Other("The download was not the book it should be. Please try again.".into()));
+        }
+        fs::rename(&part, dir.join(book.file_name())).map_err(io)
+    }
+
+    /// The covers of some books, each as it arrives.
+    pub fn covers(&self, hashes: &[String], mut got: impl FnMut(&str, Vec<u8>)) -> Answer<()> {
+        let account = self.account().ok_or(Error::SignedOut)?;
+        let key = |hash: &str| format!("{}/{}", account.id, Self::cover(hash));
+        for batch in hashes.chunks(20) {
+            let keys: Vec<_> = batch.iter().map(|h| key(h)).collect();
+            let answer = self.call("POST", "storage/download", Some(&json!({ "fileKeys": keys })))?;
+            for hash in batch {
+                // One that isn't there, or won't come, is asked for again next time.
+                let Some(url) = answer["downloadUrls"][key(hash)].as_str() else { continue };
+                let mut bytes = Vec::new();
+                match self.fetch(url, &mut bytes, &|_, _| {}) {
+                    Ok(()) => got(hash, bytes),
+                    Err(Error::Offline) => return Err(Error::Offline),
+                    Err(_) => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes a book's file and cover out of the cloud.
+    pub fn delete_files(&self, book: &Book) -> Answer<()> {
+        let account = self.account().ok_or(Error::SignedOut)?;
+        for name in [self.file(book), Self::cover(&book.hash)] {
+            let key = format!("{}/{name}", account.id);
+            match self.call("DELETE", &format!("storage/delete?fileKey={}", encode(&key)), None) {
+                // Not there: as asked.
+                Ok(_) | Err(Error::Other(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Counts what goes through it.
+struct Counted<'a, R> {
+    inner: R,
+    done: u64,
+    size: u64,
+    progress: &'a dyn Fn(u64, u64),
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buffer)?;
+        self.done += n as u64;
+        (self.progress)(self.done, self.size);
+        Ok(n)
+    }
+}
+
+fn encode(s: &str) -> String {
+    percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+/// A file name as Readest makes it (its utils/misc.ts `makeSafeFilename`).
+fn safe_name(name: &str) -> String {
+    let mut safe: String = name.chars().map(|c| if "<>:%#\"/\\|?*".contains(c) || c < ' ' { '_' } else { c }).collect();
+    safe = safe.trim().to_owned();
+    let lower = safe.to_lowercase();
+    let numbered = |p: &str| lower.strip_prefix(p).is_some_and(|n| n.len() == 1 && ('1'..='9').contains(&n.chars().next().unwrap()));
+    if ["con", "prn", "aux", "nul"].contains(&lower.as_str()) || numbered("com") || numbered("lpt") {
+        safe.push('_');
+    }
+    while safe.len() > 250 {
+        safe.pop();
+    }
+    safe
+}
+
+/// A time as the database writes it: `2026-12-24T01:02:03.456+00:00`.
+fn millis(time: &str) -> Option<u64> {
+    let time: jiff::Timestamp = time.parse().ok().or_else(|| format!("{time}Z").parse().ok())?;
+    time.as_millisecond().try_into().ok()
+}
+
+/// A row of the database, `snake_case`, times as text and some columns as JSON in text, as the
+/// `camelCase` object it stands for.
+fn parse<T: DeserializeOwned>(row: &Value) -> Option<T> {
+    let mut out = Map::new();
+    for (key, value) in row.as_object()? {
+        let mut parts = key.split('_');
+        let mut name = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            let mut letters = part.chars();
+            name.extend(letters.next().into_iter().flat_map(char::to_uppercase));
+            name += letters.as_str();
+        }
+        let value = match value {
+            Value::String(s) if key.ends_with("_at") => millis(s).map_or(Value::Null, Value::from),
+            Value::String(s) if matches!(key.as_str(), "metadata" | "progress" | "rsvp_position" | "search_config" | "view_settings" | "tts_packs") => {
+                serde_json::from_str(s).unwrap_or(Value::Null)
+            }
+            v => v.clone(),
+        };
+        out.insert(name, value);
+    }
+    // A book's own key has another name there than in its config and notes.
+    if out.contains_key("format") && let Some(hash) = out.remove("bookHash") {
+        out.insert("hash".into(), hash);
+    }
+    out.remove("userId");
+    out.remove("syncedAt");
+    serde_json::from_value(out.into()).ok()
+}
+
+fn position(mut row: Value) -> Option<(String, Config)> {
+    let hash = row["bookHash"].as_str()?.to_owned();
+    if let Some(row) = row.as_object_mut() {
+        row.remove("bookHash");
+        row.remove("metaHash");
+    }
+    Some((hash, serde_json::from_value(row).ok()?))
+}
+
+fn note(mut row: Value) -> Option<Note> {
+    if let Some(row) = row.as_object_mut() {
+        row.remove("bookHash");
+        row.remove("metaHash");
+    }
+    serde_json::from_value(row).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_and_names_are_read_as_readest_writes_them() {
+        assert_eq!(millis("2026-12-24T01:02:03.456789+00:00"), Some(1_798_074_123_456));
+        assert_eq!(millis("2026-12-24T01:02:03"), Some(1_798_074_123_000));
+        let row = json!({
+            "user_id": "u", "book_hash": "h", "format": "EPUB", "title": "T", "author": null, "progress": [3, 10],
+            "metadata": "{\"publisher\":\"P\"}", "updated_at": "1970-01-01T00:00:01+00:00", "deleted_at": null,
+        });
+        let book: Book = parse(&row).unwrap();
+        assert_eq!((book.hash.as_str(), book.author.as_str(), book.progress, book.updated_at), ("h", "", Some((3.0, 10.0)), 1000));
+        assert_eq!(book.meta("publisher"), Some(&json!("P")));
+        let row = json!({ "book_hash": "h", "progress": "[3,10]", "location": "epubcfi(/6/4!/4)", "updated_at": "1970-01-01T00:00:01Z" });
+        let (hash, config) = position(parse(&row).unwrap()).unwrap();
+        assert_eq!((hash.as_str(), config.progress, config.updated_at), ("h", Some((3.0, 10.0)), 1000));
+        assert_eq!(safe_name(" What? A/B: \"C\" "), "What_ A_B_ _C_");
+        assert_eq!(safe_name("con"), "con_");
+        assert_eq!(safe_name(&"é".repeat(200)).len(), 250);
+    }
+}

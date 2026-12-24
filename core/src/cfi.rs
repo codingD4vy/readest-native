@@ -2,6 +2,7 @@
 //! Offsets are UTF-16 code units, and a chunk of adjacent text nodes counts as one.
 
 use blitz_dom::{BaseDocument, NodeId, node::NodeData};
+use std::cmp::Ordering;
 
 /// A place in a section's text: a text node (or element) and a byte offset in its content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +185,41 @@ fn inner(cfi: &str) -> &str {
 pub fn section(cfi: &str) -> Option<usize> {
     let package = parse_steps(split(split(inner(cfi), ',')[0], '!')[0]);
     (package.get(1)?.index / 2).checked_sub(1)
+}
+
+/// Which place comes first in the book; for ranges, by their starts and then their ends.
+pub fn compare(a: &str, b: &str) -> Ordering {
+    let ends = |cfi: &str| {
+        let parts = split(inner(cfi), ',');
+        let whole = |end: Option<&&str>| {
+            let cfi = format!("{}{}", parts[0], end.unwrap_or(&""));
+            split(&cfi, '!').into_iter().map(parse_steps).collect::<Vec<_>>()
+        };
+        (whole(parts.get(1)), whole(parts.get(2).or(parts.get(1))))
+    };
+    let order = |a: &[Vec<Step>], b: &[Vec<Step>]| {
+        for i in 0..a.len().max(b.len()) {
+            let (a, b) = (a.get(i).map_or(&[][..], |s| s), b.get(i).map_or(&[][..], |s| s));
+            let indexes = |s: &[Step]| s.iter().map(|s| s.index).collect::<Vec<_>>();
+            let by_offset = match (a.last().and_then(|s| s.offset), b.last().and_then(|s| s.offset)) {
+                (Some(a), Some(b)) => a.cmp(&b),
+                _ => Ordering::Equal,
+            };
+            let order = indexes(a).cmp(&indexes(b)).then(by_offset);
+            if order.is_ne() {
+                return order;
+            }
+        }
+        Ordering::Equal
+    };
+    let (a, b) = (ends(a), ends(b));
+    order(&a.0, &b.0).then_with(|| order(&a.1, &b.1))
+}
+
+/// Where a range starts.
+pub fn start(cfi: &str) -> String {
+    let parts = split(inner(cfi), ',');
+    format!("epubcfi({}{})", parts[0], parts.get(1).unwrap_or(&""))
 }
 
 /// The places a CFI names in its section's document. A point is a range of nothing.

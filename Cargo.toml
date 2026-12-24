@@ -29,3 +29,11 @@ opt-level = 2
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# For trying things: nearly as fast to run, and much faster to build.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false

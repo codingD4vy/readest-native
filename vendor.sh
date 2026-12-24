@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fetches Blitz, Stylo and Taffy at the versions Readest Lite pins and applies its patches (columns
 # on the root, text rects, layout fixes), copied from apps/readest-lite/patches. Run it once
-# before the first build: vendor/ is not committed.
+# before the first build: vendor/ is not committed. The last patch is this project's: hyphenation.
 set -e
 cd "$(dirname "$0")"; P=$PWD/patches; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 at() { git init -q "$3"; git -C "$3" fetch -q --depth 1 "$1" "$2"; git -C "$3" -c advice.detachedHead=false checkout -q FETCH_HEAD; }
@@ -14,4 +14,4 @@ cp "$T/blitz/Cargo.toml" "$T"/blitz/LICENSE* vendor/blitz/
 for c in malloc_size_of selectors servo_arc style style_derive style_traits stylo_atoms stylo_dom stylo_static_prefs to_shmem to_shmem_derive; do cp -R "$T/stylo/$c" vendor/stylo/; done
 cp "$T/stylo/Cargo.toml" vendor/stylo/
 cp -R "$T/taffy/src" "$T/taffy/Cargo.toml" "$T/taffy/LICENSE" "$T/taffy/README.md" vendor/taffy/
-for t in blitz stylo taffy; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+for t in blitz stylo taffy blitz-hyphens; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
