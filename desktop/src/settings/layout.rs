@@ -3,7 +3,7 @@
 use super::options;
 use crate::{
     Readest, theme,
-    ui::{card, heading, row},
+    ui::{self, card, heading, row},
 };
 use gpui::{AnyElement, Context, Div, div, prelude::*};
 use readest_core::library::Settings;
@@ -91,6 +91,7 @@ impl Readest {
         }
         div()
             .child(div().px_4().py_3().child(self.toggle("Override Book Layout", s.override_layout, cx, |s, on| s.override_layout = on)))
+            .children(self.writing_mode(cx))
             .child(heading("Paragraph", t).mt_2())
             .child(card(paragraph, t))
             .child(heading("Page", t))
@@ -114,5 +115,25 @@ impl Readest {
         });
         let swatch = color.map(|c| self.color_input(format!("{label} color"), label, c, false, cx, move |this, color, _| this.set(|s| set(s, crate::color::hex(color)))));
         row(label, div().flex().items_center().gap_3().children(swatch).child(value))
+    }
+
+    /// Which way the text and the pages go, for a book in a language where that may be another.
+    fn writing_mode(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        const MAY: [&str; 11] = ["zh", "ja", "ko", "ar", "he", "fa", "ur", "dv", "ps", "sd", "yi"];
+        let (t, r) = (&self.theme, self.reader.as_ref()?);
+        let languages = readest_core::edits::all_of(r.book.meta("language"));
+        let first = languages.first()?.split(['-', '_']).next()?.to_lowercase();
+        if r.fixed || !MAY.contains(&&*first) {
+            return None;
+        }
+        // ponytail: without "Vertical Direction", which the layout engine has no way to do.
+        let modes = [("MdOutlineAutoMode", "Default", "auto"), ("MdOutlineTextRotationNone", "Horizontal Direction", "horizontal-tb"), ("TbTextDirectionRtl", "RTL Direction", "horizontal-rl")];
+        let now = self.settings.writing_mode.clone();
+        Some(div().px_4().py_2().flex().items_center().justify_between().child("Writing Mode").child(div().flex().gap_4().children(modes.map(|(name, label, mode)| {
+            ui::button(name, 20., label, t).rounded_full().when(now == mode, |el| el.bg(t.base300)).on_click(cx.listener(move |this, _, _, cx| {
+                this.set(|s| s.writing_mode = mode.into());
+                cx.notify();
+            }))
+        }))))
     }
 }

@@ -340,6 +340,17 @@ impl Section {
         }.max(1)
     }
 
+    /// Whether its text goes from right to left, as its elements say.
+    pub fn is_rtl(&self) -> bool {
+        if self.leftward().is_some() {
+            return true;
+        }
+        let dom = Dom(&self.doc);
+        let html = self.doc.root_element().id;
+        let body = dom.children(html).into_iter().find(|&n| dom.tag(n) == "body");
+        body.and_then(|b| dom.attr(b, "dir")).or_else(|| dom.attr(html, "dir")).is_some_and(|d| d.eq_ignore_ascii_case("rtl"))
+    }
+
     /// Whether a tile starts where the book asks for a new page.
     pub fn begins(&self, tile: usize) -> bool {
         self.doc.tree().columns().is_some_and(|c| c.forced.get(tile) == Some(&true))
@@ -355,6 +366,11 @@ impl Section {
         (self.strip.unwrap_or(self.height), self.height)
     }
 
+    /// Where the first column of a chapter from right to left is, whose box is at the right of the window.
+    fn leftward(&self) -> Option<f32> {
+        self.doc.tree().columns().filter(|c| c.rtl).map(|c| c.origin.0)
+    }
+
     fn scroll_to(&mut self, tile: usize) {
         let (x, y) = self.in_chapter(tile, 0.0, 0.0);
         self.doc.set_viewport_scroll(Point { x: x.into(), y: y.into() });
@@ -363,7 +379,10 @@ impl Section {
     /// Hit tests take the chapter's coordinates; boxes come back in the tile scrolled to.
     fn in_chapter(&self, tile: usize, x: f32, y: f32) -> (f32, f32) {
         match self.strip {
-            Some(_) => (x, y + self.height * tile as f32),
+            // The box of a chapter from right to left is at the right of the window.
+            Some(_) => (x + self.doc.root_element().final_layout().location.x, y + self.height * tile as f32),
+            // Those of a chapter that goes from right to left are on its left.
+            None if self.leftward().is_some() => (x + self.leftward().unwrap_or(0.0) - self.width * tile as f32, y),
             None => (x + self.width * tile as f32, y),
         }
     }
@@ -494,7 +513,7 @@ impl Section {
 
     /// The tile a point of the chapter is on.
     pub fn tile_of(&self, (x, y): (f32, f32)) -> usize {
-        let tile = if self.strip.is_some() { y / self.height } else { x / self.width };
+        let tile = if self.strip.is_some() { y / self.height } else if let Some(from) = self.leftward() { ((from - x) / self.width).ceil() } else { x / self.width };
         (tile.max(0.0) as usize).min(self.tiles() - 1)
     }
 

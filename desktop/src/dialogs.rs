@@ -53,6 +53,8 @@ pub enum Dialog {
     /// Notes on their way out of the book, and in.
     Export(Box<crate::passing::Exporting>),
     Import,
+    Share(Box<crate::share::Sharing>),
+    SyncInfo(Option<Box<crate::share::Naming>>),
     /// A text as a code to be photographed.
     Code(std::sync::Arc<gpui::RenderImage>),
 }
@@ -211,6 +213,8 @@ impl Readest {
             &Dialog::Clear(count) => self.render_clear(count, cx),
             Dialog::Code(code) => self.panel("Share as QR Code", 448., div().p_4().flex().justify_center().child(gpui::img(code.clone()).size(px(400.))), cx),
             Dialog::Export(_) => self.render_export(window, cx)?,
+            Dialog::Share(s) => self.render_share(s, cx),
+            Dialog::SyncInfo(n) => self.render_sync_info(n.as_deref(), cx)?,
             Dialog::Import => self.render_import(cx),
             Dialog::Catalogs => self.render_catalogs(cx),
             Dialog::Catalog => self.render_catalog_form(cx)?,

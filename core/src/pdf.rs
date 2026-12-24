@@ -118,6 +118,18 @@ impl Pdf {
         matches!(self.file, Pages::Comic(_))
     }
 
+    /// Whether its pages go from right to left, if it says so.
+    pub fn rtl(&self) -> Option<bool> {
+        match &self.file {
+            Pages::Comic(comic) => Some(comic.rtl),
+            Pages::Pdf(file) => {
+                let root = file.xref().get::<Dict>(file.xref().root_id())?;
+                let direction = root.get::<Dict>("ViewerPreferences")?.get::<Name>("Direction")?;
+                (&*direction == b"R2L").then_some(true)
+            }
+        }
+    }
+
     /// A PDF's own page.
     fn page(&self, page: usize) -> Option<(&hayro_syntax::Pdf, &Page<'_>)> {
         match &self.file {

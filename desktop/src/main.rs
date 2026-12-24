@@ -29,6 +29,7 @@ mod proofread;
 mod reader;
 mod ruler;
 mod settings;
+mod share;
 mod shelf;
 mod sidebar;
 mod solo;

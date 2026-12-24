@@ -38,7 +38,7 @@ impl<P: Clone> Reader<'_, P> {
             let room = self.window().1.max(1.0);
             let all = match &self.doc {
                 Doc::Epub(_) => self.section(i)?.strip().0,
-                Doc::Pdf { .. } => self.height_of((i, 0))?,
+                Doc::Pdf { .. } => self.height_of_page(i)?,
             };
             return Ok(((before / room) as usize, (all / room).ceil().max(1.0) as usize));
         }

@@ -106,6 +106,15 @@ impl From<ureq::Error> for Error {
 
 type Answer<T> = std::result::Result<T, Error>;
 
+/// A link that others get a book with.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Share {
+    pub token: String,
+    pub url: String,
+    pub expires_at: String,
+}
+
 /// A sign-in to approve in a browser that is signed in to Readest.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Code {
@@ -347,6 +356,9 @@ impl Cloud {
             None => self.agent.run(request.body(()).map_err(bad)?)?,
         };
         let status = answer.status().as_u16();
+        if status == 204 {
+            return Ok(Value::Null); // done, and nothing to say
+        }
         let body: Value = answer.body_mut().with_config().limit(256 << 20).read_json().map_err(|_| match status {
             // A proxy's or outage's page, not Readest.
             200..300 | 500.. => Error::Offline,
@@ -580,6 +592,17 @@ impl Cloud {
             return Err(Error::Other(answer["error"].as_str().unwrap_or("Search failed").into()));
         }
         Ok(serde_json::from_value(answer["data"].take()).unwrap_or_default())
+    }
+
+    /// A link to a book for others, good for some days; with a place in it, or none.
+    pub fn share(&self, book: &Book, days: u32, cfi: Option<&str>) -> Answer<Share> {
+        let author = Some(&book.author).filter(|a| !a.is_empty());
+        let answer = self.call("POST", "share/create", Some(&json!({ "bookHash": book.hash, "expirationDays": days, "title": book.title, "author": author, "format": book.format, "cfi": cfi })))?;
+        serde_json::from_value(answer).map_err(|_| Error::Other("Could not create share link".into()))
+    }
+
+    pub fn unshare(&self, share: &Share) -> Answer<()> {
+        self.call("POST", &format!("share/{}/revoke", encode(&share.token)), Some(&json!({}))).map(drop)
     }
 
     pub fn upload_cover(&self, hash: &str, dir: &Path) -> Answer<()> {

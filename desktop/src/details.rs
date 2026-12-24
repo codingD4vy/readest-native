@@ -224,7 +224,7 @@ impl Readest {
         let (delete, more) = (self.menu == Some(Menu::Delete), self.menu == Some(Menu::More));
         // In the reader, there is only what is done to the metadata.
         let shelf_side = self.reader.is_none();
-        let (moved, query) = (book.clone(), goodreads(book));
+        let (moved, query, shared) = (book.clone(), goodreads(book), book.hash.clone());
         let doing = |label: &'static str, on: bool, cx: &mut Context<Self>, does: fn(&mut Self, &mut Context<Self>)| {
             if on { self.pick(label, "", cx, move |this, _, cx| does(this, cx)) } else { ui::item(label, "", &t).opacity(0.4).cursor_default() }
         };
@@ -263,6 +263,10 @@ impl Readest {
                             .child(self.pick("Search on Goodreads", "", cx, move |_, _, cx| cx.open_url(&query)))
                             .child(doing("Refresh Metadata", local, cx, Self::reread_details))
                             .child(doing("Refresh Cover", local, cx, Self::refresh_cover))
+                            .child(match (d.size.is_some(), self.account.is_some()) {
+                                (true, true) => self.pick("Share Book", "", cx, move |this, window, cx| this.share_book(&shared, window, cx)),
+                                _ => ui::item("Share Book", "", &t).opacity(0.4).cursor_default().tooltip(ui::tip("Sign in and make the book available to share it", &t)),
+                            })
                             .child(doing("Export Book", local, cx, Self::export_book));
                         el.child(ui::drop_down(gpui::Anchor::TopCenter, menu))
                     }),

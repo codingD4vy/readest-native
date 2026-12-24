@@ -109,14 +109,16 @@ impl Kosync {
         if self.checksum_method == "filename" { hash(&self.file_name(book)) } else { book.hash.clone() }
     }
 
-    fn file_name(&self, book: &Book) -> String {
+    /// The name of its file there: the one the reader gave it, or that by the format.
+    pub fn file_name(&self, book: &Book) -> String {
         let own = book.metadata.as_ref().and_then(|m| m["kosyncFilename"].as_str()).filter(|n| !n.is_empty());
-        if let Some(own) = own {
-            return own.into();
-        }
+        own.map_or_else(|| Self::named(book, self.filename_format.as_deref()), str::to_owned)
+    }
+
+    pub fn named(book: &Book, format: Option<&str>) -> String {
         let kind = crate::formats::ending(&book.format);
         let title = &book.title;
-        let name = match self.filename_format.as_deref() {
+        let name = match format {
             Some("author-title") if !book.author.is_empty() => format!("{} - {title}", book.author),
             Some("title-author") if !book.author.is_empty() => format!("{title} - {}", book.author),
             Some("author-title" | "title-author") => title.clone(),

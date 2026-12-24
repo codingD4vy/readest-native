@@ -251,6 +251,28 @@ fn two_devices_keep_the_same_library() {
     assert_eq!((found.color.as_str(), &found.text, found.rects), ("red", &marked.highlights[0].text, marked.highlights[0].rects.clone()));
     on_b.close();
 
+    // What was changed of a book's details goes to the others, with its new cover.
+    {
+        use readest_core::edits::{self, Cover};
+        let ours = lock(&a.library).book(&hash).unwrap().clone();
+        let mut meta = ours.metadata.as_ref().unwrap().as_object().unwrap().clone();
+        edits::put(&mut meta, "title", "Another Title");
+        let cover = std::fs::read(lock(&a.library).book_dir(&paper).join("cover.png")).unwrap();
+        assert!(edits::save(&a.library, &hash, meta, vec!["Kept".into()], &Cover::New(cover), true));
+        assert_eq!(lock(&a.library).book(&hash).unwrap().cover_hash, ours.cover_hash, "told before the cloud has it");
+        a.sync.ask(Do::Cover(hash.clone()));
+        eventually("the cover to be sent", || lock(&a.library).book(&hash).unwrap().cover_hash != ours.cover_hash);
+        b.sync.ask(Do::Library);
+        eventually("the new title", || lock(&b.library).book(&hash).unwrap().title == "Another Title");
+        let (here, there) = (lock(&a.library).book(&hash).unwrap().clone(), lock(&b.library).book(&hash).unwrap().clone());
+        assert_eq!((there.tags, there.cover_hash), (here.tags.clone(), here.cover_hash.clone()));
+        assert_eq!(there.metadata.unwrap()["original"]["title"], ours.title.as_str());
+        // A link for someone else, until it is taken back.
+        let share = a.sync.cloud.share(&here, 1, Some("epubcfi(/6/4!/4)")).unwrap();
+        assert!(share.url.ends_with(&share.token) && !share.expires_at.is_empty());
+        a.sync.cloud.unshare(&share).unwrap();
+    }
+
     // Without a connection nothing is lost: it goes once there is one.
     let online = std::fs::read(b.dir.join("server.json")).unwrap();
     std::fs::write(b.dir.join("server.json"), r#"{"api":"http://127.0.0.1:1/api","auth":["http://127.0.0.1:1"],"key":"x"}"#).unwrap();

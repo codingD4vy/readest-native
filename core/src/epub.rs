@@ -23,6 +23,8 @@ pub struct Book {
     pub pages: Vec<TocItem>,
     pub cover: Option<String>,
     pub kind: Kind,
+    /// Whether its pages go from right to left, if it says so.
+    pub rtl: Option<bool>,
     files: Files,
 }
 
@@ -65,7 +67,7 @@ impl From<Made> for Book {
         // foliate-js numbers sections without a CFI of their own.
         let spine = made.spine.into_iter().enumerate().map(|(i, s)| SpineItem { path: s.path, xhtml: s.xhtml, cfi: format!("/6/{}", (i + 1) * 2), size: s.size }).collect();
         let author = list_names(&made.metadata.authors, made.metadata.languages.first().map_or("en", |l| l));
-        Self { title: made.metadata.title.clone(), author, metadata: made.metadata, spine, toc: made.toc, pages: Vec::new(), cover: made.cover, kind: made.kind, files: Files::Made(made.read) }
+        Self { title: made.metadata.title.clone(), author, metadata: made.metadata, spine, toc: made.toc, pages: Vec::new(), cover: made.cover, kind: made.kind, rtl: None, files: Files::Made(made.read) }
     }
 }
 
@@ -184,6 +186,7 @@ impl Book {
         .ok_or("The EPUB names no package document")?;
         let opf = read(&mut zip, &opf_path)?;
         let (mut book, nav, ncx) = xml(&opf, |d| package(d, &opf_path))??;
+        let rtl = xml(&opf, progression)?;
         // `size` says so far whether the item is in the reading order.
         for item in &mut book.0 {
             item.size *= index(&zip, &item.path)
@@ -214,7 +217,7 @@ impl Book {
         let (spine, metadata, cover) = book;
         let title = metadata.title.clone();
         let author = list_names(&metadata.authors, metadata.languages.first().map_or("en", |l| l));
-        Ok(Self { title, author, metadata, spine, toc, pages, cover, kind: Kind::Epub, files: Files::Zip(Box::new(Mutex::new(zip))) })
+        Ok(Self { title, author, metadata, spine, toc, pages, cover, kind: Kind::Epub, rtl, files: Files::Zip(Box::new(Mutex::new(zip))) })
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
@@ -361,6 +364,11 @@ fn metadata(root: Node) -> Metadata {
         series_index: series_index.trim_end_matches(".0").to_owned(),
         series,
     }
+}
+
+/// Which way the pages go.
+fn progression(d: &Document) -> Option<bool> {
+    find(d.root_element(), "spine")?.attribute("page-progression-direction").filter(|d| *d != "default").map(|d| d == "rtl")
 }
 
 fn package(d: &Document, opf_path: &str) -> Result<(Package, Option<String>, Option<String>)> {

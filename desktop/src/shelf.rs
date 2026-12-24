@@ -536,6 +536,11 @@ impl Readest {
             .child(rule(&t))
             .child(self.pick("Open Book in New Window", ui::check(windows), cx, move |this, _, _| this.set(|s| s.open_book_in_new_window = !windows)))
             .child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()))
+            .child(self.pick("Always on Top", ui::check(self.settings.always_on_top), cx, |this, _, cx| {
+                let on = !this.settings.always_on_top;
+                this.set(|s| s.always_on_top = on);
+                cx.defer(move |cx| crate::windows::each(cx, |_, window, _| crate::windows::on_top(window, on)));
+            }))
             .child(item(mode, mode_icon, &t).on_click(cx.listener(|this, _, _, cx| {
                 this.next_theme_mode();
                 cx.notify();

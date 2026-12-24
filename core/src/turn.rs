@@ -26,6 +26,13 @@ pub struct Sheet {
     pub pixels: Vec<u8>,
 }
 
+/// As in a mirror: a page that goes to the right does what one does that goes to the left.
+pub fn mirror(pixels: &mut [u8], width: usize) {
+    for row in pixels.chunks_exact_mut(width.max(1) * 4) {
+        row.as_chunks_mut::<4>().0.reverse();
+    }
+}
+
 impl Sheet {
     pub fn new(width: usize, height: usize, color: [u8; 3]) -> Self {
         Self { width, height, pixels: [color[0], color[1], color[2], 255].repeat(width * height) }

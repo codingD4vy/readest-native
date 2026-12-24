@@ -255,6 +255,8 @@ pub struct Page<P> {
     pub turned: isize,
     /// Two pages are beside each other.
     pub spread: bool,
+    /// The next page is to the left.
+    pub rtl: bool,
 }
 
 #[derive(Clone)]
@@ -640,6 +642,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Forward => self.through_history(false),
             Ask::Scroll(x, y) => {
                 let before = (self.at, self.over);
+                let x = if self.sideways() && self.rtl() { -x } else { x };
                 self.over.0 += if self.style.settings.lock_horizontal_pan { 0.0 } else { x };
                 if self.sideways() {
                     // The wheel goes along the strip, unless its pages are higher than the window.
@@ -789,8 +792,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 format!("{g:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
             }
             Doc::Pdf { .. } => format!(
-                "{} {} {} {} {} {} {} {} {} {} {} {} {} {:?}",
-                s.scrolled_direction, s.trim_p_d_f_margins, s.trim_comic_margins, s.contrast, s.webtoon_mode, style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
+                "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {:?}",
+                s.writing_mode, s.split_wide_pages, s.scrolled_direction, s.trim_p_d_f_margins, s.trim_comic_margins, s.contrast, s.webtoon_mode, style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
                 (s.apply_theme_to_p_d_f.then_some((style.paper, style.ink)), style.dark && s.invert_img_color_in_dark),
             ),
         }
@@ -862,7 +865,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn tiles(&mut self, i: usize) -> Result<usize> {
         match &self.doc {
             Doc::Epub(_) => Ok(self.section(i)?.tiles()),
-            Doc::Pdf { .. } => Ok(1),
+            Doc::Pdf { .. } => Ok(if self.halved(i) { 2 } else { 1 }),
         }
     }
 
@@ -880,11 +883,18 @@ impl<'a, P: Clone> Reader<'a, P> {
         if let Doc::Pdf { pdf, .. } = &self.doc {
             // The first page is the cover: it stands alone, and the others lie as they would in print.
             let shift = usize::from(self.style.settings.keep_cover_spread);
-            if !self.in_pairs() || at.0 == 0 && shift == 1 {
+            if !self.in_pairs() {
                 return Ok(vec![at]);
             }
-            let first = (at.0 + shift) / 2 * 2 - shift;
-            return Ok((first..(first + 2).min(pdf.pages())).map(|i| (i, 0)).collect());
+            if self.halved(at.0) {
+                return Ok(vec![(at.0, 0), (at.0, 1)]);
+            }
+            let first = (at.0 + shift) / 2 * 2 - shift.min(at.0);
+            let pair = first..(first + 2).min(pdf.pages());
+            if at.0 == 0 && shift == 1 || pair.clone().any(|i| self.halved(i)) {
+                return Ok(vec![at]);
+            }
+            return Ok(pair.map(|i| (i, 0)).collect());
         }
         let mut out = vec![at];
         for _ in 1..Geometry::new(&self.style).columns {
@@ -931,9 +941,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             let to = if by > 0 {
                 self.after(*screen.last().unwrap(), 1)?
             } else if matches!(self.doc, Doc::Pdf { .. }) {
-                match screen[0].0.checked_sub(1) {
-                    Some(before) => Some(self.screen((before, 0))?[0]),
-                    None => None,
+                match self.after(screen[0], -1)? {
+                    Some(before) if before != screen[0] => Some(self.screen(before)?[0]),
+                    _ => None,
                 }
             } else {
                 let mut to = at;
@@ -961,6 +971,20 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.style.settings.scrolled
     }
 
+    /// Whether the pages go from right to left: as the reader set it, or else as the book says, or its text.
+    fn rtl(&self) -> bool {
+        match self.style.settings.writing_mode.as_str() {
+            "horizontal-tb" => return false,
+            mode if mode.contains("rl") => return true,
+            _ => {}
+        }
+        let said = match &self.doc {
+            Doc::Epub(book) => book.rtl,
+            Doc::Pdf { pdf, .. } => pdf.rtl(),
+        };
+        said.unwrap_or_else(|| self.sections.get(&self.at.0).is_some_and(|s| s.is_rtl()))
+    }
+
     /// Whether a PDF's strip goes from left to right.
     fn sideways(&self) -> bool {
         self.flows() && matches!(self.doc, Doc::Pdf { .. }) && self.style.settings.scrolled_direction == "horizontal"
@@ -973,7 +997,11 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// Where a place starts and how long it is, along the strip.
     fn along(&self, r: &Rect) -> (f32, f32) {
-        if self.sideways() { (r.x, r.width) } else { (r.y, r.height) }
+        match self.sideways() {
+            true if self.rtl() => (self.style.width - r.x - r.width, r.width),
+            true => (r.x, r.width),
+            false => (r.y, r.height),
+        }
     }
 
     /// How much of the pages is out of the window, down or across.
@@ -1024,7 +1052,7 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// How large a page of a PDF is in a strip.
     fn strip_scale(&self, page: usize) -> f32 {
-        let (crop, s) = (self.crop(page), &self.style);
+        let (crop, s) = (self.crop((page, 0)), &self.style);
         let (width, height) = (crop.width, crop.height);
         let wide = s.width / width;
         if self.sideways() {
@@ -1034,7 +1062,29 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     /// What of a PDF's page is shown, in points: all of it, or what isn't margin.
-    fn crop(&self, page: usize) -> Rect {
+    fn crop(&self, (page, half): At) -> Rect {
+        let whole = self.crop_of_page(page);
+        if !self.splits() || whole.width <= whole.height {
+            return whole;
+        }
+        let width = (whole.width / 2.0).ceil();
+        let right = (half == 1) != self.rtl();
+        Rect { x: if right { whole.x + whole.width - width } else { whole.x }, width, ..whole }
+    }
+
+    /// Whether wide pages are shown as two.
+    fn splits(&self) -> bool {
+        self.style.settings.split_wide_pages && self.fixed() && !self.sideways()
+    }
+
+    fn halved(&self, page: usize) -> bool {
+        self.splits() && {
+            let whole = self.crop_of_page(page);
+            whole.width > whole.height
+        }
+    }
+
+    fn crop_of_page(&self, page: usize) -> Rect {
         let Doc::Pdf { pdf, .. } = &self.doc else { return Rect::default() };
         if !self.trims() {
             let (width, height) = pdf.size(page);
@@ -1045,10 +1095,10 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// The part shown of a page that is in this place.
     fn cropped(&self, at: At, (place, scale): &(Rect, f32)) -> Rect {
-        if !self.trims() {
+        if !self.trims() && !self.halved(at.0) {
             return *place;
         }
-        let crop = self.crop(at.0);
+        let crop = self.crop(at);
         let snap = |v: f32| (v * self.style.scale).round() / self.style.scale;
         Rect { x: snap(place.x + crop.x * scale), y: snap(place.y + crop.y * scale), width: crop.width * scale, height: crop.height * scale }
     }
@@ -1058,11 +1108,11 @@ impl<'a, P: Clone> Reader<'a, P> {
         match &self.doc {
             Doc::Epub(_) => Ok(self.section(at.0)?.tile_height(at.1)),
             Doc::Pdf { .. } => {
-                let crop = self.crop(at.0);
+                let crop = self.crop(at);
                 let long = if self.sideways() { crop.width } else { crop.height } * self.strip_scale(at.0);
                 // One that is to be seen whole has the window to itself.
                 // After the last there is half as much room, as in Readest.
-                let room = if at.0 + 1 == self.sections_of_book() { self.between() / 2.0 } else { self.between() };
+                let room = if at.0 + 1 == self.sections_of_book() && !(self.halved(at.0) && at.1 == 0) { self.between() / 2.0 } else { self.between() };
                 Ok(if self.whole_pages() { long.max(self.window().1) } else { long } + room)
             }
         }
@@ -1130,7 +1180,11 @@ impl<'a, P: Clone> Reader<'a, P> {
         let starts: Vec<f32> = screen.iter().zip(&places).map(|(at, p)| self.along(&self.cropped(*at, p)).0).collect();
         let k = starts.iter().rposition(|s| *s <= top + room / 2.0).unwrap_or(0);
         let (i, tile) = screen[k];
-        let above = if matches!(self.doc, Doc::Epub(_)) { self.section(i)?.strip().1 * tile as f32 } else { 0.0 };
+        let above = match tile {
+            0 => 0.0,
+            _ if matches!(self.doc, Doc::Epub(_)) => self.section(i)?.strip().1 * tile as f32,
+            _ => self.height_of((i, 0))?,
+        };
         Ok((i, (above + top - starts[k]).max(0.0)))
     }
 
@@ -1140,9 +1194,13 @@ impl<'a, P: Clone> Reader<'a, P> {
         let all = match &self.doc {
             _ if !self.flows() => self.tiles(i)? as f32,
             Doc::Epub(_) => self.section(i)?.strip().0,
-            Doc::Pdf { .. } => self.height_of((i, 0))?,
+            Doc::Pdf { .. } => self.height_of_page(i)?,
         };
         Ok((i, f64::from(before / all).clamp(0.0, 1.0)))
+    }
+
+    fn height_of_page(&mut self, page: usize) -> Result<f32> {
+        (0..self.tiles(page)?).map(|half| self.height_of((page, half))).sum()
     }
 
     /// Whether the end of the book is seen.
@@ -1251,7 +1309,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             let page = ((fraction * pages as f64) as usize).min(pages - 1);
             self.at = (page, 0);
             return if self.flows() {
-                let height = f64::from(self.height_of(self.at)?);
+                let height = f64::from(self.height_of_page(page)?);
                 self.scroll(((fraction * pages as f64 - page as f64) * height) as f32)
             } else {
                 Ok(())
@@ -1349,7 +1407,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.go_to_place(page, None)?;
         let first = if self.flows() && !self.sideways() { self.text(page).rects(letters).first().map(|r| r.y) } else { None };
         let Some(y) = first else { return Ok(()) };
-        let y = (y - self.crop(page).y) * self.strip_scale(page) - self.above();
+        let y = (y - self.crop((page, 0)).y) * self.strip_scale(page) - self.above();
         self.scroll(y.max(0.0))
     }
 
@@ -1462,12 +1520,14 @@ impl<'a, P: Clone> Reader<'a, P> {
         if matches!(self.doc, Doc::Epub(_)) {
             let g = Geometry::new(&self.style);
             let rect = |k: usize| Rect { x: g.left + g.tile * k as f32, y: 0.0, width: g.tile, height: self.style.height };
-            return (0..screen.len()).map(|k| (rect(k), 1.0)).collect();
+            // From right to left the first is the last.
+            let rtl = self.rtl();
+            return (0..screen.len()).map(|k| (rect(if rtl { g.columns.max(1) - 1 - k } else { k }), 1.0)).collect();
         }
         let s = &self.style;
         // As high as the window, as in Readest.
         let room = s.height;
-        let sizes: Vec<_> = screen.iter().map(|&(i, _)| self.crop(i)).collect();
+        let sizes: Vec<_> = screen.iter().map(|&at| self.crop(at)).collect();
         // Pages of a pair are as high as each other.
         let highest = sizes.iter().map(|s| s.height).fold(1.0, f32::max);
         let even: Vec<_> = sizes.iter().map(|s| (s.width * highest / s.height, highest / s.height)).collect();
@@ -1481,18 +1541,18 @@ impl<'a, P: Clone> Reader<'a, P> {
         let (all_width, all_height) = (width * scale, highest * scale);
         let x = if all_width <= s.width { (s.width - all_width) / 2.0 } else { -self.over.0 };
         let y = if all_height <= room + 1.0 { (room - all_height) / 2.0 } else { -self.over.1 };
-        let mut left = x;
-        even.iter().zip(screen).map(|(&(width, stretch), &(i, _))| {
-            let place = self.whole_page(i, left, y, scale * stretch);
+        let (mut left, rtl) = (x, self.rtl());
+        even.iter().zip(screen).map(|(&(width, stretch), &at)| {
+            let from = if rtl { 2.0 * x + all_width - left - width * scale } else { left };
             left += width * scale;
-            (place, scale * stretch)
+            (self.whole_page(at, from, y, scale * stretch), scale * stretch)
         }).collect()
     }
 
     /// Where all of a page is whose shown part starts here.
-    fn whole_page(&self, page: usize, x: f32, y: f32, scale: f32) -> Rect {
+    fn whole_page(&self, at: At, x: f32, y: f32, scale: f32) -> Rect {
         let Doc::Pdf { pdf, .. } = &self.doc else { return Rect::default() };
-        let ((width, height), crop) = (pdf.size(page), self.crop(page));
+        let ((width, height), crop) = (pdf.size(at.0), self.crop(at));
         let snap = |v: f32| (v * self.style.scale).round() / self.style.scale;
         // On whole pixels, as the part is.
         Rect { x: snap(x) - snap(crop.x * scale), y: snap(y) - snap(crop.y * scale), width: width * scale, height: height * scale }
@@ -1502,23 +1562,23 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn places_in_strip(&self, screen: &[At]) -> Vec<(Rect, f32)> {
         let s = &self.style;
         let snap = |v: f32| (v * s.scale).round() / s.scale;
-        let mut top = self.window().0 - self.over.1;
+        let (mut top, rtl) = (self.window().0 - self.over.1, self.rtl());
         screen.iter().map(|&(i, tile)| {
             let (width, height, scale, between) = match &self.doc {
                 // `screen` laid it out.
                 Doc::Epub(_) => (s.width, self.sections.get(&i).map_or(0.0, |section| section.tile_height(tile)), 1.0, 0.0),
                 Doc::Pdf { .. } => {
-                    let (crop, scale) = (self.crop(i), self.strip_scale(i));
+                    let (crop, scale) = (self.crop((i, tile)), self.strip_scale(i));
                     let (width, height) = (crop.width * scale, crop.height * scale);
                     if self.sideways() {
                         let y = if height <= s.height + 1.0 { (s.height - height) / 2.0 } else { -self.over.0 };
-                        let place = self.whole_page(i, top, y, scale);
+                        let place = self.whole_page((i, tile), if rtl { s.width - top - width } else { top }, y, scale);
                         top += width + self.between();
                         return (place, scale);
                     }
                     let x = if width <= s.width { (s.width - width) / 2.0 } else { -self.over.0 };
                     let room = if self.whole_pages() { height.max(self.window().1) } else { height };
-                    let place = self.whole_page(i, x, top + (room - height) / 2.0, scale);
+                    let place = self.whole_page((i, tile), x, top + (room - height) / 2.0, scale);
                     top += room + self.between();
                     return (place, scale);
                 }
@@ -1611,7 +1671,13 @@ impl<'a, P: Clone> Reader<'a, P> {
                 // A line on two tiles is on the first.
                 rects.retain(|r| r.y >= 0.0);
             }
-            out.extend(rects.into_iter().map(|r| r.placed(scale, place.x, place.y)));
+            let mut rects: Vec<Rect> = rects.into_iter().map(|r| r.placed(scale, place.x, place.y)).collect();
+            if self.fixed() && self.halved(i) {
+                // Only what is on this half.
+                let half = self.cropped((i, tile), &(place, scale));
+                rects.retain(|r| (half.x..half.x + half.width).contains(&(r.x + r.width / 2.0)));
+            }
+            out.extend(rects);
         }
         Ok(out)
     }
@@ -2063,7 +2129,8 @@ impl<'a, P: Clone> Reader<'a, P> {
         let across = cells(seen.x, seen.width, s.width);
         cells(seen.y, seen.height, s.height).flat_map(|row| across.clone().map(move |column| (row, column))).map(|(row, column)| {
             let (x, y) = (column as f32 * PART, row as f32 * PART);
-            ((at.0, 1 + row * columns + column), Rect { x: seen.x + x, y: seen.y + y, width: PART.min(seen.width - x), height: PART.min(seen.height - y) })
+            // The parts of a second half are others.
+            ((at.0, 2 + at.1 * 100_000 + row * columns + column), Rect { x: seen.x + x, y: seen.y + y, width: PART.min(seen.width - x), height: PART.min(seen.height - y) })
         }).collect()
     }
 
@@ -2170,6 +2237,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             above: if self.flows() { 0.0 } else { self.over.1 },
             sideways: self.sideways(),
             turned: std::mem::take(&mut self.turned),
+            rtl: self.rtl(),
             spread: !self.flows() && if self.fixed() { screen.len() > 1 } else { Geometry::new(&self.style).columns == 2 },
         };
         (self.tell)(Tell::Page(Box::new(page)));

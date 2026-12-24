@@ -244,6 +244,11 @@ impl Reader {
         self.ask(Ask::Scroll(from.0 - to.0, if down { from.1 - to.1 } else { 0. }));
     }
 
+    /// The next page is to the left.
+    pub fn rtl(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| p.rtl)
+    }
+
     /// The bars show, or are about to.
     pub fn near(&self) -> bool {
         self.near || self.bars
@@ -519,7 +524,7 @@ impl Readest {
         } else if r.bars {
             (r.bars, r.did) = (false, Some(Did::Bars));
         } else {
-            let by = if s.fullscreen_click_area || (across > 0.5) != s.swap_click_area { 1 } else { -1 };
+            let by = if s.fullscreen_click_area || (across > 0.5) != (s.swap_click_area != r.rtl()) { 1 } else { -1 };
             r.did = Some(Did::Turn(by));
             self.turn(by);
         }
@@ -607,8 +612,12 @@ impl Readest {
             }
             "onGoUp" if tall => r.ask(Ask::Scroll(0., -80.)),
             "onGoDown" if tall => r.ask(Ask::Scroll(0., 80.)),
-            "onGoRight" | "onGoDown" | "onGoNext" => self.turn(1),
-            "onGoLeft" | "onGoUp" | "onGoPrev" => self.turn(-1),
+            "onGoLeft" | "onGoRight" => {
+                let rtl = self.reader.as_ref().is_some_and(|r| r.rtl());
+                self.turn(if (id == "onGoRight") != rtl { 1 } else { -1 });
+            }
+            "onGoDown" | "onGoNext" => self.turn(1),
+            "onGoUp" | "onGoPrev" => self.turn(-1),
             "onGoPrevSection" => r.ask(Ask::Section(-1)),
             "onGoNextSection" => r.ask(Ask::Section(1)),
             "onGoHalfPageDown" if strip => r.ask(Ask::Scroll(0., r.style.height / 2.)),
@@ -875,6 +884,7 @@ impl Readest {
             return r.ask(Ask::Scroll(-x, -y));
         }
         // A touchpad sends a stream: one page per 40 px, and no more than eight pages a second.
+        let x = if r.rtl() { -x } else { x };
         let by = if r.style.settings.reverse_wheel_paging && !command && !whole { -(x + y) } else { x + y };
         let (sum, last) = &mut r.wheel;
         *sum = if sum.signum() == by.signum() { *sum + by } else { by };
@@ -1212,9 +1222,12 @@ impl Readest {
                 .on_click(cx.listener(move |this, _, _, _| this.ask(ask())))
         };
         let side = || div().absolute().top_1_2().mt(px(-40.)).flex().items_center().gap_1();
+        let rtl = self.reader.as_ref().is_some_and(|r| r.rtl());
+        let far = |name: &'static str, on: bool, cx: &mut Context<Self>| if on { button(name, "Next Section", || Ask::Section(1), cx) } else { button(name, "Previous Section", || Ask::Section(-1), cx) };
+        let near = |name: &'static str, on: bool, cx: &mut Context<Self>| if on { button(name, "Next Page", || Ask::Turn(1), cx) } else { button(name, "Previous Page", || Ask::Turn(-1), cx) };
         div().absolute().inset_0()
-            .child(side().left_2().child(button("RiArrowLeftDoubleLine", "Previous Section", || Ask::Section(-1), cx)).child(button("IoChevronBack", "Previous Page", || Ask::Turn(-1), cx)))
-            .child(side().right_2().child(button("IoChevronForward", "Next Page", || Ask::Turn(1), cx)).child(button("RiArrowRightDoubleLine", "Next Section", || Ask::Section(1), cx)))
+            .child(side().left_2().child(far("RiArrowLeftDoubleLine", rtl, cx)).child(near("IoChevronBack", rtl, cx)))
+            .child(side().right_2().child(near("IoChevronForward", !rtl, cx)).child(far("RiArrowRightDoubleLine", !rtl, cx)))
     }
 
     /// The button for what is done to text as it is selected, and its menu.
@@ -1364,7 +1377,7 @@ impl Readest {
                 cx.notify();
             }))
         };
-        let (cover, themed, strip) = (s.keep_cover_spread, s.apply_theme_to_p_d_f, s.scrolled);
+        let (cover, themed, strip, split) = (s.keep_cover_spread, s.apply_theme_to_p_d_f, s.scrolled, s.split_wide_pages);
         let comic = r.book.format == "CBZ";
         let (across, trim) = (strip && s.scrolled_direction == "horizontal", if comic { s.trim_comic_margins } else { s.trim_p_d_f_margins });
         let two = s.spread_mode != "none" && !strip;
@@ -1433,6 +1446,10 @@ impl Readest {
                     item("Separate Cover Page", ui::check(cover), &t).opacity(0.4).cursor_default()
                 })
                 .child({
+                    let rtl = r.rtl();
+                    self.pick("Right-to-Left Pages", ui::check(rtl), cx, move |this, _, _| this.set(|s| s.writing_mode = if rtl { "horizontal-tb" } else { "horizontal-rl" }.into()))
+                })
+                .child({
                     let (label, mark) = toggled("Lock Horizontal Panning", locked);
                     // It would leave the reader of a strip that goes sideways on one page.
                     if across {
@@ -1462,6 +1479,10 @@ impl Readest {
                     .child(self.pick("Speed Reading Mode", "", cx, |this, _, cx| this.speed_read(cx)).child(ui::keys("Shift+V", &t)))
                     .child(rule(&t).bg(t.base300))
             })
+            .when(r.fixed && !across, |el| {
+                let (label, mark) = toggled("Split Wide Pages", split);
+                el.child(self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.split_wide_pages = !split)))
+            })
             .when(r.fixed, |el| {
                 let (label, mark) = toggled("Webtoon Mode", webtoon);
                 el.child(self.pick(label, mark, cx, move |this, _, _| {
@@ -1482,14 +1503,16 @@ impl Readest {
                 .when(!comic, |el| el.child(self.pick("Speed Reading Mode", "", cx, |this, _, cx| this.speed_read(cx)).child(ui::keys("Shift+V", &t))))
                 .child(rule(&t).bg(t.base300))
             })
-            .child(if self.account.is_some() {
+            .child(div().flex().items_center().child(div().flex_1().min_w_0().child(if self.account.is_some() {
                 self.pick(self.synced(), "MdSync", cx, |this, _, _| {
                     this.sync.ask(Do::Book(this.reader.as_ref().map(|r| r.book.hash.clone()).unwrap_or_default()));
                     this.sync.ask(Do::Library);
                 })
             } else {
                 self.pick("Sign in to Sync", "MdSyncProblem", cx, |this, window, cx| this.sign_in(window, cx))
-            })
+            })).child(
+                div().id("Sync Info").role(gpui::Role::Button).aria_label("Sync Info").tooltip(ui::tip("Sync Info", &t)).mx_1().px_2().h_8().flex().items_center().rounded_md().cursor_pointer().hover(move |s| s.bg(t.base300)).child(ui::icon("MdInfoOutline", 16., t.faint(0.7))).on_click(cx.listener(|this, _, _, cx| this.show_sync_info(cx))),
+            ))
             .child(rule(&t).bg(t.base300))
             .child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()).child(ui::keys("F11", &t)))
             .child(item(mode, mode_icon, &t).on_click(cx.listener(|this, _, _, cx| {
@@ -1498,6 +1521,11 @@ impl Readest {
             })))
             .child(self.pick("Reading Statistics", "PiChartBar", cx, |this, _, cx| this.open_stats(None, cx)))
             .child(self.pick("Settings", "PiGear", cx, |this, _, cx| this.open_settings(cx)).child(ui::keys("Shift+F", &t)))
+            .child(rule(&t).bg(t.base300))
+            .child(self.pick("Share Book", "IoShareOutline", cx, |this, window, cx| {
+                let hash = this.reader.as_ref().map(|r| r.book.hash.clone()).unwrap_or_default();
+                this.share_book(&hash, window, cx);
+            }))
     }
 
     /// How wide the pages' part of the window is.
@@ -1524,6 +1552,9 @@ impl Readest {
             };
             if on { el.on_click(cx.listener(move |this, _, _, _| go(this))) } else { el.opacity(0.5).cursor_default() }
         };
+        let rtl = r.rtl();
+        let far = |name: &'static str, on: bool, cx: &mut Context<Self>| if on { act(name, "Next Section", true, || Ask::Section(1), cx) } else { act(name, "Previous Section", true, || Ask::Section(-1), cx) };
+        let near = |name: &'static str, on: bool, cx: &mut Context<Self>| if on { act(name, "Next Page", true, || Ask::Turn(1), cx) } else { act(name, "Previous Page", true, || Ask::Turn(-1), cx) };
         let place = page.as_ref().map(|p| format!("{} / {}", p.number, p.numbers)).unwrap_or_default();
         div()
             .id("footer")
@@ -1540,8 +1571,8 @@ impl Readest {
             .flex()
             .items_center()
             .gap_4()
-            .when(roomy, |el| el.child(act("RiArrowLeftDoubleLine", "Previous Section", true, || Ask::Section(-1), cx)))
-            .child(act("RiArrowLeftSLine", "Previous Page", true, || Ask::Turn(-1), cx))
+            .when(roomy, |el| el.child(far("RiArrowLeftDoubleLine", rtl, cx)))
+            .child(near("RiArrowLeftSLine", rtl, cx))
             .when(roomy, |el| {
                 el.child(act("RiArrowGoBackLine", "Go Back", back, || Ask::Back, cx))
                     .child(act("RiArrowGoForwardLine", "Go Forward", forward, || Ask::Forward, cx))
@@ -1562,8 +1593,8 @@ impl Readest {
             })
             .child(self.render_slider(cx))
             .child(ui::mute_button("FaHeadphones", 20., "Speak".into(), &Theme { text: if r.listening.heard.is_some() { theme::hsla(0x3b82f6) } else { t.text }, ..t }).tooltip(ui::tip("Speak", &t)).on_click(cx.listener(|this, _, _, cx| this.speak(false, cx))))
-            .child(act("RiArrowRightSLine", "Next Page", true, || Ask::Turn(1), cx))
-            .when(roomy, |el| el.child(act("RiArrowRightDoubleLine", "Next Section", true, || Ask::Section(1), cx)))
+            .child(near("RiArrowRightSLine", !rtl, cx))
+            .when(roomy, |el| el.child(far("RiArrowRightDoubleLine", !rtl, cx)))
     }
 
     fn type_number(&mut self, window: &mut Window, cx: &mut Context<Self>) {

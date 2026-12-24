@@ -160,7 +160,13 @@ fn open(book: Option<String>, files: Vec<PathBuf>, cx: &mut App) {
         app_id: Some("readest-native".into()),
         ..Default::default()
     };
-    let window = cx.open_window(options, move |window, cx| cx.new(|cx| Readest::new(book, files, window, cx)));
+    let window = cx.open_window(options, move |window, cx| {
+        let this = cx.new(|cx| Readest::new(book, files, window, cx));
+        if this.read(cx).settings.always_on_top {
+            window.on_next_frame(|window, _| on_top(window, true));
+        }
+        this
+    });
     cx.spawn(async move |cx| {
         if let Err(e) = window.await {
             eprintln!("Can't open a window: {e}");
@@ -275,4 +281,35 @@ impl First {
             let _ = (&from).write_all(b"k");
         }
     }
+}
+
+/// Keeps a window over all others, or no longer.
+#[cfg(windows)]
+pub fn on_top(window: &Window, on: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
+    let Ok(RawWindowHandle::Win32(h)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) else { return };
+    // SAFETY: the handle is of a window that is open, as it was just asked for it on its own thread.
+    unsafe { SetWindowPos(h.hwnd.get() as _, if on { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+}
+
+/// ponytail: X11 only; on Wayland no app can ask for that.
+#[cfg(target_os = "linux")]
+pub fn on_top(window: &Window, on: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::{connection::Connection, protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask}};
+    let id = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Xcb(h)) => h.window.get(),
+        Ok(RawWindowHandle::Xlib(h)) => h.window as u32,
+        _ => return,
+    };
+    let ask = || -> Result<(), Box<dyn std::error::Error>> {
+        let (x, screen) = x11rb::connect(None)?;
+        let atom = |name: &str| x.intern_atom(false, name.as_bytes());
+        let (state, above) = (atom("_NET_WM_STATE")?, atom("_NET_WM_STATE_ABOVE")?);
+        let event = ClientMessageEvent::new(32, id, state.reply()?.atom, [u32::from(on), above.reply()?.atom, 0, 1, 0]);
+        x.send_event(false, x.setup().roots[screen].root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?.check()?;
+        Ok(())
+    };
+    let _ = ask(); // a window manager that has no such thing leaves it as it is
 }

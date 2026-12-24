@@ -11,7 +11,7 @@ use gpui::{AnyElement, App, BoxShadow, Context, Corners, RenderImage, Window, ca
 use readest_core::{
     section,
     style::Geometry,
-    turn::{Flip, Sheet, curl},
+    turn::{Flip, Sheet, curl, mirror},
 };
 use std::{fmt::Write, sync::Arc, time::Instant};
 
@@ -97,25 +97,34 @@ impl Readest {
         }
         window.request_animation_frame();
         let whole = |v: f32| px((v * window.scale_factor()).round() / window.scale_factor());
-        let (from, forward) = (turn.from.clone(), turn.forward);
+        let (from, forward, rtl) = (turn.from.clone(), turn.forward, to.rtl);
         let layers = match style.as_str() {
             "slide" => {
                 // The page that goes, or comes back, is over the other, with a shadow about it.
                 let ((under, over), away) = if forward { ((&to, &from), turned) } else { ((&from, &to), 1. - turned) };
                 let shadow = BoxShadow { color: gpui::black().opacity(0.35), offset: point(px(0.), px(0.)), blur_radius: px(24.), spread_radius: px(0.), inset: false };
-                vec![self.leaf(under, cx).into_any_element(), self.leaf(over, cx).left(whole(-width * away)).shadow(vec![shadow]).into_any_element()]
+                vec![self.leaf(under, cx).into_any_element(), self.leaf(over, cx).left(whole(if rtl { width } else { -width } * away)).shadow(vec![shadow]).into_any_element()]
             }
             "curl" | "flip" => {
                 let (moves, under) = if forward { (&from, &to) } else { (&to, &from) };
                 if turn.sheets.is_none() {
                     let back = if to.spread { self.sheet(under, window, cx) } else { Sheet::new(1, 1, [0; 3]) };
-                    turn.sheets = Some((self.sheet(moves, window, cx), back));
+                    let mut sheets = (self.sheet(moves, window, cx), back);
+                    if rtl {
+                        for sheet in [&mut sheets.0, &mut sheets.1] {
+                            mirror(&mut sheet.pixels, sheet.width);
+                        }
+                    }
+                    turn.sheets = Some(sheets);
                 }
                 let (page, back) = turn.sheets.as_ref().expect("made above");
-                let pixels = match &turn.flip {
+                let mut pixels = match &turn.flip {
                     Some((flip, _)) => flip.draw(page),
                     None => curl(page, back, (width, self.reader.as_ref()?.style.height), if forward { turned } else { 1. - turned }, to.spread),
                 };
+                if rtl {
+                    mirror(&mut pixels, page.width);
+                }
                 let picture = image::RgbaImage::from_raw(page.width as u32, page.height as u32, pixels).expect("a page's pixels");
                 let picture = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(picture)]));
                 if let Some(last) = turn.frame.replace(picture.clone()) {
@@ -126,7 +135,7 @@ impl Readest {
             }
             _ => {
                 // Only the pages move: what is around them is the new one's at once.
-                let way = if forward { -1. } else { 1. };
+                let way = if forward != rtl { -1. } else { 1. };
                 let beside = |shot: &Arc<Shot>, x: f32| div().absolute().top_0().left(whole(x)).size_full().child(self.render_page(Some(shot.clone()), true)).into_any_element();
                 let mut layers: Vec<_> = self.textured(self.theme.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
                 layers.extend([beside(&from, way * width * turned), beside(&to, way * width * (turned - 1.))]);

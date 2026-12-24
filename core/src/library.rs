@@ -552,6 +552,10 @@ settings! {
     /// In percent of 20 px a second.
     auto_scroll_speed: f32 = 100.0,
     keep_cover_spread: bool = true,
+    /// "auto", "horizontal-tb", "horizontal-rl" or "vertical-rl".
+    writing_mode: String = "auto".into(),
+    split_wide_pages: bool = false,
+    always_on_top: bool = false,
     /// For screens of electronic ink: no shades, shadows or washes; and, unless in color, highlights
     /// as the page's negative.
     is_eink: bool = false,
@@ -703,7 +707,7 @@ const VIEW: &[&str] = &[
 ];
 
 /// Those that are only ever the book's.
-const BOOK: &[&str] = &["isGlobal", "imageViewerGesture", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins", "trimComicMargins"];
+const BOOK: &[&str] = &["isGlobal", "imageViewerGesture", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "writingMode", "splitWidePages", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins", "trimComicMargins"];
 
 pub(crate) const VIEW_KEYS: [&[&str]; 2] = [VIEW, BOOK];
 
@@ -1393,16 +1397,7 @@ fn hex(md5: Md5) -> String {
 
 /// What Readest knows the editions of one book by (its utils/book.ts `getMetadataHash`).
 pub fn meta_hash(title: &str, authors: &[String], identifiers: &[epub::Identifier], file: Option<&str>) -> String {
-    let preferred = ["uuid", "calibre", "isbn"].iter().find_map(|scheme| {
-        identifiers.iter().find(|id| match &id.scheme {
-            Some(s) => s.to_lowercase() == *scheme,
-            None => id.value.to_lowercase().contains(scheme),
-        })
-    });
-    let ids: Vec<_> = match preferred {
-        Some(id) => vec![id.normalized()],
-        None => identifiers.iter().map(|id| id.normalized()).filter(|v| !v.is_empty()).collect(),
-    };
+    let ids = preferred(identifiers);
     let mut source = format!("{title}|{}|{}", authors.join(","), ids.join(","));
     if let Some(file) = file {
         source += &format!("|{file}");
@@ -1410,6 +1405,31 @@ pub fn meta_hash(title: &str, authors: &[String], identifiers: &[epub::Identifie
     let mut md5 = Md5::new();
     md5.update(source.nfc().collect::<String>());
     hex(md5)
+}
+
+/// What `meta_hash` is made of: the title, the authors and the identifiers.
+pub fn told_by(book: &Book) -> (String, Vec<String>, Vec<String>) {
+    let all: Vec<&Value> = match book.meta("altIdentifier").or(book.meta("identifier")) {
+        Some(Value::Array(all)) => all.iter().collect(),
+        one => one.into_iter().collect(),
+    };
+    let ids: Vec<epub::Identifier> = all.iter().map(|v| epub::Identifier { scheme: v["scheme"].as_str().map(str::to_owned), value: v.as_str().or(v["value"].as_str()).unwrap_or_default().to_owned() }).collect();
+    let title = book.metadata.as_ref().and_then(Value::as_object).map(|m| crate::edits::text_of("title", m)).unwrap_or_default();
+    (title, crate::edits::all_of(book.meta("author")), preferred(&ids))
+}
+
+/// One that is surely the book's own, or all of them.
+fn preferred(identifiers: &[epub::Identifier]) -> Vec<String> {
+    let one = ["uuid", "calibre", "isbn"].iter().find_map(|scheme| {
+        identifiers.iter().find(|id| match &id.scheme {
+            Some(s) => s.to_lowercase() == *scheme,
+            None => id.value.to_lowercase().contains(scheme),
+        })
+    });
+    match one {
+        Some(id) => vec![id.normalized()],
+        None => identifiers.iter().map(|id| id.normalized()).filter(|v| !v.is_empty()).collect(),
+    }
 }
 
 /// Whether a position from the cloud is further on than this one. Pages are cut differently
