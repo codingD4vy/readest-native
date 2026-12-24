@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."; out=target/seen; mkdir -p $out; app=com.readest.native_
 # A picture small enough for the run's log, where it can be read without downloading anything.
 see() { adb exec-out screencap -p > "$out/$1.png"; convert "$out/$1.png" -resize 360x -quality 55 "$out/$1.jpg" && echo "SEEN $1 $(base64 -w0 "$out/$1.jpg") END"; }
 adb install -r target/readest-native-x86_64.apk
+adb shell settings put global hide_error_dialogs 1 # the slow machine makes the home screen look stuck
 adb logcat -c
 adb shell am start -W -n $app/dev.gpui.mobile.GpuiInputActivity | tee $out/start.txt
 sleep 15; see 1-shelf
