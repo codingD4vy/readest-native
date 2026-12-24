@@ -1,4 +1,4 @@
-//! READEST_NATIVE_TIMES=1 prints how long each page took to be drawn after it was asked for.
+//! READEST_NATIVE_TIMES=1 prints how long the shelf and each page took to be drawn after they were asked for.
 
 use std::{cell::Cell, sync::LazyLock, time::Instant};
 
@@ -25,6 +25,6 @@ pub fn shown() {
     if ARRIVED.take()
         && let Some(at) = ASKED.take()
     {
-        eprintln!("page drawn after {:.1} ms", at.elapsed().as_secs_f64() * 1000.);
+        eprintln!("drawn after {:.1} ms", at.elapsed().as_secs_f64() * 1000.);
     }
 }

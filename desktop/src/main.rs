@@ -204,6 +204,7 @@ impl Render for Readest {
 
 fn main() {
     times::asked();
+    std::thread::spawn(readest_core::reader::fonts);
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let dir = std::env::var_os("READEST_NATIVE_HOME")
         .map(PathBuf::from)

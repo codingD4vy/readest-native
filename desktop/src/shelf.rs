@@ -18,6 +18,8 @@ impl Readest {
 
     pub fn render_shelf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme::of(self.library.settings().dark);
+        crate::times::arrived();
+        window.on_next_frame(|_, _| crate::times::shown());
         let width = f32::from(window.viewport_size().width) - 2. * PAD;
         let columns = ((width + GAP) / (COVER + GAP)).floor().max(1.) as usize;
         let books = self.shown();
@@ -107,7 +109,7 @@ impl Readest {
                     .border_color(t.line)
                     .child(
                         img(cover).size_full().object_fit(ObjectFit::Cover).with_fallback(move || {
-                            div().size_full().p_3().flex().items_center().text_center().child(title.clone()).into_any_element()
+                            div().size_full().p_3().flex().items_center().child(div().w_full().text_center().child(title.clone())).into_any_element()
                         }),
                     )
                     .when(book.progress > 0., |el| {
@@ -136,7 +138,7 @@ impl Readest {
                     } else {
                         let hash = book.hash.clone();
                         div().id("delete").relative().child(div().group_hover("book", |s| s.invisible()).child(status)).child(
-                            div().absolute().top_0().right_0().invisible().group_hover("book", |s| s.visible()).child("Delete"),
+                            div().absolute().top_0().right_0().whitespace_nowrap().invisible().group_hover("book", |s| s.visible()).child("Delete"),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();

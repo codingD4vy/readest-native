@@ -13,7 +13,7 @@ use blitz_dom::FontContext;
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
-    sync::{Arc, mpsc},
+    sync::{Arc, LazyLock, Mutex, mpsc},
     thread,
 };
 
@@ -102,6 +102,13 @@ pub fn open<P: Clone + 'static>(
     sender
 }
 
+/// The system's fonts take tens of ms to list, so once for all books. Ask for them as the app
+/// starts, on some thread, and the first book opens faster.
+pub fn fonts() -> FontContext {
+    static FONTS: LazyLock<Mutex<FontContext>> = LazyLock::new(Mutex::default);
+    FONTS.lock().unwrap().clone()
+}
+
 struct Reader<'a, P> {
     book: Arc<Book>,
     notes_path: PathBuf,
@@ -125,7 +132,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let notes_path = dir.join("notes.json");
         let notes: Notes = library::load(&notes_path)?.unwrap_or_default();
         let mut reader = Self {
-            book, notes_path, notes, unsaved: false, fonts: FontContext::default(), style,
+            book, notes_path, notes, unsaved: false, fonts: fonts(), style,
             sections: HashMap::new(), pictures: HashMap::new(), at: (0, 0), history: Vec::new(), selected: None, picture, tell,
         };
         if let Some(cfi) = reader.notes.location.clone() {
@@ -295,7 +302,15 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn remember(&mut self) {
-        self.history.extend(self.notes.location.clone());
+        // A new book has no location until the reader first goes somewhere.
+        let from = self.notes.location.clone().or_else(|| self.here().ok());
+        self.history.extend(from);
+    }
+
+    /// A CFI for the page shown.
+    fn here(&mut self) -> Result<String> {
+        let ((i, page), base) = (self.at, self.book.spine[self.at.0].cfi.clone());
+        Ok(self.section(i)?.page_cfi(page).unwrap_or_else(|| format!("epubcfi({base}!/4)")))
     }
 
     fn jump(&mut self, section: usize, fragment: Option<&str>) -> Result<()> {
@@ -316,9 +331,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn moved(&mut self) -> Result<()> {
         self.selected = None;
         self.show()?;
-        let ((i, page), base) = (self.at, self.book.spine[self.at.0].cfi.clone());
-        let cfi = self.section(i)?.page_cfi(page);
-        self.notes.location = Some(cfi.unwrap_or_else(|| format!("epubcfi({base}!/4)")));
+        self.notes.location = Some(self.here()?);
         self.unsaved = true;
         Ok(())
     }

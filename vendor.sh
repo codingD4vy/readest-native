@@ -1,9 +1,9 @@
 #!/bin/sh
 # Fetches Blitz, Stylo and Taffy at the versions Readest Lite pins and applies its patches (columns
-# on the root, text rects, layout fixes). vendor/ is not committed.
-#   ./vendor.sh PATH/TO/readest/apps/readest-lite/patches
+# on the root, text rects, layout fixes), copied from apps/readest-lite/patches. Run it once
+# before the first build: vendor/ is not committed.
 set -e
-P=$(cd "$1" && pwd); cd "$(dirname "$0")"; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cd "$(dirname "$0")"; P=$PWD/patches; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 at() { git init -q "$3"; git -C "$3" fetch -q --depth 1 "$1" "$2"; git -C "$3" -c advice.detachedHead=false checkout -q FETCH_HEAD; }
 at https://github.com/DioxusLabs/blitz f9d0e8c76a5fd9ca10d426ac2c065a4f2ecaecb3 "$T/blitz"
 at https://github.com/servo/stylo 2dca34592ced37c6aa01733e94206a767194cf9d "$T/stylo"

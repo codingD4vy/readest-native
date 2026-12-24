@@ -175,6 +175,10 @@ fn a_book_reopens_where_it_was_with_its_highlights() {
     let ui = open(&dir, &hash);
     let first = ui.page();
     assert_eq!(first.page, 0);
+    // A jump from the page the book opened on can be undone too.
+    assert!(ui.ask(Ask::Contents(4)).can_go_back);
+    let back = ui.ask(Ask::Back);
+    assert_eq!((back.progress, back.can_go_back), (first.progress, false));
     // Through every page and back: no page is skipped, chapters join up, and the ends hold.
     let (mut turns, mut progress) = (0, first.progress);
     while progress < 1.0 {

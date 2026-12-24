@@ -62,20 +62,18 @@ impl Book {
         let sections: HashMap<&str, usize> =
             book.0.iter().enumerate().map(|(i, s)| (s.path.as_str(), i)).collect();
         let mut toc = Vec::new();
-        if let Some(nav) = nav {
-            if let Ok(text) = read(&mut zip, &nav) {
+        if let Some(nav) = nav
+            && let Ok(text) = read(&mut zip, &nav) {
                 let _ = xml(&text, |d| nav_toc(d, &nav, &sections, &mut toc));
             }
-        }
-        if let (true, Some(ncx)) = (toc.is_empty(), ncx) {
-            if let Ok(text) = read(&mut zip, &ncx) {
+        if let (true, Some(ncx)) = (toc.is_empty(), ncx)
+            && let Ok(text) = read(&mut zip, &ncx) {
                 let _ = xml(&text, |d| {
                     if let Some(map) = find(d.root(), "navMap") {
                         ncx_toc(map, &ncx, &sections, 0, &mut toc);
                     }
                 });
             }
-        }
         let (spine, title, author, language, cover) = book;
         Ok(Self { title, author, language, spine, toc, cover, zip: Mutex::new(zip) })
     }
@@ -209,7 +207,7 @@ fn xml<T>(bytes: &[u8], f: impl FnOnce(&Document) -> T) -> Result<T> {
 /// UTF-8, or UTF-16 where its byte order mark says so.
 pub fn decode(bytes: &[u8]) -> String {
     let wide = |b: &[u8], f: fn([u8; 2]) -> u16| {
-        String::from_utf16_lossy(&b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>())
+        String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| f([c[0], c[1]])).collect::<Vec<_>>())
     };
     match bytes {
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),

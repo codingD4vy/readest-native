@@ -48,7 +48,7 @@ pub struct Reader {
 /// A page's pixels as GPUI wants them: BGRA, not premultiplied.
 fn picture(image: Image) -> Arc<RenderImage> {
     let mut pixels = image.pixels;
-    for p in pixels.chunks_exact_mut(4) {
+    for p in pixels.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
         let a = u32::from(p[3]);
         if a != 0 && a != 255 {
