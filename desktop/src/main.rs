@@ -20,6 +20,7 @@ mod keys;
 mod lookup;
 mod media;
 mod motion;
+mod notebook;
 mod page;
 mod reader;
 mod ruler;
@@ -85,6 +86,7 @@ pub enum Menu {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pull {
     Side,
+    Notebook,
     /// A popup: its corner or its title, from where, and where it was.
     Popup { grip: bool, from: (gpui::Point<Pixels>, readest_core::section::Rect) },
     /// The reading ruler: where the pointer was, and where it was.
@@ -460,7 +462,8 @@ impl Readest {
             self.settings = library.settings_in(opened.as_ref().ok().map(|o| o.hash.as_str()));
         }
         match reader::Reader::open(self, book, window, cx) {
-            Ok(reader) => {
+            Ok(mut reader) => {
+                reader.notebook.open = self.settings.is_notebook_pinned;
                 self.reader = Some(reader);
                 self.pass = Some(motion::Pass::new(None));
                 let hash = Some(hash.to_owned());
@@ -781,7 +784,7 @@ impl Render for Readest {
             // Over all, so that nothing else hears of the pointer.
             .when_some(self.pull, |el, pull| {
                 el.child(
-                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } => CursorStyle::ClosedHand, Pull::Ruler(..) => CursorStyle::ResizeUpDown })
+                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side | Pull::Notebook => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } => CursorStyle::ClosedHand, Pull::Ruler(..) => CursorStyle::ResizeUpDown })
                         .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
                             if e.pressed_button != Some(MouseButton::Left) {
                                 this.pull = None;
@@ -796,8 +799,9 @@ impl Render for Readest {
                                 return cx.notify();
                             }
                             let part = f32::from(e.position.x - px(f32::from(Self::frame(window).left))) / f32::from(Self::room(window).width);
+                            let part = if pull == Pull::Notebook { 1. - part } else { part };
                             let width = format!("{}%", (part.clamp(0.05, 0.45) * 10000.).round() / 100.);
-                            this.set(|s| s.side_bar_width = width);
+                            this.set(|s| if pull == Pull::Notebook { s.notebook_width = width } else { s.side_bar_width = width });
                             cx.notify();
                         }))
                         .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {

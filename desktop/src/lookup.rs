@@ -100,12 +100,17 @@ impl Readest {
     }
 
     fn look_up(&mut self, words: Vec<String>, lang: String, at: Vec<Rect>, window: &mut Window, cx: &mut Context<Self>) {
+        let docks = self.docks();
+        if docks && let Some(r) = &mut self.reader {
+            r.close_popups();
+        }
         let (t, all) = (self.theme, &self.settings.dictionary_settings);
         let own = self.settings.custom_dictionaries.clone();
         let there = |id: &String| all.is_on(id) && !id.starts_with("web:") && (id.starts_with("builtin:") || own.iter().any(|d| d.id == *id && d.deleted_at.is_none() && !d.unsupported));
         let known = |id: &String| !id.starts_with("builtin:") || [dictionary::WIKTIONARY, dictionary::WIKIPEDIA].contains(&&**id);
         let asked: Vec<String> = all.provider_order.iter().filter(|id| there(id) && known(id)).cloned().collect();
         let (place, wide) = match self.over() {
+            _ if docks => (None, self.notebook_width(window)),
             Some(Over::Words(l)) => (l.place, l.place.map_or(WORDS.0, |p| p.width)),
             _ => (None, WORDS.0),
         };
@@ -162,17 +167,21 @@ impl Readest {
         });
         let cards = asked.into_iter().map(|id| (id, Card::Loading)).collect();
         if let Some(r) = &mut self.reader {
-            r.over = Some(Over::Words(Lookup { words, lang, at, cards, toggled: HashMap::new(), scroll: ScrollHandle::new(), place, is: Rc::default(), speaks: None, _task: task }));
+            let it = Some(Over::Words(Lookup { words, lang, at, cards, toggled: HashMap::new(), scroll: ScrollHandle::new(), place, is: Rc::default(), speaks: None, _task: task }));
+            if docks { r.notebook.looked_up = it } else { r.over = it }
         }
         cx.notify();
     }
 
     fn over(&self) -> Option<&Over> {
-        self.reader.as_ref()?.over.as_ref()
+        let r = self.reader.as_ref()?;
+        if self.docks() && r.over.is_none() { r.notebook.looked_up.as_ref() } else { r.over.as_ref() }
     }
 
     fn over_mut(&mut self) -> Option<&mut Over> {
-        self.reader.as_mut()?.over.as_mut()
+        let docks = self.docks();
+        let r = self.reader.as_mut()?;
+        if docks && r.over.is_none() { r.notebook.looked_up.as_mut() } else { r.over.as_mut() }
     }
 
     /// Goes on to a word an entry links to, or back to the one before.
@@ -300,22 +309,41 @@ impl Readest {
         let fit = (WORDS.0.min(page.0 - 2. * ROOM), WORDS.1.min(page.1 - 2. * ROOM));
         let (left, top, up, middle) = beside(&l.at, fit, page)?;
         let is = l.place.unwrap_or(Rect { x: left, y: top, width: fit.0, height: fit.1 });
+        let (title, body) = self.lookup_parts(l, Some(is), window, cx);
+        let grip = div().id("grip").absolute().bottom_0().right_0().size_5().cursor(gpui::CursorStyle::ResizeUpLeftDownRight).on_mouse_down(MouseButton::Left, pulls(true, is, cx)).child(lines_of_grip(t.faint(0.4)));
+        let hidden = is.y < 0. || l.place.is_some() || (if up { l.at[0].y - 12. < is.y + is.height - 1. } else { l.at[l.at.len() - 1].y + l.at[l.at.len() - 1].height + 12. > is.y + 1. });
+        let area = l.is.clone();
+        let popup = frame(&t).left(px(is.x)).top(px(is.y)).w(px(is.width)).h(px(is.height)).pt_2().flex().flex_col()
+            .child(gpui::canvas(move |b, _, _| area.set(b), |_, _, _, _| ()).absolute().inset_0())
+            .child(title).child(div().flex_1().min_h_0().pb_5().child(body)).child(grip);
+        Some(self.with_triangle(popup, up, middle, &is, hidden))
+    }
+
+    /// In the panel beside the page.
+    pub fn render_lookup_docked(&self, l: &Lookup, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (title, body) = self.lookup_parts(l, None, window, cx);
+        div().size_full().pt_2().flex().flex_col().child(title).child(div().flex_1().min_h_0().child(body))
+    }
+
+    /// The word with its buttons, and what was found. A popup is moved by the first.
+    fn lookup_parts(&self, l: &Lookup, is: Option<Rect>, window: &mut Window, cx: &mut Context<Self>) -> (gpui::Stateful<Div>, AnyElement) {
+        let t = self.theme;
         let small = |name: &'static str, icon_size: f32, label: &'static str| ui::button(name, icon_size, label, &t).size_6().rounded_md();
         let slot = || div().size_8().flex().items_center().justify_center();
-        let title = div().id("title").h_8().px_2().flex().items_center().justify_between().cursor(gpui::CursorStyle::OpenHand)
-            .on_mouse_down(MouseButton::Left, pulls(false, is, cx))
+        let title = div().id("title").h_8().flex_none().px_2().flex().items_center().justify_between()
+            .when_some(is, |el, is| el.cursor(gpui::CursorStyle::OpenHand).on_mouse_down(MouseButton::Left, pulls(false, is, cx)))
             .child(slot().when(l.words.len() > 1, |el| el.child(ui::button("MdArrowBack", 20., "Back", &t).on_click(cx.listener(|this, _, window, cx| this.next_word(None, window, cx))))))
             .child(div().min_w_0().flex_1().flex().items_center().justify_center().gap_1()
                 .child(small("MdVolumeUp", 18., "Speak").when(l.speaks.is_none(), |el| el.opacity(0.6)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| this.say_word(cx))))
                 .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(l.words.last().cloned().unwrap_or_default().replace('\n', " "))))
-            .child(slot().child(small("MdSettings", 16., "Manage Dictionaries").opacity(0.6).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| {
+            .child(slot().when(is.is_some(), |el| el.child(small("MdSettings", 16., "Manage Dictionaries").opacity(0.6).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(r) = &mut this.reader {
                     r.close_popups();
                 }
                 (this.tab, this.sub) = (Tab::Language, Some(Sub::Dictionaries(Editing::No)));
                 this.dialog = Some(Dialog::Settings(Tab::Language));
                 cx.notify();
-            }))));
+            })))));
         let over = |title: &'static str| div().mb_2().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.6)).child(title.to_uppercase());
         let found = l.cards.iter().filter(|c| matches!(c.1, Card::Found(_))).count();
         let cards: Vec<_> = l.cards.iter().filter(|c| !matches!(c.1, Card::Nothing)).map(|(id, card)| self.render_card_of(id, card, *l.toggled.get(id).unwrap_or(&(found <= 3)), window, cx)).collect();
@@ -338,13 +366,7 @@ impl Readest {
         } else {
             ui::scrolls(div().size_full(), div().id("entries").track_scroll(&l.scroll).children(sections.into_iter().flatten())).into_any_element()
         };
-        let grip = div().id("grip").absolute().bottom_0().right_0().size_5().cursor(gpui::CursorStyle::ResizeUpLeftDownRight).on_mouse_down(MouseButton::Left, pulls(true, is, cx)).child(lines_of_grip(t.faint(0.4)));
-        let hidden = is.y < 0. || l.place.is_some() || (if up { l.at[0].y - 12. < is.y + is.height - 1. } else { l.at[l.at.len() - 1].y + l.at[l.at.len() - 1].height + 12. > is.y + 1. });
-        let area = l.is.clone();
-        let popup = frame(&t).left(px(is.x)).top(px(is.y)).w(px(is.width)).h(px(is.height)).pt_2().flex().flex_col()
-            .child(gpui::canvas(move |b, _, _| area.set(b), |_, _, _, _| ()).absolute().inset_0())
-            .child(title).child(div().flex_1().min_h_0().pb_5().child(body)).child(grip);
-        Some(self.with_triangle(popup, up, middle, &is, hidden))
+        (title, body)
     }
 
     fn with_triangle(&self, popup: Div, up: bool, middle: f32, is: &Rect, hidden: bool) -> AnyElement {

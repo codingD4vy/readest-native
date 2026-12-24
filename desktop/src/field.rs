@@ -23,6 +23,8 @@ pub struct Field {
     /// Shown as dots, and not copied.
     secret: bool,
     lines: bool,
+    /// The caret is kept in view, until the wheel is turned.
+    follows: bool,
     /// In a form: the fields before and after it, where Tab goes. Escape is for the form then.
     ring: Option<[FocusHandle; 2]>,
     /// A caret when empty; `reversed` when the caret is at its start.
@@ -49,7 +51,7 @@ impl Focusable for Field {
 impl Field {
     pub fn new(hint: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
-            focus: cx.focus_handle(), text: String::new(), hint: hint.into(), secret: false, lines: false, ring: None, selected: 0..0,
+            focus: cx.focus_handle(), text: String::new(), hint: hint.into(), secret: false, lines: false, follows: true, ring: None, selected: 0..0,
             reversed: false, marked: None, dragging: false, over: Point::default(), laid: Vec::new(), bounds: Bounds::default(),
             line_height: px(20.),
         }
@@ -80,6 +82,18 @@ impl Field {
 
     pub fn set_hint(&mut self, hint: impl Into<SharedString>) {
         self.hint = hint.into();
+    }
+
+    pub fn selected(&self) -> Range<usize> {
+        self.selected.clone()
+    }
+
+    /// Puts a text where another is, and the caret in it.
+    pub fn put(&mut self, range: Range<usize>, text: &str, caret: usize, cx: &mut Context<Self>) {
+        self.text.replace_range(range, text);
+        (self.selected, self.reversed, self.marked, self.follows) = (caret..caret, false, None, true);
+        cx.emit(Typed::Changed);
+        cx.notify();
     }
 
     pub fn set(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
@@ -116,6 +130,7 @@ impl Field {
         } else {
             (self.selected, self.reversed) = (at..at, false);
         }
+        self.follows = true;
         cx.notify();
     }
 
@@ -142,7 +157,7 @@ impl Field {
         let with = if self.lines { with.replace("\r\n", "\n") } else { with.replace(['\r', '\n'], " ") };
         self.text.replace_range(range.clone(), &with);
         let end = range.start + with.len();
-        (self.selected, self.reversed, self.marked) = (end..end, false, None);
+        (self.selected, self.reversed, self.marked, self.follows) = (end..end, false, None, true);
         window.notify_text_input_changed(&self.focus);
         cx.emit(Typed::Changed);
         cx.notify();
@@ -311,7 +326,12 @@ impl Field {
         let caret = if empty { Point::default() } else { self.position(self.to_shown(self.caret())) };
         let keep = |over: Pixels, at: Pixels, length: Pixels, room: Pixels| over.min(at).max(at + length - room).max(px(0.));
         self.over.x = if self.lines { px(0.) } else { keep(self.over.x, caret.x, px(2.), bounds.size.width) };
-        self.over.y = if self.lines { keep(self.over.y, caret.y, line_height, bounds.size.height) } else { px(0.) };
+        let high = self.laid.iter().fold(px(0.), |sum, l| sum + l.size(line_height).height);
+        self.over.y = match (self.lines, self.follows) {
+            (false, _) => px(0.),
+            (_, true) => keep(self.over.y, caret.y, line_height, bounds.size.height),
+            _ => self.over.y.min(high - bounds.size.height).max(px(0.)),
+        };
         let origin = bounds.origin - self.over;
 
         let focused = self.focus.is_focused(window);
@@ -361,6 +381,13 @@ impl Render for Field {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_move(cx.listener(Self::drag))
+            .when(self.lines, |el| {
+                el.on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _, cx| {
+                    let by = e.delta.pixel_delta(this.line_height).y;
+                    (this.over.y, this.follows) = ((this.over.y - by).max(px(0.)), false);
+                    cx.notify();
+                }))
+            })
             .child(
                 canvas(|_, _, _| (), move |bounds, _, window, cx| {
                     let focus = field.read(cx).focus.clone();

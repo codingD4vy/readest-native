@@ -193,6 +193,7 @@ impl Readest {
     /// The open book's thread saves its place and notes, and ends.
     pub fn end_book(&mut self) -> Option<Reader> {
         self.push_last(false);
+        self.save_notebook();
         let mut reader = self.reader.take()?;
         reader.ask(readest_core::reader::Ask::Aloud(readest_core::reader::Aloud::Stop));
         reader.end();

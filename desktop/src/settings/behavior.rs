@@ -54,6 +54,7 @@ impl Readest {
                     s.annotation_quick_action = Some(v).filter(|v| !v.is_empty());
                 }),
                 self.toggle("Show Instant Draw Button", s.show_instant_draw_button, cx, |s, on| s.show_instant_draw_button = on),
+                self.toggle("Copy to Notebook", s.copy_to_notebook, cx, |s, on| s.copy_to_notebook = on),
                 self.toggle("Copy with Citation", s.copy_with_citation, cx, |s, on| s.copy_with_citation = on),
                 self.leads("Customize Toolbar", "", cx, super::Sub::Toolbar),
             ], t))

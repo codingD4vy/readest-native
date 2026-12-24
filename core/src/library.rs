@@ -559,6 +559,12 @@ settings! {
     is_side_bar_visible: bool = true,
     /// In percent of the window, as Readest has it.
     side_bar_width: String = "15%".into(),
+    notebook_width: String = "25%".into(),
+    is_notebook_pinned: bool = false,
+    /// `notes`, `ai` or `dictionary`.
+    notebook_active_tab: String = "notes".into(),
+    /// What is copied goes there too.
+    copy_to_notebook: bool = false,
     // Library
     library_view_mode: String = "grid".into(),
     library_auto_columns: bool = true,

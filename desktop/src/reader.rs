@@ -133,6 +133,7 @@ pub struct Reader {
     pub negatives: crate::page::Negatives,
     pub ruler: crate::ruler::Ruler,
     pub links: crate::integrations::Links,
+    pub notebook: crate::notebook::Notebook,
     _news: Task<()>,
 }
 
@@ -192,7 +193,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), _news: news,
+            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), _news: news,
         })
     }
 
@@ -312,7 +313,7 @@ impl Readest {
             settings.margin_bottom_px = if settings.show_footer { settings.margin_bottom_px.max(16.) } else { 16. } + 56.;
         }
         PageStyle {
-            width: (f32::from(room.width) - self.beside(window)).max(120.),
+            width: (f32::from(room.width) - self.beside(window) - self.beside_end(window)).max(120.),
             // A PDF's page is whole above the tools.
             height: (f32::from(room.height) - if self.reader.as_ref().is_some_and(|r| r.drawing.is_some() && r.fixed) { FOOTER } else { 0. }).max(120.),
             scale: window.scale_factor(),
@@ -419,6 +420,7 @@ impl Readest {
                 r.notes = Arc::new(notes);
                 r.side.noted();
                 self.notes_changed(cx);
+                self.read_notebook(cx);
             }
             Tell::Moved(at, of) => {
                 let hash = r.book.hash.clone();
@@ -479,6 +481,8 @@ impl Readest {
             r.ask(Ask::CloseNote);
         } else if r.bars {
             r.bars = false;
+        } else if self.reader.as_ref().is_some_and(|r| r.notebook.open) && !self.settings.is_notebook_pinned {
+            self.close_notebook(cx);
         } else if self.settings.is_side_bar_visible && !self.settings.is_side_bar_pinned {
             self.set(|s| s.is_side_bar_visible = false);
         }
@@ -499,6 +503,7 @@ impl Readest {
                 r.side.next_tab();
                 self.set(|s| s.is_side_bar_visible = true);
             }
+            "onToggleNotebook" => self.toggle_notebook(cx),
             "onToggleSideBar" => self.set(|s| s.is_side_bar_visible = !s.is_side_bar_visible),
             "onOpenTableOfContents" => {
                 let there = r.side.show_contents();
@@ -595,6 +600,12 @@ impl Readest {
                 text += &format!("\n\n{}", r.citation());
             }
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+            if self.settings.copy_to_notebook && r.selection.is_some() {
+                r.ask(Ask::Excerpt);
+                r.close_popups();
+                self.show_notebook("notes", cx);
+                return self.say("Copied to Notebook", false, cx);
+            }
             r.close_popups();
             self.say("Copied to clipboard", false, cx);
         }
@@ -884,11 +895,13 @@ impl Readest {
                 }))
         });
         let side = s.is_side_bar_visible.then(|| self.render_side(window, cx).into_any_element());
+        let notebook = self.render_notebook(window, cx);
+        let (fixed, over) = if s.is_notebook_pinned { (notebook, None) } else { (None, notebook) };
         div().size_full().relative().flex().bg(t.base100).map(|el| {
             if beside > 0. {
-                el.children(side).child(page)
+                el.children(side).child(page).children(fixed)
             } else {
-                el.child(page).when_some(side, |el, side| {
+                el.child(page).children(fixed).when_some(side, |el, side| {
                     el.child(
                         div().absolute().inset_0().occlude().bg(gpui::hsla(0., 0., 0., 0.2)).on_mouse_down(
                             MouseButton::Left,
@@ -903,6 +916,7 @@ impl Readest {
             }
         })
         .children(edge)
+        .children(over)
     }
 
     /// What the header and the footer say.
@@ -1203,6 +1217,7 @@ impl Readest {
                     .flex()
                     .items_center()
                     .gap_4()
+                    .child(act("RiQuillPenLine", 18., "Notebook").on_click(cx.listener(|this, _, _, cx| this.toggle_notebook(cx))))
                     .child(
                         div()
                             .relative()
@@ -1392,7 +1407,7 @@ impl Readest {
 
     /// How wide the pages' part of the window is.
     fn page_room(&self, window: &Window) -> f32 {
-        f32::from(Self::room(window).width) - self.beside(window)
+        f32::from(Self::room(window).width) - self.beside(window) - self.beside_end(window)
     }
 
     fn render_footer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

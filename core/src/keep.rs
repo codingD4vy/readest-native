@@ -25,7 +25,7 @@ pub type Told<'a> = &'a mut dyn FnMut(usize, usize, &str);
 
 /// Where Readest keeps those of its settings that are neither a view's nor the system's.
 const READ: &[&str] = &[
-    "sideBarWidth", "isSideBarPinned", "highlightStyle", "highlightStyles", "customHighlightColors", "userHighlightColors", "defaultHighlightLabels",
+    "sideBarWidth", "isSideBarPinned", "notebookWidth", "isNotebookPinned", "notebookActiveTab", "highlightStyle", "highlightStyles", "customHighlightColors", "userHighlightColors", "defaultHighlightLabels",
     "customTtsHighlightColors", "handwritingColor", "handwritingWidth", "handwritingTool", "handwritingMarkerColor", "handwritingMarkerWidth",
 ];
 /// A view's there, though here one book can't have its own.

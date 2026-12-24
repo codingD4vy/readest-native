@@ -130,7 +130,19 @@ pub struct Look {
 
 impl Entry {
     pub fn sheet(&self, look: &Look, fonts: &blitz_dom::FontContext) -> Sheet {
-        // As Tailwind has these, which Readest gives its entries.
+        crate::sheet::sheet(&look.styled(&self.html), look.width, look.scale, look.dark, fonts, self.files.clone())
+    }
+}
+
+impl Look {
+    /// A page of the reader's own, which has no files.
+    pub fn page(&self, html: &str, fonts: &blitz_dom::FontContext) -> Sheet {
+        crate::sheet::sheet(&self.styled(html), self.width, self.scale, self.dark, fonts, no_files())
+    }
+
+    /// As Tailwind has these, which Readest gives its entries.
+    fn styled(&self, html: &str) -> String {
+        let look = self;
         let css = format!(
             "body{{margin:0;font:{}px/1.5 Inter,sans-serif;color:{};overflow-wrap:anywhere}}
             h1{{font-size:1.125em;font-weight:700;margin:0;line-height:1.55}} h2{{font-size:1em;font-weight:600;margin:1em 0 0}} h3{{font-size:.875em;font-weight:600;margin:.75em 0 0}}
@@ -139,11 +151,9 @@ impl Entry {
             .text-sm{{font-size:.875em;line-height:1.43}} .faint{{opacity:.75;font-style:italic}} .mt-2{{margin-top:.5rem}} .mt-3{{margin-top:.75rem}} .p-2{{padding:.5rem}} .px-2{{padding:0 .5rem}}",
             16.0 * look.size(), look.text, look.primary,
         );
-        crate::sheet::sheet(&format!("<style>{css}</style>{}", self.html), look.width, look.scale, look.dark, fonts, self.files.clone())
+        format!("<style>{css}</style>{html}")
     }
-}
 
-impl Look {
     fn size(&self) -> f32 {
         if self.size > 0.0 { self.size } else { 1.0 }
     }

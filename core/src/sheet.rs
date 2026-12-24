@@ -44,6 +44,16 @@ pub struct Sheet {
     pub fold: f32,
 }
 
+/// Markdown as HTML, with what HTML is in it.
+pub fn markdown(text: &str) -> String {
+    let options = pulldown_cmark::Options::ENABLE_STRIKETHROUGH | pulldown_cmark::Options::ENABLE_TABLES | pulldown_cmark::Options::ENABLE_TASKLISTS;
+    let mut out = String::new();
+    // A line's end is one, as in what is typed.
+    let parts = pulldown_cmark::Parser::new_ext(text, options).map(|e| if e == pulldown_cmark::Event::SoftBreak { pulldown_cmark::Event::HardBreak } else { e });
+    pulldown_cmark::html::push_html(&mut out, parts);
+    out
+}
+
 /// `html` as wide as `width` CSS px, painted at `scale`.
 pub fn sheet(html: &str, width: f32, scale: f32, dark: bool, fonts: &FontContext, files: Files) -> Sheet {
     let size = |v: f32| (v * scale).round() as u32;

@@ -40,6 +40,9 @@ pub enum Ask {
     Style(Box<PageStyle>),
     /// Screens on (1) or back (-1).
     Turn(isize),
+    /// What the book's notebook says now; and what is selected goes there.
+    Notebook(String),
+    Excerpt,
     /// Where it is, for KOReader's sync server; where another app was; and to go there.
     KoWhere,
     KoRemote(crate::kosync::Progress),
@@ -332,6 +335,8 @@ type At = (usize, usize);
 
 /// Between two pages of a PDF in a strip, CSS px.
 const BETWEEN_PAGES: f32 = 8.0;
+/// The id and the kind of the note that is a book's notebook.
+pub const NOTEBOOK: &str = "notebook";
 /// How large the parts are that a page zoomed far in is painted in, CSS px.
 const PART: f32 = 640.0;
 /// From the last scroll to noting the place.
@@ -647,6 +652,8 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Annotate(id, text) => self.change(&id, |n| n.note = text),
             Ask::Remove(id) => self.change(&id, |n| n.delete()),
             Ask::Bookmark => self.bookmark(),
+            Ask::Notebook(text) => self.write_notebook(text),
+            Ask::Excerpt => self.excerpt(),
             Ask::Draw(dots, marker, color, width) => self.draw(dots, marker, color, width),
             Ask::Erase(way, radius) => self.erase(&way, radius),
             Ask::UndoInk => self.redo_ink(false),
@@ -1563,25 +1570,78 @@ impl<'a, P: Clone> Reader<'a, P> {
         Ok(())
     }
 
+    /// The book's notebook is one note, by this name.
+    fn write_notebook(&mut self, text: String) -> Result<()> {
+        let here = self.here()?;
+        {
+            let mut config = self.open.config();
+            let i = match config.booknotes.iter().position(|n| n.id == NOTEBOOK && n.kind == NOTEBOOK) {
+                Some(i) => i,
+                None => {
+                    let mut note = Note::new(NOTEBOOK, here.clone(), String::new());
+                    (note.id, note.text) = (NOTEBOOK.into(), None);
+                    config.booknotes.push(note);
+                    config.booknotes.len() - 1
+                }
+            };
+            let note = &mut config.booknotes[i];
+            if note.cfi.is_empty() {
+                note.cfi = here;
+            }
+            (note.note, note.deleted_at) = (text, None);
+            note.touch();
+        }
+        self.noted()
+    }
+
+    /// What is selected goes in the notebook.
+    fn excerpt(&mut self) -> Result<()> {
+        let Some(part) = self.selected.clone() else { return Ok(()) };
+        let Some(mut note) = self.note_of("excerpt", &part)? else { return Ok(()) };
+        {
+            let mut config = self.open.config();
+            match config.booknotes.iter_mut().find(|n| n.kind == "excerpt" && n.is_shown() && n.cfi == note.cfi && n.page == note.page && n.text == note.text) {
+                Some(old) => old.touch(),
+                None => {
+                    note.rest.remove("letters");
+                    config.booknotes.push(note);
+                }
+            }
+        }
+        self.noted()
+    }
+
     fn highlight(&mut self, style: String, color: String, note: String) -> Result<()> {
         let Some(part) = self.selected.take() else { return Ok(()) };
-        let text = self.text_of(&part)?;
-        let mut highlight = match &part {
+        let Some(mut highlight) = self.note_of("annotation", &part)? else { return Ok(()) };
+        (highlight.style, highlight.color, highlight.note) = (Some(style), Some(color), note);
+        let id = highlight.id.clone();
+        self.open.config().booknotes.push(highlight);
+        (self.tell)(Tell::Selection(None));
+        self.noted()?;
+        (self.tell)(Tell::Highlight(id));
+        Ok(())
+    }
+
+    /// A note about a part of the book.
+    fn note_of(&mut self, kind: &str, part: &Part) -> Result<Option<Note>> {
+        let text = self.text_of(part)?;
+        let mut highlight = match part {
             Part::Epub(_, a, b) | Part::Note(a, b) => {
-                let section = match (&part, &self.over_page) {
+                let section = match (part, &self.over_page) {
                     (Part::Epub(i, ..), _) => self.section(*i)?,
                     (_, Some(over)) => &over.section,
-                    _ => return Ok(()),
+                    _ => return Ok(None),
                 };
                 // In reading order, whichever way it was dragged.
                 let (a, b) = section.in_order(*a, *b);
-                let Some(cfi) = section.cfi(a, b) else { return Ok(()) };
-                Note::new("annotation", cfi, text)
+                let Some(cfi) = section.cfi(a, b) else { return Ok(None) };
+                Note::new(kind, cfi, text)
             }
             Part::Pdf(page, range) => {
                 // Readest's CFIs into a PDF count the pieces another program cut its text into. It
                 // finds a highlight without one by its page and text, as it does KOReader's.
-                let mut note = Note::new("annotation", String::new(), text);
+                let mut note = Note::new(kind, String::new(), text);
                 note.page = Some(*page as f64 + 1.0);
                 note.rest.insert("letters".into(), vec![range.start, range.end].into());
                 note
@@ -1595,13 +1655,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 highlight.page = Some(book.location(i, tile / tiles) as f64);
             }
         }
-        (highlight.style, highlight.color, highlight.note) = (Some(style), Some(color), note);
-        let id = highlight.id.clone();
-        self.open.config().booknotes.push(highlight);
-        (self.tell)(Tell::Selection(None));
-        self.noted()?;
-        (self.tell)(Tell::Highlight(id));
-        Ok(())
+        Ok(Some(highlight))
     }
 
     fn change(&mut self, id: &str, change: impl FnOnce(&mut Note)) -> Result<()> {
