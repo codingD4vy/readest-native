@@ -25,8 +25,22 @@ java=$(cargo metadata --format-version 1 --locked | python3 -c "import json,sys,
 # On a computer with only what runs Java, JAVAC can be "java -jar ecj.jar".
 ${JAVAC:-javac} -nowarn -proc:none -source 8 -target 8 -bootclasspath "$platform:$tools/core-lambda-stubs.jar" -d "$out/classes" "$java"/android/java/dev/gpui/mobile/{GpuiInputActivity,GpuiPathPicker,GpuiPlatformView}.java "$java"/packages/clipboard/java/dev/gpui/mobile/*.java mobile/java/com/readest/native_app/*.java "$out"/r/com/readest/native_app/R.java
 "$tools/d8" --release --min-api $least --lib "$platform" --output "$out/dex" $(find "$out/classes" -name '*.class')
-cp "$out/dex/classes.dex" "$out/"; (cd "$out" && python3 -c "import sys,zipfile; z=zipfile.ZipFile('bare.apk','a',zipfile.ZIP_DEFLATED); [z.write(f) for f in sys.argv[1:]]; z.close()" classes.dex "lib/$abi/libreadest_android.so")
-"$tools/zipalign" -f -p 4 "$out/bare.apk" "$out/aligned.apk"
+cp "$out/dex/classes.dex" "$out/"; (cd "$out" && python3 - classes.dex "lib/$abi/libreadest_android.so") <<'P'
+import sys, zipfile
+with zipfile.ZipFile("bare.apk") as bare, zipfile.ZipFile("all.apk", "w", zipfile.ZIP_DEFLATED) as z:
+    for entry in bare.infolist():
+        data = bare.read(entry)
+        if entry.filename == "AndroidManifest.xml":
+            # Of what changes without the activity being made anew, "assetsPaths" has no name for aapt2 yet:
+            # another wallpaper or theme of the system would end the app.
+            named, all = [n.to_bytes(4, "little") for n in (0x5000FFFF, 0xD000FFFF)]
+            assert data.count(named) == 1, "the manifest's configChanges are others than here"
+            data = data.replace(named, all)
+        z.writestr(entry, data)
+    for name in sys.argv[1:]:
+        z.write(name)
+P
+"$tools/zipalign" -f -p 4 "$out/all.apk" "$out/aligned.apk"
 # Without a key of ours (mobile/key.sh), one for trying things.
 key=${ANDROID_KEY:-$out/try.keystore}
 export ANDROID_KEY_PASS=${ANDROID_KEY_PASS:-android}

@@ -15,7 +15,7 @@
     <application android:label="Readest Native" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:hardwareAccelerated="true" android:largeHeap="true" android:supportsRtl="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:extractNativeLibs="true">
         <activity
             android:name=".ReadestActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density|locale|layoutDirection|fontScale"
+            android:configChanges="mcc|mnc|touchscreen|colorMode|grammaticalGender|fontWeightAdjustment|orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density|locale|layoutDirection|fontScale"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
