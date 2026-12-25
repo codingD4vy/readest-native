@@ -297,7 +297,7 @@ impl Readest {
             .child(
                 div().mt_3().flex().justify_end().gap_2()
                     .child(ui::plate("Cancel", t.base200, t.text, &t).on_click(cx.listener(|this, _, _, cx| this.end_naming(cx))))
-                    .child(ui::plate("Save", t.primary, t.base100, &t).on_click(cx.listener(|this, _, _, cx| this.save_naming(cx)))),
+                    .child(ui::plate("Save", t.primary, t.on_primary(), &t).on_click(cx.listener(|this, _, _, cx| this.save_naming(cx)))),
             );
         Some(self.panel(title, 448., body, cx))
     }

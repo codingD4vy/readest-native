@@ -127,7 +127,7 @@ impl Readest {
             .child(self.trail("Behavior", "Customize Toolbar", cx).mb_1().child(all).child(none))
             .child(div().mb_6().px_4().text_color(t.faint(0.7)).child("Drag tools between the rows to show or hide them and reorder the toolbar. You can also tap a tool to move it."))
             .child(div().px_4().mb_5().child(name("In toolbar")).child(div().flex().child(
-                zone().id("toolbar").border_1().border_color(if t.eink { t.text } else { t.faint(0.2) }).bg(crate::page::popup_color(&t)).raised(&t, 18., 40., 0.25).children(bar)
+                zone().id("toolbar").border_1().border_color(if t.eink { t.text } else { t.faint(0.2) }).bg(crate::page::popup_color(&t)).raised(&t, Styled::shadow_2xl).children(bar)
                     .when(empty, |el| el.child(div().px_1().text_sm().text_color(t.faint(0.5)).child("No tools, drag one here")))
                     .on_drop(cx.listener(|this, chip: &Chip, _, cx| this.move_tool(chip, None, cx))),
             )))

@@ -5,13 +5,13 @@ use crate::{
     Readest,
     shelf::COVER,
     theme::Theme,
-    ui::{self, Raised, icon},
+    ui::{Raised, big, icon, slim},
 };
 use gpui::{
     AnyElement, Background, Bounds, Context, FontWeight, ScrollHandle, Styled, Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient,
     point, prelude::*, px, size,
 };
-use readest_core::{bookshelves::Definition, shelf::Section};
+use readest_core::{bookshelves::Definition, shelf::{Item, Section}};
 use std::ops::Range;
 
 /// How a shelf shows its covers.
@@ -67,7 +67,24 @@ pub struct Row {
 /// What of a page turn's buttons is under a carousel.
 const STEPS: f32 = 56.;
 
-pub fn rows(sections: &[Section], columns: usize, cell: f32, add: bool, steps: bool) -> Vec<Row> {
+/// How wide the cover of a tile is. Tiles have 16 px around them, which the pointer lights up; on a phone they
+/// have 8 above and below, and 16 between one and the next.
+pub fn cover_in(cell: f32) -> f32 {
+    cell - if slim() { 16. } else { 32. }
+}
+
+/// How far in the text of the library begins.
+pub fn edge() -> f32 {
+    if slim() { 16. } else { 24. }
+}
+
+/// How far in its tiles do.
+fn side() -> f32 {
+    if slim() { 16. } else { 8. }
+}
+
+/// `under` is how high an item is without its cover: what is written of it.
+fn rows(sections: &[Section], columns: usize, cell: f32, add: bool, steps: bool, under: &dyn Fn(&Section, &Item) -> f32) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut top = 0.;
     let mut push = |section, line, height| {
@@ -76,22 +93,23 @@ pub fn rows(sections: &[Section], columns: usize, cell: f32, add: bool, steps: b
     };
     for (i, s) in sections.iter().enumerate() {
         let count = s.items.len();
-        let tile = (cell - 32.) * COVER + if s.shelf.cover_only == Some(true) { 32. } else { 71. };
+        let cover = cover_in(cell) * COVER + if slim() { 16. } else { 32. };
+        let tile = |of: &[Item]| cover + of.iter().map(|item| under(s, item)).fold(0., f32::max);
         if i > 0 {
             push(i, Line::Rule, if s.heading.is_some() { 9. } else { 13. });
         }
         if s.heading.is_some() {
-            push(i, Line::Heading, 40.);
+            push(i, Line::Heading, if slim() { 32. } else { 40. });
         }
         match s.layout.as_str() {
-            "carousel" => push(i, Line::Carousel, tile + if steps && count > columns { STEPS } else { 0. }),
-            "list" => (0..count).for_each(|n| push(i, Line::Item(n), 80. * COVER + 17.)),
+            "carousel" => push(i, Line::Carousel, tile(&s.items) + if steps && count > columns { STEPS } else { 0. }),
+            "list" => (0..count).for_each(|n| push(i, Line::Item(n), under(s, &s.items[n]).max(80. * COVER) + 17.)),
             _ => {
                 let add = add && i + 1 == sections.len();
                 let all = count + usize::from(add);
                 for first in (0..all).step_by(columns) {
                     let end = first + columns;
-                    push(i, Line::Tiles(first..end.min(count), add && end > count), tile);
+                    push(i, Line::Tiles(first..end.min(count), add && end > count), tile(&s.items[first.min(count)..end.min(count)]));
                 }
             }
         }
@@ -130,6 +148,28 @@ pub fn spine() -> impl IntoElement {
 }
 
 impl Readest {
+    pub fn rows(&self, sections: &[Section], (cell, columns): (f32, usize), add: bool, window: &Window) -> Vec<Row> {
+        rows(sections, columns, cell, add, add && self.steps(), &|s, item| self.under_cover(s, item, cover_in(cell), window))
+    }
+
+    /// How high what is written of an item is.
+    fn under_cover(&self, s: &Section, item: &Item, cover: f32, window: &Window) -> f32 {
+        let look = Look::of(&s.shelf);
+        match item {
+            _ if s.layout == "list" => match item {
+                // On a phone a title takes the lines it needs.
+                Item::Book(b) if slim() => {
+                    let more = b.series().is_some() as u8 as f32 * 24.;
+                    self.lines_of(&b.title, 16., crate::ui::wide() - 128., window) as f32 * 24. + 24. + more + 24. + 4. + big(15.)
+                }
+                _ => 0.,
+            },
+            _ if look.only => 0.,
+            Item::Book(b) if slim() => 8. + 16. * self.lines_of(&b.title, 12., cover, window).min(2) as f32 + if self.says_progress(b, look) { big(15.) } else { 0. },
+            _ => 24. + big(15.),
+        }
+    }
+
     /// One shelf below the other, in `scroll`.
     pub fn render_stream(&self, id: &'static str, sections: &[Section], rows: &[Row], scroll: &ScrollHandle, (high, cell): (f32, f32), inert: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -140,15 +180,15 @@ impl Readest {
             let look = Look { number: s.group_by == "series" && self.shelf.is_open() && s.layout == "grid", ..Look::of(&s.shelf) };
             let on = On { shelf: &s.shelf.id, by: &s.group_by, look, inert };
             let inside: AnyElement = match &row.line {
-                Line::Rule => div().mx_6().mt_1().h(px(1.)).bg(t.tint(t.text, 0.1)).into_any_element(),
+                Line::Rule => div().mx(px(edge())).mt_1().h(px(1.)).bg(t.tint(t.text, 0.1)).into_any_element(),
                 Line::Heading => {
                     let name = s.heading.clone().unwrap_or_default();
-                    div().px_6().pt_4().truncate().font_weight(FontWeight::SEMIBOLD).child(name).into_any_element()
+                    div().px(px(edge())).pt(px(if slim() { 8. } else { 16. })).truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(name).into_any_element()
                 }
                 Line::Carousel => self.render_carousel(s, on, cell, row.height, cx).into_any_element(),
                 Line::Tiles(range, add) => {
                     let tiles: Vec<_> = s.items[range.clone()].iter().map(|item| self.render_tile(item, cell, on, cx).into_any_element()).collect();
-                    div().px_2().flex().children(tiles).when(*add, |el| el.child(self.render_add_tile(cell, cx))).into_any_element()
+                    div().pl(px(side())).flex().children(tiles).when(*add, |el| el.child(self.render_add_tile(cell, cx))).into_any_element()
                 }
                 Line::Item(i) => self.render_line(&s.items[*i], on, cx).into_any_element(),
             };
@@ -184,7 +224,7 @@ impl Readest {
                 .aria_label(label)
                 .occlude()
                 .absolute()
-                .top(px((cell - 32.) * COVER / 2. + 1.))
+                .top(px(cover_in(cell) * COVER / 2. + if slim() { -7. } else { 1. }))
                 .map(|el| if forward { el.right_2() } else { el.left_2() })
                 .p_1()
                 .rounded_full()
@@ -192,7 +232,7 @@ impl Readest {
                 .border_color(t.text.opacity(0.1))
                 .hover(move |s| s.border_color(t.text.opacity(0.3)))
                 .bg(t.base100)
-                .shadow(ui::shadow(1., 2., 0.05))
+                .shadow_xs()
                 .cursor_pointer()
                 .invisible()
                 .group_hover("carousel", |s| s.visible())
@@ -203,7 +243,7 @@ impl Readest {
         div()
             .group("carousel")
             .relative()
-            .px_2()
+            .px(px(side()))
             .h(px(height))
             .child({
                 let mut strip = div().id(gpui::SharedString::from(format!("carousel {}{}", on.shelf, on.inert))).h(px(height)).overflow_x_scroll().track_scroll(&scroll);
@@ -251,7 +291,7 @@ impl Readest {
     /// Turns a page of the library, by key.
     pub fn turn_shelf(&mut self, forward: bool, window: &Window) {
         let (scroll, (_, cell, columns)) = (self.shelf.scroll.clone(), self.cells(window));
-        let rows = rows(&self.shelf.sections, columns, cell, true, self.steps());
+        let rows = self.rows(&self.shelf.sections, (cell, columns), true, window);
         let to = page(&rows, -f32::from(scroll.offset().y), f32::from(scroll.bounds().size.height), forward);
         scroll.set_offset(point(px(0.), px(-to.min(f32::from(scroll.max_offset().y)))));
     }
@@ -262,7 +302,7 @@ impl Readest {
 }
 
 fn turn(label: &'static str, does: &'static str, on: bool, t: &Theme) -> gpui::Stateful<gpui::Div> {
-    let el = div().id(does).role(gpui::Role::Button).aria_label(does).h_11().px_4().flex().items_center().rounded_lg().raised(t, 0., 0., 0.);
+    let el = div().id(does).role(gpui::Role::Button).aria_label(does).h_11().px_4().flex().items_center().rounded_lg().raised(t, Styled::shadow_none);
     el.font_weight(FontWeight::SEMIBOLD).child(label).map(|el| if on { el.cursor_pointer() } else { el.opacity(0.4) })
 }
 

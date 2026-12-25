@@ -5,19 +5,18 @@ use crate::{
     drags_window,
     field::{Field, Typed},
     find::Finding,
+    motion::Fade,
+    notes::Notes,
     reader::Reader,
     theme,
-    ui::{self, Scroll, icon},
+    ui::{self, Raised, Scroll, icon},
 };
-use gpui::{
-    Anchor, AnyElement, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, HighlightStyle, ListAlignment, ListState, SharedString,
-    StyledText, Window, div, list, prelude::*, px,
-};
+use gpui::{Anchor, AnyElement, Context, Entity, Focusable, FontWeight, ListAlignment, ListState, SharedString, Window, div, list, prelude::*, px};
 use readest_core::{
     cfi,
     epub::TocItem,
     library::Note,
-    reader::{Ask, Spot},
+    reader::Ask,
 };
 use std::{collections::HashSet, sync::Arc};
 
@@ -35,21 +34,22 @@ pub struct Side {
     listed: Vec<usize>,
     unfolded: HashSet<usize>,
     sorted: bool,
-    /// The rows of the notes, bookmarks or search results.
+    /// The rows of the search results.
     rows: ListState,
     pub searching: bool,
     pub field: Entity<Field>,
     pub finding: Finding,
-    /// Chapters of results or notes that are closed.
+    /// Chapters of results that are closed.
     closed: HashSet<usize>,
+    pub notes: Notes,
+    /// Another tab comes in.
+    comes: Fade,
 }
 
-#[derive(Clone)]
 enum Row {
     Chapter(usize, String, usize),
     Found(usize, usize),
     Count(usize),
-    Note(Box<Note>),
 }
 
 /// The entries of the contents that this one is under.
@@ -110,24 +110,30 @@ impl Side {
         })
         .detach();
         let list = || ListState::new(0, ListAlignment::Top, px(400.));
-        Self { tab: Tab::Contents, list: list(), listed: Vec::new(), unfolded: HashSet::new(), sorted: false, rows: list(), searching: false, field, finding: Finding::default(), closed: HashSet::new() }
+        Self { tab: Tab::Contents, list: list(), listed: Vec::new(), unfolded: HashSet::new(), sorted: false, rows: list(), searching: false, field, finding: Finding::default(), closed: HashSet::new(), notes: Notes::new(window, cx), comes: Fade::eased(0., true) }
     }
 
     /// The one after this.
-    pub fn next_tab(&mut self) {
-        self.show(match self.tab { Tab::Contents => Tab::Notes, Tab::Notes => Tab::Bookmarks, Tab::Bookmarks => Tab::Contents });
+    pub fn next_tab(&mut self, cx: &mut gpui::App) {
+        self.show(match self.tab { Tab::Contents => Tab::Notes, Tab::Notes => Tab::Bookmarks, Tab::Bookmarks => Tab::Contents }, cx);
     }
 
     /// False if something else was shown.
-    pub fn show_contents(&mut self) -> bool {
+    pub fn show_contents(&mut self, cx: &mut gpui::App) -> bool {
         let there = self.tab == Tab::Contents && !self.searching;
-        self.show(Tab::Contents);
+        self.show(Tab::Contents, cx);
         there
     }
 
-    pub fn show(&mut self, tab: Tab) {
+    pub fn show(&mut self, tab: Tab, cx: &mut gpui::App) {
+        if self.tab != tab {
+            // Without the time that Readest takes to have the last one go first.
+            self.comes = Fade::new(300.);
+            self.comes.show(true);
+            self.notes.leave(cx);
+        }
         (self.tab, self.searching) = (tab, false);
-        self.rows.reset(0);
+        self.noted();
     }
 
     /// The page turned; into another chapter, that comes into view.
@@ -167,59 +173,43 @@ impl Side {
         }
     }
 
+    /// The lists are of something else now.
     pub fn noted(&mut self) {
         self.rows.reset(0);
+        self.notes.stale();
     }
 
-    /// The notes in the book's order.
-    pub fn in_order(&self, r: &Reader) -> Vec<Note> {
-        let mut notes: Vec<Note> = r.notes.to_vec();
-        notes.sort_by(|a, b| match (a.cfi.is_empty(), b.cfi.is_empty()) {
-            (false, false) if !r.fixed => cfi::compare(&a.cfi, &b.cfi),
-            _ => a.page.unwrap_or(0.).total_cmp(&b.page.unwrap_or(0.)),
+    /// The notes in the book's order: which of the reader's each is.
+    pub fn in_order(r: &Reader) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..r.notes.len()).collect();
+        order.sort_by(|&a, &b| match (&r.notes[a], &r.notes[b]) {
+            (a, b) if !r.fixed && !a.cfi.is_empty() && !b.cfi.is_empty() => cfi::compare(&a.cfi, &b.cfi),
+            (a, b) => a.page.unwrap_or(0.).total_cmp(&b.page.unwrap_or(0.)),
         });
-        notes
+        order
     }
 
     /// The contents entry a note is under.
-    pub fn contents_of(&self, r: &Reader, note: &Note) -> Option<usize> {
-        let section = if r.fixed || note.cfi.is_empty() { note.page.map(|p| p as usize - 1) } else { cfi::section(&note.cfi) };
-        section.and_then(|s| self.entry(r, s))
+    /// ponytail: of entries that share a file, by their page numbers; a note on the page where one starts may be of the one before.
+    pub fn contents_of(r: &Reader, note: &Note) -> Option<usize> {
+        let section = if r.fixed || note.cfi.is_empty() { note.page.map(|p| p as usize - 1) } else { cfi::section(&note.cfi) }?;
+        let last = r.contents.iter().rposition(|c| c.section <= section)?;
+        let first = (0..last).rev().take_while(|&k| r.contents[k].section == section).last().unwrap_or(last);
+        let starts = |k: &usize| note.page.is_none_or(|p| r.numbers.get(*k).is_none_or(|n| *n as f64 <= p));
+        Some((first..=last).rev().find(starts).unwrap_or(first))
     }
 
-    fn entry(&self, r: &Reader, section: usize) -> Option<usize> {
-        r.contents.iter().rposition(|c| c.section <= section)
-    }
-
-    fn rows(&self, r: &Reader) -> Vec<Row> {
+    fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        if self.searching {
-            for (i, c) in self.finding.chapters.iter().enumerate() {
-                rows.push(Row::Chapter(i, c.label.clone(), c.found.len()));
-                if !self.closed.contains(&i) {
-                    rows.extend((0..c.found.len()).map(|k| Row::Found(i, k)));
-                }
+        for (i, c) in self.finding.chapters.iter().enumerate() {
+            rows.push(Row::Chapter(i, c.label.clone(), c.found.len()));
+            if !self.closed.contains(&i) {
+                rows.extend((0..c.found.len()).map(|k| Row::Found(i, k)));
             }
-            let count = self.finding.count();
-            if count > 0 && self.finding.task.is_none() {
-                rows.push(Row::Count(count));
-            }
-            return rows;
         }
-        let kind = if self.tab == Tab::Notes { "annotation" } else { "bookmark" };
-        let mut last = None;
-        let notes = self.in_order(r);
-        let notes: Vec<_> = notes.into_iter().filter(|n| n.kind == kind || kind == "annotation" && n.kind == "ink").collect();
-        for note in &notes {
-            let of = self.contents_of(r, note).unwrap_or(usize::MAX);
-            if last != Some(of) {
-                let count = notes.iter().filter(|n| self.contents_of(r, n).unwrap_or(usize::MAX) == of).count();
-                rows.push(Row::Chapter(of, r.contents.get(of).map(|c| c.label.clone()).unwrap_or_default(), count));
-                last = Some(of);
-            }
-            if !self.closed.contains(&of) {
-                rows.push(Row::Note(Box::new(note.clone())));
-            }
+        let count = self.finding.count();
+        if count > 0 && self.finding.task.is_none() {
+            rows.push(Row::Count(count));
         }
         rows
     }
@@ -229,7 +219,12 @@ impl Readest {
     pub fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set(|s| s.is_side_bar_visible = true);
         let Some(r) = &mut self.reader else { return };
-        (r.side.searching, r.side.closed) = (true, HashSet::new());
+        r.side.searching = true;
+        if r.side.tab == Tab::Notes {
+            r.side.notes.find.focus_handle(cx).focus(window, cx);
+            return cx.notify();
+        }
+        r.side.closed = HashSet::new();
         r.side.rows.reset(0);
         r.side.field.focus_handle(cx).focus(window, cx);
         r.side.field.update(cx, |f, cx| f.select_all(cx));
@@ -238,6 +233,10 @@ impl Readest {
     }
 
     pub fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // The notes have a search of their own.
+        if let Some(r) = self.reader.as_mut().filter(|r| r.side.tab == Tab::Notes) {
+            r.side.show(Tab::Contents, cx);
+        }
         self.show_search(window, cx);
         let Some(r) = &self.reader else { return };
         r.side.field.update(cx, |f, cx| f.set(text, cx));
@@ -246,7 +245,7 @@ impl Readest {
 
     pub fn render_side(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let search = self.reader.as_ref().is_some_and(|r| r.side.searching).then(|| self.render_search_bar(cx).into_any_element());
+        let search = self.reader.as_ref().is_some_and(|r| r.side.searching && r.side.tab != Tab::Notes).then(|| self.render_search_bar(cx).into_any_element());
         let r = self.reader.as_ref().expect("an open book");
         let side = &r.side;
         let pinned = self.settings.is_side_bar_pinned;
@@ -313,7 +312,7 @@ impl Readest {
                         })),
                 )),
         );
-        let hash = r.book.hash.clone();
+        let (hash, cover) = (r.book.hash.clone(), r.book.clone());
         let wide = if slim { f32::from(Self::room(window).width) } else { Self::panel_width(&self.settings.side_bar_width, window) };
         let card = div()
             .h(px(81.))
@@ -323,24 +322,34 @@ impl Readest {
             .items_center()
             .border_b_1()
             .border_color(t.base300.opacity(0.6))
-            .child(div().mr_4().child(self.render_cover(&r.book, ((wide - 24.) * 0.15).min(48.))))
+            .child(
+                // Cut off a bit above and below, where it is higher than its place.
+                div().id("View Book Cover").role(gpui::Role::Button).aria_label("View Book Cover").mr_4().flex_none().max_h_16().flex().items_center().overflow_hidden().rounded(px(2.)).raised(&t, Styled::shadow_md).cursor_pointer()
+                    .child(self.render_cover(&r.book, ((wide - 24.) * 0.15).min(48.)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.view_cover(&cover, window, cx))),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().line_clamp(2).font_weight(FontWeight::SEMIBOLD).child(r.book.title.clone()))
-                    .child(div().truncate().text_xs().line_height(px(16.)).child(r.book.author.clone())),
+                    .child(div().w(gpui::relative(0.9)).line_clamp(2).text_ellipsis().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(r.book.title.clone()))
+                    .child(div().truncate().text_xs().line_height(px(16.)).opacity(0.75).child(r.book.author.clone())),
             )
-            .child(ui::button("MdInfoOutline", 18., "Show Book Details", &t).mr(px(-4.)).on_click(cx.listener(move |this, _, _, cx| {
+            .child(ui::round("MdInfoOutline", 24., ui::big(18.), "Show Book Details", &t).bg(gpui::transparent_black()).on_click(cx.listener(move |this, _, _, cx| {
                 this.show_details(&hash, cx);
                 cx.notify();
             })));
         // Until something is looked for, the contents stay.
-        let results = searching && (side.finding.count() > 0 || side.finding.progress > 0. || side.finding.task.is_some());
+        let results = searching && side.tab != Tab::Notes && (side.finding.count() > 0 || side.finding.progress > 0. || side.finding.task.is_some());
         let body = match side.tab {
-            Tab::Contents if !results => self.render_contents(cx).into_any_element(),
-            _ => self.render_rows(window, cx).into_any_element(),
+            _ if results => self.render_rows(cx).into_any_element(),
+            Tab::Contents => self.render_contents(cx).into_any_element(),
+            _ => self.render_notes(cx).into_any_element(),
         };
+        let comes = if t.eink { 1. } else { side.comes.show_now() };
+        if comes < 1. {
+            window.request_animation_frame();
+        }
         let tab = |name: &'static str, label: &'static str, tab: Tab, cx: &mut Context<Self>| {
             let on = side.tab == tab;
             div()
@@ -367,7 +376,7 @@ impl Readest {
                     }
                     if let Some(r) = &mut this.reader {
                         r.bars |= on && slim;
-                        r.side.show(tab);
+                        r.side.show(tab, cx);
                     }
                     cx.notify();
                 }))
@@ -385,8 +394,8 @@ impl Readest {
             .child(header)
             .children(search)
             .child(card)
-            .child(div().relative().flex_1().min_h_0().child(body))
-            .when(!searching || slim, |el| {
+            .child(div().relative().flex_1().min_h_0().when(comes < 1., |el| el.opacity(comes)).child(body))
+            .when(!results, |el| {
                 el.child(
                     div()
                         .flex_none()
@@ -471,20 +480,19 @@ impl Readest {
         div().size_full().child(lines.size_full()).child(ui::scroll_bar("contents-bar", Scroll::List(state), ui::Bar::Plain))
     }
 
-    fn render_rows(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// What was found.
+    fn render_rows(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let r = self.reader.as_ref().expect("an open book");
-        let side = &r.side;
-        let rows = Arc::new(side.rows(r));
+        let side = &self.reader.as_ref().expect("an open book").side;
+        let rows = Arc::new(side.rows());
         let state = side.rows.clone();
         if state.item_count() != rows.len() {
             state.splice(state.item_count().min(rows.len())..state.item_count(), rows.len().saturating_sub(state.item_count()));
         }
         if rows.is_empty() {
-            return div().size_full().child(self.render_nothing(cx));
+            let text = if side.finding.task.is_some() || side.finding.problem.is_some() { "" } else { "No results found" };
+            return div().size_full().px_4().pt_8().text_center().text_color(t.faint(0.6)).child(text);
         }
-        let count = rows.iter().filter(|r| matches!(r, Row::Note(_))).count();
-        let notes = side.tab == Tab::Notes && !side.searching;
         let lines = list(
             state.clone(),
             cx.processor(move |this, i: usize, _, cx| match rows.get(i) {
@@ -492,37 +500,7 @@ impl Readest {
                 None => div().into_any_element(),
             }),
         );
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .when(notes, |el| {
-                el.child(div().h_10().flex_none().px_3().flex().items_center().text_xs().text_color(t.faint(0.6)).child(if count == 1 { "1 Annotation".into() } else { format!("{count} Annotations") }))
-            })
-            .child(div().relative().flex_1().min_h_0().child(lines.size_full()).child(ui::scroll_bar("rows-bar", Scroll::List(state), ui::Bar::Plain)))
-    }
-
-    fn render_nothing(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let r = self.reader.as_ref().expect("an open book");
-        let side = &r.side;
-        let middle = || div().size_full().px_4().flex().flex_col().items_center().justify_center().text_center();
-        if side.searching {
-            let text = if side.finding.task.is_some() || side.finding.problem.is_some() { "" } else { "No results found" };
-            return middle().justify_start().pt_8().text_color(t.faint(0.6)).child(text).into_any_element();
-        }
-        let (name, title) = if side.tab == Tab::Notes { ("PiHighlighterFill", "No Annotations") } else { ("RiBookmark3Line", "No Bookmarks") };
-        middle()
-            .child(icon(name, 96., t.faint(0.5)))
-            .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child(title))
-            .map(|el| {
-                if side.tab == Tab::Notes {
-                    el.child(div().mt_2().text_xs().text_color(t.faint(0.6)).child("Select text to highlight it."))
-                } else {
-                    el.child(ui::plate("Bookmark This Page", t.text, t.base100, &t).mt_4().h_9().on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark))))
-                }
-            })
-            .into_any_element()
+        div().relative().size_full().child(lines.size_full()).child(ui::scroll_bar("rows-bar", Scroll::List(state), ui::Bar::Plain))
     }
 
     fn render_row(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
@@ -557,84 +535,7 @@ impl Readest {
             }
             Row::Found(i, k) => self.render_found(*i, *k, cx),
             Row::Count(n) => div().px_2().py_2().text_center().text_xs().text_color(t.faint(0.6)).child(if *n == 1 { "1 result".into() } else { format!("{n} results") }).into_any_element(),
-            Row::Note(note) => self.render_note(note, cx),
         }
-    }
-
-    fn render_note(&self, note: &Note, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let (style, color) = (note.style.as_deref().unwrap_or("highlight"), theme::highlight(note.color.as_deref().unwrap_or("yellow")));
-        let (marked, drawn) = (note.kind == "annotation", note.kind == "ink");
-        let text = note.text.clone().filter(|t| !drawn || !t.is_empty()).unwrap_or_else(|| if drawn { "Drawing".into() } else { String::new() });
-        let whole = 0..text.len();
-        let look = match style {
-            "highlight" => HighlightStyle { background_color: Some(color.opacity(self.settings.highlight_opacity)), ..Default::default() },
-            _ => HighlightStyle {
-                underline: Some(gpui::UnderlineStyle { thickness: px(2.), color: Some(color.opacity(0.8)), wavy: style == "squiggly" }),
-                ..Default::default()
-            },
-        };
-        let words = if marked && !text.is_empty() { StyledText::new(text.clone()).with_highlights([(whole, look)]).into_any_element() } else { text.clone().into_any_element() };
-        let act = |name: &'static str, label: &'static str, color: gpui::Hsla| div().id(label).role(gpui::Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).cursor_pointer().hover(|s| s.opacity(0.6)).child(icon(name, 18., color));
-        let (go, id) = (note.id.clone(), note.id.clone());
-        let page = note.page.map(|p| format!("p {p:.0}")).unwrap_or_default();
-        let card: Div = div()
-            .flex()
-            .gap_2()
-            .child(div().size_5().flex_none().flex().items_center().justify_center().rounded_full().bg(t.text.opacity(0.1)).child(icon(
-                if drawn { "PiScribbleLoop" } else if !marked { "MdBookmarkBorder" } else if note.note.is_empty() { "PiHighlighterFill" } else { "PiNotePencil" },
-                12.,
-                t.faint(0.6),
-            )))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .when(!note.note.is_empty(), |el| el.child(div().mb_1().child(note.note.clone())))
-                    .child(div().line_clamp(3).text_ellipsis().when(!note.note.is_empty(), |el| el.pl_2().border_l_2().border_color(t.base300).text_xs()).child(words)),
-            );
-        div()
-            .id(SharedString::from(note.id.clone()))
-            .group("note")
-            .my_2()
-            .p_2()
-            .rounded_lg()
-            .bg(t.base100)
-            .cursor_pointer()
-            .hover(move |s| s.bg(t.base300.opacity(0.55)))
-            .child(card)
-            .child(
-                div()
-                    .mt_2()
-                    .h_5()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .text_xs()
-                    .text_color(theme::hsla(0x6b7280))
-                    .child(div().flex_1().truncate().child(page))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_4()
-                            .invisible()
-                            .group_hover("note", |s| s.visible())
-                            .when(marked, |el| {
-                                el.child(act("MdContentCopy", "Copy", t.text).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                                    this.say("Copied to clipboard", false, cx);
-                                })))
-                            })
-                            .child(act("MdDelete", "Delete", theme::hsla(0xef4444)).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.ask(Ask::Remove(id.clone()));
-                                cx.notify();
-                            }))),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Go(Spot::Note(go.clone())), cx)))
-            .into_any_element()
     }
 }
 

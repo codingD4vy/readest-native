@@ -134,6 +134,14 @@ fn quoted(text: &str) -> String {
     text.split('\n').map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
 }
 
+/// One note as it is copied: what is marked, what is noted, and the way back to it.
+pub fn copied(hash: &str, note: &Note, link_type: &str) -> String {
+    let link = if link_type == "web" { readwise::link(hash, note) } else { readwise::app_link(hash, note) };
+    let to = note.page.filter(|p| *p > 0.0).map_or("Open in Readest".into(), |p| format!("Page: {p}"));
+    let said = [note.text.as_deref().map(quoted), Some(format!("**Note**: {}", note.note)).filter(|_| !note.note.is_empty()), Some(format!("*[{to}]({link})*"))];
+    said.into_iter().flatten().filter(|s| s != "> ").collect::<Vec<_>>().join("\n\n")
+}
+
 impl Export {
     pub fn is_json(&self) -> bool {
         self.export_format == "json"

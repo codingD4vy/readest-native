@@ -50,6 +50,8 @@ pub enum Dialog {
     Stats,
     /// So many highlights are to go.
     Clear(usize),
+    /// A link in the book that leads out of it.
+    Web(String),
     /// Notes on their way out of the book, and in.
     Export(Box<crate::passing::Exporting>),
     Import,
@@ -210,7 +212,17 @@ impl Readest {
             Dialog::Rules => self.render_rules(cx)?,
             &Dialog::FlashFrom(saved) => self.render_flash_from(saved, cx),
             Dialog::Stats => return Some(self.render_stats(window, cx)),
-            &Dialog::Clear(count) => self.render_clear(count, cx),
+            &Dialog::Clear(count) => {
+                let message = format!("Are you sure to clear all {count} highlights and notes?");
+                self.asks("Clear Annotations", message, ("Confirm", theme::WARNING.map(theme::hsla)), cx, move |this, _, cx| {
+                    this.ask(readest_core::reader::Ask::ClearNotes);
+                    this.say(format!("Cleared {count} highlights and notes."), false, cx);
+                })
+            }
+            Dialog::Web(url) => {
+                let to = url.clone();
+                self.asks("Open External Link", url.clone(), ("Open", [self.theme.text, self.theme.base100]), cx, move |_, _, cx| cx.open_url(&to))
+            }
             Dialog::Code(code) => self.panel("Share as QR Code", 448., div().p_4().flex().justify_center().child(gpui::img(code.clone()).size(px(400.))), cx),
             Dialog::Export(_) => self.render_export(window, cx)?,
             Dialog::Share(s) => self.render_share(s, cx),
@@ -359,18 +371,19 @@ impl Readest {
         self.low(inside, cx)
     }
 
-    fn render_clear(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// Asks over the middle of the window before something is done.
+    fn asks(&self, title: &'static str, message: String, yes: (&'static str, [gpui::Hsla; 2]), cx: &mut Context<Self>, does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
         let t = self.theme;
-        let body = div().px_6().pb_6().flex().flex_col().gap_6().child(div().text_center().child(format!("Are you sure to clear all {count} highlights and notes?"))).child(
-            div().flex().justify_end().gap_2()
-                .child(ui::plate("Cancel", t.base200, t.text, &t).on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))))
-                .child(ui::plate("Confirm", theme::hsla(0xef4444), gpui::white(), &t).on_click(cx.listener(move |this, _, window, cx| {
-                    this.close_dialog(window, cx);
-                    this.ask(readest_core::reader::Ask::ClearNotes);
-                    this.say(format!("Cleared {count} highlights and notes."), false, cx);
-                }))),
-        );
-        self.panel("Clear Annotations", 448., body, cx)
+        let no = ui::cancel(&t).on_click(cx.listener(|this, _, window, cx| {
+            this.close_dialog(window, cx);
+            cx.notify();
+        }));
+        let yes = ui::answer(yes.0, yes.1, &t).on_click(cx.listener(move |this, _, window, cx| {
+            this.close_dialog(window, cx);
+            does(this, window, cx);
+            cx.notify();
+        }));
+        self.shade(cx).flex().items_center().justify_center().p_4().child(ui::alert(title, Some(message.into()), [], [no, yes], &t)).into_any_element()
     }
 
     fn render_delete(&self, books: &[String], device_only: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -405,41 +418,21 @@ impl Readest {
         };
         let message = format!("Are you sure to delete {}? Reading progress and notes come back if you add it again.", if n == 1 { "this book".into() } else { of(n) });
         let books = books.to_vec();
-        let inside = ui::dialog_box(576., &t)
-            .bg(t.base300)
-            .rounded_lg()
-            .p_4()
-            .gap_3()
-            .child(
-                div().flex().gap_3().child(icon("MdInfoOutline", 24., theme::hsla(0x00b5fb))).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().font_weight(FontWeight::MEDIUM).child(if device_only { "Confirm Removal" } else { "Confirm Deletion" }))
-                        .when(!device_only, |el| el.child(message)),
-                ),
-            )
-            .when(again > 0, |el| {
-                el.child(option("Remove from Cloud & Device", "Delete from your library, on every device and in the cloud.".into(), false, cx))
-                    .child(option("Remove from Device Only", format!("Remove the downloaded file of {} and keep it in the cloud.", of(again)), true, cx))
-            })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(ui::plate("Cancel", t.text, t.base100, &t).h_8().px_3().on_click(cx.listener(|this, _, window, cx| {
-                        this.close_dialog(window, cx);
-                        cx.notify();
-                    })))
-                    .child(ui::plate(if device_only { "Remove" } else { "Delete" }, theme::hsla(0xffbf00), theme::hsla(0x2b1d00), &t).h_8().px_3().on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            this.close_dialog(window, cx);
-                            this.delete_books(&books, device_only, cx);
-                            cx.notify();
-                        },
-                    ))),
-            );
+        let options = [
+            option("Remove from Cloud & Device", "Delete from your library, on every device and in the cloud.".into(), false, cx).into_any_element(),
+            option("Remove from Device Only", format!("Remove the downloaded file of {} and keep it in the cloud.", of(again)), true, cx).into_any_element(),
+        ];
+        let no = ui::cancel(&t).on_click(cx.listener(|this, _, window, cx| {
+            this.close_dialog(window, cx);
+            cx.notify();
+        }));
+        let yes = ui::answer(if device_only { "Remove" } else { "Delete" }, theme::WARNING.map(theme::hsla), &t).on_click(cx.listener(move |this, _, window, cx| {
+            this.close_dialog(window, cx);
+            this.delete_books(&books, device_only, cx);
+            cx.notify();
+        }));
+        let title = if device_only { "Confirm Removal" } else { "Confirm Deletion" };
+        let inside = ui::alert(title, (!device_only).then(|| message.into()), options.into_iter().filter(|_| again > 0), [no, yes], &t);
         self.low(inside, cx)
     }
 
@@ -586,7 +579,7 @@ fn pill(label: &'static str, color: gpui::Hsla) -> gpui::Stateful<Div> {
         .bg(color.opacity(0.15))
         .text_color(color)
         .font_weight(FontWeight::MEDIUM)
-        .shadow(ui::shadow(1., 2., 0.05))
+        .shadow_xs()
         .cursor_pointer()
         .hover(|s| s.opacity(0.8))
         .child(label)

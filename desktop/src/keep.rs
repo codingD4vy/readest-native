@@ -418,7 +418,7 @@ impl Readest {
             State::Working(_) => buttons,
             State::Idle => buttons.child(self.close_button("Cancel", cx)),
             _ => buttons.child(self.close_button("Close", cx)).when(matches!(state, State::Failed(_)), |el| {
-                el.child(ui::plate("Try Again", t.primary, t.base100, &t).flex_1().on_click(cx.listener(|this, _, _, cx| {
+                el.child(ui::plate("Try Again", t.primary, t.on_primary(), &t).flex_1().on_click(cx.listener(|this, _, _, cx| {
                     this.keep_is(State::Idle);
                     cx.notify();
                 })))
@@ -561,9 +561,9 @@ impl Readest {
                 )
             })
             .child(if done {
-                div().flex().gap_3().pt_2().child(self.close_button("Close", cx)).child(ui::plate("Restart App", t.primary, t.base100, &t).flex_1().on_click(cx.listener(|_, _, _, cx| cx.restart())))
+                div().flex().gap_3().pt_2().child(self.close_button("Close", cx)).child(ui::plate("Restart App", t.primary, t.on_primary(), &t).flex_1().on_click(cx.listener(|_, _, _, cx| cx.restart())))
             } else {
-                let start = ui::plate("Start Migration", t.primary, t.base100, &t).flex_1();
+                let start = ui::plate("Start Migration", t.primary, t.on_primary(), &t).flex_1();
                 let start = if ready { start.on_click(cx.listener(|this, _, _, cx| this.move_library(cx))) } else { start.opacity(0.4).cursor_default() };
                 div().flex().gap_3().pt_2().child(self.close_button("Cancel", cx)).child(start)
             });
@@ -755,7 +755,7 @@ impl Readest {
                             this.close_dialog(window, cx);
                             cx.notify();
                         })))
-                        .child(ui::plate(go, t.primary, t.base100, &t).px_5().font_weight(FontWeight::MEDIUM).on_click(cx.listener(|this, _, window, cx| {
+                        .child(ui::plate(go, t.primary, t.on_primary(), &t).px_5().font_weight(FontWeight::MEDIUM).on_click(cx.listener(|this, _, window, cx| {
                             this.submit_pin(window, cx);
                             cx.notify();
                         }))),

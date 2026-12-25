@@ -35,7 +35,7 @@ pub fn segment(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
         .cursor_pointer()
         .text_size(px(ui::em(11.9)))
         .font_weight(FontWeight::MEDIUM)
-        .when(on, |el| if t.eink { el.bg(t.text).text_color(t.base100) } else { el.bg(t.base300).raised(t, 1., 2., 0.05) })
+        .when(on, |el| if t.eink { el.bg(t.text).text_color(t.base100) } else { el.bg(t.base300).raised(t, Styled::shadow_xs) })
         .when(!on, |el| el.text_color(t.faint(0.6)).hover(move |s| s.text_color(text)))
 }
 
@@ -98,7 +98,7 @@ impl Readest {
                 .rounded_lg()
                 .bg(c.base100)
                 .text_color(c.text)
-                .raised(&t, 1., 3., 0.12)
+                .raised(&t, Styled::shadow_md)
                 .border_2()
                 .border_color(if on { c.text } else { gpui::transparent_black() })
                 .cursor_pointer()
@@ -184,7 +184,7 @@ impl Readest {
                 .rounded_lg()
                 .overflow_hidden()
                 .bg(t.base100)
-                .raised(&t, 1., 3., 0.12)
+                .raised(&t, Styled::shadow_md)
                 .cursor_pointer()
                 .children(picture.map(|p| canvas(|_, _, _| (), move |b, _, window, _| texture::lay(&p, "cover", b, window)).absolute().inset_0()))
                 .child(div().absolute().inset_0().rounded_lg().border_2().border_color(if on { t.text } else { t.base300 }))
@@ -319,7 +319,7 @@ impl Readest {
     fn named(&self, id: SharedString, name: String, plain: &'static str, cx: &mut Context<Self>, set: impl Fn(&mut Self, String) + Clone + 'static) -> Div {
         let t = self.theme;
         let field = self.label.as_ref().filter(|l| l.0 == id).map(|l| {
-            div().absolute().top(px(-34.)).left_1_2().ml(px(-52.)).w(px(104.)).h(px(26.)).px_1().py(px(4.)).line_height(px(16.)).rounded_md().border_1().border_color(t.base300).bg(t.base100).raised(&t, 4., 10., 0.15).text_xs().child(l.1.clone())
+            div().absolute().top(px(-34.)).left_1_2().ml(px(-52.)).w(px(104.)).h(px(26.)).px_1().py(px(4.)).line_height(px(16.)).rounded_md().border_1().border_color(t.base300).bg(t.base100).raised(&t, Styled::shadow_lg).text_xs().child(l.1.clone())
         });
         let (shown, color) = if name.is_empty() { (plain.to_owned(), t.faint(0.4)) } else { (name.clone(), t.faint(0.75)) };
         let button = div().id(id.clone()).role(gpui::Role::Button).aria_label(shown.clone()).max_w_full().truncate().text_xs().text_color(color).cursor_pointer().child(shown);

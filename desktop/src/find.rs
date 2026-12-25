@@ -16,6 +16,9 @@ use readest_core::{
 };
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
+/// What a button of the bar over the page does.
+pub type Step = Box<dyn Fn(&mut Readest, &mut Window, &mut Context<Readest>)>;
+
 /// A search in the book that is open.
 #[derive(Default)]
 pub struct Finding {
@@ -293,6 +296,7 @@ impl Readest {
             }
             (r.side.searching, r.side.finding) = (false, Finding::default());
             r.side.field.update(cx, |f, cx| f.set("", cx));
+            r.side.notes.find.update(cx, |f, cx| f.set("", cx));
             r.side.noted();
         }
         self.focus.focus(window, cx);
@@ -404,23 +408,32 @@ impl Readest {
     }
 
     /// The bar over the page with the way to the next result and the one before.
-    pub fn render_results_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let t = self.theme;
-        let r = self.reader.as_ref()?;
+    pub fn render_results_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let r = self.reader.as_ref().filter(|r| !r.near())?;
         let (finding, page) = (&r.side.finding, r.page.as_ref()?);
         let count = finding.count();
-        if count == 0 || r.near() {
+        if count == 0 {
             return None;
         }
-        let here = page.results;
         // The page with results before this one, and after it.
-        let before = here.map_or(finding.at, |h| h.0).checked_sub(1);
-        let after = Some(here.map_or(finding.at, |h| h.1) + 1).filter(|&i| i < count);
-        let at = here.map_or(finding.at, |h| h.0);
-        let chapter = finding.get(at).map(|f| f.0.label.clone()).filter(|l| !l.is_empty() && !self.settings.show_header);
-        let s = &self.settings;
-        let line = if s.show_footer && !r.fixed { s.margin_bottom_px } else { 0. };
-        let step = |name: &'static str, label: &'static str, to: Option<usize>, cx: &mut Context<Self>| {
+        let (first, last) = page.results.unwrap_or((finding.at, finding.at));
+        let step = |to: usize| -> Step { Box::new(move |this, _, cx| this.go_to_result(to, cx)) };
+        let (before, after) = (first.checked_sub(1).map(step), Some(last + 1).filter(|&i| i < count).map(step));
+        let chapter = finding.get(first).map(|f| f.0.label.clone()).unwrap_or_default();
+        let title = format!("Search results for '{}'", r.side.field.read(cx).text());
+        let list: Step = Box::new(|this, window, cx| this.show_search(window, cx));
+        let close: Step = Box::new(|this, window, cx| this.close_search(window, cx));
+        Some(self.steps_bar(title.into(), chapter, finding.progress, [("Previous Result", before), ("Next Result", after)], [("Show Search Results", list), ("Close Search", close)], cx))
+    }
+
+    /// The same bar for anything that has a list in the sidebar: how to go through it, back to it, and away.
+    pub fn steps_bar(
+        &self, title: SharedString, chapter: String, progress: f32, [before, after]: [(&'static str, Option<Step>); 2], [list, close]: [(&'static str, Step); 2], cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (t, s) = (self.theme, &self.settings);
+        let fixed = self.reader.as_ref().is_some_and(|r| r.fixed);
+        let line = if s.show_footer && !fixed { s.margin_bottom_px } else { 0. };
+        let step = |name: &'static str, (label, to): (&'static str, Option<Step>), cx: &mut Context<Self>| {
             div()
                 .id(label)
                 .role(gpui::Role::Button)
@@ -433,32 +446,32 @@ impl Readest {
                 .justify_center()
                 .rounded_full()
                 .bg(t.base200)
-                .raised(&t, 10., 15., 0.1)
+                .raised(&t, Styled::shadow_lg)
                 .map(|el| match to {
-                    Some(i) => el.cursor_pointer().hover(move |s| s.bg(t.base300)).on_click(cx.listener(move |this, _, _, cx| this.go_to_result(i, cx))),
+                    Some(to) => el.cursor_pointer().hover(move |s| s.bg(t.base300)).on_click(cx.listener(move |this, _, window, cx| to(this, window, cx))),
                     None => el.opacity(0.4),
                 })
-                .child(icon(name, 20., t.text))
+                .child(icon(name, ui::big(20.), t.text))
         };
-        let plain = |name: &'static str, size: f32, label: &'static str| {
-            div().id(label).role(gpui::Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).size_8().flex_none().flex().items_center().justify_center().cursor_pointer().child(icon(name, size, t.text))
+        let plain = |name: &'static str, size: f32, (label, does): (&'static str, Step), cx: &mut Context<Self>| {
+            div().id(label).role(gpui::Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).size_8().flex_none().flex().items_center().justify_center().cursor_pointer().child(icon(name, ui::big(size), t.text))
+                .on_click(cx.listener(move |this, _, window, cx| does(this, window, cx)))
         };
-        let term = r.side.field.read(cx).text().to_owned();
         let bar = div()
             .relative()
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
-            .gap_6()
+            .when(!self.slim, |el| el.gap_6())
             .overflow_hidden()
             .rounded_xl()
             .px_2()
             .py_1()
             .bg(t.base100)
-            .raised(&t, 10., 15., 0.1)
-            .child(div().absolute().top_0().bottom_0().left_0().w(relative(finding.progress)).bg(t.base200))
-            .child(plain("IoIosList", 20., "Show Search Results").on_click(cx.listener(|this, _, window, cx| this.show_search(window, cx))))
+            .raised(&t, Styled::shadow_lg)
+            .child(div().absolute().top_0().bottom_0().left_0().w(relative(progress)).bg(t.base200))
+            .child(plain("IoIosList", 20., list, cx))
             .child(
                 div()
                     .flex_1()
@@ -467,13 +480,13 @@ impl Readest {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(div().max_w_full().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(format!("Search results for '{term}'")))
-                    .children(chapter.map(|c| div().max_w_full().truncate().text_xs().text_color(t.faint(0.7)).child(c))),
+                    .child(div().max_w_full().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(title))
+                    .when(!chapter.is_empty() && (self.phone || !s.show_header), |el| el.child(div().max_w_full().truncate().text_xs().line_height(px(16.)).text_color(t.faint(0.7)).child(chapter))),
             )
-            .child(plain("IoMdCloseCircle", 16., "Close Search").on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))));
-        Some(div().absolute().left_0().right_0().bottom(px(line)).px_4().flex().justify_center().child(
-            div().occlude().h(px(52.)).max_w(px(768.)).min_w_0().flex().items_center().gap_2().child(step("MdChevronLeft", "Previous Result", before, cx)).child(bar).child(step("MdChevronRight", "Next Result", after, cx)),
-        ))
+            .child(plain("IoMdCloseCircle", 16., close, cx));
+        div().absolute().left_0().right_0().bottom(px(line)).px_4().flex().justify_center().child(
+            div().occlude().h(px(52.)).max_w(px(768.)).min_w_0().flex().items_center().gap_2().child(step("MdChevronLeft", before, cx)).child(bar).child(step("MdChevronRight", after, cx)),
+        ).into_any_element()
     }
 
     /// Something was typed for the library, or Enter was pressed.
@@ -684,7 +697,7 @@ impl Readest {
             .border_1()
             .border_color(t.base200)
             .bg(t.base100)
-            .raised(&t, 4., 12., 0.1)
+            .raised(&t, Styled::shadow_lg)
             .text_size(px(14.))
             .child(
                 div().min_h_11().px_3().flex().items_center().justify_between().border_b_1().border_color(t.base200).child(div().font_weight(FontWeight::MEDIUM).child("Search history")).child(

@@ -496,7 +496,7 @@ impl Readest {
                 None => el.opacity(0.5).cursor_default(),
             })
         };
-        let card = || div().rounded(px(16.)).bg(t.base300).raised(&t, 10., 15., 0.1).flex().items_center().gap_1();
+        let card = || div().rounded(px(16.)).bg(t.base300).raised(&t, Styled::shadow_lg).flex().items_center().gap_1();
         let settings = sizes.then(|| {
             div().absolute().bottom_full().left_0().right_0().mb_2().flex().justify_center().child(
                 card().px_4().py_2().text_sm()
@@ -610,7 +610,7 @@ impl Readest {
         let once = w.at_once(&s, heard.is_some());
 
         let pill = |id: &'static str| div().id(id).role(Role::Button).flex().items_center().gap(px(6.)).px_3().py(px(6.)).rounded_full().border_1().border_color(gray(0.2)).bg(gray(0.1)).text_sm().cursor_pointer().hover(|s| s.bg(gray(0.2)));
-        let list = |t: &theme::Theme| div().occlude().rounded(px(16.)).border_1().border_color(gray(0.2)).bg(t.base100).raised(t, 25., 50., 0.25).text_sm();
+        let list = |t: &theme::Theme| div().occlude().rounded(px(16.)).border_1().border_color(gray(0.2)).bg(t.base100).raised(t, Styled::shadow_2xl).text_sm();
         let menu = |name: &'static str| cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
             this.menu = Some(Menu::Choice(name.into()));
             cx.notify();

@@ -257,7 +257,7 @@ impl Readest {
         } else {
             div().absolute().inset_0()
                 .child(div().absolute().inset_0().occlude().bg(gpui::hsla(0., 0., 0., if t.eink { 0. } else { 0.2 })).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_notebook(cx))))
-                .child(div().absolute().top_0().bottom_0().right_0().raised(&t, 0., 24., 0.2).child(panel))
+                .child(div().absolute().top_0().bottom_0().right_0().raised(&t, Styled::shadow_2xl).child(panel))
                 .into_any_element()
         })
     }
@@ -289,7 +289,7 @@ impl Readest {
                     el.child(
                         div().px_3().pb_2().text_xs().line_height(px(18.)).child(text)
                             .when(!e.note.is_empty(), |el| el.child(div().mt_1().text_color(t.faint(0.7)).child(e.note.clone())))
-                            .child(div().flex().justify_end().child(small("Delete").child("Delete").on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Remove(gone.clone())))))),
+                            .child(div().flex().justify_end().child(small("Delete").child("Delete").on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Remove(vec![gone.clone()])))))),
                     )
                 })
                 .into_any_element()
@@ -336,7 +336,7 @@ impl Readest {
                 div().flex_none().min_h_8().flex().items_center().gap_2().text_xs()
                     .child(small("All notes").child(icon("PiNotePencil", 16., t.text)).child("All notes").on_click(cx.listener(|this, _, window, cx| {
                         if let Some(r) = &mut this.reader {
-                            r.side.show(crate::sidebar::Tab::Notes);
+                            r.side.show(crate::sidebar::Tab::Notes, cx);
                         }
                         this.set(|s| s.is_side_bar_visible = true);
                         if !this.settings.is_notebook_pinned || this.slim {

@@ -91,7 +91,7 @@ impl Readest {
                         r.bars = false;
                         r.side.searching = false;
                     }
-                    this.show_tab(Tab::Contents);
+                    this.show_tab(Tab::Contents, cx);
                     cx.notify();
                 })))
             })
@@ -242,7 +242,7 @@ impl Readest {
             },
         );
         let [first, last] = track.ends;
-        let bubble = div().size(px(high)).rounded_full().bg(t.base200).raised(&t, 4., 6., 0.1).flex().items_center().justify_center().text_xs().line_height(px(16.)).child(track.bubble);
+        let bubble = div().size(px(high)).rounded_full().bg(t.base200).raised(&t, Styled::shadow_md).flex().items_center().justify_center().text_xs().line_height(px(16.)).child(track.bubble);
         div().id(track.label).role(Role::Slider).aria_label(track.label).aria_numeric_value(f64::from(now)).relative().w_full().h(px(high)).flex_none().cursor_pointer()
             .child(under.absolute().inset_0())
             .child(div().absolute().inset_0().px_6().flex().items_center().justify_between().child(first).child(last))

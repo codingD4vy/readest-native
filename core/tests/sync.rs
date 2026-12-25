@@ -112,7 +112,7 @@ impl Reading {
             let Ok(told) = self.told.recv_timeout(end.saturating_duration_since(Instant::now())) else { panic!("waited in vain for {what}") };
             match &told {
                 Tell::Failed(e) => panic!("{e}"),
-                Tell::Moved(at, of) => {
+                Tell::Moved(at, of, _) => {
                     lock(&self.library).read(&self.hash, (*at, *of));
                     let _ = self.changed.send(Do::Changed);
                 }

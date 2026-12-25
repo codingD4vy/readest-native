@@ -191,7 +191,7 @@ impl Readest {
     fn connects(&self, ready: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let busy = self.joining.as_ref().is_some_and(|f| f.busy);
-        div().flex().justify_end().child(ui::plate(if busy { "Connecting…" } else { "Connect" }, t.primary, t.base100, &t).px_5().when(busy || !ready, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| this.connect(cx))))
+        div().flex().justify_end().child(ui::plate(if busy { "Connecting…" } else { "Connect" }, t.primary, t.on_primary(), &t).px_5().when(busy || !ready, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| this.connect(cx))))
     }
 
     fn disconnects(&self, cx: &mut Context<Self>, does: fn(&mut Self)) -> Div {

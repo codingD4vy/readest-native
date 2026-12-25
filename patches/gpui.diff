@@ -1,0 +1,44 @@
+--- gpui/src/elements/text.rs
++++ gpui/src/elements/text.rs
+@@ -713,6 +713,18 @@
+             let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
+             if let Some(max_lines) = text_style.line_clamp
+                 && let Some(wrap_width) = wrap_width
++                && window
++                    .text_system()
++                    .shape_text(text.clone(), font_size, &runs, Some(wrap_width), None)
++                    .log_err()
++                    .is_some_and(|lines| {
++                        lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>() <= max_lines
++                    })
++            {
++                // The same goes for text that takes no more lines than it may.
++                (text.clone(), Cow::Borrowed(runs.as_slice()))
++            } else if let Some(max_lines) = text_style.line_clamp
++                && let Some(wrap_width) = wrap_width
+             {
+                 line_wrapper.truncate_wrapped_line(
+                     text.clone(),
+--- gpui/src/text_system/line_layout.rs
++++ gpui/src/text_system/line_layout.rs
+@@ -448,7 +448,8 @@
+             let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
+             let width = next_x - last_boundary_x;
+ 
+-            if width > wrap_width && boundary > last_boundary {
++            // As in CSS, a space at the end of a line takes no room.
++            if byte != b' ' && width > wrap_width && boundary > last_boundary {
+                 // When used line_clamp, we should limit the number of lines.
+                 if let Some(max_lines) = max_lines
+                     && boundaries.len() >= max_lines.saturating_sub(1)
+--- gpui/src/text_system/line_wrapper.rs
++++ gpui/src/text_system/line_wrapper.rs
+@@ -445,7 +445,7 @@
+ 
+             if line < max_lines - 1 {
+                 // Before the last line: replicate wrap_line's boundary logic.
+-                if width > wrap_width && ix > last_wrap_ix {
++                if width > wrap_width && ix > last_wrap_ix && grapheme != " " {
+                     if let (None, Some(first_nw)) = (indent, first_non_whitespace_ix) {
+                         indent = Some(
+                             Self::MAX_INDENT.min(first_nw.saturating_sub(last_wrap_ix) as u32),

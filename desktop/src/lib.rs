@@ -24,6 +24,7 @@ mod lookup;
 mod media;
 mod motion;
 mod notebook;
+mod notes;
 mod page;
 mod passing;
 mod proofread;
@@ -84,6 +85,8 @@ pub enum Menu {
     App,
     Page,
     Book,
+    /// What the notes in the sidebar are narrowed down by.
+    Notes,
     Delete,
     More,
     Choice(SharedString),
@@ -109,6 +112,16 @@ pub enum Pull {
     Ruler(f32, f32),
     /// A sheet by its handle.
     Sheet,
+}
+
+/// A message for a while.
+struct Toast {
+    message: SharedString,
+    failed: bool,
+    /// Its time is over.
+    goes: bool,
+    fade: motion::Fade,
+    _gone: Task<()>,
 }
 
 pub struct Transfer {
@@ -182,7 +195,7 @@ pub struct Readest {
     /// Since when the dialog is there, and the one that is going.
     came: Option<(std::mem::Discriminant<Dialog>, std::time::Instant)>,
     going: Option<(Dialog, std::time::Instant)>,
-    toast: Option<(SharedString, bool, Task<()>)>,
+    toast: Option<Toast>,
     /// The PIN is asked for before anything else.
     lock: Option<keep::Pin>,
     pub voices: voices::Shelf,
@@ -327,15 +340,20 @@ impl Readest {
 
     /// A message for a few seconds; a failure stays longer.
     pub fn say(&mut self, message: impl Into<SharedString>, failed: bool, cx: &mut Context<Self>) {
-        let time = Duration::from_secs(if failed { 8 } else { 3 });
+        let time = Duration::from_secs(if failed { 5 } else { 3 });
         let gone = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(time).await;
-            let _ = this.update(cx, |this, cx| {
-                this.toast = None;
-                cx.notify();
-            });
+            for (time, goes) in [(time, true), (Duration::from_millis(300), false)] {
+                cx.background_executor().timer(time).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.toast.iter_mut().for_each(|t| t.goes = goes);
+                    if !goes {
+                        this.toast = None;
+                    }
+                    cx.notify();
+                });
+            }
         });
-        self.toast = Some((message.into(), failed, gone));
+        self.toast = Some(Toast { message: message.into(), failed, goes: false, fade: motion::Fade::new(300.), _gone: gone });
         cx.notify();
     }
 
@@ -656,33 +674,52 @@ impl Readest {
         })
     }
 
-    fn render_toast(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let t = &self.theme;
-        let adding = || (self.adding > 0).then(|| (format!("Importing {} books…", self.adding).into(), false));
-        let wanted = || self.wanted.as_ref().map(|_| ("Downloading book…".into(), false));
-        let (message, failed): (SharedString, bool) = self.toast.as_ref().map(|t| (t.0.clone(), t.1)).or_else(adding).or_else(wanted)?;
+    fn render_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (t, slim) = (self.theme, self.slim);
+        let wide = f32::from(Self::room(window).width);
+        let said = self.toast.as_mut().map(|t| (t.message.clone(), t.failed, t.fade.show(!t.goes)));
+        let adding = || (self.adding > 0).then(|| (format!("Importing {} books…", self.adding).into(), false, (1., false)));
+        let wanted = || self.wanted.as_ref().map(|_| ("Downloading book…".into(), false, (1., false)));
+        let (message, failed, (shown, moves)): (SharedString, bool, (f32, bool)) = said.or_else(adding).or_else(wanted)?;
+        if moves && !t.eink {
+            window.request_animation_frame();
+        }
+        let front = if failed && !t.eink { gpui::white() } else { t.text };
+        let words = div().map(|el| match (failed, slim) {
+            (false, _) => el.max_w(px(wide * if slim { 0.6 } else { 0.8 })).truncate(),
+            (true, true) => el.min_w(px(wide * 0.6)).max_w(px(wide * 0.8)),
+            (true, false) => el.min_w(px(160.)).max_w(px(320.)),
+        });
         let card = div()
             .id("toast")
             .role(gpui::Role::Alert)
             .aria_label(message.clone())
             .occlude()
+            .max_w(px((wide - 32.).min(640.)))
             .px_5()
             .py_4()
+            .flex()
+            .items_center()
+            .gap_3()
             .rounded(px(16.))
-            .raised(&t, 16., 40., 0.3)
+            .bg(if t.eink { t.base100 } else { t.base200 })
+            .when(failed && !t.eink, |el| el.bg(gpui::linear_gradient(90., gpui::linear_color_stop(theme::hsla(0xef4444), 0.), gpui::linear_color_stop(theme::hsla(0xf43f5e), 1.))))
+            .raised(&t, Styled::shadow_2xl)
+            .text_color(front)
             .font_weight(FontWeight::MEDIUM)
+            .map(|el| if slim { el.text_size(px(16.)).line_height(px(22.)) } else { el.text_size(px(14.)).line_height(px(19.25)) })
+            .when(!t.eink, |el| el.opacity(shown))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toast = None;
                 cx.notify();
             }))
-            .child(message);
-        Some(if failed {
-            let red = theme::hsla(0xef4444);
-            div().absolute().top(px(52.)).right_4().child(card.max_w(px(360.)).bg(red).text_color(theme::hsla(0xffffff)))
-        } else {
-            let place = div().absolute().inset_0().flex().items_center().justify_center();
-            place.child(card.max_w(px(560.)).bg(t.base300).text_color(t.text))
+            .child(ui::icon(if failed { "ToastError" } else { "ToastInfo" }, 20., front))
+            .child(words.child(message));
+        let place = div().absolute().left_0().right_0().flex();
+        Some(match failed {
+            true => place.top(px(60.)).map(|el| if slim { el.justify_center() } else { el.pr_4().justify_end() }).child(card),
+            false => place.top_0().bottom_0().items_center().justify_center().child(card),
         })
     }
 }
@@ -806,7 +843,7 @@ impl Render for Readest {
         self.picked(cx);
         let t = self.theme;
         if let Some(e) = lock(&self.library).failure() {
-            self.toast = Some((e.into(), true, Task::ready(())));
+            self.toast = Some(Toast { message: e.into(), failed: true, goes: false, fade: motion::Fade::eased(0., true), _gone: Task::ready(()) });
         }
         // While a book is open, if the reader wants that.
         if (self.settings.screen_wake_lock && self.reader.is_some()) != self.awake.is_some() {
@@ -820,7 +857,9 @@ impl Render for Readest {
         }
         let frame = Self::frame(window);
         self.measure(window);
-        window.set_client_inset(px(SHADOW));
+        // Menus keep away from the window's edge by that much more.
+        let framed = !phone() && frame != Edges::default();
+        window.set_client_inset(px(if framed { SHADOW } else { 0. }));
         self.hush();
         if self.sheet.moves() {
             window.request_animation_frame();
@@ -859,7 +898,7 @@ impl Render for Readest {
                     cx.notify();
                 })))
             })
-            .children(self.render_toast(cx))
+            .children(self.render_toast(window, cx))
             // Over all, so that nothing else hears of the pointer.
             .when_some(self.pull, |el, pull| {
                 el.child(
@@ -905,7 +944,6 @@ impl Render for Readest {
                 )
             });
         let app = app.child(ui::fingers_move());
-        let framed = !phone() && frame != Edges::default();
         #[cfg(target_os = "android")]
         {
             use gpui_mobile::{StatusBarContentStyle::{Dark, Light}, SystemChromeStyle};
@@ -948,7 +986,7 @@ impl Render for Readest {
                         }
                     })
             })
-            .child(app.when(framed, |el| el.shadow(ui::shadow(0., 8., 0.35))))
+            .child(app.when(framed, |el| el.shadow(vec![gpui::BoxShadow::new(px(0.), px(0.), gpui::hsla(0., 0., 0., 0.35)).blur_radius(px(8.))])))
     }
 }
 

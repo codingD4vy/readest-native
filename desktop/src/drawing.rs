@@ -243,7 +243,7 @@ impl Readest {
                     d.options = false;
                 }
             });
-            div().occlude().absolute().bottom(px(FOOTER + 8.)).left_3().px_3().py_2().rounded(px(16.)).bg(t.base100).raised(&t, 3., 8., 0.15).flex().flex_col().gap_3()
+            div().occlude().absolute().bottom(px(FOOTER + 8.)).left_3().px_3().py_2().rounded(px(16.)).bg(t.base100).raised(&t, Styled::shadow_md).flex().flex_col().gap_3()
                 .when(!t.negative, |el| el.child(colors))
                 .child(self.width_slider(at, cx))
         });
@@ -300,7 +300,7 @@ impl Readest {
             let left = (room.x + (room.width - WIDE) / 2.).clamp(8., (r.style.width - WIDE - 8.).max(8.));
             let above = room.y - 44. - 8.;
             let top = if above >= 8. { above } else { room.y + room.height + 8. }.min(r.style.height - FOOTER - 60.).max(8.);
-            div().occlude().absolute().left(px(left)).top(px(top)).h(px(44.)).px_3().flex().items_center().gap_2().rounded(px(16.)).bg(t.base100).raised(&t, 3., 8., 0.15)
+            div().occlude().absolute().left(px(left)).top(px(top)).h(px(44.)).px_3().flex().items_center().gap_2().rounded(px(16.)).bg(t.base100).raised(&t, Styled::shadow_md)
                 .when(!t.negative, |el| el.child(self.ink_colors(p.marker, p.color.as_deref(), cx, |this, color| this.ask(Ask::ColorInk(color.into())))))
                 .child(delete(&t).on_click(cx.listener(|this, _, _, _| this.ask(Ask::RemoveInk))))
         });

@@ -12,7 +12,7 @@ use crate::{
     sidebar::{Side, Tab},
     status,
     theme::{self, Theme, bytes},
-    ui::{self, Raised, icon, item, rule, shadow},
+    ui::{self, Raised, icon, item, rule},
 };
 use futures::{StreamExt, channel::mpsc as news};
 use gpui::{
@@ -79,6 +79,8 @@ pub struct Reader {
     pub printed: bool,
     pub languages: Vec<String>,
     pub notes: Arc<Vec<Note>>,
+    /// The CFI of where the reader is.
+    pub place: String,
     pub page: Option<Arc<Shot>>,
     pub style: PageStyle,
     /// What the pointer is on.
@@ -219,7 +221,7 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), page: None, style, under: Under::Nothing, reached: None,
+            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
             bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
@@ -394,6 +396,7 @@ impl Readest {
             }
             Tell::Numbers { contents, ticks } => {
                 (r.numbers, r.ticks) = (Arc::new(contents), Arc::new(ticks));
+                r.side.notes.stale();
                 if self.settings.sorted_t_o_c {
                     let (all, numbers) = (r.contents.clone(), r.numbers.clone());
                     r.side.turned(r.page.as_ref().and_then(|p| p.contents), true, &all, &numbers);
@@ -480,14 +483,15 @@ impl Readest {
             Tell::Highlight(id) => (r.chosen, r.reading, r.writing) = (Some(id), false, None),
             Tell::Blank(x) => self.clicked(x),
             Tell::Under(under) => r.under = under,
-            Tell::Web(url) => cx.open_url(&url),
+            Tell::Web(url) => self.dialog = Some(Dialog::Web(url)),
             Tell::Notes(notes) => {
                 r.notes = Arc::new(notes);
                 r.side.noted();
                 self.notes_changed(cx);
                 self.read_notebook(cx);
             }
-            Tell::Moved(at, of) => {
+            Tell::Moved(at, of, place) => {
+                r.place = place;
                 let hash = r.book.hash.clone();
                 r.book.progress = Some((at, of));
                 lock(&self.library).read(&hash, (at, of));
@@ -573,7 +577,7 @@ impl Readest {
         let (style, color) = (self.settings.highlight_style.clone(), self.settings.highlight_styles.get(&self.settings.highlight_style).cloned().unwrap_or_else(|| "yellow".into()));
         match id {
             "onSwitchSideBar" => {
-                r.side.next_tab();
+                r.side.next_tab(cx);
                 self.set(|s| s.is_side_bar_visible = true);
             }
             "onReloadPage" => self.ask(Ask::Reload),
@@ -582,7 +586,7 @@ impl Readest {
             "onToggleNotebook" => self.toggle_notebook(cx),
             "onToggleSideBar" => self.set(|s| s.is_side_bar_visible = !s.is_side_bar_visible),
             "onOpenTableOfContents" => {
-                let there = r.side.show_contents();
+                let there = r.side.show_contents(cx);
                 self.set(|s| s.is_side_bar_visible = !(there && s.is_side_bar_visible));
             }
             "onShowSearchBar" if !some => self.show_search(window, cx),
@@ -918,6 +922,9 @@ impl Readest {
         if std::mem::replace(&mut r.listening.shows, shows) != shows {
             r.ask(Ask::Aloud(readest_core::reader::Aloud::Shows(shows.0, shows.1)));
         }
+        if !self.settings.is_side_bar_visible {
+            r.side.notes.leave(cx);
+        }
         if r.glide.rolls() {
             let step = r.glide.step();
             r.ask(if r.note().is_some() { Ask::ScrollNote(step) } else { Ask::Scroll(0., step) });
@@ -984,7 +991,7 @@ impl Readest {
             .children(self.render_footnote(cx))
             .when(!selecting, |el| el.children(self.render_popup(cx)))
             .children(self.render_over(window, cx))
-            .when(!drawing, |el| el.children(self.render_way_back(cx)).children(self.render_results_bar(cx)))
+            .when(!drawing, |el| el.children(self.render_way_back(cx)).children(self.render_results_bar(cx).or_else(|| self.render_notes_steps(cx))))
             .children(self.render_dock(cx))
             .when(shown > 0., |el| {
                 el.child(div().absolute().inset_0().opacity(shown).child(self.render_header(window, cx)).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
@@ -1025,7 +1032,7 @@ impl Readest {
                             }),
                         ),
                     )
-                    .child(div().absolute().top_0().bottom_0().left_0().raised(&t, 0., 24., 0.2).child(side))
+                    .child(div().absolute().top_0().bottom_0().left_0().raised(&t, Styled::shadow_2xl).child(side))
                 })
             }
         })
@@ -1199,7 +1206,7 @@ impl Readest {
             .bg(t.base300)
             .border_1()
             .border_color(t.faint(0.1))
-            .raised(&t, 1., 3., 0.1)
+            .raised(&t, Styled::shadow_xs)
             .child(button("FiMinus", "Slower", speed > SLOWEST, cx, |this| pace(this, -PACE)))
             .child(div().min_w(px(56.)).flex().justify_center().font_weight(FontWeight::MEDIUM).child(format!("{speed:.0}%")))
             .child(button("FiPlus", "Faster", speed < FASTEST, cx, |this| pace(this, PACE)))
@@ -1238,7 +1245,7 @@ impl Readest {
         let t = self.theme;
         let button = |name: &'static str, label: &'static str, ask: fn() -> Ask, cx: &mut Context<Self>| {
             div().id(label).role(gpui::Role::Button).aria_label(label).occlude().size(px(80.)).flex().items_center().justify_center().cursor_pointer()
-                .child(div().size_12().rounded_full().bg(t.base100.opacity(0.9)).raised(&t, 10., 15., 0.1).flex().items_center().justify_center().child(ui::icon(name, 24., t.text)))
+                .child(div().size_12().rounded_full().bg(t.base100.opacity(0.9)).raised(&t, Styled::shadow_lg).flex().items_center().justify_center().child(ui::icon(name, 24., t.text)))
                 .on_click(cx.listener(move |this, _, _, _| this.ask(ask())))
         };
         let side = || div().absolute().top_1_2().mt(px(-40.)).flex().items_center().gap_1();
@@ -1308,7 +1315,7 @@ impl Readest {
             .px(px(if self.beside(window) > 0. || self.slim { 22. } else { 12. }))
             .pr_4()
             .bg(t.base100)
-            .map(|el| if t.eink { el.border_b_1().border_color(t.text) } else { el.shadow(shadow(1., 2., 0.05)) })
+            .map(|el| if t.eink { el.border_b_1().border_color(t.text) } else { el.shadow_xs() })
             .flex()
             .items_center()
             .when(Self::room(window).width >= px(640.) && self.page_room(window) >= 350., |el| {
@@ -1589,7 +1596,7 @@ impl Readest {
             .h(px(FOOTER))
             .px_4()
             .bg(t.base100)
-            .map(|el| if t.eink { el.border_t_1().border_color(t.text) } else { el.shadow(shadow(-1., 2., 0.05)) })
+            .map(|el| if t.eink { el.border_t_1().border_color(t.text) } else { el.shadow_xs() })
             .overflow_x_scroll()
             .flex()
             .items_center()
@@ -1787,16 +1794,16 @@ impl Readest {
                     .rounded(px(12.))
                     .bg(t.base200)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .raised(&t, 10., 15., 0.12)
+                    .raised(&t, Styled::shadow_lg)
                     .child(div().id("way back").px_3().max_w(px(420.)).truncate().cursor_pointer().child(label).on_click(go))
                     .child(div().id("wave").px_2().cursor_pointer().child(icon("MdClose", 18., t.text)).on_click(close)),
             ),
         )
     }
 
-    pub fn show_tab(&mut self, tab: Tab) {
+    pub fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if let Some(r) = &mut self.reader {
-            r.side.show(tab);
+            r.side.show(tab, cx);
         }
         self.set(|s| s.is_side_bar_visible = true);
     }

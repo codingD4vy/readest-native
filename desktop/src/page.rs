@@ -391,7 +391,7 @@ impl Readest {
                         .border_1()
                         .border_color(t.faint(0.2))
                         .bg(fore)
-                        .raised(&t, 18., 40., 0.25)
+                        .raised(&t, Styled::shadow_2xl)
                         .child(text.size_full()),
                 )
                 .child(if above { arrow.bottom(px(-6.)) } else { arrow.top(px(-6.)) })
@@ -612,7 +612,7 @@ impl Readest {
                         if let Some(r) = &mut this.reader
                             && let Some(id) = r.chosen.take()
                         {
-                            r.ask(Ask::Remove(id));
+                            r.ask(Ask::Remove(vec![id]));
                         }
                         cx.notify();
                     }))
@@ -726,7 +726,7 @@ fn card(back: Hsla, line: Hsla, t: &Theme) -> Div {
         .border_1()
         .border_color(line)
         .bg(back)
-        .raised(t, 18., 40., 0.25)
+        .raised(t, Styled::shadow_2xl)
         .text_size(px(14.))
         .font_weight(FontWeight::NORMAL)
 }

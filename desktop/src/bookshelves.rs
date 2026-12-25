@@ -6,7 +6,6 @@ use crate::{
     Readest,
     dialogs::Dialog,
     field::{Field, Typed},
-    stream,
     theme::{self, Theme},
     ui::{self, Raised, card, icon, row, switch},
 };
@@ -46,7 +45,7 @@ struct Dragged(String, SharedString, Theme);
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = self.2;
-        div().h_11().px_4().flex().items_center().rounded_lg().bg(t.base200).text_color(t.text).text_size(px(14.)).font_family("Inter").font_weight(FontWeight::SEMIBOLD).raised(&t, 4., 12., 0.2).child(self.1.clone())
+        div().h_11().px_4().flex().items_center().rounded_lg().bg(t.base200).text_color(t.text).text_size(px(14.)).font_family("Inter").font_weight(FontWeight::SEMIBOLD).raised(&t, Styled::shadow_lg).child(self.1.clone())
     }
 }
 
@@ -254,7 +253,7 @@ impl Readest {
         let left = div().relative().flex_1().min_w_0().min_h_0().child(left).child(ui::scroll_bar("shelf-settings-bar", ui::Scroll::Area(m.settings.clone()), ui::Bar::Pages));
         let across = f32::from(room.width) - 48.;
         let pane = if wide { ((across - 24.) / 2.).floor() } else { across };
-        let body = div().flex_1().min_h_0().px_6().pb_6().pt_2().flex().map(|el| if wide { el.gap_6() } else { el.flex_col().gap_4() }).child(left).child(self.render_preview(m, now, pane, room.height.into(), cx));
+        let body = div().flex_1().min_h_0().px_6().pb_6().pt_2().flex().map(|el| if wide { el.gap_6() } else { el.flex_col().gap_4() }).child(left).child(self.render_preview(m, now, pane, room.height.into(), window, cx));
         div()
             .absolute()
             .inset_0()
@@ -588,7 +587,7 @@ impl Readest {
         div().relative().child(ui::input(field, &t).w_full()).children(menu)
     }
 
-    fn render_preview(&self, m: &Manager, now: &Shelf, across: f32, high: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_preview(&self, m: &Manager, now: &Shelf, across: f32, high: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let (books, matching) = m.shown.as_ref().map_or((0, 0), |s| (s.1, s.2));
         let body = match m.shown.as_ref().filter(|s| !s.0.items.is_empty()) {
@@ -597,7 +596,7 @@ impl Readest {
                 let columns = self.columns(across * 2.);
                 let cell = ((across - 18.) / columns as f32).floor();
                 let one = std::slice::from_ref(section);
-                self.render_stream("preview", one, &stream::rows(one, columns, cell, false, false), &m.preview, (high, cell), true, cx).into_any_element()
+                self.render_stream("preview", one, &self.rows(one, (cell, columns), false, window), &m.preview, (high, cell), true, cx).into_any_element()
             }
             None => div().px_4().py_8().text_color(t.faint(0.6)).child(format!("No books in {}", now.definition.title())).into_any_element(),
         };

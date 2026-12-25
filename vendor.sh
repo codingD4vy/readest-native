@@ -20,4 +20,8 @@ cp -R "$T/taffy/src" "$T/taffy/Cargo.toml" "$T/taffy/LICENSE" "$T/taffy/README.m
 curl -sSfL https://static.crates.io/crates/parley/parley-0.12.0.crate -o "$T/parley.crate"
 echo "61bd0c0c1737f0b3d3726dc06b225083af213b61913e4fbae1670613a106c6ce  $T/parley.crate" | sha256sum -c --quiet -
 tar xzf "$T/parley.crate" -C "$T"; mkdir vendor/parley; cp -R "$T/parley-0.12.0/src" "$T/parley-0.12.0/Cargo.toml" "$T"/parley-0.12.0/LICENSE* vendor/parley/
-for t in ${PATCHES:-blitz stylo taffy blitz-text blitz-files parley}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+# And GPUI: a space at the end of a line takes no room, as in CSS.
+curl -sSfL https://static.crates.io/crates/gpui/gpui-0.3.0.crate -o "$T/gpui.crate"
+echo "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c  $T/gpui.crate" | sha256sum -c --quiet -
+tar xzf "$T/gpui.crate" -C "$T"; mkdir vendor/gpui; for f in src resources Cargo.toml build.rs LICENSE-APACHE README.md; do cp -R "$T/gpui-0.3.0/$f" vendor/gpui/; done
+for t in ${PATCHES:-blitz stylo taffy blitz-text blitz-files parley gpui}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

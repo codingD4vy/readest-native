@@ -127,10 +127,36 @@ impl Theme {
     pub fn faint(&self, alpha: f32) -> Hsla {
         self.tint(self.text, alpha)
     }
+
+    /// Of what went wrong.
+    pub fn error(&self) -> Hsla {
+        self.tint(hsla(ERROR[0]), 1.)
+    }
+
+    /// What is written on the primary color: that, most of the way to white, or to black if that is easier to read.
+    pub fn on_primary(&self) -> Hsla {
+        let c = gpui::Rgba::from(self.primary);
+        let part = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let light = 0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b);
+        let to = if (light + 0.05) / 0.05 < 1.05 / (light + 0.05) { 1. } else { 0. };
+        let mix = |v: f32| v + (to - v) * 0.8;
+        gpui::Rgba { r: mix(c.r), g: mix(c.g), b: mix(c.b), a: 1. }.into()
+    }
+
+    /// daisyUI's `neutral`; what is written on it is `quiet`.
+    pub fn neutral(&self) -> Hsla {
+        let c = self.base100;
+        Hsla { l: (c.l + if self.dark { 0.15 } else { -0.15 }).clamp(0., 1.), s: (c.s - 0.2).max(0.), ..c }
+    }
 }
 
 pub const COLORS: [(&str, u32); 5] =
     [("red", 0xf87171), ("yellow", 0xfacc15), ("green", 0x4ade80), ("blue", 0x60a5fa), ("violet", 0xa78bfa)];
+
+/// daisyUI's for what isn't so, each with that of words on it: what is wrong, and what is better thought about twice.
+pub const ERROR: [u32; 2] = [0xff5861, 0x190303];
+pub const WARNING: [u32; 2] = [0xffbe00, 0x170d00];
+pub const INFO: u32 = 0x00b5ff;
 
 /// The reader's own colors in place of those.
 static OWN: std::sync::RwLock<std::collections::BTreeMap<String, u32>> = std::sync::RwLock::new(std::collections::BTreeMap::new());

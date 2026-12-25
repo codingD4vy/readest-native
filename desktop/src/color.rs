@@ -97,7 +97,7 @@ impl Readest {
             .role(gpui::Role::Button)
             .aria_label(label.clone())
             .tooltip(ui::tip(label, &t))
-            .map(|el| if square { el.size_8().rounded_md().border_1().border_color(t.faint(0.2)) } else { el.size_7().rounded_full().border_2().border_color(t.base300).raised(&t, 1., 2., 0.05) })
+            .map(|el| if square { el.size_8().rounded_md().border_1().border_color(t.faint(0.2)) } else { el.size_7().rounded_full().border_2().border_color(t.base300).raised(&t, Styled::shadow_xs) })
             .bg(theme::hsla(color))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {

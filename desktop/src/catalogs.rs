@@ -151,7 +151,7 @@ impl Readest {
                 .child(icon("IoBook", 48., t.faint(0.4)))
                 .child(div().mt_4().mb_2().font_weight(FontWeight::SEMIBOLD).child("No catalogs yet"))
                 .child(div().mb_4().text_sm().text_center().text_color(t.faint(0.7)).child("Add your first OPDS catalog to start browsing books"))
-                .child(ui::plate("Add Your First Catalog", t.primary, t.base100, &t).h_8().on_click(cx.listener(|this, _, _, cx| this.edit_catalog(None, cx))))
+                .child(ui::plate("Add Your First Catalog", t.primary, t.on_primary(), &t).h_8().on_click(cx.listener(|this, _, _, cx| this.edit_catalog(None, cx))))
         });
         div()
             .child(div().mb_3().pl_4().flex().items_center().justify_between().child(small("My Catalogs")).child(add))
@@ -281,7 +281,7 @@ impl Readest {
                         this.end_catalog();
                         cx.notify();
                     })))
-                    .child(ui::plate(if form.busy { "Validating..." } else if form.id.is_some() { "Save" } else { "Add Catalog" }, t.primary, t.base100, &t).when(form.busy, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| this.save_catalog(cx)))),
+                    .child(ui::plate(if form.busy { "Validating..." } else if form.id.is_some() { "Save" } else { "Add Catalog" }, t.primary, t.on_primary(), &t).when(form.busy, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| this.save_catalog(cx)))),
             );
         let title = if form.id.is_some() { "Edit OPDS Catalog" } else { "Add OPDS Catalog" };
         Some(self.panel(title, 640., ui::tall(560.).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("catalog-form").child(body)).pages()), cx))
@@ -468,7 +468,7 @@ impl Readest {
                 self.middle(
                     div().max_w(px(448.)).child(div().mb_4().text_xl().font_weight(FontWeight::BOLD).text_color(theme::hsla(0xef4444)).child("Cannot Load Page"))
                         .child(div().mb_4().text_center().text_color(t.faint(0.7)).child(if e.is_empty() { "An error occurred".to_owned() } else { e.clone() }))
-                        .child(ui::plate("Reload Page", t.primary, t.base100, &t).on_click(cx.listener(move |this, _, _, cx| {
+                        .child(ui::plate("Reload Page", t.primary, t.on_primary(), &t).on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(b) = &mut this.browser {
                                 b.stops.truncate(b.at + 1);
                                 b.stops.pop();
@@ -602,7 +602,7 @@ impl Readest {
                     el.w_full().px_4().py_2().flex().items_center().gap_3().border_b_1().border_color(t.faint(0.15)).hover(move |s| s.bg(t.base200)).child(cover.h_12().w_8().flex_none().rounded(px(2.)))
                         .child(div().flex_1().min_w_0().text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(title(&p.title))).child(div().text_xs().text_color(t.faint(0.7)).child(p.by())))
                 } else {
-                    el.w(px(pubs)).flex_none().child(cover.w_full().h(px(pubs * 41. / 28.)).rounded(px(2.)).raised(&t, 3., 6., 0.13))
+                    el.w(px(pubs)).flex_none().child(cover.w_full().h(px(pubs * 41. / 28.)).rounded(px(2.)).raised(&t, Styled::shadow_md))
                         .child(div().py_3().child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title(&p.title))).child(div().truncate().text_xs().text_color(t.faint(0.7)).child(p.by())))
                 }.into_any_element()
             }).collect();
@@ -690,7 +690,7 @@ impl Readest {
             let own = div().id(("author", i)).child(name.clone()).when_some(to.clone(), |el, to| el.cursor_pointer().hover(|s| s.underline()).on_click(cx.listener(move |this, _, _, cx| this.visit(to.clone(), cx))));
             [(i > 0).then(|| div().child(" & ").into_any_element()), Some(own.into_any_element())].into_iter().flatten()
         }).collect();
-        let cover = self.cover_of(b, p.covers.iter().find(|c| b.covers.get(*c).is_some_and(Option::is_some)), &p.title).h(px(256.)).w(px(256. * 28. / 41.)).flex_none().raised(&t, 10., 15., 0.13);
+        let cover = self.cover_of(b, p.covers.iter().find(|c| b.covers.get(*c).is_some_and(Option::is_some)), &p.title).h(px(256.)).w(px(256. * 28. / 41.)).flex_none().raised(&t, Styled::shadow_lg);
         let facts: Vec<Div> = [("Publisher", p.publisher.clone()), ("Published", crate::dialogs::published(&p.published)), ("Language", p.languages.iter().map(|l| crate::dialogs::language(l)).collect::<Vec<_>>().join(", ")), ("Identifier", p.identifier.clone())].into_iter().filter(|f| !f.1.is_empty()).map(|(name, value)| {
             div().flex().py(px(10.)).border_b_1().border_color(t.base200).child(div().w_32().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(t.faint(0.6)).child(name)).child(div().flex_1().min_w_0().child(value))
         }).collect();

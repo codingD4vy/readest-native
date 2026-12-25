@@ -106,8 +106,11 @@ pub enum Ask {
     Highlight(String, String, String),
     /// Changes a highlight's style and color, or its note.
     Restyle(String, String, String),
+    /// A bookmark's words are what it is called.
     Annotate(String, String),
-    Remove(String),
+    Remove(Vec<String>),
+    /// Another color for these, in the style that each has.
+    Recolor(Vec<String>, String),
     /// Bookmarks the page, or takes its bookmark off.
     Bookmark,
     /// A line drawn on the page: its dots, whether a marker drew it, in which color, and how broad
@@ -196,7 +199,8 @@ pub enum Tell<P> {
     /// How the reading aloud goes; none when it is over.
     Aloud(Option<Box<Heard>>),
     /// The reader moved to this page of so many, or changed a note: there is something to sync.
-    Moved(f64, f64),
+    /// And the CFI of the first text there.
+    Moved(f64, f64, String),
     /// The book went to where another device was.
     Synced,
     Failed(String),
@@ -236,6 +240,8 @@ pub struct Page<P> {
     /// How many lines were drawn since the book was opened.
     pub drawn: u32,
     pub bookmarked: bool,
+    /// The notes of any kind that are for something on the screen, by their ids.
+    pub noted: HashSet<String>,
     /// The contents entry `Back` leads to, if it leads anywhere.
     pub back: Option<Option<usize>>,
     pub can_go_forward: bool,
@@ -711,9 +717,10 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::NoteBack => self.note_back(),
             Ask::GoToNote => self.go_to_note(),
             Ask::Highlight(style, color, note) => self.highlight(style, color, note),
-            Ask::Restyle(id, style, color) => self.change(&id, |n| (n.style, n.color) = (Some(style), Some(color))),
-            Ask::Annotate(id, text) => self.change(&id, |n| n.note = text),
-            Ask::Remove(id) => self.change(&id, |n| n.delete()),
+            Ask::Restyle(id, style, color) => self.change(&[id], |n| (n.style, n.color) = (Some(style.clone()), Some(color.clone()))),
+            Ask::Annotate(id, text) => self.change(&[id], |n| if n.kind == "bookmark" { n.text = Some(text.clone()) } else { n.note = text.clone() }),
+            Ask::Remove(ids) => self.change(&ids, Note::delete),
+            Ask::Recolor(ids, color) => self.change(&ids, |n| if n.style.is_some() { n.color = Some(color.clone()) }),
             Ask::Bookmark => self.bookmark(),
             Ask::Notebook(text) => self.write_notebook(text),
             Ask::Excerpt => self.excerpt(),
@@ -1491,7 +1498,8 @@ impl<'a, P: Clone> Reader<'a, P> {
             config.updated_at = now().max(config.updated_at + 1);
         }
         self.unsaved = true;
-        (self.tell)(Tell::Moved(progress.0, progress.1));
+        let place = self.open.config().location.clone().unwrap_or_default();
+        (self.tell)(Tell::Moved(progress.0, progress.1, place));
         self.read_here()
     }
 
@@ -1832,10 +1840,8 @@ impl<'a, P: Clone> Reader<'a, P> {
         Ok(Some(highlight))
     }
 
-    fn change(&mut self, id: &str, change: impl FnOnce(&mut Note)) -> Result<()> {
-        {
-            let mut config = self.open.config();
-            let Some(note) = config.booknotes.iter_mut().find(|n| n.id == id) else { return Ok(()) };
+    fn change(&mut self, ids: &[String], change: impl Fn(&mut Note)) -> Result<()> {
+        for note in self.open.config().booknotes.iter_mut().filter(|n| ids.contains(&n.id)) {
             change(note);
             if note.is_shown() {
                 note.touch();
@@ -1852,7 +1858,8 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.forget_ink();
         self.tell_notes();
         let progress = (self.number()? as f64, self.numbers() as f64);
-        (self.tell)(Tell::Moved(progress.0, progress.1));
+        let place = self.open.config().location.clone().unwrap_or_default();
+        (self.tell)(Tell::Moved(progress.0, progress.1, place));
         self.show()
     }
 
@@ -1939,13 +1946,18 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// The ids of the notes of a kind on the screen shown.
     fn marks_here(&mut self, kind: &str) -> Result<HashSet<String>> {
+        let mut ids = self.notes_here()?;
+        ids.retain(|id| self.open.config().booknotes.iter().any(|n| n.id == *id && n.kind == kind));
+        Ok(ids)
+    }
+
+    fn notes_here(&mut self) -> Result<HashSet<String>> {
         let screen = self.screen(self.at)?;
         let mut ids = HashSet::new();
         for (i, tile) in screen {
             self.find_marks(i)?;
             ids.extend(self.marks[&i].iter().filter(|m| m.tiles.contains(&tile)).map(|m| m.id.clone()));
         }
-        ids.retain(|id| self.open.config().booknotes.iter().any(|n| n.id == *id && n.kind == kind));
         Ok(ids)
     }
 
@@ -2228,6 +2240,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             contents,
             highlights: self.shown.iter().cloned().chain(ended).collect(),
             bookmarked: !self.marks_here("bookmark")?.is_empty(),
+            noted: self.notes_here()?,
             can_go_forward: !self.forward.is_empty(),
             jumps: self.jumps,
             zoom: self.zoom,

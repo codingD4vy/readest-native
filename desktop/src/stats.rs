@@ -302,7 +302,7 @@ impl Readest {
         div().w_full().flex().rounded_lg().p(px(2.)).bg(t.base200).lined(&t).children([(Range::Week, "Week"), (Range::Month, "Month"), (Range::Year, "Year")].map(|(range, label)| {
             let on = range == now;
             let el = div().id(label).role(Role::RadioButton).aria_label(label).flex_1().flex().justify_center().rounded_md().px_3().py_1().text_sm().font_weight(FontWeight::MEDIUM).child(label)
-                .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, 1., 2., 0.06) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) });
+                .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) });
             self.on_stats(el, cx, move |s| if !on { set(s, range) })
         }))
     }
@@ -810,9 +810,8 @@ impl Readest {
             let many = books.len() > 1;
             let title = if many { format!("Delete the reading statistics of {} books?", books.len()) } else { format!("Delete the reading statistics of “{}”?", books.first().map_or("", |b| &b.title)) };
             let text = format!("{} reading time is removed from {place}. This can’t be undone.", if many { "Their" } else { "Its" });
-            return shade.child(ui::dialog_box(448., &t).p_6().child(div().font_weight(FontWeight::BOLD).child(title)).child(div().mt_2().text_color(t.faint(0.7)).child(text)).child(
-                div().mt_6().flex().justify_end().gap_2().child(cancel).child(end("Delete", (theme::hsla(0xef4444), gpui::white()), books.clone(), None, cx)),
-            ));
+            let no = self.on_stats(ui::cancel(&t), cx, |s| s.asked = None);
+            return shade.child(ui::alert(title, Some(text.into()), [], [no, end("Delete", theme::ERROR.map(theme::hsla).into(), books.clone(), None, cx).h_8().px_3()], &t));
         }
         let line = |b: &Total, control: Div, cx: &mut Context<Self>, does: Box<dyn Fn(&mut Showing)>| self.on_stats(self.stats_pick(b, control), cx, does).into_any_element();
         let (about, lists, sources, into) = match asked {

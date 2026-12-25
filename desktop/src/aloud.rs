@@ -323,7 +323,7 @@ impl Readest {
                 .child(glyph("MdClose", 20., 4., "Stop reading aloud", &t).on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Stop))))
         };
         let card = div().id("listening").occlude().relative().w_full().max_w(px(448.)).overflow_hidden().rounded(px(16.)).bg(if t.eink { t.base100 } else { t.base300 })
-            .raised(&t, 10., 15., 0.12).child(track).child(row)
+            .raised(&t, Styled::shadow_lg).child(track).child(row)
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                 if let Some(r) = &mut this.reader {
                     r.listening.over = *inside;
@@ -351,7 +351,7 @@ impl Readest {
         let t = self.theme;
         self.listens().filter(|h| h.away)?;
         let pill = div().id("back-to-voice").role(Role::Button).aria_label("Back to Read Aloud").occlude().h(px(36.)).px_4().flex().items_center().rounded_full()
-            .text_sm().bg(if t.eink { t.base100 } else { t.base300 }).raised(&t, 10., 15., 0.12).cursor_pointer().child("Back to Read Aloud");
+            .text_sm().bg(if t.eink { t.base100 } else { t.base300 }).raised(&t, Styled::shadow_lg).cursor_pointer().child("Back to Read Aloud");
         Some(div().absolute().top_0().left_0().right_0().py_1().flex().justify_center().child(pill.on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Back)))))
     }
 

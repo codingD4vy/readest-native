@@ -203,7 +203,7 @@ impl Readest {
         let (t, c) = (self.theme, self.reader.as_ref()?.links.conflict.as_ref()?);
         let device: SharedString = c.remote.device.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| "another device".into()).into();
         let side = |id: &'static str, name: SharedString, says: SharedString, main: bool| {
-            let (back, front) = if main { (t.primary, t.base100) } else { (t.base100, t.text) };
+            let (back, front) = if main { (t.primary, t.on_primary()) } else { (t.base100, t.text) };
             div().id(id).role(gpui::Role::Button).aria_label(name.clone()).w_full().px_4().py(px(14.)).flex().flex_col().gap_1().rounded_xl().border_1().border_color(if main { t.primary } else { t.base200 }).bg(back).text_color(front).cursor_pointer()
                 .hover(move |s| if main { s.opacity(0.9) } else { s.bg(t.base200.opacity(0.6)) })
                 .child(div().text_size(px(11.2)).line_height(px(16.8)).font_weight(FontWeight::MEDIUM).opacity(if main { 0.75 } else { 0.55 }).child(name))

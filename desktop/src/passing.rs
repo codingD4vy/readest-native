@@ -7,6 +7,7 @@ use crate::{
     integrations::apart,
     reader::picture,
     settings::options,
+    sidebar::Side,
     theme,
     ui::{self, Raised, icon},
 };
@@ -78,8 +79,8 @@ impl Readest {
     pub fn show_export(&mut self, cx: &mut Context<Self>) {
         let Some(r) = &self.reader else { return };
         let mut all: Vec<(Option<usize>, Group)> = Vec::new();
-        for note in r.side.in_order(r).into_iter().filter(|n| n.kind != "notebook" && n.kind != "form") {
-            let of = r.side.contents_of(r, &note);
+        for note in Side::in_order(r).into_iter().map(|i| r.notes[i].clone()).filter(|n| n.kind != "notebook" && n.kind != "form") {
+            let of = Side::contents_of(r, &note);
             match all.iter_mut().find(|(i, _)| *i == of) {
                 Some((_, g)) => g.notes.push(note),
                 None => all.push((of, Group { label: r.chapter(of), notes: vec![note] })),

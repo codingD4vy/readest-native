@@ -17,6 +17,10 @@ pub fn fit(wide: f32) {
     WIDE.set(wide);
 }
 
+pub fn wide() -> f32 {
+    WIDE.get()
+}
+
 /// Tailwind's `max-sm`: where Readest has its layout for phones.
 pub fn slim() -> bool {
     WIDE.get() < 640.
@@ -25,6 +29,15 @@ pub fn slim() -> bool {
 /// `useResponsiveSize`: most icons are larger in a window that isn't a desktop's.
 pub fn big(size: f32) -> f32 {
     if WIDE.get() <= 1024. { size * 1.25 } else { size }
+}
+
+/// Readest's `.content`: the letters of what is read beside the book.
+pub fn content() -> f32 {
+    match WIDE.get() {
+        w if w <= 480. => 20.,
+        w if w <= 1024. => 18.4,
+        _ => 16.,
+    }
 }
 
 /// For a button whose icon is as large in any window.
@@ -41,14 +54,15 @@ pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
     svg().path(name).size(px(size)).flex_none().text_color(color)
 }
 
-pub fn shadow(down: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.), px(down), hsla(0., 0., 0., alpha)).blur_radius(px(blur))]
+/// Under what is on a menu, whatever else its class says (`.dropdown-content`).
+fn under_menu<T: Styled>(on: T) -> T {
+    on.shadow(vec![BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.15)).blur_radius(px(5.))])
 }
 
 pub trait Raised: Styled {
-    /// Lifts something off what is behind it: with a shadow, or with a line around it on ink.
-    fn raised(self, t: &Theme, down: f32, blur: f32, alpha: f32) -> Self {
-        if t.eink { self.border_1().border_color(t.text) } else { self.shadow(shadow(down, blur, alpha)) }
+    /// Lifts something off what is behind it: with a shadow of Tailwind's, or with a line around it on ink.
+    fn raised(self, t: &Theme, shadow: fn(Self) -> Self) -> Self {
+        if t.eink { self.border_1().border_color(t.text) } else { shadow(self) }
     }
 
     /// A line around something that only has one on ink.
@@ -66,7 +80,7 @@ impl Render for Tip {
         let t = self.1;
         // Clear of the pointer.
         div().pt_4().font_family("Inter").child(
-            div().px_2().py_1().rounded_md().bg(t.text).text_color(t.base100).text_xs().raised(&t, 2., 6., 0.2).child(self.0.clone()),
+            div().px_2().py_1().rounded_md().bg(t.text).text_color(t.base100).text_xs().raised(&t, Styled::shadow_none).child(self.0.clone()),
         )
     }
 }
@@ -145,12 +159,56 @@ pub fn plate(label: impl Into<SharedString>, back: Hsla, front: Hsla, t: &Theme)
         .child(label)
 }
 
+/// A button below a question, in its two colors.
+pub fn answer(label: impl Into<SharedString>, [back, front]: [Hsla; 2], t: &Theme) -> Stateful<Div> {
+    plate(label, back, front, t).h_8().px_3()
+}
+
+/// The one that leaves all as it is.
+pub fn cancel(t: &Theme) -> Stateful<Div> {
+    let clear = gpui::transparent_black();
+    if t.eink { answer("Cancel", [t.base200, t.text], t).bg(clear).border_color(clear) } else { answer("Cancel", [t.neutral(), t.quiet], t) }
+}
+
+/// A question as Readest's `Alert` has it: what it is about, what else there is to it, and its two buttons.
+pub fn alert(title: impl Into<SharedString>, message: Option<SharedString>, inside: impl IntoIterator<Item = AnyElement>, [no, yes]: [Stateful<Div>; 2], t: &Theme) -> Stateful<Div> {
+    let wide = match WIDE.get() {
+        w if w < 640. => 448.,
+        w if w < 768. => 512.,
+        _ => 576.,
+    };
+    let said = div().flex_1().min_w_0().flex().flex_col().gap_1().child(div().font_weight(FontWeight::MEDIUM).child(title.into())).children(message);
+    dialog_box(wide, t).bg(t.base300).rounded_lg().p_4().gap_3().text_size(px(14.)).line_height(px(20.))
+        .child(div().flex().items_start().gap_3().child(div().h_5().flex_none().flex().items_center().child(icon("AlertInfo", 24., t.tint(crate::theme::hsla(crate::theme::INFO), 1.)))).child(said))
+        .children(inside)
+        .child(div().flex().items_center().justify_end().gap_2().child(no).child(yes))
+}
+
 /// ponytail: what each system surely has; Readest's `font-mono` is a list of such.
 pub const MONO: &str = if cfg!(windows) { "Consolas" } else { "DejaVu Sans Mono" };
 
 /// A box to tick, and what for.
 pub fn checkbox(label: impl Into<SharedString>, on: bool, t: &Theme) -> Stateful<Div> {
     ticked(label, on, None, t)
+}
+
+/// The box of a checkbox: daisyUI's, whose mark is two bars turned by an eighth.
+pub fn tick(on: bool, t: &Theme) -> Div {
+    let color = t.text;
+    let mark = canvas(|_, _, _| (), move |b, _, window, _| {
+        let (middle, half) = (b.center(), f32::from(b.size.width) / 2.);
+        let mut path = gpui::PathBuilder::fill();
+        for (i, (x, y)) in [(-0.6, 1.), (-0.6, 0.6), (0., 0.6), (0., -1.), (0.4, -1.), (0.4, 1.)].into_iter().enumerate() {
+            let turn = std::f32::consts::FRAC_1_SQRT_2 * half;
+            let at = point(middle.x + px((x - y) * turn), middle.y + px((x + y) * turn));
+            if i == 0 { path.move_to(at) } else { path.line_to(at) }
+        }
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    });
+    div().size_5().flex_none().rounded(px(8.)).border_1().border_color(if t.eink { t.text } else { t.text.opacity(0.2) }).p(px(3.)).when(on, |el| el.child(mark.size_full()))
 }
 
 /// With something between the box and what it is for.
@@ -165,10 +223,7 @@ pub fn ticked(label: impl Into<SharedString>, on: bool, dot: Option<Div>, t: &Th
         .items_center()
         .gap_2()
         .cursor_pointer()
-        .child(
-            div().size_5().flex_none().flex().items_center().justify_center().rounded(px(4.)).border_1().border_color(t.text.opacity(if on { 1. } else { 0.2 }))
-                .when(on, |el| el.bg(t.text).child(icon("MdCheck", 14., t.base100))),
-        )
+        .child(tick(on, t))
         .children(dot)
         .child(label)
 }
@@ -199,7 +254,7 @@ pub fn menu(t: &Theme) -> Stateful<Div> {
         .p(px(10.))
         .rounded(px(14.))
         .bg(t.base100)
-        .raised(&t, 12., 40., 0.22)
+        .raised(&t, under_menu)
         .text_color(t.text)
         .text_size(px(em(14.)))
         .line_height(px(em(21.)))
@@ -792,5 +847,5 @@ pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
         .text_color(t.text)
         .text_size(px(em(14.)))
         .line_height(px(em(21.)))
-        .raised(&t, 20., 40., 0.3)
+        .raised(&t, Styled::shadow_2xl)
 }

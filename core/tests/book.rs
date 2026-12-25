@@ -370,7 +370,7 @@ fn a_book_reopens_where_it_was_with_its_highlights() {
     assert_eq!((again.number, again.progress, again.bookmarked), (page.number, page.progress, true));
     assert_eq!((again.highlights[0].color.as_str(), &again.highlights[0].text), ("red", &text));
     // Taken off, both stay known as deleted, for the other devices.
-    ui.ask(Ask::Remove(id));
+    ui.ask(Ask::Remove(vec![id]));
     assert!(!ui.ask(Ask::Bookmark).bookmarked);
     ui.close();
     let open = shelf.open_book(&hash).unwrap();
