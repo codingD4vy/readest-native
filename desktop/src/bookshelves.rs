@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FontWeight, MouseButton, ScrollHandle, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
 };
 use readest_core::{
-    bookshelves::{self, Definition, FIELDS, Filters, GROUP_LABELS, Node, OPERATOR_LABELS, Rule, SORT_LABELS, Shelf},
+    bookshelves::{self, Definition, FIELDS, Filters, GROUP_LABELS, Node, OPERATOR_LABELS, Rule, SORT_LABELS, Shelf, Sort},
     library::lock,
     shelf::{self, Section},
     sync::Do,
@@ -133,7 +133,7 @@ impl Readest {
         typed(&shelf.definition.filters, &Path::new(), &mut fields);
         let shown = {
             let library = lock(&self.library);
-            shelf::preview(library.books(), &self.settings, &shelf.definition)
+            shelf::preview(library.books(), &self.settings, &shelf.definition, &self.shelf.pace)
         };
         let mut old = std::mem::take(&mut self.manager().expect("the dialog").typed);
         let mut new = HashMap::new();
@@ -178,15 +178,22 @@ impl Readest {
         let all = self.all_shelves(m);
         let Some(shelf) = all.iter().find(|s| s.definition.id == m.id) else { return };
         let mut new = shelf.definition.clone();
+        if shelf.by_hand {
+            new.sort = Sort::new("custom", true);
+        }
         change(&mut new);
-        if new == shelf.definition {
+        // An order made by hand stands beside the sort it was made from.
+        let by_hand = new.sort.by == "custom" && new.use_global_sort == Some(false);
+        if new.sort.by == "custom" {
+            new.sort = if shelf.by_hand { shelf.definition.sort.clone() } else { Sort::new("updated", false) };
+        }
+        if new == shelf.definition && by_hand == shelf.by_hand {
             return;
         }
         // The last shelf that shows can't be hidden.
         if !new.enabled && all.iter().all(|s| s.definition.id == new.id || !s.definition.enabled) {
             return;
         }
-        let by_hand = shelf.by_hand && new.use_global_sort == Some(false) && new.sort == shelf.definition.sort;
         let fine = new.problem().is_none();
         if fine {
             self.set(|s| bookshelves::save(&mut s.replicas, &new, by_hand));
@@ -404,20 +411,20 @@ impl Readest {
         ], &t)));
         let global = d.use_global_sort != Some(false);
         let s = &d.sort;
-        let (sort, up) = match (global, now.by_hand) {
-            (true, _) => (&*self.settings.library_sort_by, self.settings.library_sort_ascending),
-            (_, true) => ("custom", true),
-            _ => (&*s.by, s.ascending),
+        let ((sort, up), then) = match (global, now.by_hand) {
+            (true, _) => shelf::sorted_by(&self.settings),
+            (_, true) => (("custom", true), None),
+            _ => ((&*s.by, s.ascending), Some((&*s.then_by, s.then_ascending))),
         };
-        let (then, then_up) = if global || now.by_hand { ("none", true) } else { (&*s.then_by, s.then_ascending) };
-        // An order made by hand can be kept, not made here.
-        let known: Vec<_> = SORT_LABELS.into_iter().filter(|s| !["size", "timeRemaining"].contains(&s.0) || s.0 == sort || s.0 == then).collect();
-        let sorts = labels(&known.iter().copied().filter(|s| s.0 != "custom" || now.by_hand).collect::<Vec<_>>());
+        let sort = if global && self.settings.library_sort_custom { "custom" } else { sort };
+        let (then, then_up) = then.unwrap_or(("none", true));
+        let known: Vec<_> = SORT_LABELS.into_iter().filter(|s| s.0 != "size").collect();
+        let sorts = labels(&known);
         let thens = [("none".into(), "None".into())].into_iter().chain(labels(&known).into_iter().filter(|s| s.0 != "custom")).collect();
         let own = !global && !now.by_hand;
         let sorting = framed("Sorting", &t, div().pl_4().child(lines(vec![
             self.on_shelf("Use global sorting", global, true, cx, |d, on| d.use_global_sort = Some(on)),
-            self.pick_on_shelf("Sort by", sort, sorts, !global, cx, |d, v| if v != "custom" { d.sort.by = v }),
+            self.pick_on_shelf("Sort by", sort, sorts, !global, cx, |d, v| d.sort.by = v),
             self.on_shelf("Ascending", up, own, cx, |d, on| d.sort.ascending = on),
             self.pick_on_shelf("Then by", then, thens, own, cx, |d, v| d.sort.then_by = v),
             self.on_shelf("Secondary sort ascending", then_up, own && then != "none", cx, |d, on| d.sort.then_ascending = on),

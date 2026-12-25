@@ -2,7 +2,7 @@
 
 use crate::{
     bookshelves::{self, Definition, Found, Shelf},
-    library::{self, Book, Library, Settings},
+    library::{self, Book, Criterion, Library, Settings},
 };
 use regex::RegexBuilder;
 use std::{cmp::Ordering, collections::HashMap, sync::Arc};
@@ -16,7 +16,7 @@ pub enum Item {
 }
 
 /// What books can be sorted by, in Readest's order, and whether each goes up by itself.
-pub const SORTS: [(&str, &str, bool); 9] = [
+pub const SORTS: [(&str, &str, bool); 10] = [
     ("title", "Title", true),
     ("author", "Author", true),
     ("format", "Format", true),
@@ -26,12 +26,87 @@ pub const SORTS: [(&str, &str, bool); 9] = [
     ("created", "Date Added", false),
     ("published", "Date Published", false),
     ("progress", "Progress Read", false),
+    ("timeRemaining", "Time Remaining", true),
 ];
+
+/// The seconds a page takes the reader, by book, where that is known.
+pub type Pace = HashMap<String, f64>;
+
+/// What the library is sorted by, and then by, with what goes without saying: a series is in its order,
+/// and so are the series of an author.
+pub fn sorted_by(s: &Settings) -> ((&str, bool), Option<(&str, bool)>) {
+    let by = if s.library_sort_by_auto && s.library_group_by == "series" { "series" } else { &s.library_sort_by };
+    let then = match &*s.library_then_sort_by {
+        "none" if s.library_group_by == "author" => "series",
+        then => then,
+    };
+    ((by, s.library_sort_ascending), (then != "none").then_some((then, s.library_then_sort_ascending)))
+}
+
+/// Those that go without saying.
+pub fn auto_sorts(s: &Settings) -> Vec<&str> {
+    let ((by, _), then) = sorted_by(s);
+    let first = (!s.library_sort_custom && by != s.library_sort_by).then_some(by);
+    first.into_iter().chain(then.map(|t| t.0).filter(|_| s.library_then_sort_by == "none")).collect()
+}
+
+/// Every sort in the order it counts.
+pub fn sort_order(s: &Settings) -> Vec<(&str, bool)> {
+    let known = |by: &str| SORTS.iter().any(|s| s.0 == by);
+    let mut all: Vec<(&str, bool)> = Vec::new();
+    let (first, then) = sorted_by(s);
+    let stored = s.library_sort_order.iter().map(|c| (&*c.by, c.ascending));
+    let picked = [Some(first), then].into_iter().flatten().filter(|_| s.library_sort_order.is_empty());
+    for sort in stored.chain(picked).chain(SORTS.iter().map(|s| (s.0, s.2))) {
+        if known(sort.0) && all.iter().all(|s| s.0 != sort.0) {
+            all.push(sort);
+        }
+    }
+    all
+}
+
+/// Sorts by these from now on, which ends an order made by hand.
+pub fn set_sort_order(s: &mut Settings, order: Vec<Criterion>) {
+    let Some(first) = order.first().cloned() else { return };
+    let then = order.get(1).cloned().unwrap_or(Criterion { by: "none".into(), ascending: true });
+    (s.library_sort_custom, s.library_sort_by_auto) = (false, false);
+    (s.library_sort_by, s.library_sort_ascending) = (first.by, first.ascending);
+    (s.library_then_sort_by, s.library_then_sort_ascending) = (then.by, then.ascending);
+    s.library_sort_order = order;
+}
+
+/// "45m left", "1.6h left" or "12h left".
+pub fn left(minutes: u64) -> String {
+    match minutes as f64 / 60.0 {
+        ..1.0 => format!("{minutes}m left"),
+        hours @ ..10.0 => format!("{}h left", (hours * 10.0).round() / 10.0),
+        hours => format!("{}h left", hours.round()),
+    }
+}
+
+/// Whether time is what some shelf goes by first or second. Then books say how much of it they still take.
+pub fn is_timed(settings: &Settings) -> bool {
+    let time = |by: &str| by == "timeRemaining";
+    let (first, then) = sorted_by(settings);
+    let global = !settings.library_sort_custom && (time(first.0) || then.is_some_and(|t| time(t.0)));
+    bookshelves::shelves(settings).iter().map(|s| &s.definition).any(|d| {
+        d.enabled && if d.use_global_sort == Some(false) { time(&d.sort.by) || time(&d.sort.then_by) } else { global }
+    })
+}
+
+/// The minutes a book still takes, unless it says something else in that place.
+pub fn time_left(book: &Book, pace: Option<f64>) -> Option<u64> {
+    let read = matches!(book.reading_status.as_deref(), Some("finished" | "abandoned" | "unread"));
+    let left = book.progress.map(|(at, of)| of - at).filter(|left| !read && *left != 0.)?;
+    Some(crate::stats::minutes(left, pace))
+}
 
 #[derive(PartialEq, PartialOrd)]
 enum Key {
     Text(String),
     Number(f64),
+    /// Comes last, whichever way the rest goes.
+    Missing,
 }
 
 /// For comparing names: case and accents aside, and with numbers by their value.
@@ -100,7 +175,7 @@ fn text(book: &Book, key: &str) -> String {
     book.meta(key).and_then(|v| v.as_str()).unwrap_or_default().to_owned()
 }
 
-fn key(book: &Book, by: &str) -> Key {
+fn key(book: &Book, by: &str, pace: &Pace) -> Key {
     match by {
         "title" => Key::Text(fold(title(&book.title))),
         "author" => Key::Text(fold(&last_name_first(authors(book).first().map_or("", |a| a)))),
@@ -110,6 +185,7 @@ fn key(book: &Book, by: &str) -> Key {
         "created" => Key::Number(book.created_at as f64),
         "published" => Key::Text(text(book, "published")),
         "progress" => Key::Number(book.fraction().unwrap_or(0.0)),
+        "timeRemaining" => time_left(book, pace.get(&book.hash).copied()).map_or(Key::Missing, |t| Key::Number(t as f64)),
         _ => Key::Number(book.updated_at as f64),
     }
 }
@@ -118,8 +194,9 @@ fn place_in_series(book: &Book) -> Option<f64> {
     book.series()?.1?.trim().parse().ok()
 }
 
-fn compare(a: &Key, b: &Key) -> Ordering {
-    a.partial_cmp(b).unwrap_or(Ordering::Equal)
+fn compare(a: &Key, b: &Key, up: bool) -> Ordering {
+    let order = a.partial_cmp(b).unwrap_or(Ordering::Equal);
+    if up || (*a == Key::Missing) != (*b == Key::Missing) { order } else { order.reverse() }
 }
 
 /// How books are grouped and sorted.
@@ -128,57 +205,69 @@ struct View<'a> {
     /// The sort picked, then others for what is the same by that; and the same inside a group.
     sorts: Vec<(&'a str, bool)>,
     inside: Vec<(&'a str, bool)>,
+    /// They are put in an order by hand after that.
+    by_hand: bool,
+    pace: &'a Pace,
 }
 
 impl<'a> View<'a> {
     /// As the View menu says.
-    fn of(settings: &'a Settings) -> Self {
-        let first = (settings.library_sort_by.as_str(), settings.library_sort_ascending);
-        let sorts: Vec<_> = [first].into_iter().chain(SORTS.iter().map(|s| (s.0, s.2)).filter(|s| s.0 != first.0)).collect();
-        Self { group_by: &settings.library_group_by, inside: sorts.clone(), sorts }
+    fn of(settings: &'a Settings, pace: &'a Pace) -> Self {
+        let mut view = Self { group_by: &settings.library_group_by, sorts: vec![("updated", false)], inside: vec![("updated", false)], by_hand: settings.library_sort_custom, pace };
+        let (first, then) = sorted_by(settings);
+        match () {
+            () if view.by_hand => {}
+            () if settings.library_sort_order.is_empty() => view.sorted(first, then),
+            () => (view.sorts, view.inside) = (sort_order(settings), sort_order(settings)),
+        }
+        view
+    }
+
+    /// Within a group it is the second that counts first.
+    fn sorted(&mut self, first: (&'a str, bool), then: Option<(&'a str, bool)>) {
+        self.sorts = [first].into_iter().chain(then).collect();
+        self.inside = then.into_iter().chain([first]).collect();
     }
 
     /// As a shelf says, which may be the same.
-    fn on(settings: &'a Settings, shelf: &'a Definition) -> Self {
-        let mut view = Self::of(settings);
-        if shelf.use_global_grouping == Some(false) {
-            view.group_by = shelf.group_by.as_deref().unwrap_or("group");
+    fn on(settings: &'a Settings, shelf: &'a Shelf, definition: &'a Definition, pace: &'a Pace) -> Self {
+        let mut view = Self::of(settings, pace);
+        if definition.use_global_grouping == Some(false) {
+            view.group_by = definition.group_by.as_deref().unwrap_or("group");
         }
-        if shelf.use_global_sort == Some(false) {
-            let s = &shelf.sort;
-            view.sorts = vec![(&*s.by, s.ascending)];
-            view.inside = view.sorts.clone();
-            if s.then_by != "none" {
-                view.sorts.push((&s.then_by, s.then_ascending));
-                view.inside.insert(0, (&s.then_by, s.then_ascending));
-            }
+        if definition.use_global_sort == Some(false) {
+            let s = &definition.sort;
+            view.sorted((&s.by, s.ascending), (s.then_by != "none").then_some((&*s.then_by, s.then_ascending)));
+            view.by_hand = shelf.by_hand;
         }
         view
     }
 }
 
-fn compare_books(a: &Book, b: &Book, sorts: &[(&str, bool)]) -> Ordering {
+fn compare_books(a: &Book, b: &Book, sorts: &[(&str, bool)], pace: &Pace) -> Ordering {
     let by = |&(by, up): &(&str, bool)| {
-        let mut order = compare(&key(a, by), &key(b, by));
-        if by == "series" && order.is_eq() {
-            order = place_in_series(a).unwrap_or(0.0).total_cmp(&place_in_series(b).unwrap_or(0.0));
+        let order = compare(&key(a, by, pace), &key(b, by, pace), up);
+        if by != "series" || order.is_ne() {
+            return order;
         }
+        let order = place_in_series(a).unwrap_or(0.0).total_cmp(&place_in_series(b).unwrap_or(0.0));
         if up { order } else { order.reverse() }
     };
     sorts.iter().map(by).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
 }
 
-fn group_key(label: &str, books: &[Arc<Book>], by: &str, group_by: &str) -> Key {
+fn group_key(label: &str, books: &[Arc<Book>], by: &str, group_by: &str, pace: &Pace) -> Key {
     let most = |of: &dyn Fn(&Book) -> f64| Key::Number(books.iter().map(|b| of(b)).fold(0.0, f64::max));
     match by {
         "title" => Key::Text(fold(title(label))),
         "author" if group_by == "author" => Key::Text(fold(&last_name_first(label))),
-        "author" if group_by == "series" => books.first().map_or(Key::Text(String::new()), |b| key(b, "author")),
+        "author" if group_by == "series" => books.first().map_or(Key::Text(String::new()), |b| key(b, "author", pace)),
         "author" | "series" | "format" => Key::Text(fold(label)),
         "pages" => Key::Number(books.iter().filter_map(|b| pages(b)).sum()),
         "created" => most(&|b| b.created_at as f64),
         "published" => Key::Text(books.iter().map(|b| text(b, "published")).max().unwrap_or_default()),
         "progress" => most(&|b| b.fraction().unwrap_or(0.0)),
+        "timeRemaining" => books.iter().filter_map(|b| time_left(b, pace.get(&b.hash).copied())).min().map_or(Key::Missing, |t| Key::Number(t as f64)),
         _ => most(&|b| b.updated_at as f64),
     }
 }
@@ -254,7 +343,7 @@ fn arrange(books: Vec<Arc<Book>>, view: &View, group: &str) -> Vec<Item> {
         ("series", Some(a), Some(b)) => a.total_cmp(&b),
         ("series", Some(_), None) => Ordering::Less,
         ("series", None, Some(_)) => Ordering::Greater,
-        _ => compare_books(a, b, &view.inside),
+        _ => compare_books(a, b, &view.inside, view.pace),
     };
     if !group.is_empty() && group_by == "series" {
         single.sort_by(in_group);
@@ -266,19 +355,28 @@ fn arrange(books: Vec<Arc<Book>>, view: &View, group: &str) -> Vec<Item> {
         items.push(Item::Group { name, label, books });
     }
     let value = |item: &Item, by: &str| match item {
-        Item::Book(b) => key(b, by),
-        Item::Group { label, books, .. } => group_key(label, books, by, group_by),
+        Item::Book(b) => key(b, by, view.pace),
+        Item::Group { label, books, .. } => group_key(label, books, by, group_by, view.pace),
     };
     items.sort_by(|a, b| {
         if let (Item::Book(a), Item::Book(b)) = (a, b) {
-            return compare_books(a, b, sorts);
+            return compare_books(a, b, sorts, view.pace);
+        }
+        let is_book = |i: &Item| matches!(i, Item::Book(_));
+        // A group says nothing of the time it takes, so where that counts first it comes after the books that do.
+        let says = |i: &Item| matches!(i, Item::Book(b) if time_left(b, None).is_some());
+        if sorts.first().is_some_and(|s| s.0 == "timeRemaining") && says(a) != says(b) {
+            return says(b).cmp(&says(a));
         }
         let by = |&(by, up): &(&str, bool)| {
-            let order = compare(&value(a, by), &value(b, by));
+            let order = compare(&value(a, by), &value(b, by), up);
+            if by != "series" || order.is_ne() {
+                return order;
+            }
+            // A series comes before its books.
+            let order = is_book(a).cmp(&is_book(b));
             if up { order } else { order.reverse() }
         };
-        // A series comes before the books that are alike in everything.
-        let is_book = |i: &Item| matches!(i, Item::Book(_));
         sorts.iter().map(by).find(|o| o.is_ne()).unwrap_or(is_book(a).cmp(&is_book(b)))
     });
     items
@@ -292,12 +390,14 @@ pub struct Section {
     /// `carousel`, `grid` or `list`.
     pub layout: String,
     pub group_by: String,
+    /// It is in an order made by hand, and may be put in another.
+    pub by_hand: bool,
     pub items: Vec<Item>,
 }
 
 /// What the library shows: every shelf that has books; or one, with the `group` that is open on
 /// it; or all that `query` finds.
-pub fn sections<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, query: &str, open: Option<(&str, &str)>) -> Vec<Section> {
+pub fn sections<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, query: &str, open: Option<(&str, &str)>, pace: &Pace) -> Vec<Section> {
     let shelves = bookshelves::shelves(settings);
     let mode = &settings.library_view_mode;
     let mut books: Vec<_> = books.map(|b| Arc::new(b.clone())).collect();
@@ -307,8 +407,8 @@ pub fn sections<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, 
         let found = finder(query);
         books.retain(|b| found(b));
         let shelf = shelves.into_iter().map(|s| s.definition).find(|d| d.id == bookshelves::DEFAULT).expect("a default shelf");
-        let view = View { group_by: "none", ..View::of(settings) };
-        let section = Section { shelf, heading: Some("Search results".into()), layout: mode.clone(), group_by: "none".into(), items: arrange(books, &view, "") };
+        let view = View { group_by: "none", ..View::of(settings, pace) };
+        let section = Section { shelf, heading: Some("Search results".into()), layout: mode.clone(), group_by: "none".into(), by_hand: false, items: arrange(books, &view, "") };
         return Vec::from_iter(Some(section).filter(|s| !s.items.is_empty()));
     }
     let mut definitions: Vec<_> = shelves.iter().map(|s| s.definition.clone()).collect();
@@ -321,31 +421,31 @@ pub fn sections<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, 
         let whole = |(s, d): (&Shelf, &Definition)| {
             let mut d = d.clone();
             (d.use_global_grouping, d.group_by) = (None, None);
-            section(s, d, Found { matching: books.len(), books: books.clone() }, settings, group)
+            section(s, d, Found { matching: books.len(), books: books.clone() }, settings, group, pace)
         };
         return of.map(whole).filter(|s| !s.items.is_empty()).into_iter().collect();
     }
     let found = bookshelves::share(&books, &definitions);
     let shown = shelves.iter().zip(definitions).zip(found).filter(|((_, d), _)| d.enabled && open.is_none_or(|o| o.0 == d.id));
-    shown.map(|((s, d), found)| section(s, d, found, settings, open.map_or("", |o| o.1))).filter(|s| !s.items.is_empty()).collect()
+    shown.map(|((s, d), found)| section(s, d, found, settings, open.map_or("", |o| o.1), pace)).filter(|s| !s.items.is_empty()).collect()
 }
 
-fn section(shelf: &Shelf, definition: Definition, found: Found, settings: &Settings, group: &str) -> Section {
-    let view = View::on(settings, &definition);
+fn section(shelf: &Shelf, definition: Definition, found: Found, settings: &Settings, group: &str, pace: &Pace) -> Section {
+    let view = View::on(settings, shelf, &definition, pace);
     let mut items = arrange(found.books, &view, group);
-    if shelf.by_hand {
+    if view.by_hand {
         shelf.arrange_by_hand(&mut items, view.group_by, group);
     }
     let layout = if definition.layout == "carousel" { &definition.layout } else { &settings.library_view_mode };
     Section {
         heading: (definition.id != bookshelves::DEFAULT).then(|| definition.title().to_owned()),
-        layout: layout.clone(), group_by: view.group_by.to_owned(), items, shelf: definition,
+        layout: layout.clone(), group_by: view.group_by.to_owned(), by_hand: view.by_hand, items, shelf: definition,
     }
 }
 
 /// How one shelf looks with these settings, whether it is on or not: what is on it, how many
 /// books that is, and how many match.
-pub fn preview<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, of: &Definition) -> (Section, usize, usize) {
+pub fn preview<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, of: &Definition, pace: &Pace) -> (Section, usize, usize) {
     let mut books: Vec<_> = books.map(|b| Arc::new(b.clone())).collect();
     books.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.hash.cmp(&b.hash)));
     let shelves = bookshelves::shelves(settings);
@@ -355,7 +455,7 @@ pub fn preview<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, o
     definitions[at].enabled = true;
     let found = bookshelves::share(&books, &definitions).swap_remove(at);
     let (count, matching) = (found.books.len(), found.matching);
-    (section(&shelves[at], definitions.swap_remove(at), found, settings, ""), count, matching)
+    (section(&shelves[at], definitions.swap_remove(at), found, settings, "", pace), count, matching)
 }
 
 /// The folders there are, and those they are in, by name.
@@ -419,7 +519,7 @@ mod tests {
         let show = |s: &Settings, query: &str, group: &str| {
             let found = finder(query);
             let books = books.iter().filter(|b| found(b)).map(|b| Arc::new(b.clone())).collect();
-            names(&arrange(books, &View::of(s), group)).into_iter().map(String::from).collect::<Vec<_>>()
+            names(&arrange(books, &View::of(s, &Pace::new()), group)).into_iter().map(String::from).collect::<Vec<_>>()
         };
         assert_eq!(show(&s, "", ""), ["The Zoo", "Second", "Fiction", "First"]);
         assert_eq!(show(&s, "", "Fiction"), ["Book 9", "Fiction/French"]);
@@ -435,5 +535,37 @@ mod tests {
         s.library_group_by = "author".into();
         assert_eq!(show(&s, "", ""), ["Bo Acker", "Ann Bell", "Carroll, Lewis", "Neil Gaiman", "Terry Pratchett", "Émile Zola"]);
         assert_eq!(folders(books.iter()), ["Fiction", "Fiction/French"]);
+    }
+
+    #[test]
+    fn sorts_count_in_their_order() {
+        let with = |title: &str, author: &str, at: f64, status: &str| Book { progress: (at > 0.).then_some((at, 100.)), reading_status: (!status.is_empty()).then(|| status.into()), ..book(title, author, "", 1) };
+        let mut of_saga = with("Third", "Ann", 90., "");
+        of_saga.metadata = Some(json!({"series": "Saga", "seriesIndex": 3}));
+        let books = [with("B", "Bo", 50., ""), with("A", "Bo", 0., ""), with("C", "Ann", 10., "finished"), of_saga];
+        let mut s = Settings { library_group_by: "none".into(), ..Settings::default() };
+        let show = |s: &Settings, pace: &[(&str, f64)]| {
+            let pace = pace.iter().map(|p| (p.0.to_owned(), p.1)).collect();
+            sections(books.iter(), s, "", None, &pace).iter().find(|s| s.shelf.id == bookshelves::DEFAULT).map(|s| names(&s.items).join(" ")).unwrap()
+        };
+        let by = |all: &[(&str, bool)]| all.iter().map(|&(by, ascending)| Criterion { by: by.into(), ascending }).collect();
+        // The list starts with what is in use, and holds everything.
+        assert_eq!((sort_order(&s)[0], sort_order(&s).len(), auto_sorts(&s)), (("updated", false), 10, vec![]));
+        set_sort_order(&mut s, by(&[("author", true), ("title", false)]));
+        assert_eq!(show(&s, &[]), "Third C B A");
+        assert_eq!((&*s.library_then_sort_by, sort_order(&s)[1]), ("title", ("title", false)));
+        // Books that take no time come last both ways, and the reader's own pace counts.
+        set_sort_order(&mut s, by(&[("timeRemaining", true), ("title", true)]));
+        assert_eq!(show(&s, &[]), "Third B A C");
+        assert_eq!(show(&s, &[("Third", 6000.)]), "B Third A C");
+        set_sort_order(&mut s, by(&[("timeRemaining", false), ("title", true)]));
+        assert_eq!((show(&s, &[]), is_timed(&s)), ("B Third A C".into(), true));
+        assert_eq!((time_left(&books[0], None), time_left(&books[2], None)), (Some(47), None));
+        assert_eq!([45, 60, 98, 640].map(left), ["45m left", "1h left", "1.6h left", "11h left"]);
+        // By series, and an author's books by theirs, without being asked.
+        s = Settings { library_group_by: "series".into(), ..Settings::default() };
+        assert_eq!((sort_order(&s)[0].0, auto_sorts(&s)), ("series", vec!["series"]));
+        s.library_group_by = "author".into();
+        assert_eq!((sort_order(&s)[1].0, auto_sorts(&s)), ("series", vec!["series"]));
     }
 }

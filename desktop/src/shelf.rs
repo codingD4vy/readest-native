@@ -6,18 +6,18 @@ use crate::{
     drags_window,
     field::{Field, Typed},
     find::AllBooks,
-    motion::Fade,
+    motion::{Fade, Glide},
     theme::{self, Theme},
     stream::{Look, On, cover_in, edge, spine},
     ui::{self, Raised, Scroll, icon, item, rule},
 };
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
+    Anchor, AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
     Pixels, Point, ScrollHandle, SharedString, Stateful, TouchPhase, Window, div, img, point, prelude::*, px,
 };
 use readest_core::{
     bookshelves,
-    library::{Book, Settings, Shared, lock},
+    library::{Book, Criterion, Settings, Shared, lock},
     shelf::{self, Item, Section},
     sync::Do,
 };
@@ -47,6 +47,21 @@ struct Open {
     from: Vec<Pixels>,
 }
 
+/// A line of the menu's sorts that is dragged up or down.
+struct Sorting {
+    by: String,
+    /// Which one it was, and which it would be now.
+    from: usize,
+    over: usize,
+    pressed: Pixels,
+    moved: f32,
+    /// Where the others are on their way to.
+    lines: std::cell::RefCell<HashMap<String, Glide>>,
+}
+
+/// What is dragged, for the window to know.
+struct SortLine(String, usize);
+
 pub struct Shelf {
     search: Entity<Field>,
     /// The search in the books' texts.
@@ -64,6 +79,10 @@ pub struct Shelf {
     pub scroll: ScrollHandle,
     /// How far along the shelves in one row are.
     along: HashMap<String, ScrollHandle>,
+    /// The time a page of each book takes, which is worked out where books go by the time they still take.
+    pub pace: shelf::Pace,
+    timed: bool,
+    sorting: Option<Sorting>,
     /// How covers look off the shelves: as on the default one.
     look: Look,
     /// How many lines titles take, in letters and a width of these sizes.
@@ -84,6 +103,7 @@ impl Shelf {
         Self {
             search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: HashMap::new(), count: 0, shown: 0,
             scroll: ScrollHandle::new(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
+            pace: Default::default(), timed: false, sorting: None,
         }
     }
 
@@ -199,10 +219,14 @@ impl Shelf {
             return;
         }
         let library = lock(library);
+        self.timed = shelf::is_timed(settings);
+        if self.timed {
+            self.pace = lock(&library.stats).usual_pages();
+        }
         let query = if self.all.on { "" } else { self.search.read(cx).text() };
         self.sections = Arc::new(loop {
             let open = self.open.as_ref().map(|o| (&*o.shelf, &*o.name));
-            let sections = shelf::sections(library.books(), settings, query, open);
+            let sections = shelf::sections(library.books(), settings, query, open, &self.pace);
             if !sections.is_empty() || self.open.is_none() || !query.is_empty() {
                 break sections;
             }
@@ -315,6 +339,9 @@ impl Readest {
     }
 
     pub fn render_shelf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        if self.shelf.sorting.is_some() && !cx.has_active_drag() {
+            self.end_sorting();
+        }
         self.shelf.arrange(&self.library, &self.settings, cx);
         let pinned = self.pins_details(window, cx);
         crate::times::arrived();
@@ -495,7 +522,7 @@ impl Readest {
             .child(self.pick("Online Library", "LuLibrary", cx, |this, _, _| this.show_catalogs()))
     }
 
-    fn view_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn view_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, s) = (self.theme, &self.settings);
         let low = px(6.);
         let mode = |label: &'static str, mode: &'static str, cx: &mut Context<Self>| {
@@ -512,12 +539,6 @@ impl Readest {
         };
         let list = s.library_view_mode == "list";
         let columns = self.columns(self.shelf_width(window));
-        let sorts = {
-            // The one in use is first, as in Readest's list.
-            let mut sorts = shelf::SORTS.to_vec();
-            sorts.sort_by_key(|x| x.0 != s.library_sort_by);
-            sorts
-        };
         ui::menu(&t)
             .child(self.pick("Bookshelves", "", cx, |this, _, cx| this.open_bookshelves(cx)).min_h(px(44.)))
             .child(rule(&t))
@@ -530,7 +551,7 @@ impl Readest {
                     .flex()
                     .items_center()
                     .when(list, |el| el.opacity(0.4))
-                    .child(item("Auto", ui::check(s.library_auto_columns), &t).py_2().when(!list, |el| {
+                    .child(item("Auto", ui::check(s.library_auto_columns), &t).py_2().min_h(px(40.)).when(!list, |el| {
                         el.on_click(cx.listener(|this, _, _, cx| {
                             this.set(|s| s.library_auto_columns = !s.library_auto_columns);
                             cx.notify();
@@ -552,20 +573,159 @@ impl Readest {
             .child(rule(&t))
             .child(self.fold("Sort by...", "Sort by...", "", 4., cx))
             .children(self.unfolds("Sort by...", |el| {
-                el.children(sorts.into_iter().map(|(by, label, up)| {
-                    let on = s.library_sort_by == by;
-                    let up = if on { s.library_sort_ascending } else { up };
-                    // Pressed again, it turns round.
-                    let to = if on { !up } else { up };
-                    item(label, ui::check(on), &t)
-                        .py(low)
-                        .child(div().px_2().text_color(t.faint(0.5)).child(if up { "↑" } else { "↓" }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set(|s| (s.library_sort_by, s.library_sort_ascending) = (by.into(), to));
-                            cx.notify();
-                        }))
-                }))
+                el.child(item("Custom", ui::check(self.sorted_by_hand()), &t).py(low).on_click(cx.listener(|this, _, _, cx| {
+                    let on = !this.sorted_by_hand();
+                    this.sort_by_hand(on);
+                    cx.notify();
+                })))
+                .child(rule(&t))
+                .child(self.sort_list(window, cx))
             }))
+    }
+
+    /// The shelf that the menu is about: the one that is open, or the default one.
+    fn menu_shelf(&self) -> bookshelves::Shelf {
+        let id = self.shelf.open.as_ref().map(|o| &*o.shelf).filter(|s| !s.is_empty()).unwrap_or(bookshelves::DEFAULT);
+        let mut all = bookshelves::shelves(&self.settings);
+        let at = all.iter().position(|s| s.definition.id == id).or(all.iter().position(|s| s.definition.id == bookshelves::DEFAULT));
+        all.swap_remove(at.expect("a default shelf"))
+    }
+
+    fn sorted_by_hand(&self) -> bool {
+        self.settings.library_sort_custom || self.menu_shelf().by_hand
+    }
+
+    fn sort_by_hand(&mut self, on: bool) {
+        if !on {
+            let order = self.sort_order();
+            return self.sort_by(order);
+        }
+        self.free_shelf();
+        self.set(|s| (s.library_sort_custom, s.library_sort_by_auto) = (true, false));
+    }
+
+    /// A shelf in an order of its own goes by the menu again.
+    fn free_shelf(&mut self) {
+        let mut shelf = self.menu_shelf();
+        if shelf.by_hand {
+            shelf.definition.use_global_sort = Some(true);
+            self.set(|s| bookshelves::save(&mut s.replicas, &shelf.definition, false));
+            self.sync.ask(Do::Changed);
+        }
+    }
+
+    fn sort_order(&self) -> Vec<Criterion> {
+        shelf::sort_order(&self.settings).into_iter().map(|(by, ascending)| Criterion { by: by.into(), ascending }).collect()
+    }
+
+    fn sort_by(&mut self, order: Vec<Criterion>) {
+        self.free_shelf();
+        self.set(|s| shelf::set_sort_order(s, order));
+    }
+
+    /// Everything to sort by, what counts most at the top. A line is dragged by its handle, and turned round by a press.
+    fn sort_list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const LINE: f32 = 32.;
+        let t = self.theme;
+        let order = self.sort_order();
+        let (auto, by_hand) = (if self.menu_shelf().by_hand { Vec::new() } else { shelf::auto_sorts(&self.settings) }, self.sorted_by_hand());
+        let count = order.len();
+        let mut moves = false;
+        let mut lines: Vec<_> = order.iter().enumerate().map(|(i, c)| {
+            let held = self.shelf.sorting.as_ref().filter(|s| s.by == c.by);
+            let away = match &self.shelf.sorting {
+                Some(s) if held.is_some() => s.moved,
+                Some(s) => {
+                    let to = if i > s.from && i <= s.over { -LINE } else if i < s.from && i >= s.over { LINE } else { 0. };
+                    let (at, more) = s.lines.borrow_mut().entry(c.by.clone()).or_default().go(to, if t.eink { 1. } else { 200. });
+                    moves |= more;
+                    at
+                }
+                None => 0.,
+            };
+            let label = shelf::SORTS.iter().find(|s| s.0 == c.by).map_or("", |s| s.1);
+            let shown = if auto.contains(&&*c.by) { format!("{label} (Auto)") } else { label.to_owned() };
+            let (this, turned) = (cx.entity().downgrade(), c.by.clone());
+            let handle = div()
+                .id("handle")
+                .h_full()
+                .pl_1()
+                .pr_2()
+                .flex()
+                .items_center()
+                .cursor_grab()
+                .tooltip(ui::tip("Drag to reorder", &t))
+                .child(icon("MdDragIndicator", ui::big(16.), t.faint(0.45)))
+                .on_drag(SortLine(c.by.clone(), i), move |line, _, window, cx| {
+                    let (by, from, pressed) = (line.0.clone(), line.1, window.mouse_position().y);
+                    let _ = this.update(cx, |this, _| this.shelf.sorting = Some(Sorting { by, from, over: from, pressed, moved: 0., lines: Default::default() }));
+                    cx.new(|_| gpui::Empty)
+                });
+            let line = div()
+                .id(SharedString::from(c.by.clone()))
+                .absolute()
+                .top(px(i as f32 * LINE + away))
+                .w_full()
+                .h(px(LINE))
+                .pr_1()
+                .flex()
+                .items_center()
+                .rounded_md()
+                .when(by_hand, |el| el.opacity(0.5))
+                .map(|el| match held {
+                    Some(_) => el.bg(t.base300).shadow_sm(),
+                    None if self.shelf.sorting.is_none() => el.hover(move |s| s.bg(t.base300)),
+                    None => el,
+                })
+                .child(handle)
+                .child(
+                    div()
+                        .id("turn")
+                        .role(gpui::Role::MenuItem)
+                        .aria_label(format!("{label} ({})", if c.ascending { "Ascending" } else { "Descending" }))
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .map(|el| if self.slim { el.text_size(px(16.)).line_height(px(24.)) } else { el.text_size(px(14.)).line_height(px(20.)) })
+                        .child(div().mr_2().flex_1().min_w_0().child(shown))
+                        .child(div().min_w(px(ui::big(16.))).text_center().text_size(px(14.)).text_color(t.faint(0.85)).child(if c.ascending { "↑" } else { "↓" }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut order = this.sort_order();
+                            order.iter_mut().filter(|c| c.by == turned).for_each(|c| c.ascending = !c.ascending);
+                            this.sort_by(order);
+                            cx.notify();
+                        })),
+                );
+            (held.is_some(), line)
+        }).collect();
+        // The one dragged is over the others.
+        lines.sort_by_key(|l| l.0);
+        if moves {
+            window.request_animation_frame();
+        }
+        div()
+            .relative()
+            .h(px(count as f32 * LINE))
+            .on_drag_move::<SortLine>(cx.listener(move |this, e: &DragMoveEvent<SortLine>, _, cx| {
+                if let Some(s) = &mut this.shelf.sorting {
+                    s.moved = f32::from(e.event.position.y - s.pressed);
+                    s.over = (s.from as f32 + s.moved / LINE).round().clamp(0., count as f32 - 1.) as usize;
+                    cx.notify();
+                }
+            }))
+            .children(lines.into_iter().map(|l| l.1))
+    }
+
+    /// Puts the line that was dragged where it was let go.
+    fn end_sorting(&mut self) {
+        let Some(s) = self.shelf.sorting.take().filter(|s| s.from != s.over) else { return };
+        let mut order = self.sort_order();
+        let line = order.remove(s.from);
+        order.insert(s.over, line);
+        self.sort_by(order);
     }
 
     fn app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1033,7 +1193,10 @@ impl Readest {
             Some("finished") => Some(badge("FINISHED", [0xd1fae5, 0xa7f3d0, 0x047857], [0x064e3b, 0x065f46, 0x6ee7b7])),
             Some("abandoned") => Some(badge("ON HOLD", [0xf1f5f9, 0xe2e8f0, 0x334155], [0x1e293b, 0x334155, 0xcbd5e1])),
             Some("unread") => None,
-            _ => percent(book).map(|p| div().text_xs().line_height(px(15.)).text_color(t.tint(t.quiet, 0.7)).child(p).into_any_element()),
+            _ => percent(book).map(|p| match shelf::time_left(book, self.shelf.pace.get(&book.hash).copied()).filter(|_| self.shelf.timed) {
+                Some(time) => format!("{p} · {}", shelf::left(time)),
+                None => p,
+            }).map(|p| div().text_xs().line_height(px(15.)).text_color(t.tint(t.quiet, 0.7)).child(p).into_any_element()),
         };
         let pages = shelf::pages(book).filter(|_| look.pages).map(|n| {
             let label = if n == 1. { "1 page".into() } else { format!("{n:.0} pages") };

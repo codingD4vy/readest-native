@@ -392,6 +392,13 @@ impl Settings {
 
 use crate::phone;
 
+/// One of the things books are sorted by, and which way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Criterion {
+    pub by: String,
+    pub ascending: bool,
+}
+
 macro_rules! settings {
     ($($(#[$doc:meta])* $name:ident: $type:ty = $default:expr,)*) => {
         /// Settings under Readest's names, with its defaults.
@@ -584,9 +591,18 @@ settings! {
     library_cover_fit: String = "crop".into(),
     /// `none`, `group`, `series`, `author`, `tag`, `subject` or `status`.
     library_group_by: String = "group".into(),
-    /// `updated`, `created`, `title`, `author`, `series`, `format`.
+    /// One of `shelf::SORTS`.
     library_sort_by: String = "updated".into(),
     library_sort_ascending: bool = false,
+    /// Series are in their order without being asked.
+    library_sort_by_auto: bool = true,
+    /// As put by hand instead, a shelf at a time.
+    library_sort_custom: bool = false,
+    /// For what is the same by the first, or `none`.
+    library_then_sort_by: String = "none".into(),
+    library_then_sort_ascending: bool = true,
+    /// Every sort, the one that counts most first; empty until the reader has put them in order.
+    library_sort_order: Vec<Criterion> = Vec::new(),
     /// Whether these parts of the shelf's menu are unfolded.
     library_group_by_expanded: bool = false,
     library_sort_by_expanded: bool = false,

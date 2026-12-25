@@ -290,6 +290,13 @@ impl Stats {
         Some(if last.len() % 2 == 1 { last[mid] as f64 } else { (last[mid - 1] + last[mid]) as f64 / 2.0 })
     }
 
+    /// The same for every book, where it is known.
+    pub fn usual_pages(&mut self) -> crate::shelf::Pace {
+        self.load();
+        let all: Vec<String> = self.books.keys().cloned().collect();
+        all.into_iter().filter_map(|b| Some((b.clone(), self.usual_page(&b)?))).collect()
+    }
+
     /// The books read on each day of a month, those read longest first: which, and for how many seconds.
     pub fn readings(&mut self, month: Date) -> Days<Vec<(String, u64)>> {
         self.load();

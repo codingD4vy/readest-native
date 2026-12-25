@@ -89,6 +89,12 @@ pub struct Sort {
     rest: Map<String, Value>,
 }
 
+impl Sort {
+    pub fn new(by: &str, ascending: bool) -> Self {
+        Self { by: by.into(), ascending, then_by: "none".into(), then_ascending: true, rest: Map::new() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Definition {
@@ -127,7 +133,7 @@ pub struct Definition {
 
 impl Definition {
     pub fn new(id: &str, name: &str) -> Self {
-        let sort = Sort { by: "updated".into(), ascending: false, then_by: "none".into(), then_ascending: true, rest: Map::new() };
+        let sort = Sort::new("updated", false);
         Self {
             id: id.into(), name: name.into(), enabled: true, layout: "carousel".into(), hide_covers: Some(false), cover_fit: Some("crop".into()),
             skeuomorphic_covers: Some(false), show_page_count: None, plain_placeholder_covers: None, cover_only: None, filters: Filters::new("all"),
@@ -690,7 +696,7 @@ pub fn suggestions<'a>(books: impl Iterator<Item = &'a Book>, field: &str) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shelf::{Section, sections};
+    use crate::shelf::{Pace, Section, sections};
 
     fn book(title: &str, status: &str, progress: Option<(f64, f64)>, tags: &[&str], updated_at: u64) -> Book {
         Book {
@@ -716,7 +722,7 @@ mod tests {
             book("Solaris", "", None, &["scifi"], 1000),
         ];
         let mut s = Settings { library_group_by: "none".into(), ..Settings::default() };
-        assert_eq!(show(&sections(books.iter(), &s, "", None)), ["Recently read: Dune", "-: Dune Emma Solaris"]);
+        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new())), ["Recently read: Dune", "-: Dune Emma Solaris"]);
 
         // One of the reader's own, second; its books are nowhere else but on shelves that take them.
         let id = add(&mut s);
@@ -726,14 +732,14 @@ mod tests {
         mine.filters.children = vec![rule("tags", "contains", json!("SCIFI"))];
         mine.exclusive = true;
         save(&mut s.replicas, &mine, false);
-        assert_eq!(show(&sections(books.iter(), &s, "", None)), ["Recently read: Dune", "Space: Dune Solaris", "-: Emma"]);
+        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new())), ["Recently read: Dune", "Space: Dune Solaris", "-: Emma"]);
 
         // Finished books go to the shelf of that name first of all.
         let finished = Definition { enabled: true, ..defaults(&s)[4].clone() };
         save(&mut s.replicas, &finished, false);
         mine.filters = Filters { children: vec![rule("tags", "contains", json!("loved"))], ..Filters::new("any") };
         save(&mut s.replicas, &mine, false);
-        assert_eq!(show(&sections(books.iter(), &s, "", None)), ["Recently read: Dune", "Space: Dune", "-: Solaris", "Finished books: Emma"]);
+        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new())), ["Recently read: Dune", "Space: Dune", "-: Solaris", "Finished books: Emma"]);
 
         // Its own sorting and grouping.
         (mine.exclusive, mine.use_global_grouping, mine.group_by) = (false, Some(false), Some("tag".into()));
@@ -744,11 +750,11 @@ mod tests {
         r.unit = Some("months".into());
         mine.include_exclusive_books = true;
         save(&mut s.replicas, &mine, false);
-        assert_eq!(show(&sections(books.iter(), &s, "", None))[1], "Space: Loved(2) SciFi(1)");
-        assert_eq!(show(&sections(books.iter(), &s, "", Some((&id, "Loved")))), ["Space: Dune Emma"]);
+        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new()))[1], "Space: Loved(2) SciFi(1)");
+        assert_eq!(show(&sections(books.iter(), &s, "", Some((&id, "Loved")), &Pace::new())), ["Space: Dune Emma"]);
 
         put(&mut s, &id, 0);
-        assert_eq!(show(&sections(books.iter(), &s, "", None))[0], "Space: Loved(2) SciFi(1)");
+        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new()))[0], "Space: Loved(2) SciFi(1)");
         put(&mut s, &id, 4);
         assert_eq!(shelves(&s).iter().map(|s| s.definition.title().to_owned()).collect::<Vec<_>>(), ["Recently read", "Audiobooks", "Podcasts", "Default", "Space", "Finished books"]);
         delete(&mut s.replicas, &id);
@@ -783,13 +789,13 @@ mod tests {
             row(&row_id(order), "itemOrder", &json!({ "shelfId": id, "scope": "none:", "chunk": 0, "chunks": 1, "ids": ["b:C", "b:A"], "orderedAt": 50 })),
         ]);
         let books = [book("A", "", None, &[], 9), book("B", "", None, &[], 60), book("C", "", None, &[], 3)];
-        assert_eq!(show(&sections(books.iter(), &s, "", None))[0], "Mine: B C A");
+        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new()))[0], "Mine: B C A");
         let mut mine = shelves(&s).iter().find(|s| s.definition.id == id).unwrap().definition.clone();
         mine.enabled = true;
         save(&mut s.replicas, &mine, true);
         assert!(shelves(&s).iter().any(|s| s.by_hand));
         save(&mut s.replicas, &mine, false);
-        assert_eq!(show(&sections(books.iter(), &s, "", None))[0], "Mine: B A C");
+        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new()))[0], "Mine: B A C");
     }
 
     #[test]

@@ -52,6 +52,31 @@ impl Pass {
     }
 }
 
+/// Something that moves to where it is told with CSS's `ease`, from wherever it is.
+#[derive(Default)]
+pub struct Glide {
+    from: f32,
+    to: f32,
+    since: Option<Instant>,
+}
+
+impl Glide {
+    /// Where it is, and whether it moves still.
+    pub fn go(&mut self, to: f32, lasts: f32) -> (f32, bool) {
+        if to != self.to {
+            *self = Self { from: self.now(lasts).0, to, since: Some(Instant::now()) };
+        }
+        self.now(lasts)
+    }
+
+    fn now(&self, lasts: f32) -> (f32, bool) {
+        match self.since.map(|s| part(s, 0., lasts)) {
+            Some(t) if t < 1. => (self.from + (self.to - self.from) * curve(EASE, t), true),
+            _ => (self.to, false),
+        }
+    }
+}
+
 /// Something that fades in and out where it is, and turns back halfway if it must.
 pub struct Fade {
     from: f32,
