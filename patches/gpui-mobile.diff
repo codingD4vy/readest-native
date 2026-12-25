@@ -1,3 +1,176 @@
+--- gpui-mobile/src/android/frame_source.rs
++++ gpui-mobile/src/android/frame_source.rs
+@@ -39,10 +39,10 @@
+ //! available to the vsync thread) the pacer spaces frames by a 60 Hz clock.
+ 
+ use std::{
+-    cell::RefCell,
++    cell::{Cell, RefCell},
+     ptr,
+     sync::{
+-        atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
++        atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU64, Ordering},
+         mpsc, Mutex, OnceLock,
+     },
+     time::{Duration, Instant},
+@@ -65,13 +65,16 @@
+ /// 60 / 90 / 120 / 144 Hz and ARR all pace accurately.
+ static LIVE_REFRESH_INTERVAL_NS: AtomicU64 = AtomicU64::new(DEFAULT_REFRESH_INTERVAL_NS);
+ 
+-/// Wall-clock `Instant` captured when the most recent `AChoreographer` vsync
+-/// callback fired, before waking the main looper.
++/// The time of the last vsync, as the choreographer has it: evenly spaced, unlike the times at
++/// which its callbacks come.
+ static LAST_VSYNC_AT: Mutex<Option<Instant>> = Mutex::new(None);
+ 
+ thread_local! {
+     /// The loop thread's pacer, installed by [`install`].
+     static PACER: RefCell<Option<FramePacer>> = const { RefCell::new(None) };
++
++    /// The vsync the last frame followed.
++    static TAKEN: Cell<Option<Instant>> = const { Cell::new(None) };
+ }
+ 
+ /// The loop thread's `ALooper`, for [`wake`] from other threads.
+@@ -84,9 +87,18 @@
+ /// choreographer.
+ static VSYNC_THREAD: OnceLock<bool> = OnceLock::new();
+ 
+-/// The loop asked the vsync thread to post a frame callback.
++/// The loop asked for a frame at the next vsync.
+ static POST_REQUESTED: AtomicBool = AtomicBool::new(false);
+ 
++/// When the loop asked for a frame last, in the clock's nanoseconds. For a while after, the vsync
++/// thread hears every vsync: a callback that is posted only once a frame is done comes too late for
++/// the next vsync if that frame took most of its time, and every other one would be missed.
++static WANTED_AT: AtomicI64 = AtomicI64::new(0);
++const KEEPS_HEARING: i64 = 100_000_000;
++
++/// A callback is posted that hasn't come yet. Only the vsync thread's.
++static POSTED: AtomicBool = AtomicBool::new(false);
++
+ /// A frame callback fired and its frame has not been handed to the pacer yet.
+ static FRAME_DUE: AtomicBool = AtomicBool::new(false);
+ 
+@@ -137,16 +149,41 @@
+     }
+ }
+ 
+-/// Returns the most recent hardware vsync signal timestamp and its source for
+-/// `RequestFrameOptions`.
++/// The time a frame that is drawn now is for: that of the vsync it follows, by which what moves has
++/// to go. A frame that didn't wait for one gets the time that one had.
++pub(crate) fn frame_time() -> Instant {
++    let now = Instant::now();
++    let interval = refresh_interval().as_nanos();
++    let last = LAST_VSYNC_AT.lock().ok().and_then(|slot| *slot);
++    // The screen's interval isn't known so well that it could be counted on for long.
++    match last.map(|last| (last, now.saturating_duration_since(last))) {
++        Some((last, past)) if past < Duration::from_millis(100) => {
++            last + Duration::from_nanos((past.as_nanos() / interval * interval) as u64)
++        }
++        _ => now,
++    }
++}
++
++/// A time of Java's `System.nanoTime()`, which is the clock of `Instant`, too.
++pub(crate) fn instant(nanos: i64) -> Instant {
++    Instant::now() - Duration::from_nanos((monotonic() - nanos).max(0) as u64)
++}
++
++fn monotonic() -> i64 {
++    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
++    // SAFETY: only writes the struct it is given.
++    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
++    now.tv_sec as i64 * 1_000_000_000 + now.tv_nsec as i64
++}
++
++/// That time and where it is from, for `RequestFrameOptions`.
+ pub(crate) fn take_vsync_signal() -> (Option<Instant>, FrameRequestSource) {
+-    let signal_at = LAST_VSYNC_AT.lock().ok().and_then(|mut slot| slot.take());
+-    let source = if VSYNC_THREAD.get().copied().unwrap_or(false) && signal_at.is_some() {
++    let source = if VSYNC_THREAD.get().copied().unwrap_or(false) {
+         FrameRequestSource::NativeCallback
+     } else {
+         FrameRequestSource::LocalSchedule
+     };
+-    (signal_at, source)
++    (Some(frame_time()), source)
+ }
+ 
+ /// Starts the vsync thread and waits until it reports whether it has a
+@@ -185,7 +222,8 @@
+     let _ = ready.send(true);
+ 
+     loop {
+-        if POST_REQUESTED.swap(false, Ordering::AcqRel) {
++        let wanted = monotonic() - WANTED_AT.load(Ordering::Acquire) < KEEPS_HEARING;
++        if wanted && !POSTED.swap(true, Ordering::AcqRel) {
+             // SAFETY: the choreographer belongs to this thread and lives as
+             // long as it; the callback takes no data pointer.
+             unsafe {
+@@ -204,15 +242,18 @@
+ }
+ 
+ unsafe extern "C" fn on_vsync(
+-    _frame_time_nanos: std::os::raw::c_long,
++    frame_time_nanos: std::os::raw::c_long,
+     _data: *mut std::ffi::c_void,
+ ) {
+-    let now = Instant::now();
+     if let Ok(mut slot) = LAST_VSYNC_AT.lock() {
+-        *slot = Some(now);
++        *slot = Some(instant(frame_time_nanos as i64));
++    }
++    // The thread's loop posts the next one.
++    POSTED.store(false, Ordering::Release);
++    if POST_REQUESTED.swap(false, Ordering::AcqRel) {
++        FRAME_DUE.store(true, Ordering::Release);
++        wake_looper(&MAIN_LOOPER);
+     }
+-    FRAME_DUE.store(true, Ordering::Release);
+-    wake_looper(&MAIN_LOOPER);
+ }
+ 
+ fn wake_looper(looper: &AtomicPtr<ndk_sys::ALooper>) {
+@@ -241,7 +282,12 @@
+ /// callback (once); from any other thread it records the demand and wakes the
+ /// loop so it can post.
+ pub(crate) fn schedule_frame() {
+-    if with_pacer(|pacer| pacer.schedule(Instant::now())).is_none() {
++    WANTED_AT.store(monotonic(), Ordering::Release);
++    let last = LAST_VSYNC_AT.lock().ok().and_then(|slot| *slot);
++    // A vsync that came while the last frame was still drawn is this one's.
++    let passed = TAKEN.get().is_some_and(|taken| last.is_some_and(|last| last > taken));
++    let asked = with_pacer(|pacer| if passed { pacer.on_vsync() } else { pacer.schedule(Instant::now()) });
++    if asked.is_none() {
+         OFF_THREAD_DEMAND.store(true, Ordering::Release);
+         wake();
+     }
+@@ -261,7 +307,11 @@
+     if OFF_THREAD_DEMAND.swap(false, Ordering::AcqRel) {
+         schedule_frame();
+     }
+-    with_pacer(|pacer| pacer.take_frame(Instant::now())).unwrap_or(false)
++    let taken = with_pacer(|pacer| pacer.take_frame(Instant::now())).unwrap_or(false);
++    if taken {
++        TAKEN.set(LAST_VSYNC_AT.lock().ok().and_then(|slot| *slot));
++    }
++    taken
+ }
+ 
+ /// How long the loop may block on its looper: zero with a frame due, up to
+--- gpui-mobile/src/android/host.rs
++++ gpui-mobile/src/android/host.rs
+@@ -410,6 +410,8 @@
+             x: pointer.x,
+             y: pointer.y,
+             action: touch_action,
++            at: None,
++            drawn: None,
+         }));
+     }
+     true
 --- gpui-mobile/src/android/jni.rs
 +++ gpui-mobile/src/android/jni.rs
 @@ -98,6 +98,10 @@
@@ -11,6 +184,111 @@
      if key_code != super::keyboard::AKEYCODE_BACK {
          return false;
      }
+@@ -446,6 +450,33 @@
+ 
+ // ── input event processing ────────────────────────────────────────────────────
+ 
++thread_local! {
++    /// The finger that is down alone, whose way goes out with the frames; and its samples.
++    static FINGER: std::cell::RefCell<(i32, crate::resample::Resampler)> = Default::default();
++}
++
++/// What is left of the finger's way, before it goes up or another one comes.
++fn finish_finger(win: &super::window::AndroidWindow) {
++    let (id, left) = FINGER.with_borrow_mut(|(id, finger)| (*id, finger.finish()));
++    if let Some(s) = left {
++        win.handle_touch(crate::android::TouchPoint { id, x: s.x, y: s.y, action: AMOTION_EVENT_ACTION_MOVE, at: Some(s.at), drawn: None });
++    }
++}
++
++/// Moves the finger to where it is at the time the frame that is drawn now is for.
++fn move_finger(win: &super::window::AndroidWindow) {
++    let (id, taken, waits) = FINGER.with_borrow_mut(|(id, finger)| {
++        let taken = finger.take(super::frame_source::frame_time());
++        (*id, taken, finger.is_waiting())
++    });
++    if let Some((s, drawn)) = taken {
++        win.handle_touch(crate::android::TouchPoint { id, x: s.x, y: s.y, action: AMOTION_EVENT_ACTION_MOVE, at: Some(s.at), drawn: Some(drawn) });
++    }
++    if waits {
++        super::frame_source::schedule_frame();
++    }
++}
++
+ /// Process input events from the `AndroidApp` and dispatch them to the window.
+ fn process_input_events(app: &AndroidApp) {
+     let platform = match PLATFORM.get() {
+@@ -522,6 +553,18 @@
+                                 return android_activity::InputStatus::Unhandled;
+                             }
+ 
++                            if action == MotionAction::Move && pointer_count == 1 {
++                                let pointer = motion_event.pointer_at_index(0);
++                                let sample = |ns, x, y| crate::resample::Sample { at: super::frame_source::instant(ns), x, y };
++                                FINGER.with_borrow_mut(|(id, finger)| {
++                                    *id = pointer.pointer_id();
++                                    finger.push(sample(motion_event.event_time(), pointer.x(), pointer.y()));
++                                });
++                                super::frame_source::schedule_frame();
++                                return android_activity::InputStatus::Handled;
++                            }
++                            finish_finger(&win);
++
+                             for i in 0..pointer_count {
+                                 let pointer = motion_event.pointer_at_index(i);
+ 
+@@ -552,6 +595,8 @@
+                                     x: pointer.x(),
+                                     y: pointer.y(),
+                                     action: touch_action,
++                                    at: Some(super::frame_source::instant(motion_event.event_time())),
++                                    drawn: None,
+                                 };
+ 
+                                 log::debug!(
+@@ -808,8 +853,8 @@
+         // 4. ConfigChanged
+         if CONFIG_CHANGED_PENDING.swap(false, Ordering::Relaxed) {
+             log::debug!("deferred: ConfigChanged");
+-            if let Some((active_hz, _)) = query_display_refresh_rates() {
+-                super::frame_source::set_refresh_rate_hz(active_hz);
++            if let Some((_, max_hz)) = query_display_refresh_rates() {
++                super::frame_source::set_refresh_rate_hz(max_hz);
+             }
+             if let Some(platform) = PLATFORM.get() {
+                 platform.notify_keyboard_layout_change();
+@@ -841,8 +886,8 @@
+         // 6. Resume / foreground
+         if RESUME_PENDING.swap(false, Ordering::Relaxed) {
+             log::info!("deferred: Resume (iter={})", iteration);
+-            if let Some((active_hz, _)) = query_display_refresh_rates() {
+-                super::frame_source::set_refresh_rate_hz(active_hz);
++            if let Some((_, max_hz)) = query_display_refresh_rates() {
++                super::frame_source::set_refresh_rate_hz(max_hz);
+             }
+             if let Some(platform) = PLATFORM.get() {
+                 platform.did_become_active();
+@@ -915,6 +960,7 @@
+                 }
+                 if super::frame_source::take_frame() {
+                     if let Some(win) = platform.primary_window() {
++                        move_finger(&win);
+                         win.request_frame();
+                     }
+ 
+--- gpui-mobile/src/android/mod.rs
++++ gpui-mobile/src/android/mod.rs
+@@ -236,6 +236,10 @@
+     pub y: f32,
+     /// `AMOTION_EVENT_ACTION_*` action masked to a single pointer.
+     pub action: u32,
++    /// When it was there, where that is known better than by when it is told.
++    pub at: Option<std::time::Instant>,
++    /// Where it is taken to be at the time the next frame is for.
++    pub drawn: Option<(f32, f32)>,
+ }
+ 
+ // ── shared logging helper ─────────────────────────────────────────────────────
 --- gpui-mobile/src/android/platform.rs
 +++ gpui-mobile/src/android/platform.rs
 @@ -1176,9 +1176,10 @@
@@ -27,3 +305,204 @@
      }
  
      fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
+--- gpui-mobile/src/android/window.rs
++++ gpui-mobile/src/android/window.rs
+@@ -184,7 +184,8 @@
+ fn request_high_frame_rate(window: &NativeWindow) {
+     let target_hz = match super::jni::query_display_refresh_rates() {
+         Some((active_hz, max_hz)) if max_hz.is_finite() && max_hz > 0.0 => {
+-            super::frame_source::set_refresh_rate_hz(active_hz);
++            // The screen may rest now; once it is asked for, frames come as fast as it can.
++            super::frame_source::set_refresh_rate_hz(max_hz);
+             log::info!(
+                 "Display refresh rate: active={active_hz:.2} Hz, max_supported={max_hz:.2} Hz"
+             );
+@@ -1700,7 +1701,9 @@
+                     id,
+                     phase,
+                     position: gpui::point(gpui::px(touch.x / scale), gpui::px(touch.y / scale)),
+-                    predicted_position: None,
++                    predicted_position: touch
++                        .drawn
++                        .map(|(x, y)| gpui::point(gpui::px(x / scale), gpui::px(y / scale))),
+                     force: None,
+                 };
+                 let pointer_phase = match phase {
+@@ -1741,6 +1744,7 @@
+                     }
+                 }
+                 fling_guard.relay(event, &mut next_touch_id, |event| {
++                    gpui::touched_at(touch.at);
+                     cb(gpui::PlatformInput::Touch(event));
+                 });
+                 if let Some(input) = pinch_step {
+@@ -2351,6 +2355,8 @@
+             x: 100.0,
+             y: 200.0,
+             action: 0,
++            at: None,
++            drawn: None,
+         });
+ 
+         let pts = received.lock();
+@@ -2462,6 +2468,8 @@
+             x: 100.,
+             y,
+             action,
++            at: None,
++            drawn: None,
+         });
+     }
+ 
+@@ -2518,6 +2526,8 @@
+             x: 120.,
+             y: 220.,
+             action: 0,
++            at: None,
++            drawn: None,
+         });
+         send_touch(&window, 1, 200.);
+         send_touch(&window, 0, 200.);
+--- gpui-mobile/src/lib.rs
++++ gpui-mobile/src/lib.rs
+@@ -84,6 +84,8 @@
+ #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+ pub(crate) mod pinch;
+ pub mod platform_view;
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++pub(crate) mod resample;
+ pub mod target_platform;
+ 
+ // ── System chrome (status bar / navigation bar) styling ──────────────────────
+--- gpui-mobile/src/resample.rs
++++ gpui-mobile/src/resample.rs
+@@ -0,0 +1,129 @@
++//! Where a finger is at the time a frame is for. Android has the window's own thread hear of it once for
++//! each vsync, as of 5 ms before that (`InputConsumer.cpp`), and that comes here just as the frame begins:
++//! a bit sooner or later, so that one frame would find nothing new and the next one two steps.
++
++use std::{
++    collections::VecDeque,
++    time::{Duration, Instant},
++};
++
++/// So long before its vsync a frame has the finger, as Android's own views do.
++const LATENCY: Duration = Duration::from_millis(5);
++/// What is no further off than this is as good as there.
++const NEAR: Duration = Duration::from_micros(100);
++/// Samples further apart say nothing of how fast the finger is, nor do they beyond so much time.
++const MOST_APART: Duration = Duration::from_millis(20);
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) struct Sample {
++    pub at: Instant,
++    pub x: f32,
++    pub y: f32,
++}
++
++#[derive(Default)]
++pub(crate) struct Resampler {
++    /// Those that no frame was for yet.
++    waiting: VecDeque<Sample>,
++    last: Option<Sample>,
++    before: Option<Sample>,
++}
++
++impl Resampler {
++    pub(crate) fn push(&mut self, sample: Sample) {
++        self.waiting.push_back(sample);
++    }
++
++    pub(crate) fn is_waiting(&self) -> bool {
++        !self.waiting.is_empty()
++    }
++
++    /// For the frame of a vsync: the last sample until then, and where the finger is taken to be.
++    pub(crate) fn take(&mut self, vsync: Instant) -> Option<(Sample, (f32, f32))> {
++        let at = vsync - LATENCY;
++        let mut took = false;
++        while self.waiting.front().is_some_and(|s| s.at <= at + NEAR) {
++            self.before = self.last;
++            self.last = self.waiting.pop_front();
++            took = true;
++        }
++        let last = self.last?;
++        let (from, to, at) = match (self.waiting.front(), self.before) {
++            (Some(next), _) => (last, *next, at.max(last.at)),
++            // The next one is late: it is where it would be if it went on as before.
++            (None, Some(before)) if at > last.at + NEAR && last.at - before.at <= MOST_APART => {
++                let most = last.at + (last.at - before.at) + NEAR;
++                if !took && at > most {
++                    // It rests.
++                    return None;
++                }
++                (before, last, at.min(most))
++            }
++            _ if took => return Some((last, (last.x, last.y))),
++            _ => return None,
++        };
++        let apart = to.at - from.at;
++        if apart < 10 * NEAR {
++            return Some((last, (last.x, last.y)));
++        }
++        let part = (at - from.at).as_secs_f32() / apart.as_secs_f32();
++        let between = |a: f32, b: f32| a + (b - a) * part;
++        Some((last, (between(from.x, to.x), between(from.y, to.y))))
++    }
++
++    /// The finger goes up, or another comes: what is left of its way, and it begins anew.
++    pub(crate) fn finish(&mut self) -> Option<Sample> {
++        let left = self.waiting.pop_back();
++        *self = Self::default();
++        left
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// How far a finger of steady speed goes from one frame to the next, when it is told of so often a
++    /// second and that long after it was there.
++    fn steps(hz: f64, late: impl Fn(u32) -> f64) -> Vec<f32> {
++        let began = Instant::now();
++        let mut finger = Resampler::default();
++        let (mut told, mut seen) = (0, Vec::new());
++        for frame in 4..120 {
++            let vsync = frame as f64 / 120.;
++            loop {
++                let at = told as f64 / hz - 0.005;
++                if at + late(told) >= vsync {
++                    break;
++                }
++                finger.push(Sample { at: began + Duration::from_secs_f64(at.max(0.)), x: 0., y: (at * 1200.) as f32 });
++                told += 1;
++            }
++            seen.extend(finger.take(began + Duration::from_secs_f64(vsync)).map(|t| t.1.1));
++        }
++        assert!(seen.len() >= 115, "{hz} Hz: only {} of 116 frames moved", seen.len());
++        seen.windows(2).skip(8).map(|w| w[1] - w[0]).collect()
++    }
++
++    #[test]
++    fn a_steady_finger_moves_steadily() {
++        // As Android tells it, for each vsync; now in time for the frame, and now not.
++        let told = steps(120., |i| if i % 3 == 0 { 0.0052 } else { 0.0049 });
++        for step in told.into_iter().chain([113., 127., 240.].into_iter().flat_map(|hz| steps(hz, |_| 0.002))) {
++            assert!((step - 10.).abs() < 0.5, "a step of {step} instead of 10");
++        }
++    }
++
++    #[test]
++    fn what_is_left_goes_with_the_finger() {
++        let now = Instant::now();
++        let sample = |ms, y| Sample { at: now + Duration::from_millis(ms), x: 0., y };
++        let mut finger = Resampler::default();
++        finger.push(sample(10, 1.));
++        finger.push(sample(20, 2.));
++        assert!(finger.take(now).is_none());
++        assert_eq!(finger.take(now + Duration::from_millis(15)), Some((sample(10, 1.), (0., 1.))));
++        assert_eq!(finger.finish(), Some(sample(20, 2.)));
++        assert!(!finger.is_waiting() && finger.take(now + Duration::from_secs(1)).is_none());
++    }
++}

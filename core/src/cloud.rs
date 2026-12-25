@@ -434,8 +434,8 @@ impl Cloud {
         let words = words.unwrap_or_default().iter().filter_map(|w| {
             Some(Word { at: (w["offset"].as_f64()? / 1e7) as f32, text: w["text"].as_str()?.to_owned() })
         }).collect();
-        let mp3 = answer.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|_| offline())?;
-        Ok(Said { mp3, words })
+        let sound = answer.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|_| offline())?;
+        Ok(Said { sound, words })
     }
 
     /// These texts in another language, by DeepL, through Readest's server.

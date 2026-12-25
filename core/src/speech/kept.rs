@@ -47,14 +47,14 @@ pub fn kept(say: Say, root: PathBuf, book: &str, most: u64) -> Say {
 fn write(said: &Said) -> Vec<u8> {
     let words: Vec<(f32, &str)> = said.words.iter().map(|w| (w.at, &*w.text)).collect();
     let words = serde_json::to_vec(&words).unwrap_or_default();
-    [&(words.len() as u32).to_le_bytes(), &*words, &said.mp3].concat()
+    [&(words.len() as u32).to_le_bytes(), &*words, &said.sound].concat()
 }
 
 fn read(bytes: Vec<u8>) -> Option<Said> {
     let (long, rest) = bytes.split_first_chunk::<4>()?;
-    let (words, mp3) = rest.split_at_checked(u32::from_le_bytes(*long) as usize)?;
+    let (words, sound) = rest.split_at_checked(u32::from_le_bytes(*long) as usize)?;
     let words: Vec<(f32, String)> = serde_json::from_slice(words).ok()?;
-    (!mp3.is_empty()).then(|| Said { mp3: mp3.to_vec(), words: words.into_iter().map(|(at, text)| Word { at, text }).collect() })
+    (!sound.is_empty()).then(|| Said { sound: sound.to_vec(), words: words.into_iter().map(|(at, text)| Word { at, text }).collect() })
 }
 
 /// Deletes what was heard longest ago, until the rest is small enough.
@@ -87,12 +87,12 @@ mod tests {
         let count = asked.clone();
         let say: Say = Arc::new(move |text, _, _| {
             count.fetch_add(1, Ordering::Relaxed);
-            Ok(Said { mp3: vec![7; 1000], words: vec![Word { at: 0.5, text: text.into() }] })
+            Ok(Said { sound: vec![7; 1000], words: vec![Word { at: 0.5, text: text.into() }] })
         });
         let keeps = kept(say.clone(), dir.clone(), "book", 1 << 20);
         for _ in 0..2 {
             let said = keeps("Hello — you", "en", "Ava").unwrap();
-            assert_eq!((said.mp3.len(), &*said.words[0].text, said.words[0].at), (1000, "Hello — you", 0.5));
+            assert_eq!((said.sound.len(), &*said.words[0].text, said.words[0].at), (1000, "Hello — you", 0.5));
         }
         assert_eq!(asked.load(Ordering::Relaxed), 1);
         keeps("Hello — you", "en", "Brian").unwrap();

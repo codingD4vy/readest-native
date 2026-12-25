@@ -1,7 +1,7 @@
 //! Plays sentences one after the other, and knows at any time which word is heard. A thread gets the
 //! next ones ready ahead of time; the sound device takes them from there.
 
-use super::{Pace, Say, Trouble, sound, text::Line, voice_for, words_in};
+use super::{Pace, Say, Trouble, find, sound, text::Line, voice_for, words_in};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
     collections::{HashMap, VecDeque}, ops::Range,
@@ -73,6 +73,8 @@ struct State {
     again: Option<(usize, usize)>,
     pace: Pace,
     voices: HashMap<String, String>,
+    /// Readest's voices answer, as far as is known.
+    online: bool,
     device: u32,
     skipped: usize,
     trouble: Option<String>,
@@ -99,7 +101,7 @@ impl State {
     }
 
     fn voice(&self, lang: &str) -> &'static str {
-        voice_for(lang, self.voices.get(lang.split('-').next().unwrap_or(lang)).map(|v| &**v))
+        voice_for(lang, self.voices.get(lang.split('-').next().unwrap_or(lang)).map(|v| &**v), self.online)
     }
 
     /// Fills what the device plays next.
@@ -163,7 +165,7 @@ impl Player {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 lines: Vec::new(), whole: false, next: 0, skip: 0.0, turn: 0, chunks: VecDeque::new(), pos: 0, now: None, playing: false, pause_after,
-                again: None, pace, voices, device: 0, skipped: 0, trouble: None, lengths: HashMap::new(), speech: (0.0, 0.0), quit: false,
+                again: None, pace, voices, online: true, device: 0, skipped: 0, trouble: None, lengths: HashMap::new(), speech: (0.0, 0.0), quit: false,
             }),
             changed: Condvar::new(),
         });
@@ -226,7 +228,7 @@ impl Player {
             s.pace = pace.unwrap_or(s.pace);
             if let Some((lang, id)) = voice {
                 s.voices.insert(lang.split('-').next().unwrap_or(lang).to_owned(), id.to_owned());
-                (s.speech, s.lengths) = ((0.0, 0.0), HashMap::new());
+                (s.speech, s.lengths, s.online) = ((0.0, 0.0), HashMap::new(), true);
             }
             let line = s.now.as_ref().map_or(s.next, |n| n.0);
             s.aim(line, 0.0);
@@ -347,6 +349,15 @@ fn work(shared: &Shared, say: &Say) {
         if s.turn != turn {
             continue;
         }
+        let own = |id| find(id).is_some_and(|v| v.own.is_some());
+        if matches!(clip, Err(Trouble::Stop(_) | Trouble::Offline(_))) && s.online && s.lengths.is_empty() && !own(voice) {
+            // Nothing is heard of the online voices: the phone reads with its own, where it has one for this.
+            s.online = false;
+            if own(s.voice(&line.lang)) {
+                continue;
+            }
+            s.online = true;
+        }
         match clip {
             Ok(clip) => {
                 s.lengths.insert((voice.to_owned(), at), clip.seconds());
@@ -379,7 +390,7 @@ fn get(say: &Say, line: &Line, spoken: &str, voice: &str, stale: &dyn Fn() -> bo
     for attempt in 1..=3 {
         match say(spoken, &line.lang, voice) {
             Ok(said) => {
-                let (samples, rate) = sound::decode(said.mp3).map_err(|_| Trouble::Skip)?;
+                let (samples, rate) = sound::decode(said.sound).map_err(|_| Trouble::Skip)?;
                 let part = sound::speech(&samples, rate);
                 let lead = part.start as f32 / rate as f32;
                 // Some voices count from the first word, not from the beginning.
@@ -418,7 +429,7 @@ pub fn preview(say: Say, open: Open, text: String, lang: String, voice: String, 
                 Trouble::Skip => "Couldn't play this voice".to_owned(),
                 Trouble::Offline(e) | Trouble::Stop(e) => e,
             })?;
-            let (samples, rate) = sound::decode(said.mp3)?;
+            let (samples, rate) = sound::decode(said.sound)?;
             let samples = samples[sound::speech(&samples, rate)].to_vec();
             // The device says how fast it wants them only once it is open.
             let shared = Arc::new((Mutex::new((Vec::<f32>::new(), 0)), AtomicBool::new(false)));

@@ -14,8 +14,11 @@ import android.os.Vibrator;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.view.Display;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -270,6 +273,31 @@ public class ReadestActivity extends GpuiInputActivity {
         c.hide(WindowInsets.Type.systemBars() & ~shown);
     }
 
+    private SurfaceHolder drawn;
+
+    @Override public void surfaceCreated(SurfaceHolder holder) {
+        super.surfaceCreated(holder);
+        drawn = holder;
+    }
+
+    /**
+     * The screen's highest rate while things move, or whatever the system chooses. Some phones heed only
+     * what the surface asks for, and others only the window's mode: they hold back apps that draw by themselves.
+     */
+    @SuppressWarnings("deprecation")
+    private void fast(boolean on) {
+        Display.Mode now = getWindowManager().getDefaultDisplay().getMode(), best = now;
+        for (Display.Mode m : getWindowManager().getDefaultDisplay().getSupportedModes()) {
+            if (m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight() && m.getRefreshRate() > best.getRefreshRate()) best = m;
+        }
+        WindowManager.LayoutParams p = getWindow().getAttributes();
+        p.preferredDisplayModeId = on ? best.getModeId() : 0;
+        getWindow().setAttributes(p);
+        if (Build.VERSION.SDK_INT >= 30 && drawn != null && drawn.getSurface().isValid()) {
+            drawn.getSurface().setFrameRate(on ? best.getRefreshRate() : 0, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+        }
+    }
+
     private void keep(boolean awake) {
         if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -282,6 +310,7 @@ public class ReadestActivity extends GpuiInputActivity {
         try {
             switch (what) {
                 case "bars": it.runOnUiThread(() -> it.bars(value.charAt(0) == '1', value.charAt(1) == '1', value.charAt(2) == '1')); break;
+                case "fast": it.runOnUiThread(() -> it.fast(value.equals("1"))); break;
                 case "awake": it.runOnUiThread(() -> it.keep(value.equals("1"))); break;
                 case "volume": takesVolumeKeys = value.equals("1"); break;
                 // This one waits for the reader.

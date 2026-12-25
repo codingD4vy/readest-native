@@ -5,7 +5,7 @@ use crate::{Readest, motion::Fade, ui::{Raised, icon}};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{AnyElement, App, Context, Edges, Pixels, Window, div, prelude::*, px};
 use readest_core::phone;
-use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
+use std::{cell::Cell, collections::BTreeMap, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
 
 /// What lies over the window, in its pixels.
 #[derive(Clone, Copy, Default)]
@@ -88,6 +88,36 @@ pub fn want(what: &'static str, value: impl Into<String>) {
         ask(what, &value);
         wanted.insert(what, value);
     }
+}
+
+thread_local! {
+    /// When the last frame was drawn, when things last moved, and whether the screen is to be fast for that.
+    static MOVES: Cell<(Option<Instant>, Option<Instant>, bool)> = const { Cell::new((None, None, false)) };
+}
+
+/// The screen has to be as fast as it can while things move, and a while after: a finger comes, or one
+/// frame follows another. Else its rate is the system's to choose, which saves the battery while one reads.
+pub fn lively(touched: bool, cx: &mut App) {
+    if !phone() {
+        return;
+    }
+    let now = Instant::now();
+    let (frame, moved, fast) = MOVES.get();
+    let moves = touched || frame.is_some_and(|f| now - f < Duration::from_millis(40));
+    MOVES.set((Some(now), if moves { Some(now) } else { moved }, fast || moves));
+    if fast || !moves {
+        return;
+    }
+    want("fast", "1");
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(Duration::from_secs(1)).await;
+        let (frame, moved, _) = MOVES.get();
+        if moved.is_none_or(|m| m.elapsed() > Duration::from_secs(3)) {
+            MOVES.set((frame, moved, false));
+            break want("fast", "0");
+        }
+    })
+    .detach();
 }
 
 /// Asks where to save a file of this name. What is written there has to be `put` then.
@@ -179,6 +209,7 @@ impl Readest {
                         // The system may have changed what this app wanted while another was in front.
                         "back" => {
                             WANTED.lock().unwrap().clear();
+                            want("fast", if MOVES.get().2 { "1" } else { "0" });
                             this.reader.iter_mut().for_each(|r| r.light = Light::default());
                         }
                         _ => {}

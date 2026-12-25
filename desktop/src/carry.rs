@@ -37,6 +37,8 @@ pub struct Carry {
     item: Item,
     id: String,
     from: Point<Pixels>,
+    /// Where the pointer was last.
+    at: Point<Pixels>,
     /// Where in it the pointer has it.
     hold: Point<Pixels>,
     aim: Option<Aim>,
@@ -58,6 +60,8 @@ struct Aim {
     id: String,
     to: To,
     since: Moment,
+    /// The finger felt that it goes in.
+    felt: bool,
 }
 
 impl Aim {
@@ -93,7 +97,7 @@ impl Readest {
             let (app, item) = (this.clone(), item.clone());
             let now = Instant::now();
             let carry = Carry {
-                on: shelf.clone(), id: item_id(&item, &by), by: by.clone(), item: item.clone(), from: window.mouse_position(), hold,
+                on: shelf.clone(), id: item_id(&item, &by), by: by.clone(), item: item.clone(), from: window.mouse_position(), at: window.mouse_position(), hold,
                 aim: None, since: Moment::now(), seen: Cell::new(now), glides: Default::default(),
             };
             let _ = this.update(cx, |this, _| this.shelf.carry = Some(carry));
@@ -182,6 +186,9 @@ impl Readest {
 
     fn aim(&mut self, at: Point<Pixels>) {
         let Some(carry) = &mut self.shelf.carry else { return };
+        if at.x >= px(0.) {
+            carry.at = at;
+        }
         let places = self.shelf.places.borrow();
         let of_shelf = format!("{}/", carry.on);
         let own = key(&carry.on, &carry.id);
@@ -205,18 +212,22 @@ impl Readest {
             })
         };
         if next.as_ref().map(|n| (&n.0, n.1)) != carry.aim.as_ref().map(|a| (&a.id, a.to)) {
-            carry.aim = next.map(|(id, to)| Aim { id, to, since: Moment::now() });
+            carry.aim = next.map(|(id, to)| Aim { id, to, since: Moment::now(), felt: false });
         }
     }
 
     /// Before the shelf is drawn: what was carried is put down once it is let go, and the shelf turns where it is held at an edge.
     pub fn carry_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shelf.carry.is_some() && !cx.has_active_drag() {
-            self.put_down(window);
+            self.put_down();
         }
         self.shelf.places.borrow_mut().now.clear();
-        let Some(carry) = &self.shelf.carry else { return };
-        let at = window.mouse_position();
+        let Some(carry) = &mut self.shelf.carry else { return };
+        if let Some(aim) = carry.aim.as_mut().filter(|a| a.to == To::Onto && !a.felt && a.goes_in()) {
+            aim.felt = true;
+            crate::device::ask("buzz", "light");
+        }
+        let at = carry.at;
         let (scroll, room) = (&self.shelf.scroll, self.shelf.scroll.bounds());
         let edge = room.size.height * 0.2;
         let (above, below) = ((room.top() + edge - at.y) / edge, (at.y - room.bottom() + edge) / edge);
@@ -228,13 +239,13 @@ impl Readest {
         window.request_animation_frame();
     }
 
-    fn put_down(&mut self, window: &Window) {
+    fn put_down(&mut self) {
         let Some(carry) = self.shelf.carry.take() else { return };
         {
             // Everything goes to its new place from where it is seen now, and so does what was carried.
             let mut places = self.shelf.places.borrow_mut();
             let mut was: HashMap<_, _> = places.now.iter().map(|(k, b)| (k.clone(), b.origin)).collect();
-            was.insert(key(&carry.on, &carry.id), window.mouse_position() - carry.hold);
+            was.insert(key(&carry.on, &carry.id), carry.at - carry.hold);
             (places.was, places.since) = (was, Some(Moment::now()));
         }
         let (Some(aim), Some(at)) = (&carry.aim, self.shelf.sections.iter().position(|s| s.shelf.id == carry.on)) else { return };

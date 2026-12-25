@@ -209,11 +209,14 @@ impl Readest {
     pub fn render_stream(&self, id: &'static str, sections: &[Section], rows: &[Row], scroll: &ScrollHandle, (high, cell): (f32, f32), inert: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let at = -f32::from(scroll.offset().y);
-        let seen = rows.iter().filter(|r| r.top + r.height > at - 200. && r.top < at + high + 200.);
+        // More of what comes next than of what goes: the covers have to be read by the time they are in sight.
+        let went = if inert { 0. } else { at - self.shelf.at.replace(at) };
+        let (above, below) = if went == 0. { (200., 200.) } else if went > 0. { (0., 600.) } else { (600., 0.) };
+        let seen = rows.iter().filter(|r| r.top + r.height > at - above && r.top < at + high + below);
         let shown: Vec<_> = seen.map(|row| {
             let s = &sections[row.section];
             let look = Look { number: s.group_by == "series" && self.shelf.is_open() && s.layout != "list", own: s.layout == "masonry", ..Look::of(&s.shelf) };
-            let on = On { shelf: &s.shelf.id, by: &s.group_by, look, inert, by_hand: s.by_hand && !inert && self.shelf.picked.is_none() && !readest_core::phone() };
+            let on = On { shelf: &s.shelf.id, by: &s.group_by, look, inert, by_hand: s.by_hand && !inert && self.shelf.picked.is_none() };
             let inside: AnyElement = match &row.line {
                 Line::Rule => div().mx(px(edge())).mt_1().h(px(1.)).bg(t.tint(t.text, 0.1)).into_any_element(),
                 Line::Heading => {
@@ -236,6 +239,21 @@ impl Readest {
             };
             div().absolute().left_0().w_full().top(px(row.top)).h(px(row.height)).child(inside)
         }).collect();
+        if !inert {
+            let items = rows.iter().filter(|r| r.top + r.height > at && r.top < at + high).flat_map(|row| {
+                let items = &sections[row.section].items;
+                match &row.line {
+                    Line::Tiles(range, _) => &items[range.clone()],
+                    Line::Carousel => &items[..items.len().min((crate::ui::wide() / cell) as usize + 1)],
+                    Line::Stacked(Some(i), _) | Line::Item(i) => &items[*i..=*i],
+                    _ => &[],
+                }
+            });
+            self.sync.sees(items.flat_map(|item| match item {
+                Item::Book(b) => std::slice::from_ref(b),
+                Item::Group { books, .. } => &books[..books.len().min(4)],
+            }).map(|b| &*b.hash));
+        }
         // The last row has to come clear of the bar over it.
         let length = length(rows) + if self.playing.is_some() && !inert { 64. } else { 0. };
         let whole = div().id(id).size_full().overflow_y_scroll().track_scroll(scroll);

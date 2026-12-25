@@ -174,7 +174,30 @@
                      text.clone(),
 --- gpui/src/gestures.rs
 +++ gpui/src/gestures.rs
-@@ -1023,6 +1023,10 @@
+@@ -627,7 +627,7 @@
+         &mut self,
+         event: &TouchEvent,
+     ) -> SmallVec<[RecognizedTouchGesture; 2]> {
+-        self.handle_event_at(event, Instant::now())
++        self.handle_event_at(event, TOUCHED_AT.take().unwrap_or_else(Instant::now))
+     }
+ 
+     fn handle_event_at(
+@@ -953,6 +953,13 @@
+         Some((touch.id, deadline.saturating_duration_since(Instant::now())))
+     }
+ 
++    /// The touch that began is a long press after another time than usual.
++    pub(crate) fn rest_after(&mut self, duration: Duration) {
++        if let TouchGestureState::Pending { deadline, .. } = &mut self.state {
++            *deadline = Instant::now() + duration;
++        }
++    }
++
+     pub(crate) fn offer_long_press(&mut self, id: TouchId) -> Option<RecognizedTouchGesture> {
+         let TouchGestureState::Pending {
+             touch,
+@@ -1023,6 +1030,10 @@
          };
      }
  
@@ -185,6 +208,34 @@
      pub(crate) fn has_momentum(&self) -> bool {
          self.momentum.is_some()
      }
+@@ -1030,8 +1041,8 @@
+     /// Advances post-fling momentum by one frame, returning the scroll step
+     /// to dispatch, or `None` when no momentum is in progress. The final step
+     /// carries [`TouchPhase::Ended`] to close the synthetic scroll stream.
+-    pub(crate) fn tick_momentum(&mut self) -> Option<RecognizedTouchGesture> {
+-        self.tick_momentum_at(Instant::now())
++    pub(crate) fn tick_momentum(&mut self, now: Instant) -> Option<RecognizedTouchGesture> {
++        self.tick_momentum_at(now)
+     }
+ 
+     fn tick_momentum_at(&mut self, now: Instant) -> Option<RecognizedTouchGesture> {
+@@ -1081,6 +1092,16 @@
+     }
+ }
+ 
++thread_local! {
++    static TOUCHED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
++}
++
++/// For platforms that know it: when what the next [`TouchEvent`] tells happened. A finger's
++/// speed by the times at which it is told of is only about right.
++pub fn touched_at(time: Option<Instant>) {
++    TOUCHED_AT.set(time);
++}
++
+ /// Estimates the velocity a touch had at its newest sample.
+ #[derive(Default)]
+ struct VelocityTracker {
 --- gpui/src/text_system/line_layout.rs
 +++ gpui/src/text_system/line_layout.rs
 @@ -448,7 +448,8 @@
@@ -252,7 +303,15 @@
      scale_factor: f32,
      pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
      appearance: WindowAppearance,
-@@ -1925,6 +1926,10 @@
+@@ -1588,6 +1589,7 @@
+     touch_gestures: TouchGestureRecognizer,
+     touch_prediction_enabled: bool,
+     long_press_timer: Option<Task<()>>,
++    frame_time: Instant,
+     long_press_capture: Option<EntityId>,
+     pub(crate) refreshing: bool,
+     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
+@@ -1925,6 +1927,10 @@
      window_bounds_ctor(Bounds::new(final_origin, base_size))
  }
  
@@ -263,7 +322,19 @@
  impl Window {
      pub(crate) fn new(
          handle: AnyWindowHandle,
-@@ -2770,6 +2775,7 @@
+@@ -2241,7 +2247,10 @@
+                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
+ 
+                 let power_state = handle
+-                    .update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
++                    .update(&mut cx, |_, window, cx| {
++                        window.frame_time = request_frame_options.signal_at.unwrap_or_else(Instant::now);
++                        (cx.thermal_state(), cx.power_mode())
++                    })
+                     .with_context(|| {
+                         format!(
+                             "reading power state for frame request for window {:?}",
+@@ -2770,6 +2779,7 @@
              modifiers,
              capslock,
              scale_factor,
@@ -271,7 +342,15 @@
              bounds_observers: SingleSubscriberSet::new(),
              appearance,
              appearance_observers: SingleSubscriberSet::new(),
-@@ -4986,6 +4992,33 @@
+@@ -2791,6 +2801,7 @@
+             ),
+             touch_prediction_enabled: true,
+             long_press_timer: None,
++            frame_time: Instant::now(),
+             long_press_capture: None,
+             refreshing: false,
+             activation_observers: SingleSubscriberSet::new(),
+@@ -4986,6 +4997,33 @@
          }
      }
  
@@ -305,7 +384,7 @@
      /// Updates the global element offset relative to the current offset. This is used to implement
      /// scrolling. This method should only be called during the prepaint phase of element drawing.
      pub fn with_element_offset<R>(
-@@ -5377,7 +5410,8 @@
+@@ -5377,7 +5415,8 @@
              if shape_bounds.is_empty() {
                  continue;
              }
@@ -315,7 +394,7 @@
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
                  blur_radius,
-@@ -5426,7 +5460,7 @@
+@@ -5426,7 +5465,7 @@
              };
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
@@ -324,7 +403,7 @@
                  bounds: element_bounds,
                  content_mask,
                  corner_radii: element_corner_radii,
-@@ -6287,10 +6321,11 @@
+@@ -6287,10 +6326,11 @@
          let content_mask = self.content_mask();
          let id = self.next_hitbox_id;
          self.next_hitbox_id = self.next_hitbox_id.next();
@@ -338,7 +417,7 @@
              behavior,
          };
          self.next_frame.hitboxes.push(hitbox.clone());
-@@ -6867,7 +6902,13 @@
+@@ -6867,7 +6907,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -352,7 +431,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +6916,7 @@
+@@ -6875,6 +6921,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -360,10 +439,22 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +6957,12 @@
+@@ -6915,6 +6962,24 @@
          }
      }
  
++    /// For who hears that a touch begins ([`TouchDragEvent`]): it is a long press
++    /// here after another time than usual.
++    pub fn rest_after(&mut self, duration: Duration) {
++        self.touch_gestures.rest_after(duration);
++    }
++
++    /// The time the frame that is drawn is for, by which what moves in it has to go: where the
++    /// platform tells its screen's time, frames are evenly spaced by it.
++    pub fn frame_time(&self) -> Instant {
++        self.frame_time
++    }
++
 +    /// A finger that is gone hovers over nothing.
 +    pub fn leave_mouse(&mut self) {
 +        self.mouse_position = point(px(-1.), px(-1.));
@@ -373,3 +464,12 @@
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
+@@ -6940,7 +7005,7 @@
+ 
+     fn schedule_touch_momentum_tick(&mut self) {
+         self.on_next_frame(|window, cx| {
+-            if let Some(gesture) = window.touch_gestures.tick_momentum() {
++            if let Some(gesture) = window.touch_gestures.tick_momentum(window.frame_time) {
+                 window.dispatch_recognized_touch_gesture(gesture, cx);
+             }
+             if window.touch_gestures.has_momentum() {

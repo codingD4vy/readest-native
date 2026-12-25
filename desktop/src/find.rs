@@ -7,7 +7,7 @@ use crate::{
     ui::{self, Fades, Raised, icon},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{Anchor, AnyElement, ClickEvent, Context, Div, Focusable, FontWeight, HighlightStyle, MouseButton, SharedString, Stateful, StyledText, Task, Window, div, img, prelude::*, px, relative};
+use gpui::{Anchor, AnyElement, ClickEvent, Context, Div, Focusable, FontWeight, HighlightStyle, MouseButton, SharedString, Stateful, StyledText, Task, Window, div, prelude::*, px, relative};
 use readest_core::{
     cfi,
     library::{Book, lock},
@@ -784,7 +784,7 @@ impl Readest {
         let open = self.shelf.all.open.contains(&hash);
         let letter = g.book.title.trim().chars().next().map(String::from).unwrap_or_default();
         let cover = div().relative().h_10().w_7().flex_none().flex().items_center().justify_center().overflow_hidden().rounded_sm().bg(t.base200).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(t.faint(0.5)).child(letter)
-            .children(self.shelf.covers.get(&hash).map(|p| img(p.clone()).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Cover)));
+            .children(self.shelf.covers.get(&hash).map(|p| crate::covers::picture(p, 28., 40.).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Cover)));
         let head = div()
             .id(SharedString::from(format!("results of {hash}")))
             .role(gpui::Role::Button)

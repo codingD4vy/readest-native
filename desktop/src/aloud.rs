@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, Bounds, Context, Div, Entity, FontWeight, ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Role,
-    SharedString, Stateful, Svg, Window, canvas, div, fill, img, linear_color_stop, linear_gradient, point, prelude::*, px, relative, size,
+    SharedString, Stateful, Svg, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, relative, size,
 };
 use readest_core::{
     reader::{Aloud, Ask, Heard, Timer, Voicing},
@@ -365,7 +365,7 @@ impl Readest {
         let heard = r.listening.heard.as_deref()?;
         let hash = r.book.hash.clone();
         let cover = match self.shelf.covers.get(&hash) {
-            Some(path) => img(path.clone()).size_10().flex_none().rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
+            Some(path) => crate::covers::picture(path, 40., 40.).size_10().flex_none().rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
             None => div().size_10().flex_none().rounded_full().lined(&t).bg(t.base200).flex().items_center().justify_center().child(icon("MdMenuBook", ui::big(20.), t.faint(0.4))).into_any_element(),
         };
         let (name, label) = if heard.playing { ("MdPauseCircleFilled", "Pause") } else { ("MdPlayCircleFilled", "Play") };
@@ -394,7 +394,7 @@ impl Readest {
         let path = self.reader.as_ref().and_then(|r| self.shelf.covers.get(&r.book.hash)).cloned();
         let box_ = div().flex_none().w(px(width)).h(px(height)).rounded(px(radius)).overflow_hidden();
         match path {
-            Some(path) => box_.child(img(path).size_full().rounded(px(radius)).object_fit(ObjectFit::Cover)).into_any_element(),
+            Some(path) => box_.child(crate::covers::picture(&path, width, height).size_full().rounded(px(radius)).object_fit(ObjectFit::Cover)).into_any_element(),
             None => box_.bg(t.base200).flex().items_center().justify_center().child(icon("MdMenuBook", 20., t.faint(0.4))).into_any_element(),
         }
     }

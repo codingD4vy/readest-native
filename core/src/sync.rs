@@ -91,6 +91,28 @@ pub struct Sync {
     moving: Arc<Mutex<HashSet<File>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
     pub cloud: Arc<Cloud>,
+    queue: Arc<Mutex<Queue>>,
+}
+
+/// The covers that are still to come, and the books that are in sight.
+#[derive(Default)]
+struct Queue {
+    waiting: Vec<Cover>,
+    seen: Vec<String>,
+}
+
+impl Queue {
+    /// The next few for one thread: of the books in sight, a pair at a time so that they come side by side.
+    fn next(&mut self) -> Vec<Cover> {
+        let of = |hash: &String| self.waiting.iter().position(|c| c.0 == *hash);
+        let mut seen: Vec<_> = self.seen.iter().filter_map(of).take(2).collect();
+        if seen.is_empty() {
+            return self.waiting.drain(..self.waiting.len().min(8)).collect();
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        seen.into_iter().rev().map(|i| self.waiting.remove(i)).collect()
+    }
 }
 
 impl Sync {
@@ -109,7 +131,8 @@ impl Sync {
         }
         let (covers, cover_asks) = mpsc::channel();
         let covered = Arc::new(Mutex::new(HashSet::new()));
-        let getter = Covers { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), asked: covered.clone() };
+        let queue: Arc<Mutex<Queue>> = Default::default();
+        let getter = Covers { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), asked: covered.clone(), queue: queue.clone() };
         thread::spawn(move || getter.run(cover_asks));
         let mut worker = Worker {
             library, cloud: cloud.clone(), tell, asks: asks.clone(), open: Vec::new(),
@@ -117,7 +140,12 @@ impl Sync {
             look_at: Instant::now(), failures: 0, refused: HashSet::new(), covers, covered,
         };
         let thread = thread::Builder::new().name("sync".into()).spawn(move || worker.run(inbox)).map_err(|e| e.to_string())?;
-        Ok(Self { asks, files, moving, thread: Mutex::new(Some(thread)), cloud })
+        Ok(Self { asks, files, moving, thread: Mutex::new(Some(thread)), cloud, queue })
+    }
+
+    /// These books are in sight: their covers come first.
+    pub fn sees<'a>(&self, books: impl Iterator<Item = &'a str>) {
+        self.queue.lock().unwrap().seen = books.map(Into::into).collect();
     }
 
     /// For a thread that has something to say to this one.
@@ -420,10 +448,7 @@ impl Worker {
             }
             since = next;
         }
-        self.push()?;
-        self.pull_stats()?;
-        self.get_shared()?;
-        // Those of the books read last come first.
+        // Nothing else has to be done before the covers are asked for. Those of the books read last come first, after those in sight.
         let rows: Vec<_> = {
             let library = lock(&self.library);
             library.books().filter(|b| b.uploaded_at.is_some()).map(|b| (b.updated_at, (b.hash.clone(), b.cover_updated_at), library.cover_path(&b.hash))).collect()
@@ -435,6 +460,9 @@ impl Worker {
             wanted.into_iter().map(|(_, cover, _)| cover).filter(|cover| covered.insert(cover.clone())).collect()
         };
         let _ = self.covers.send(list);
+        self.push()?;
+        self.pull_stats()?;
+        self.get_shared()?;
         lock(&self.library).set(|s| s.synced_at = now());
         Ok(count)
     }
@@ -755,13 +783,15 @@ struct Covers {
     cloud: Arc<Cloud>,
     tell: Tell,
     asked: Arc<Mutex<HashSet<Cover>>>,
+    queue: Arc<Mutex<Queue>>,
 }
 
 impl Covers {
     fn run(&self, lists: mpsc::Receiver<Vec<Cover>>) {
         for list in lists {
-            let (batches, offline) = (&Mutex::new(list.chunks(8)), &AtomicBool::new(false));
-            let next = || batches.lock().unwrap().next();
+            self.queue.lock().unwrap().waiting = list;
+            let offline = &AtomicBool::new(false);
+            let next = || Some(self.queue.lock().unwrap().next()).filter(|b| !b.is_empty());
             thread::scope(|scope| {
                 for _ in 0..8 {
                     scope.spawn(move || {
@@ -771,7 +801,7 @@ impl Covers {
                                 // Another time.
                                 offline.store(true, Ordering::Relaxed);
                                 let mut asked = self.asked.lock().unwrap();
-                                for cover in batch {
+                                for cover in &batch {
                                     asked.remove(cover);
                                 }
                             }
@@ -795,4 +825,11 @@ impl Covers {
         }
         (self.tell)(News::Cover(hash.to_owned()));
     }
+}
+
+#[test]
+fn covers_in_sight_come_first() {
+    let mut queue = Queue { waiting: ["a", "b", "c", "d", "e"].map(|h| (h.into(), None)).into(), seen: ["x", "d", "b", "d", "c"].map(Into::into).into() };
+    let mut next = || queue.next().into_iter().map(|c| c.0).collect::<String>();
+    assert_eq!([next(), next(), next(), next()], ["db", "c", "ae", ""]);
 }

@@ -3,7 +3,7 @@
 use crate::{Readest, field::Field, motion::{BAR, Bezier, Fade, Glide, Moment, NOTCH, Roll, TAILWIND, curve}, theme::Theme};
 use gpui::{
     Anchor, AnyElement, AnyView, App, AvailableSpace, Bounds, BoxShadow, ContentMask, Context, DispatchPhase, Div, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId, FontWeight, HitboxBehavior, Hsla, ListState, LongPressEvent,
-    Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
+    Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
     Stateful, Svg, Toggled, TouchDragEvent, TouchPhase, Window, anchored, canvas, deferred, div, fill, hsla, point, prelude::*, px, size, svg,
 };
 use std::{cell::Cell, time::{Duration, Instant}};
@@ -624,24 +624,66 @@ pub fn held(on: impl Fn(&LongPressEvent, &mut Window, &mut App) -> bool + 'stati
     .inset_0()
 }
 
-/// Hands on as the mouse's what a finger does after that; once in a window.
-pub fn fingers_move() -> impl IntoElement {
-    canvas(|_, _, _| (), |_, _, window, _| {
-        window.on_mouse_event(|e: &TouchDragEvent, phase, window, cx| {
-            if phase != DispatchPhase::Capture || e.phase == TouchPhase::Started {
-                return;
+/// Where a finger that rests so long picks up what is dragged from here, and has it until it lets go.
+pub fn lifts(after: Duration, lifted: impl Fn() + 'static) -> impl IntoElement {
+    canvas(|b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal), move |_, hitbox, window, _| {
+        let area = hitbox.clone();
+        window.on_mouse_event(move |e: &TouchDragEvent, phase, window, _| {
+            if e.phase == TouchPhase::Started && phase == DispatchPhase::Bubble && area.is_hovered(window) {
+                window.rest_after(after);
             }
-            let (button, position) = (MouseButton::Left, e.position);
-            as_mouse(match e.phase {
-                TouchPhase::Moved => PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() }),
-                _ => PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }),
-            }, window, cx);
-            if e.phase != TouchPhase::Moved {
-                window.defer(cx, |window, _| window.leave_mouse());
+        });
+        window.on_mouse_event(move |e: &LongPressEvent, phase, window, cx| {
+            if e.phase == TouchPhase::Started && phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                window.prevent_default();
+                cx.stop_propagation();
+                lifted();
+                // As the mouse's, a drag begins only once it has moved: to here, from a bit further in.
+                let (position, button) = (e.position, MouseButton::Left);
+                let aside = px(if position.x < hitbox.center().x { 3. } else { -3. });
+                as_mouse(PlatformInput::MouseDown(MouseDownEvent { button, position: point(position.x + aside, position.y), click_count: 1, ..Default::default() }), window, cx);
+                as_mouse(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() }), window, cx);
             }
         });
     })
     .absolute()
+    .inset_0()
+}
+
+/// Hands on as the mouse's what a finger does after that; once in a window.
+pub fn fingers_move() -> impl IntoElement {
+    canvas(|_, _, _| (), |_, _, window, _| {
+        window.on_mouse_event(|e: &TouchDragEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture {
+                if e.phase == TouchPhase::Started {
+                    crate::device::lively(true, cx);
+                }
+                goes_on(e.phase, e.position, window, cx);
+            }
+        });
+        window.on_mouse_event(|e: &LongPressEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && cx.has_active_drag() {
+                goes_on(e.phase, e.position, window, cx);
+            }
+        });
+    })
+    .absolute()
+}
+
+fn goes_on(phase: TouchPhase, position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    if phase == TouchPhase::Started {
+        return;
+    }
+    let button = MouseButton::Left;
+    // What the system takes the finger away from isn't dropped anywhere.
+    let position = if phase == TouchPhase::Cancelled && cx.has_active_drag() { point(px(-1.), px(-1.)) } else { position };
+    if phase != TouchPhase::Ended {
+        as_mouse(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() }), window, cx);
+    }
+    if phase != TouchPhase::Moved {
+        as_mouse(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }), window, cx);
+        window.defer(cx, |window, _| window.leave_mouse());
+    }
 }
 
 fn as_mouse(event: PlatformInput, window: &Window, cx: &mut App) {

@@ -14,7 +14,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
-    Pixels, Point, ScrollHandle, SharedString, Stateful, TouchPhase, Window, div, img, point, prelude::*, px,
+    Pixels, Point, ScrollHandle, SharedString, Stateful, TouchPhase, Window, div, point, prelude::*, px,
 };
 use readest_core::{
     bookshelves,
@@ -26,6 +26,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 
 /// A cover's height by its width.
@@ -80,6 +81,8 @@ pub struct Shelf {
     /// How many books are on the shelves that show, in groups as well.
     shown: usize,
     pub scroll: ScrollHandle,
+    /// Where that was with the last frame.
+    pub at: std::cell::Cell<f32>,
     /// How far along the shelves in one row are.
     along: HashMap<String, ScrollHandle>,
     /// The time a page of each book takes, which is worked out where books go by the time they still take.
@@ -107,7 +110,7 @@ impl Shelf {
         .detach();
         Self {
             search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: HashMap::new(), shapes: Default::default(), count: 0, shown: 0,
-            scroll: ScrollHandle::new(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
+            scroll: ScrollHandle::new(), at: Default::default(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
             pace: Default::default(), timed: false, sorting: None, carry: None, places: Default::default(),
         }
     }
@@ -140,7 +143,7 @@ impl Shelf {
             let path = library.cover_path(&book.hash);
             if !self.covers.contains_key(&book.hash) && path.exists() {
                 // It may have been looked for before it was there.
-                cx.remove_asset::<gpui::ImgResourceLoader>(&path.clone().into());
+                crate::covers::forget(&path, cx);
                 self.shapes.borrow_mut().remove(&path);
                 self.covers.insert(book.hash.clone(), path);
             }
@@ -151,7 +154,7 @@ impl Shelf {
     pub fn cover(&mut self, library: &Shared, hash: String, cx: &mut App) {
         let path = lock(library).cover_path(&hash);
         self.shapes.borrow_mut().remove(&path);
-        cx.remove_asset::<gpui::ImgResourceLoader>(&path.clone().into());
+        crate::covers::forget(&path, cx);
         self.covers.insert(hash, path);
     }
 
@@ -1029,12 +1032,18 @@ impl Readest {
         let group = open.is_some();
         let this = cx.entity().downgrade();
         // A finger that rests on it picks it.
-        let held = ui::held(move |e, _, cx| {
-            e.phase == TouchPhase::Started && this.update(cx, |this, cx| {
-                this.pick_books(&held);
-                cx.notify();
-            }).is_ok()
-        });
+        let held = if on.by_hand {
+            // Or picks it up, where that is how it is carried.
+            ui::lifts(Duration::from_millis(350), || drop(crate::device::ask("buzz", "medium"))).into_any_element()
+        } else {
+            ui::held(move |e, _, cx| {
+                e.phase == TouchPhase::Started && this.update(cx, |this, cx| {
+                    this.pick_books(&held);
+                    cx.notify();
+                }).is_ok()
+            })
+            .into_any_element()
+        };
         let el = self.carried(el.cursor_pointer(), item, on, cx)
             .child(held)
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
@@ -1147,7 +1156,7 @@ impl Readest {
         let instead = fallback(book, width, (look.hide || look.plain).then_some(self.theme), &self.theme);
         let Some(path) = self.shelf.covers.get(&book.hash).filter(|_| !look.hide).cloned() else { return instead.draw() };
         let fit = if look.fit { ObjectFit::Contain } else { ObjectFit::Cover };
-        img(path).size_full().rounded(radius).object_fit(fit).with_fallback(move || instead.clone().draw()).into_any_element()
+        crate::covers::picture(&path, width, self.cover_high(book, width, look)).size_full().rounded(radius).object_fit(fit).with_fallback(move || instead.clone().draw()).into_any_element()
     }
 
     /// How high a cover is: as high as all of them, or as its picture has it.

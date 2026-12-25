@@ -29,10 +29,9 @@ thread_local! {
 
 /// A new frame is drawn. One that was long in coming counts for no more than two: what begins with it
 /// is seen to begin, as in a browser, and not found to be over.
-pub fn tick() {
-    let now = Instant::now();
+pub fn tick(now: Instant) {
     let (clock, last) = CLOCK.get().unwrap_or((now, now));
-    CLOCK.set(Some((clock + (now - last).min(Duration::from_millis(34)), now)));
+    CLOCK.set(Some((clock + now.saturating_duration_since(last).min(Duration::from_millis(34)), now)));
 }
 
 /// A moment of that clock.
@@ -346,14 +345,14 @@ mod tests {
 
     #[test]
     fn a_slow_frame_is_not_skipped() {
-        tick();
+        tick(Instant::now());
         let since = Moment::now();
         std::thread::sleep(Duration::from_millis(120));
         // An idle app, then a slow first frame: the way has only begun.
-        tick();
+        tick(Instant::now());
         assert!((0.034..0.035).contains(&since.past()), "{}", since.past());
         std::thread::sleep(Duration::from_millis(5));
-        tick();
+        tick(Instant::now());
         assert!(since.past() < 0.034 + 0.034);
         CLOCK.set(None);
     }

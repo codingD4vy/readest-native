@@ -13,6 +13,7 @@ mod bookshelves;
 mod carry;
 mod catalogs;
 mod color;
+mod covers;
 mod details;
 mod device;
 mod dialogs;
@@ -890,7 +891,8 @@ impl Readest {
 
 impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        motion::tick();
+        motion::tick(window.frame_time());
+        device::lively(false, cx);
         if std::mem::take(&mut self.changed) && cx.windows().len() > 1 {
             cx.defer(|cx| windows::each(cx, |this, _, cx| {
                 this.reset();

@@ -256,7 +256,7 @@ impl Readest {
             return cx.notify();
         }
         let lang = if l.lang.is_empty() { "en".to_owned() } else { l.lang.clone() };
-        let voice = speech::voice_for(&lang, preferred.get(lang.split('-').next().unwrap_or(&lang)).map(|v| &**v)).to_owned();
+        let voice = speech::voice_for(&lang, preferred.get(lang.split('-').next().unwrap_or(&lang)).map(|v| &**v), true).to_owned();
         let (sender, mut told) = mpsc::unbounded();
         let say: speech::Say = Arc::new(move |text, lang, voice| cloud.say(text, lang, voice));
         l.speaks = Some(player::preview(say, player::device(), l.words.last().cloned().unwrap_or_default(), lang, voice, move |t| drop(sender.unbounded_send(t))));

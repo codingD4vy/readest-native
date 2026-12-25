@@ -1,4 +1,4 @@
-//! From a voice's MP3 to what is played: without the silence around the words, and as fast as wanted.
+//! From a voice's sound to what is played: without the silence around the words, and as fast as wanted.
 
 use std::io::Cursor;
 use symphonia::core::{
@@ -7,11 +7,11 @@ use symphonia::core::{
 };
 
 /// One channel, and its samples a second.
-pub fn decode(mp3: Vec<u8>) -> Result<(Vec<f32>, u32), String> {
+pub fn decode(sound: Vec<u8>) -> Result<(Vec<f32>, u32), String> {
     let bad = |e: Error| format!("The voice's sound can't be read: {e}");
-    let source = MediaSourceStream::new(Box::new(Cursor::new(mp3)), Default::default());
     let mut hint = Hint::new();
-    hint.with_extension("mp3");
+    hint.with_extension(if sound.starts_with(b"RIFF") { "wav" } else { "mp3" });
+    let source = MediaSourceStream::new(Box::new(Cursor::new(sound)), Default::default());
     let mut format = symphonia::default::get_probe().probe(&hint, source, FormatOptions::default(), MetadataOptions::default()).map_err(bad)?;
     let track = format.default_track(TrackType::Audio).ok_or("The voice sent no sound")?;
     let (id, params) = (track.id, track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("The voice sent no sound")?.clone());

@@ -6,7 +6,7 @@ pub mod player;
 mod sound;
 pub mod text;
 
-use std::{ops::Range, sync::{Arc, LazyLock}};
+use std::{ops::Range, sync::{Arc, LazyLock, RwLock}};
 
 /// A word of a sentence, and when it is said: seconds from the sound's beginning.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,7 +18,8 @@ pub struct Word {
 /// What a voice made of a sentence.
 #[derive(Clone, Debug, Default)]
 pub struct Said {
-    pub mp3: Vec<u8>,
+    /// MP3 or WAV.
+    pub sound: Vec<u8>,
     /// None from a voice that doesn't tell.
     pub words: Vec<Word>,
 }
@@ -43,11 +44,16 @@ pub struct Voice {
     /// Its language as one says it.
     pub language: &'static str,
     pub female: Option<bool>,
+    /// The engine of the phone that has it, one of `ENGINES`, and its name there. None is one of Readest's online ones.
+    pub own: Option<(&'static (&'static str, &'static str), &'static str)>,
 }
 
 impl Voice {
     /// Its first name, and what else it is: `Multilingual`, `Expressive`.
     pub fn name(&self) -> (&'static str, Option<&'static str>) {
+        if let Some((_, name)) = self.own {
+            return (name, None);
+        }
         let name = self.id.strip_prefix(self.lang).unwrap_or(self.id).trim_start_matches('-').trim_end_matches("Neural");
         ["Multilingual", "Expressive"].into_iter().find_map(|v| Some((name.strip_suffix(v)?, Some(v)))).unwrap_or((name, None))
     }
@@ -58,9 +64,53 @@ pub static VOICES: LazyLock<Vec<Voice>> = LazyLock::new(|| {
     include_str!("../data/voices.txt").lines().filter_map(|l| {
         let mut words = l.splitn(4, ' ');
         let (id, lang, female) = (words.next()?, words.next()?, words.next()?);
-        Some(Voice { id, lang, language: words.next()?, female: match female { "female" => Some(true), "male" => Some(false), _ => None } })
+        Some(Voice { id, lang, language: words.next()?, female: match female { "female" => Some(true), "male" => Some(false), _ => None }, own: None })
     }).collect()
 });
+
+/// What Readest calls the engines of phones, by how the ids of their voices begin; any other is the first.
+static ENGINES: [(&str, &str); 20] = [
+    ("default", "System TTS"), ("aispeech", "Aispeech"), ("azure", "Azure TTS"), ("bdetts", "BDeTTS"), ("bdotts", "BDoTTS"), ("bytedance", "ByteDance TTS"), ("edgetts", "Edge TTS"),
+    ("gemini", "Gemini TTS"), ("google", "Google TTS"), ("huoshan", "HuoShan TTS"), ("isstts", "IssTTS"), ("microsoft", "Microsoft TTS"), ("mstrans", "MSTrans TTS"), ("msctts", "Msc TTS"),
+    ("peiyinya", "PeiYinYa TTS"), ("sougou", "Sougou TTS"), ("vcstts", "VcsTTS"), ("weread", "WeRead TTS"), ("xfpeiyin", "XFPeiYin"), ("xiaomi", "XiaoMi TTS"),
+];
+
+/// What the phone told of its own voices last, and those.
+static OWN: RwLock<(String, &[Voice])> = RwLock::new((String::new(), &[]));
+
+/// The phone's own voices, as it tells of them: for each a line with its id, its language, and what that is called.
+pub fn set_own(told: String) {
+    let mut own = OWN.write().unwrap_or_else(|e| e.into_inner());
+    if own.0 == told {
+        return;
+    }
+    // They are kept for good, as the online ones are: a phone's voices change once in a blue moon.
+    let keep = |s: String| -> &'static str { s.leak() };
+    let voices: Vec<_> = told.lines().filter_map(|l| {
+        let mut words = l.splitn(3, '\t');
+        let (id, lang, language) = (words.next()?, words.next()?.replace('_', "-"), words.next()?);
+        let lang = match lang.split_once('-') {
+            // Some engines have codes of their own for Chinese.
+            Some(("chn" | "cmn", region)) => format!("zh-{region}"),
+            None if matches!(&*lang, "chn" | "cmn") => "zh".into(),
+            _ => lang,
+        };
+        let engine = ENGINES.iter().find(|e| id.split('_').next() == Some(e.0));
+        let name = engine.map_or(id.to_owned(), |e| id.replacen(&format!("{}_", e.0), "", 1).replacen(&format!("{lang}-"), "", 1).replacen("Neural", "", 1).trim().to_owned());
+        let name = keep(name.replacen("NOT_SET", "Default", 1));
+        Some(Voice { id: keep(id.into()), lang: keep(lang), language: keep(language.into()), female: None, own: Some((engine.unwrap_or(&ENGINES[0]), name)) })
+    }).collect();
+    *own = (told, voices.leak());
+}
+
+/// Every voice there is: Readest's online ones, then the phone's own.
+pub fn all() -> impl Iterator<Item = &'static Voice> {
+    VOICES.iter().chain(OWN.read().unwrap_or_else(|e| e.into_inner()).1)
+}
+
+pub fn find(id: &str) -> Option<&'static Voice> {
+    all().find(|v| v.id == id)
+}
 
 fn base(lang: &str) -> &str {
     lang.split('-').next().unwrap_or(lang)
@@ -75,22 +125,22 @@ fn english() -> &'static str {
     &LOCALE
 }
 
-/// The voices for a language, in Readest's order: the book's region first, then the large ones.
+/// The voices for a language, in Readest's order: the online ones first, then each engine's; of those the book's region, then the large ones.
 pub fn voices(lang: &str) -> Vec<&'static Voice> {
     let lang = if lang == "en" { english() } else { lang };
     let region = |v: &Voice| {
         let region = v.lang.split('-').nth(1).unwrap_or("");
         ["CN", "TW", "HK", "US", "GB"].iter().position(|r| *r == region).unwrap_or(9)
     };
-    let mut out: Vec<_> = VOICES.iter().filter(|v| base(v.lang) == base(lang)).collect();
-    out.sort_by_key(|v| (!(lang.contains('-') && v.lang == lang), region(v), v.name().0));
+    let mut out: Vec<_> = all().filter(|v| base(v.lang) == base(lang)).collect();
+    out.sort_by_key(|v| (v.own.map(|o| (o.0.0 != "default", o.0.0)), !(lang.contains('-') && v.lang == lang), region(v), v.name().0));
     out
 }
 
-/// The voice for a language: the one chosen for it, or the first there is.
-pub fn voice_for(lang: &str, chosen: Option<&str>) -> &'static str {
-    let known = |id: &str| VOICES.iter().find(|v| v.id == id).map(|v| v.id);
-    chosen.and_then(known).unwrap_or_else(|| match voices(lang).first().map(|v| v.id) {
+/// The voice for a language: the one chosen for it, or the first there is. While the `online` ones don't answer, only the phone's own are.
+pub fn voice_for(lang: &str, chosen: Option<&str>, online: bool) -> &'static str {
+    let here = |v: &&Voice| online || v.own.is_some();
+    chosen.and_then(find).filter(here).map(|v| v.id).unwrap_or_else(|| match voices(lang).into_iter().find(here).map(|v| v.id) {
         // A child's.
         None | Some("en-US-AnaNeural") => "en-US-AriaNeural",
         Some(id) => id,
@@ -147,12 +197,24 @@ mod tests {
     #[test]
     fn voices_are_readests() {
         assert!(VOICES.len() > 300);
-        assert_eq!(voice_for("en-US", None), "en-US-AriaNeural");
+        assert_eq!(voice_for("en-US", None, true), "en-US-AriaNeural");
         assert_eq!(voices("en-GB")[0].lang, "en-GB");
-        assert_eq!(voice_for("de", Some("de-DE-TanjaNeural")), "de-DE-TanjaNeural");
-        assert_eq!(voice_for("xx", None), "en-US-AriaNeural");
+        assert_eq!(voice_for("de", Some("de-DE-TanjaNeural"), true), "de-DE-TanjaNeural");
+        assert_eq!(voice_for("xx", None, true), "en-US-AriaNeural");
         let v = VOICES.iter().find(|v| v.id == "en-AU-WilliamMultilingualNeural").unwrap();
         assert_eq!(v.name(), ("William", Some("Multilingual")));
+    }
+
+    #[test]
+    fn a_phone_has_voices_too() {
+        set_own("en-gb-x-rjs-local\ten-GB\tEnglish (United Kingdom)\nen-US\ten-US\tEnglish (United States)\ngoogle_en-US-NovaNeural\ten_US\tEnglish (United States)\ncmn_a\tcmn-CN\tChinese (China)\n".into());
+        let own = |lang| voices(lang).into_iter().filter_map(|v| Some((v.own?.0.1, v.name().0))).collect::<Vec<_>>();
+        assert_eq!(own("en-GB"), [("System TTS", "en-gb-x-rjs-local"), ("System TTS", "en-US"), ("Google TTS", "Nova")]);
+        assert_eq!(own("zh"), [("System TTS", "cmn_a")]);
+        assert!(voices("en-GB")[0].own.is_none());
+        assert_eq!((voice_for("en-GB", None, false), voice_for("en", Some("en-US"), true)), ("en-gb-x-rjs-local", "en-US"));
+        // Where it has none for a language, an online one is asked, and says what is wrong.
+        assert_eq!(voice_for("ja", None, false), "en-US-AriaNeural");
     }
 
     #[test]
