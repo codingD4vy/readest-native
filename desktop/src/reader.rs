@@ -23,6 +23,7 @@ use gpui::{
 use readest_core::{
     epub::TocItem,
     library::{Book, Note, Settings, lock},
+    pdf::By,
     reader::{self, Ask, Look, Page, Popup, Selection, Shown, Tell, Under},
     section::Image,
     style::{Geometry, PageStyle},
@@ -107,6 +108,8 @@ pub struct Reader {
     wheel: (f32, Option<Instant>),
     /// How far the wheel is still to move the strip, and when it last did: it glides, as in a browser.
     glide: Roll,
+    /// The same from side to side.
+    across: Roll,
     /// The bars, as they fade in and out.
     shown: Fade,
     /// The bars show while the pointer is where they are, or after a click in the middle.
@@ -115,8 +118,6 @@ pub struct Reader {
     hint: Option<(SharedString, Task<()>)>,
     /// What the last click did, which a second one right after takes back.
     did: Option<Did>,
-    /// The text being selected is for the quick action.
-    quick: bool,
     /// Until the pointer goes away, for lying still.
     idle: Option<Task<()>>,
     /// The strip moves by itself: how much is left over from the last step, and since when; and whether it rests.
@@ -234,8 +235,8 @@ impl Reader {
         });
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, style, under: Under::Nothing, reached: None,
-            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
+            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), shown: Fade::new(300.), near: false,
+            bars: false, hint: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -478,6 +479,10 @@ impl Readest {
                 let kept = |id: &gpui::ImageId| page.tiles.iter().chain(page.note.iter().flat_map(|n| &n.tiles)).any(|t| t.image.id == *id);
                 r.negatives.borrow_mut().retain(|id, _| kept(id));
                 (r.listening.spoken, r.listening.ahead) = (page.spoken.clone(), page.ahead.clone());
+                // It moves with the page.
+                if let (Some(s), Some((rects, lit))) = (&mut r.selection, page.selected.clone()) {
+                    (s.rects, s.lit) = (rects, lit);
+                }
                 r.page = Some(Arc::from(page));
                 if r.chosen.is_some() && r.shown().is_none() {
                     (r.chosen, r.reading, r.writing) = (None, false, None);
@@ -492,9 +497,6 @@ impl Readest {
                     (r.chosen, r.reading, r.writing) = (None, false, None);
                 }
                 r.selection = selection;
-                if std::mem::take(&mut r.quick) && r.selection.is_some() {
-                    self.quick_action(window, cx);
-                }
             }
             Tell::Spoken(rects, ahead) => (r.listening.spoken, r.listening.ahead) = (rects, ahead),
             Tell::Aloud(heard) => {
@@ -771,7 +773,7 @@ impl Readest {
             r.press = None;
             r.close_popups();
             r.ask(Ask::CloseNote);
-        } else if e.click_count == 2 && !r.style.settings.disable_double_click {
+        } else if e.click_count >= 2 && (r.under == Under::Text || e.click_count == 2 && !r.style.settings.disable_double_click) {
             // Readest waits a quarter of a second to see whether a click stays alone. Here it counts
             // at once, and a second takes back what it did.
             match r.did.take() {
@@ -780,11 +782,12 @@ impl Readest {
                 None => {}
             }
             let Some(r) = &mut self.reader else { return };
-            r.press = None;
-            r.quick = true;
-            r.ask(Ask::SelectWord(at.0, at.1));
+            // Dragging goes on by words, or by paragraphs after a third click. The tools come once it is let go of.
+            r.press = (r.under == Under::Text).then_some((at, true));
+            r.ask(Ask::Press { at, by: if e.click_count == 2 { By::Words } else { By::Paragraphs }, on: false });
         } else {
-            (r.press, r.did, r.quick, r.pressed) = (Some((at, false)), None, false, Some(Instant::now()));
+            (r.press, r.did, r.pressed) = (Some((at, e.modifiers.shift)), None, Some(Instant::now()));
+            r.ask(Ask::Press { at, by: By::Letters, on: e.modifiers.shift });
         }
         cx.notify();
     }
@@ -852,7 +855,7 @@ impl Readest {
                 return cx.notify();
             }
             r.touched = false;
-            r.ask(Ask::Select { from, to });
+            r.ask(Ask::Pull(to.0, to.1));
             if r.note().is_none() && (from.0 - to.0).hypot(from.1 - to.1) > 10. {
                 r.note_corner(to);
                 cx.notify();
@@ -903,6 +906,8 @@ impl Readest {
             ScrollDelta::Lines(d) => (d.x * NOTCH, d.y * NOTCH),
             ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
         };
+        // With Shift a wheel goes sideways, as in browsers.
+        let (x, y) = if e.modifiers.shift && x == 0. { (y, 0.) } else { (x, y) };
         let on_note = r.note().map(|n| n.frame.contains(r.at(e.position).0, r.at(e.position).1));
         if on_note == Some(false) {
             return;
@@ -924,11 +929,15 @@ impl Readest {
         // Pages that are to be seen whole come one at a time.
         let whole = r.fixed && r.style.settings.whole_pages() && r.page.as_ref().is_some_and(|p| p.zoom <= 1.);
         if on_note == Some(true) || r.style.settings.scrolled && !command && !whole {
-            r.close_popups();
+            // What is selected stays so, and its tools go along with it.
+            if r.selection.is_none() && !r.selects() {
+                r.close_popups();
+            }
             if e.delta.precise() {
                 r.ask(if on_note.is_some() { Ask::ScrollNote(-y) } else { Ask::Scroll(-x, -y) });
             } else {
                 r.glide.push(-y);
+                r.across.push(-x);
                 cx.notify();
             }
             return;
@@ -937,6 +946,10 @@ impl Readest {
         let past = r.page.as_ref().is_none_or(|p| if x < 0. { p.aside >= p.beyond.0 - 1. } else { p.aside <= 1. });
         if touch && (whole || !r.roams() || e.touch_phase == TouchPhase::Started && x != 0. && past) {
             return self.swiped(e, (x, y), at, window, cx);
+        }
+        // Sideways it only moves a page that is larger than the window.
+        if r.fixed && !whole && !command && r.roams() && x.abs() > y.abs() {
+            return r.ask(Ask::Scroll(-x, 0.));
         }
         // Over a PDF larger than the window it moves that, until its end.
         let page = r.page.clone();
@@ -976,9 +989,9 @@ impl Readest {
         if !self.settings.is_side_bar_visible {
             r.side.notes.leave(cx);
         }
-        if r.glide.rolls() {
-            let step = r.glide.step();
-            r.ask(if r.note().is_some() { Ask::ScrollNote(step) } else { Ask::Scroll(0., step) });
+        if r.glide.rolls() || r.across.rolls() {
+            let (aside, step) = (r.across.step(), r.glide.step());
+            r.ask(if r.note().is_some() { Ask::ScrollNote(step) } else { Ask::Scroll(aside, step) });
             window.request_animation_frame();
         }
         self.scroll_by_itself(window, cx);

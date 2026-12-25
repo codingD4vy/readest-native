@@ -25,7 +25,7 @@ use std::{cmp::Ordering, collections::HashMap, fs::File, ops::Range, path::Path,
 use unicode_segmentation::UnicodeSegmentation;
 
 mod text;
-pub use text::{By, Text};
+pub use text::{By, Last, Text};
 
 /// A part of a page on white.
 fn drawn<'a>(page: &'a Page<'a>, cache: &RenderCache<'a>, scale: f32, part: Part) -> Pixmap {

@@ -158,6 +158,8 @@ fn open(book: Option<String>, files: Vec<PathBuf>, cx: &mut App) {
         window_decorations: Some(WindowDecorations::Client),
         window_min_size: Some(size(px(360.), px(360.))),
         app_id: Some("readest-native".into()),
+        // Another window may have the focus while this one is read in and scrolled.
+        inactive_frame_interval: None,
         ..Default::default()
     };
     let window = cx.open_window(options, move |window, cx| {

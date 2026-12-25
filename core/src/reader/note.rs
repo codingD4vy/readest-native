@@ -67,11 +67,11 @@ impl<P> Over<P> {
         (tile, x - room.x, down - high * tile as f32)
     }
 
-    pub fn rects(&mut self, a: Place, b: Place) -> Vec<Rect> {
+    pub fn rects(&mut self, a: Place, b: Place, lit: bool) -> Vec<Rect> {
         let room = self.room();
         let mut out = Vec::new();
         for (k, (tile, place)) in self.tiles().into_iter().enumerate() {
-            let rects = self.section.rects(tile, a, b).into_iter().filter(|r| k == 0 || r.y >= 0.0);
+            let rects = self.section.shown(tile, a, b, lit).into_iter().filter(|r| k == 0 || r.y >= 0.0);
             out.extend(rects.map(|r| r.placed(1.0, place.x, place.y)));
         }
         // Only what the box shows.
@@ -79,12 +79,9 @@ impl<P> Over<P> {
         out
     }
 
-    pub fn between(&self, from: (f32, f32), to: (f32, f32)) -> Option<(Place, Place)> {
-        let place = |(x, y)| {
-            let (tile, x, y) = self.tile_at(x, y);
-            self.section.place_at(tile, x, y)
-        };
-        place(from).zip(place(to)).filter(|(a, b)| a != b)
+    pub fn place_at(&self, x: f32, y: f32) -> Option<Place> {
+        let (tile, x, y) = self.tile_at(x, y);
+        self.section.place_at(tile, x, y)
     }
 
     pub fn word_at(&mut self, x: f32, y: f32) -> Option<(Place, Place)> {
@@ -221,7 +218,7 @@ impl<P: Clone> Reader<'_, P> {
             .filter(|n| n.is_shown() && n.kind == "annotation" && cfi::section(&n.cfi) == Some(over.section.index)).cloned().collect();
         over.shown = notes.into_iter().filter_map(|note| {
             let (a, b) = over.section.find(&note.cfi)?;
-            Shown::of(&note, over.rects(a, b))
+            Shown::of(&note, over.rects(a, b, false))
         }).collect();
         let mut tiles = Vec::new();
         for (i, rect) in over.tiles() {

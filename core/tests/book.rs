@@ -5,7 +5,7 @@ use readest_core::{
     ink::Dot,
     keep,
     library::{self, Config, Library, Note, Settings, lock},
-    pdf::{self, Pdf},
+    pdf::{self, By, Pdf},
     reader::{self, Aloud, Ask, Heard, Page, Spot, Tell, Timer, Voicing},
     search,
     section::{Image, Link, Noted, Rect, Section},
@@ -298,7 +298,8 @@ impl Ui {
         self.page()
     }
     fn select(&self, from: (f32, f32), to: (f32, f32)) -> String {
-        self.0.send(Ask::Select { from, to }).unwrap();
+        self.0.send(Ask::Press { at: from, by: By::Letters, on: false }).unwrap();
+        self.0.send(Ask::Pull(to.0, to.1)).unwrap();
         self.until(|t| if let Tell::Selection(Some(s)) = t { Some(s.text) } else { None })
     }
     fn close(self) {
@@ -503,7 +504,7 @@ fn pdfs_have_text_highlights_and_contents() {
     assert!(text.content.starts_with("TITLE OF THE PAPER\nAuthor(s) Name(s)"), "{:?}", &text.content[..60]);
     // As Readest anchors a highlight that has only its text: spaces, hyphens and case don't count.
     let range = text.find("introduction these GUIDELINES include complete-descriptions").unwrap();
-    assert_eq!(text.text_of(&range), "INTRODUCTION These guidelines include complete descriptions");
+    assert_eq!(text.text_of(&range), "INTRODUCTION\nThese guidelines include complete descriptions");
     assert_eq!(text.rects(&range).len(), 2);
 
     let (dir, mut shelf) = library();
@@ -1351,4 +1352,76 @@ fn a_cover_in_an_svg_shows() {
     assert!(black > 10_000, "{black}");
     let [picture] = section.pictures()[..] else { panic!("one picture") };
     assert_eq!((section.picture_path(picture).as_deref(), section.caption(picture).as_str()), (Some("p.png"), "Front"));
+}
+
+/// What Readest selects for the same drags over the same page, as it was measured there (window 1000 by 800, its sidebar 240 wide).
+#[test]
+fn a_pdf_is_selected_as_in_readest() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(PAPER)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let mut wide = style();
+    (wide.width, wide.height, wide.settings.scrolled) = (760.0, 800.0, true);
+    let ui = open(&mut shelf, &hash, wide);
+    let sheet = ui.page().tiles[0].rect;
+    assert!(sheet.x.abs() < 1.0 && sheet.y.abs() < 1.0 && (sheet.width - 760.0).abs() < 1.0, "{sheet:?}");
+    let press = |x: f32, y: f32, by: By| ui.0.send(Ask::Press { at: (x - 240.0, y), by, on: false }).unwrap();
+    let said = || ui.until(|t| if let Tell::Selection(Some(s)) = t { Some(s.text) } else { None });
+    // By way of some places between, as a mouse goes.
+    let at = std::cell::Cell::new((0.0, 0.0));
+    let pull = |x: f32, y: f32| {
+        let (fx, fy) = at.replace((x, y));
+        let mut text = String::new();
+        for k in 1..=4 {
+            let part = |a: f32, b: f32| a + (b - a) * k as f32 / 4.0;
+            ui.0.send(Ask::Pull(part(fx, x) - 240.0, part(fy, y))).unwrap();
+            text = said();
+        }
+        text
+    };
+    press(400.0, 273.0, By::Letters);
+    at.set((400.0, 273.0));
+    assert_eq!(pull(500.0, 291.0), "d appear at the top of the left- hand column of text, about 0.5 inch (12 mm) below");
+    let inside = pull(500.0, 345.0);
+    assert!(inside.ends_with("beginning of the main text. The abstrac"), "{inside}");
+    // Beside the text it goes to the end of the piece it was on, wherever that is.
+    for (x, y) in [(500.0, 336.0), (270.0, 345.0), (618.0, 345.0), (620.0, 420.0)] {
+        assert!(pull(x, y).ends_with("The abstract should contain about"), "{x} {y}");
+    }
+    assert!(pull(700.0, 345.0).ends_with("To achieve the best rendering both in the proceedings and"));
+    assert_eq!(pull(500.0, 345.0), inside);
+    // Scrolled, it begins where it did.
+    let page = ui.ask(Ask::Scroll(0.0, 200.0));
+    assert_eq!(page.tiles[0].rect.y.round(), -200.0);
+    assert!(page.selected.unwrap().0[0].y < 80.0);
+    let further = pull(501.0, 346.0);
+    assert!(further.starts_with("d appear at the top") && further.ends_with("proceedings manuscripts. Please follow"), "{further}");
+    ui.ask(Ask::Scroll(0.0, -200.0));
+    assert_eq!(pull(500.0, 345.0), inside);
+    // By words, on both sides of the first.
+    press(400.0, 359.0, By::Words);
+    assert_eq!(said(), "and");
+    at.set((400.0, 359.0));
+    assert_eq!(pull(500.0, 359.0), "and should be identical");
+    assert_eq!(pull(560.0, 377.0), "and should be identical to the abstract text submitted electronically along with the paper cover sheet");
+    assert_eq!(pull(330.0, 359.0), "to 150 words, and");
+    assert_eq!(pull(390.0, 323.0), "between the end of the abstract and the beginning of the main text. The abstract should contain about 100 to 150 words, and");
+    // By lines.
+    press(400.0, 359.0, By::Paragraphs);
+    assert_eq!(said(), "100 to 150 words, and should be identical to the abstract text");
+    at.set((400.0, 359.0));
+    assert!(pull(500.0, 323.0).starts_with("(12 mm) space between"));
+    // On to the page after it: to the end of this one, and from the start of that.
+    press(400.0, 700.0, By::Letters);
+    ui.ask(Ask::Scroll(0.0, 500.0));
+    at.set((400.0, 700.0));
+    let over = pull(400.0, 700.0);
+    assert!(over.contains("on a separate line.") && over.contains("5.1.1. Sub- subheadings"), "{over}");
+    let marked = ui.ask(Ask::Highlight("highlight".into(), "yellow".into(), String::new()));
+    let pages: std::collections::HashSet<_> = marked.highlights.iter().map(|h| h.id.clone()).collect();
+    assert_eq!(pages.len(), 2);
+    ui.close();
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
 }

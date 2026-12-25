@@ -1,6 +1,6 @@
 diff -ruN parley/src/inline_box.rs parley/src/inline_box.rs
---- parley/src/inline_box.rs	2026-12-25 03:11:31.344407331 +0000
-+++ parley/src/inline_box.rs	2026-12-25 03:11:31.359739245 +0000
+--- parley/src/inline_box.rs	2026-12-25 06:42:40.577004661 +0000
++++ parley/src/inline_box.rs	2026-12-25 06:42:40.606670848 +0000
 @@ -51,7 +51,8 @@
      /// `OutOfFlow` boxes are assigned a position as if they were a zero-sized inline box, but
      /// do not take up space in the layout.
@@ -12,8 +12,8 @@ diff -ruN parley/src/inline_box.rs parley/src/inline_box.rs
      /// `CustomOutOfFlow` boxes also do not take up space in the layout, but they are not assigned a position
      /// by Parley. When they are encountered, control flow is yielded back to the caller who is then responsible
 diff -ruN parley/src/layout/data.rs parley/src/layout/data.rs
---- parley/src/layout/data.rs	2026-12-25 03:11:31.344449506 +0000
-+++ parley/src/layout/data.rs	2026-12-25 03:11:31.359855998 +0000
+--- parley/src/layout/data.rs	2026-12-25 06:42:40.577058191 +0000
++++ parley/src/layout/data.rs	2026-12-25 06:42:40.607218685 +0000
 @@ -236,6 +236,9 @@
      pub(crate) indent_amount: f32,
      /// Options controlling text-indent behavior (each-line, hanging).
@@ -56,8 +56,8 @@ diff -ruN parley/src/layout/data.rs parley/src/layout/data.rs
                  }
              }
 diff -ruN parley/src/layout/layout.rs parley/src/layout/layout.rs
---- parley/src/layout/layout.rs	2026-12-25 03:11:31.344462755 +0000
-+++ parley/src/layout/layout.rs	2026-12-25 03:11:31.360046235 +0000
+--- parley/src/layout/layout.rs	2026-12-25 06:42:40.577078330 +0000
++++ parley/src/layout/layout.rs	2026-12-25 06:42:40.608200902 +0000
 @@ -7,7 +7,7 @@
  use crate::layout::data::LayoutData;
  use crate::layout::{
@@ -97,8 +97,8 @@ diff -ruN parley/src/layout/layout.rs parley/src/layout/layout.rs
      pub fn break_lines(&mut self) -> BreakLines<'_, B> {
          BreakLines::new(self)
 diff -ruN parley/src/layout/line.rs parley/src/layout/line.rs
---- parley/src/layout/line.rs	2026-12-25 03:11:31.344472169 +0000
-+++ parley/src/layout/line.rs	2026-12-25 03:11:31.359871501 +0000
+--- parley/src/layout/line.rs	2026-12-25 06:42:40.577091247 +0000
++++ parley/src/layout/line.rs	2026-12-25 06:42:40.607300707 +0000
 @@ -439,7 +439,7 @@
                      let y = self.line.inline_box_top(box_index);
  
@@ -109,8 +109,8 @@ diff -ruN parley/src/layout/line.rs parley/src/layout/line.rs
                      }
                      return Some(PositionedLayoutItem::InlineBox(PositionedInlineBox {
 diff -ruN parley/src/layout/line_break.rs parley/src/layout/line_break.rs
---- parley/src/layout/line_break.rs	2026-12-25 03:11:31.344485054 +0000
-+++ parley/src/layout/line_break.rs	2026-12-25 03:11:31.359885839 +0000
+--- parley/src/layout/line_break.rs	2026-12-25 06:42:40.577107860 +0000
++++ parley/src/layout/line_break.rs	2026-12-25 06:42:40.607560731 +0000
 @@ -62,6 +62,8 @@
  #[derive(Clone, Default)]
  struct LineState {
@@ -201,8 +201,8 @@ diff -ruN parley/src/layout/line_break.rs parley/src/layout/line_break.rs
              ..Default::default()
          },
 diff -ruN parley/src/layout/style_metrics.rs parley/src/layout/style_metrics.rs
---- parley/src/layout/style_metrics.rs	2026-12-25 03:11:31.344543779 +0000
-+++ parley/src/layout/style_metrics.rs	2026-12-25 03:11:31.360020058 +0000
+--- parley/src/layout/style_metrics.rs	2026-12-25 06:42:40.577185737 +0000
++++ parley/src/layout/style_metrics.rs	2026-12-25 06:42:40.608033944 +0000
 @@ -287,9 +287,9 @@
      };
      let shift = match align.shift {

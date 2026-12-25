@@ -91,6 +91,13 @@ pub enum By {
     Paragraphs,
 }
 
+/// Which piece of the text the pointer was last on, and whether that was before where it was pressed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Last {
+    pub piece: usize,
+    pub back: bool,
+}
+
 /// A page's text in the order it was written, which for nearly all books is reading order.
 #[derive(Default)]
 pub struct Text {
@@ -136,17 +143,43 @@ impl Text {
         Some(self.gap_in(piece, x, y))
     }
 
-    /// Where the moving end of a selection is with the pointer at a point, for one that began at `base` and was last
-    /// in the piece `last`: beside all text it stays at the end of the piece it was in, for Readest spreads
-    /// `.endOfContent` over the gaps, right next to that piece.
-    pub fn pulled_to(&self, x: f32, y: f32, base: usize, last: &mut usize) -> usize {
+    /// The letters, word or line at a point that a selection from `base` on is pulled to. Beside all text it stays at the
+    /// end of the piece it was last in, or before that if it goes back: Readest spreads `.endOfContent` over the gaps,
+    /// right next to that piece.
+    pub fn pulled_to(&self, x: f32, y: f32, base: usize, by: By, last: &mut Last) -> Range<usize> {
         let Some(piece) = self.piece_at(x, y) else {
-            return self.pieces.get(*last).map_or(base, |p| if p.text.end > base { p.text.end } else { p.text.start });
+            let place = self.pieces.get(last.piece).map_or(base, |p| if last.back { p.text.start } else { p.text.end });
+            return place..place;
         };
         let place = self.gap_in(piece, x, y);
         // An end before the first letter of a piece belongs to the text before it.
-        *last = if place == self.pieces[piece].text.start && place > base { piece.saturating_sub(1) } else { piece };
-        place
+        let before = place > base && place == self.pieces[piece].text.start;
+        *last = Last { piece: if before { piece.saturating_sub(1) } else { piece }, back: place < base };
+        self.around_in(piece, place, by)
+    }
+
+    /// The place for a point on a page that a selection comes to from another: above all text it is its start, and below
+    /// all its end (Readest's getCaretPositionInText).
+    pub fn place_within(&self, x: f32, y: f32) -> usize {
+        let frames = || self.pieces.iter().filter(|p| !p.blank(&self.content)).map(|p| p.place.transform_rect_bbox(p.frame()));
+        if frames().all(|f| f64::from(y) < f.y0) {
+            0
+        } else if frames().all(|f| f64::from(y) > f.y1) {
+            self.content.trim_end().len()
+        } else {
+            self.place_at(x, y).unwrap_or(0)
+        }
+    }
+
+    /// The text before a place, and after one: enough to look words up by.
+    pub fn before(&self, place: usize) -> String {
+        let from = (place.saturating_sub(1000)..=place).find(|&i| self.content.is_char_boundary(i)).unwrap_or(place);
+        self.text_of(&(from..place))
+    }
+
+    pub fn after(&self, place: usize) -> String {
+        let to = (place..=(place + 1000).min(self.content.len())).rev().find(|&i| self.content.is_char_boundary(i)).unwrap_or(place);
+        self.text_of(&(place..to))
     }
 
     /// The piece that a place is in.
@@ -156,24 +189,28 @@ impl Text {
 
     /// The letters, the word or the line around a place, as a browser takes them: at the end of one it is in the next.
     pub fn around(&self, place: usize, by: By) -> Range<usize> {
-        let (mut text, line) = (place..place, by == By::Paragraphs);
-        if by == By::Letters || self.pieces.is_empty() {
-            return text;
+        if self.pieces.is_empty() {
+            return place..place;
         }
-        if line {
-            let from = self.content[..place].rfind('\n').map_or(0, |i| i + 1);
-            return from..self.content[place..].find('\n').map_or(self.content.len(), |i| place + i);
-        }
+        // Where one piece ends right where another begins, it is in the latter.
         let i = self.piece_of(place);
-        // Where one piece ends right where another begins, the pointer was in the latter.
-        let piece = self.pieces.get(i + 1).filter(|p| p.text.start == place).unwrap_or(&self.pieces[i]);
-        for (from, word) in self.content[piece.text.clone()].split_word_bound_indices() {
-            let from = piece.text.start + from;
-            if from <= place {
-                text = from..from + word.len();
+        let next = self.pieces.get(i + 1).is_some_and(|p| p.text.start == place);
+        self.around_in(i + usize::from(next), place, by)
+    }
+
+    fn around_in(&self, piece: usize, place: usize, by: By) -> Range<usize> {
+        let text = &self.pieces[piece].text;
+        match by {
+            By::Letters => place..place,
+            By::Words => {
+                let words = self.content[text.clone()].split_word_bound_indices().map(|(i, w)| text.start + i..text.start + i + w.len());
+                words.take_while(|w| w.start <= place).last().unwrap_or(place..place)
+            }
+            By::Paragraphs => {
+                let from = self.content[..place].rfind('\n').map_or(0, |i| i + 1);
+                from..self.content[place..].find('\n').map_or(self.content.len(), |i| place + i)
             }
         }
-        text
     }
 
     /// The word at a point that is on it.
@@ -206,6 +243,11 @@ impl Text {
             }
         }
         out.into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// Where a range is, or with a scale where it shows as selected.
+    pub fn boxes(&self, range: &Range<usize>, scale: Option<f32>) -> Vec<Rect> {
+        scale.map_or_else(|| self.rects(range), |scale| self.lit(range, scale))
     }
 
     fn within(&self, range: &Range<usize>) -> impl Iterator<Item = (&Piece, &Letter)> {

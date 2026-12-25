@@ -13,7 +13,7 @@ use crate::{
     epub::{Book, TocItem},
     ink::Dot,
     library::{Config, Note, Open, now},
-    pdf::{self, Painter, Pdf, Text, take_out_paper},
+    pdf::{self, By, Last, Painter, Pdf, Text, take_out_paper},
     section::{Image, Link, Noted, Rect, Section},
     style::{self, Geometry, PageStyle},
     xpointer::Layout,
@@ -92,7 +92,11 @@ pub enum Ask {
     Zoom(f32, Option<[(f32, f32); 2]>),
     /// For what this voice is to be tried with.
     Sample(String),
-    Select { from: (f32, f32), to: (f32, f32) },
+    /// The mouse is pressed, once, twice or three times: what is dragged over from here on is selected by letters, words
+    /// or paragraphs. With Shift (`on`) what is selected goes on to here.
+    Press { at: (f32, f32), by: By, on: bool },
+    /// And moved, with its button down.
+    Pull(f32, f32),
     SelectWord(f32, f32),
     /// The text of this highlight is selected.
     SelectMark(String),
@@ -234,6 +238,8 @@ pub struct Page<P> {
     /// The contents entry this page is under.
     pub contents: Option<usize>,
     pub highlights: Vec<Shown>,
+    /// Where what is selected is now, and where it shows.
+    pub selected: Option<(Vec<Rect>, Vec<Rect>)>,
     /// The search result gone to, or all there are here; and the first and the last of those.
     pub found: Vec<Rect>,
     pub results: Option<(usize, usize)>,
@@ -352,6 +358,8 @@ impl Shown {
 pub struct Selection {
     pub text: String,
     pub rects: Vec<Rect>,
+    /// Where it shows as selected: a little on after the end of a line that it goes on from.
+    pub lit: Vec<Rect>,
     /// In the note over the page.
     pub in_note: bool,
     /// What is before and after it.
@@ -418,8 +426,20 @@ enum Doc<'a> {
 enum Part {
     Epub(usize, Place, Place),
     Pdf(usize, Range<usize>),
+    /// Of more than one page of a PDF.
+    Pages(Vec<(usize, Range<usize>)>),
     /// Of the note over the page.
     Note(Place, Place),
+}
+
+/// Where the mouse was pressed to select from.
+#[derive(Clone)]
+struct Press {
+    /// The word or paragraph there, or the gap between two letters.
+    from: Part,
+    by: By,
+    /// In a PDF.
+    last: Last,
 }
 
 /// A note as it is found in a chapter, and the tiles it is on.
@@ -467,6 +487,7 @@ struct Reader<'a, P> {
     /// Whether the strip was scrolled, and where to isn't noted yet.
     moving: bool,
     selected: Option<Part>,
+    press: Option<Press>,
     /// What is stretched, as it was before that.
     fixed: Option<Part>,
     found: Option<Part>,
@@ -511,7 +532,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, selected: None, fixed: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
+            run: None, moving: false, selected: None, press: None, fixed: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -558,7 +579,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             let superseded = queue.front().is_some_and(|next| {
                 matches!(
                     (&ask, next),
-                    (Ask::Style(_), Ask::Style(_)) | (Ask::Select { .. }, Ask::Select { .. }) | (Ask::Stretch { done: false, .. }, Ask::Stretch { .. }) | (Ask::Fraction(_), Ask::Fraction(_)) | (Ask::Point(..), Ask::Point(..))
+                    (Ask::Style(_), Ask::Style(_)) | (Ask::Pull(..), Ask::Pull(..)) | (Ask::Stretch { done: false, .. }, Ask::Stretch { .. }) | (Ask::Fraction(_), Ask::Fraction(_)) | (Ask::Point(..), Ask::Point(..))
                 )
             });
             if !superseded && let Err(e) = self.answer(ask) {
@@ -710,13 +731,9 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.keep_over()?;
                 self.show()
             }
-            Ask::Select { from, to } => {
-                let part = match &self.over_page {
-                    Some(over) => over.between(from, to).map(|(a, b)| Part::Note(a, b)),
-                    None => self.part_between(from, to)?,
-                };
-                self.select(part)
-            }
+            Ask::Press { at, on: true, .. } if self.press.is_some() => self.pull(at),
+            Ask::Press { at, by, .. } => self.press(at, by),
+            Ask::Pull(x, y) => self.pull((x, y)),
             Ask::SelectWord(x, y) if self.over_page.is_some() => {
                 let word = self.over_page.as_mut().and_then(|over| over.word_at(x, y));
                 self.select(word.map(|(a, b)| Part::Note(a, b)))
@@ -1545,7 +1562,6 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// After the reader went somewhere: shows it, and notes it as the place to come back to.
     fn moved(&mut self) -> Result<()> {
-        self.selected = None;
         self.over_page = None;
         self.keep_over()?;
         self.show()?;
@@ -1778,21 +1794,94 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.show()
     }
 
-    fn part_between(&mut self, from: (f32, f32), to: (f32, f32)) -> Result<Option<Part>> {
-        let Some((a, ax, ay)) = self.tile_at(from.0, from.1)? else { return Ok(None) };
-        let Some((b, bx, by)) = self.tile_in(a.0, to)? else { return Ok(None) };
-        Ok(match &self.doc {
-            Doc::Epub(_) => {
-                let section = self.section(a.0)?;
-                let places = section.place_at(a.1, ax, ay).zip(section.place_at(b.1, bx, by));
-                places.filter(|(a, b)| a != b).map(|(x, y)| Part::Epub(a.0, x, y))
+    /// The mouse is pressed: at the word or paragraph there if `by` them, which is selected at once.
+    fn press(&mut self, at: (f32, f32), by: By) -> Result<()> {
+        self.press = None;
+        let from = match &self.over_page {
+            Some(over) => over.place_at(at.0, at.1).map(|p| over.section.unit(p, by)).map(|(a, b)| Part::Note(a, b)),
+            None => {
+                let Some(((i, tile), x, y)) = self.tile_at(at.0, at.1)? else { return Ok(()) };
+                match self.doc {
+                    Doc::Epub(_) => {
+                        let section = self.section(i)?;
+                        section.place_at(tile, x, y).map(|p| section.unit(p, by)).map(|(a, b)| Part::Epub(i, a, b))
+                    }
+                    Doc::Pdf { .. } => {
+                        let text = self.text(i);
+                        text.place_at(x, y).map(|p| Part::Pdf(i, text.around(p, by)))
+                    }
+                }
             }
-            Doc::Pdf { .. } => {
-                let text = self.text(a.0);
-                let places = text.place_at(ax, ay).zip(text.place_at(bx, by));
-                places.filter(|(a, b)| a != b).map(|(x, y)| Part::Pdf(a.0, x.min(y)..x.max(y)))
+        };
+        let Some(from) = from else { return Ok(()) };
+        let last = if let Part::Pdf(i, r) = &from { Last { piece: self.text(*i).piece_of(r.start), back: false } } else { Last::default() };
+        self.press = Some(Press { from: from.clone(), by, last });
+        if by == By::Letters {
+            return Ok(());
+        }
+        // On a space Readest takes the word beside it.
+        if by == By::Words && self.text_of(&from)?.trim().is_empty() {
+            return self.answer(Ask::SelectWord(at.0, at.1));
+        }
+        self.select(Some(from))
+    }
+
+    /// It is moved: what is selected goes from there to here, as a browser has it. Where it began is a place in the
+    /// text, whatever was scrolled since.
+    fn pull(&mut self, to: (f32, f32)) -> Result<()> {
+        let Some(Press { from, by, mut last }) = self.press.clone() else { return Ok(()) };
+        // The place, word or paragraph here, and all from there to it.
+        let through = |section: &Section, (a, b): (Place, Place), p: Place| {
+            let (from, to) = section.unit(p, by);
+            let first = section.in_order(a, from).0;
+            let end = section.in_order(b, to).1;
+            if by == By::Letters { (a, p) } else { (first, end) }
+        };
+        let part = match from {
+            Part::Note(a, b) => self.over_page.as_ref().and_then(|over| Some(through(&over.section, (a, b), over.place_at(to.0, to.1)?))).map(|(a, b)| Part::Note(a, b)),
+            Part::Epub(i, a, b) => match self.tile_in(i, to)? {
+                Some((at, x, y)) => {
+                    let section = self.section(i)?;
+                    section.place_at(at.1, x, y).map(|p| through(section, (a, b), p)).map(|(a, b)| Part::Epub(i, a, b))
+                }
+                None => None,
+            },
+            Part::Pdf(i, r) => {
+                let Some(((page, _), x, y)) = self.tile_at(to.0, to.1)? else { return Ok(()) };
+                if page != i && self.flows() {
+                    // Readest's buildCrossDocSegments: to the end of the one page, all of those between, and from the start of the other.
+                    let end = self.text(page).place_within(x, y);
+                    let whole = |text: &Text| 0..text.content.trim_end().len();
+                    let mut parts = Vec::new();
+                    for k in i.min(page)..=i.max(page) {
+                        let all = whole(self.text(k));
+                        parts.push((k, match (k == i, k == page) {
+                            (true, _) if page > i => r.start..all.end,
+                            (true, _) => 0..r.end,
+                            (_, true) if page > i => 0..end,
+                            (_, true) => end..all.end,
+                            _ => all,
+                        }));
+                    }
+                    parts.retain(|p| !p.1.is_empty());
+                    Some(Part::Pages(parts)).filter(|p| !matches!(p, Part::Pages(p) if p.is_empty()))
+                } else {
+                    // Beside its page it stays at the end of the text it was on.
+                    let (x, y) = if page == i { (x, y) } else { (f32::MAX / 4.0, f32::MAX / 4.0) };
+                    let to = self.text(i).pulled_to(x, y, r.start, by, &mut last);
+                    Some(Part::Pdf(i, r.start.min(to.start)..r.end.max(to.end)))
+                }
             }
-        })
+            Part::Pages(_) => None,
+        };
+        if let Some(press) = &mut self.press {
+            press.last = last;
+        }
+        self.select(part.filter(|p| match p {
+            Part::Epub(_, a, b) | Part::Note(a, b) => a != b,
+            Part::Pdf(_, r) => !r.is_empty(),
+            Part::Pages(_) => true,
+        }))
     }
 
     fn text_of(&mut self, part: &Part) -> Result<String> {
@@ -1800,21 +1889,38 @@ impl<'a, P: Clone> Reader<'a, P> {
             Part::Note(a, b) => Ok(self.over_page.as_ref().map(|over| over.section.text_of(*a, *b)).unwrap_or_default()),
             Part::Epub(i, a, b) => Ok(self.section(*i)?.text_of(*a, *b)),
             Part::Pdf(page, range) => Ok(self.text(*page).text_of(range)),
+            Part::Pages(parts) => {
+                let texts: Vec<String> = parts.iter().map(|(page, range)| self.text(*page).text_of(range)).filter(|t| !t.is_empty()).collect();
+                Ok(texts.join(" "))
+            }
         }
     }
 
     /// Where a part is on the screen shown.
     fn rects(&mut self, part: &Part) -> Result<Vec<Rect>> {
+        self.boxes(part, false)
+    }
+
+    /// Where it shows as selected.
+    fn lit(&mut self, part: &Part) -> Result<Vec<Rect>> {
+        self.boxes(part, true)
+    }
+
+    fn boxes(&mut self, part: &Part, lit: bool) -> Result<Vec<Rect>> {
         if let Part::Note(a, b) = part {
-            return Ok(self.over_page.as_mut().map(|over| over.rects(*a, *b)).unwrap_or_default());
+            return Ok(self.over_page.as_mut().map(|over| over.rects(*a, *b, lit)).unwrap_or_default());
         }
         let screen = self.screen(self.at)?;
         let places = self.places(&screen);
         let mut out = Vec::new();
         for (k, (&(i, tile), &(place, scale))) in screen.iter().zip(&places).enumerate() {
             let mut rects = match part {
-                Part::Epub(section, a, b) if *section == i => self.section(i)?.rects(tile, *a, *b),
-                Part::Pdf(page, range) if *page == i => self.text(i).rects(range),
+                Part::Epub(section, a, b) if *section == i => self.section(i)?.shown(tile, *a, *b, lit),
+                Part::Pdf(page, range) if *page == i => self.text(i).boxes(range, lit.then_some(scale)),
+                Part::Pages(parts) => match parts.iter().find(|p| p.0 == i) {
+                    Some((_, range)) => self.text(i).boxes(range, lit.then_some(scale)),
+                    None => continue,
+                },
                 _ => continue,
             };
             if self.flows() && tile > 0 && k > 0 {
@@ -1884,12 +1990,13 @@ impl<'a, P: Clone> Reader<'a, P> {
         let (around, cfi) = match &part {
             Part::Epub(i, a, b) => of(self.section(*i)?, *a, *b),
             Part::Note(a, b) => self.over_page.as_ref().map(|o| of(&o.section, *a, *b)).unwrap_or_default(),
-            Part::Pdf(page, range) => {
-                let text = self.text(*page);
-                ((text.text_of(&(range.start.saturating_sub(1000)..range.start)), text.text_of(&(range.end..range.end + 1000))), String::new())
+            Part::Pdf(page, range) => ((self.text(*page).before(range.start), self.text(*page).after(range.end)), String::new()),
+            Part::Pages(parts) => {
+                let (first, last) = (&parts[0], &parts[parts.len() - 1]);
+                ((self.text(first.0).before(first.1.start), self.text(last.0).after(last.1.end)), String::new())
             }
         };
-        let selection = Selection { text: self.text_of(&part)?, rects: self.rects(&part)?, in_note: matches!(part, Part::Note(..)), around, cfi };
+        let selection = Selection { text: self.text_of(&part)?, rects: self.rects(&part)?, lit: self.lit(&part)?, in_note: matches!(part, Part::Note(..)), around, cfi };
         (self.tell)(Tell::Selection(Some(selection)));
         Ok(())
     }
@@ -1937,10 +2044,18 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     fn highlight(&mut self, style: String, color: String, note: String) -> Result<()> {
         let Some(part) = self.selected.take() else { return Ok(()) };
-        let Some(mut highlight) = self.note_of("annotation", &part)? else { return Ok(()) };
-        (highlight.style, highlight.color, highlight.note) = (Some(style), Some(color), note);
-        let id = highlight.id.clone();
-        self.open.config().booknotes.push(highlight);
+        // One over more than a page is one on each of them.
+        let parts = if let Part::Pages(parts) = part { parts.into_iter().map(|(page, range)| Part::Pdf(page, range)).collect() } else { vec![part] };
+        let mut id = None;
+        for part in parts {
+            let Some(mut highlight) = self.note_of("annotation", &part)? else { continue };
+            // What is written is with the first.
+            let note = if id.is_none() { note.clone() } else { String::new() };
+            (highlight.style, highlight.color, highlight.note) = (Some(style.clone()), Some(color.clone()), note);
+            id.get_or_insert(highlight.id.clone());
+            self.open.config().booknotes.push(highlight);
+        }
+        let Some(id) = id else { return Ok(()) };
         (self.tell)(Tell::Selection(None));
         self.noted()?;
         (self.tell)(Tell::Highlight(id));
@@ -1962,6 +2077,11 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let Some(cfi) = section.cfi(a, b) else { return Ok(None) };
                 Note::new(kind, cfi, text)
             }
+            Part::Pages(parts) => {
+                let mut note = Note::new(kind, String::new(), text);
+                note.page = parts.first().map(|p| p.0 as f64 + 1.0);
+                note
+            }
             Part::Pdf(page, range) => {
                 // Readest's CFIs into a PDF count the pieces another program cut its text into. It
                 // finds a highlight without one by its page and text, as it does KOReader's.
@@ -1971,7 +2091,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 note
             }
         };
-        if let Some(i) = cfi::section(&highlight.cfi).filter(|_| !matches!(part, Part::Pdf(..))) {
+        if let Some(i) = cfi::section(&highlight.cfi).filter(|_| !matches!(part, Part::Pdf(..) | Part::Pages(..))) {
             let tiles = self.tiles(i)? as f64;
             let section = self.section(i)?;
             let tile = section.find(&highlight.cfi).and_then(|(a, _)| section.tile_of_place(a)).unwrap_or(0) as f64;
@@ -2253,7 +2373,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             over.under(x, y)
         } else if let Some(((i, tile), x, y)) = self.tile_at(x, y)? {
             if let Doc::Pdf { pdf, .. } = &self.doc {
-                if pdf.link_at(i, x, y).is_some() { Under::Link } else if self.text(i).word_at(x, y).is_some() { Under::Text } else { Under::Nothing }
+                if pdf.link_at(i, x, y).is_some() { Under::Link } else if self.text(i).is_on(x, y) { Under::Text } else { Under::Nothing }
             } else {
                 let section = self.section(i)?;
                 if section.link_at(tile, x, y).is_some() { Under::Link } else if section.is_text(tile, x, y) { Under::Text } else { Under::Nothing }
@@ -2357,6 +2477,10 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
         let beyond = if self.fixed() { (self.beyond(false)?, self.beyond(true)?) } else { (0.0, 0.0) };
         self.shown = self.highlights()?;
+        let selected = match self.selected.clone() {
+            Some(part) => Some((self.rects(&part)?, self.lit(&part)?)),
+            None => None,
+        };
         let marked = [self.found.clone(), self.reached.clone(), self.spoken.clone()].map(|part| part.map_or(Ok(Vec::new()), |part| self.rects(&part)));
         let [found, reached, spoken] = marked;
         let (found, reached, spoken, ahead) = (found?, reached?, spoken?, self.ahead()?);
@@ -2383,6 +2507,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             None => None,
         };
         Ok(Page {
+            selected,
             ink, picked, drawn: self.ink.drawn, tiles, number, numbers, printed, left, progress, found, results, reached, spoken, ahead, columns, back,
             note: self.popup(),
             contents,

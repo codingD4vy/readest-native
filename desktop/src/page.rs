@@ -159,6 +159,8 @@ pub const TOOLS: [Tool; 11] = [
 #[derive(Clone, Copy)]
 enum Lit {
     Tint(Hsla),
+    /// It lies over the letters: those of a PDF are part of a picture.
+    Over(Hsla),
     /// The letters turn light on it.
     Turned(Hsla),
 }
@@ -204,10 +206,10 @@ impl Marks {
         for r in self.spoken.0.iter().filter(here) {
             crate::aloud::paint_spoken(&self.spoken.1, self.spoken.2, self.opacity, quad(r, origin), window);
         }
-        for r in self.selection.iter().filter(here).filter(|_| !self.t.eink) {
+        for r in self.selection.iter().filter(|r| if matches!(self.lit, Lit::Over(_)) { over && within_it(r) } else { here(r) }).filter(|_| !self.t.eink) {
             match self.lit {
-                Lit::Tint(color) => window.paint_quad(fill(quad(r, origin), color)),
-                Lit::Turned(color) if over => window.paint_quad(fill(quad(r, origin), color.opacity(0.35))),
+                Lit::Tint(color) | Lit::Over(color) => window.paint_quad(fill(level(r, origin, window), color)),
+                Lit::Turned(color) if over => window.paint_quad(fill(level(r, origin, window), color.opacity(0.35))),
                 Lit::Turned(_) => {}
             }
         }
@@ -227,8 +229,9 @@ impl Marks {
         let mut turned: Vec<(&Rect, Option<Hsla>)> = self.highlights.iter().filter(|h| self.is_negative(h)).flat_map(|h| &h.rects).filter(within_it).map(|r| (r, None)).collect();
         match self.lit {
             _ if self.t.eink => turned.extend(self.selection.iter().filter(within_it).map(|r| (r, None))),
-            Lit::Turned(color) => turned.extend(self.selection.iter().filter(within_it).filter(|r| !tile.covers(r)).map(|r| (r, Some(color)))),
-            Lit::Tint(_) => {}
+            // A line may be on two tiles.
+            Lit::Turned(color) => turned.extend(self.selection.iter().filter(|r| r.y < tile.rect.y + tile.rect.height && r.y + r.height > tile.rect.y).filter(|r| r.x < tile.rect.x + tile.rect.width && r.x + r.width > tile.rect.x).filter(|r| !tile.covers(r)).map(|r| (r, Some(color)))),
+            Lit::Tint(_) | Lit::Over(_) => {}
         }
         if !over || turned.is_empty() {
             return;
@@ -237,7 +240,7 @@ impl Marks {
         let paper = tile.paper.map_or(self.t.paper, |[r, g, b]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b));
         let whole = whole(tile, origin, window);
         for (r, on) in turned {
-            let place = quad(r, origin);
+            let place = if on.is_some() { level(r, origin, window) } else { quad(r, origin) }.intersect(&whole);
             within(place, window, |window| {
                 window.paint_quad(fill(place, on.unwrap_or(theme::hsla(paper ^ 0xffffff))));
                 let _ = window.paint_image(whole, whole, Corners::default(), image.clone(), 0, false);
@@ -270,6 +273,14 @@ fn behind(tile: &Tile<Arc<RenderImage>>, r: &Rect) -> Option<u32> {
 
 fn quad(r: &Rect, origin: Point<Pixels>) -> Bounds<Pixels> {
     Bounds::new(origin + point(px(r.x), px(r.y)), size(px(r.width), px(r.height)))
+}
+
+/// The same on whole pixels, as browsers have what is selected: its lines meet without a seam.
+fn level(r: &Rect, origin: Point<Pixels>, window: &Window) -> Bounds<Pixels> {
+    let scale = window.scale_factor();
+    let on = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    let q = quad(r, origin);
+    Bounds::from_corners(q.origin.map(on), q.bottom_right().map(on))
 }
 
 /// A picture's place at its own size: while the window is resized the last page stays sharp, not stretched.
@@ -327,7 +338,7 @@ impl Readest {
     fn under_selected(&self) -> Lit {
         let (t, r) = (self.theme, self.reader.as_ref().expect("an open book"));
         match () {
-            () if r.fixed => Lit::Tint(theme::hsla(0x0075ff).opacity(0.25)),
+            () if r.fixed => Lit::Over(theme::hsla(0x0075ff).opacity(0.25)),
             () if t.dark => Lit::Tint(t.primary.opacity(0.4)),
             () if r.selects() => Lit::Turned(theme::hsla(if cfg!(windows) { 0x0078d7 } else { 0x3367d1 })),
             () => Lit::Tint(gpui::black().opacity(0.2157)),
@@ -339,7 +350,7 @@ impl Readest {
         let r = self.reader.as_ref().expect("an open book");
         Marks {
             highlights: page.map(|p| p.highlights.clone()).unwrap_or_default(),
-            selection: r.selection.as_ref().filter(|s| !s.in_note).map(|s| s.rects.clone()).unwrap_or_default(),
+            selection: r.selection.as_ref().filter(|s| !s.in_note).map(|s| s.lit.clone()).unwrap_or_default(),
             lit: self.under_selected(),
             found: page.map(|p| p.found.clone()).unwrap_or_default(),
             reached: page.filter(|_| r.reached.is_some()).map(|p| p.reached.clone()).unwrap_or_default(),
@@ -465,7 +476,7 @@ impl Readest {
         let area = r.area.clone();
         let marks = Marks {
             highlights: note.highlights.clone(),
-            selection: r.selection.as_ref().filter(|s| s.in_note).map(|s| s.rects.clone()).unwrap_or_default(),
+            selection: r.selection.as_ref().filter(|s| s.in_note).map(|s| s.lit.clone()).unwrap_or_default(),
             lit: self.under_selected(),
             found: Vec::new(),
             reached: Vec::new(),

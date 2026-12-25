@@ -3,7 +3,7 @@
 use readest_core::{
     bookshelves, replica::CustomTheme,
     library::{self, Library, Shared, lock},
-    pdf::Pdf,
+    pdf::{By, Pdf},
     reader::{self, Ask, Page, Tell},
     section::Image,
     stats::{Read, Speed},
@@ -197,7 +197,8 @@ fn two_devices_keep_the_same_library() {
     on_a.page();
     on_a.ask(Ask::Contents(5));
     let left = on_a.ask(Ask::Turn(1));
-    on_a.asks.send(Ask::Select { from: (100.0, 60.0), to: (400.0, 60.0) }).unwrap();
+    on_a.asks.send(Ask::Press { at: (100.0, 60.0), by: By::Letters, on: false }).unwrap();
+    on_a.asks.send(Ask::Pull(400.0, 60.0)).unwrap();
     on_a.ask(Ask::Highlight("underline".into(), "green".into(), "Hm!".into()));
     on_a.ask(Ask::Bookmark);
     on_a.close();
@@ -241,7 +242,8 @@ fn two_devices_keep_the_same_library() {
     let text = pdf.text(0);
     let line = text.rects(&text.find("These guidelines include complete").unwrap())[0].placed(sheet.width / pdf.size(0).0, sheet.x, sheet.y);
     let y = line.y + line.height / 2.0;
-    on_a.asks.send(Ask::Select { from: (line.x + 1.0, y), to: (line.x + line.width - 1.0, y) }).unwrap();
+    on_a.asks.send(Ask::Press { at: (line.x + 1.0, y), by: By::Letters, on: false }).unwrap();
+    on_a.asks.send(Ask::Pull(line.x + line.width - 1.0, y)).unwrap();
     let marked = on_a.ask(Ask::Highlight("highlight".into(), "red".into(), String::new()));
     on_a.close();
     eventually("the PDF's highlight to be sent", || !lock(&a.library).book(&paper).unwrap().unsynced);

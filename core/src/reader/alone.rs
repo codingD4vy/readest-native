@@ -294,6 +294,7 @@ impl<P: Clone> Reader<'_, P> {
             From::Selection => match self.selected.take() {
                 Some(Part::Epub(section, a, b)) => (section, Some(In::Epub(self.section(section)?.in_order(a, b).0))),
                 Some(Part::Pdf(page, range)) => (page, Some(In::Pdf(range.start))),
+                Some(Part::Pages(parts)) => (parts[0].0, Some(In::Pdf(parts[0].1.start))),
                 _ => (here.0, here.1.map(In::Epub)),
             },
         };

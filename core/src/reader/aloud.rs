@@ -313,6 +313,7 @@ impl<P: Clone> Reader<'_, P> {
         let from = match self.selected.clone().filter(|_| v.selection) {
             Some(Part::Epub(section, a, _)) => Some((section, In::Epub(a))),
             Some(Part::Pdf(page, range)) => Some((page, In::Pdf(range.start))),
+            Some(Part::Pages(parts)) => parts.first().map(|(page, range)| (*page, In::Pdf(range.start))),
             _ => self.alone.here,
         };
         let (section, place) = match (from, &self.doc) {
@@ -408,7 +409,7 @@ impl<P: Clone> Reader<'_, P> {
             self.heard_to = r.part(now.line, word).filter(|_| r.hides).and_then(|part| Some(match part {
                 Part::Epub(section, a, b) => (section, In::Epub(if begins { a } else { b })),
                 Part::Pdf(page, range) => (page, In::Pdf(if begins { range.start } else { range.end })),
-                Part::Note(..) => return None,
+                Part::Note(..) | Part::Pages(_) => return None,
             }));
             self.spoken = part;
             if rects.is_empty() && r.follows && self.over_page.is_none() {

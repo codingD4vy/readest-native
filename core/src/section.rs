@@ -8,6 +8,7 @@ use crate::{
     xpointer::Layout,
     epub::{self, Book},
     footnote::{self, Reference},
+    pdf::By,
     style::{self, Geometry, PageStyle},
     tint::{self, Tint},
 };
@@ -457,6 +458,45 @@ impl Section {
             .map(|r| Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 })
             .filter(|r| r.width > 0.0 && r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height)
             .collect()
+    }
+
+    /// Where a range is on `tile`, or where it shows as selected: as high as its lines, and a space wider at the end of
+    /// one that it goes on from.
+    pub fn shown(&mut self, tile: usize, start: Place, end: Place, lit: bool) -> Vec<Rect> {
+        if !lit {
+            return self.rects(tile, start, end);
+        }
+        self.scroll_to(tile);
+        let (width, height) = (self.width, self.height);
+        let mut all: Vec<(Rect, f32)> = Vec::new();
+        for (node, a, b) in self.text_between(start, end) {
+            let size = self.doc.get_node(node).and_then(|n| n.primary_styles().or(self.doc.get_node(n.parent?)?.primary_styles()).map(|s| s.get_font().font_size.computed_size().px()));
+            let rects = self.doc.line_rects(node, a, b).into_iter().filter(|r| r.width > 0.0);
+            all.extend(rects.map(|r| (Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 }, size.unwrap_or_default())));
+        }
+        for i in 1..all.len() {
+            let (r, next) = (all[i - 1].0, all[i].0);
+            let on = next.y < r.y + r.height / 2.0 && next.y + next.height > r.y + r.height / 2.0 && (next.x - r.x - r.width).abs() < all[i - 1].1 * 2.0;
+            if !on {
+                all[i - 1].0.width += all[i - 1].1 / 4.0;
+            }
+        }
+        all.into_iter().map(|a| a.0).filter(|r| r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height).collect()
+    }
+
+    /// The word or paragraph around a place, as a browser takes them: at the end of a word it is in what comes next.
+    pub fn unit(&self, place: Place, by: By) -> (Place, Place) {
+        let Some(text) = self.text(place.node).filter(|_| by != By::Letters) else { return (place, place) };
+        let at = |node: NodeId, offset: usize| Place { node, offset };
+        if by == By::Words {
+            let word = text.split_word_bound_indices().take_while(|w| w.0 <= place.offset).last();
+            return word.map_or((place, place), |(i, w)| (at(place.node, i), at(place.node, i + w.len())));
+        }
+        let texts = self.doc.get_node(place.node).and_then(|n| n.inline_root_ancestor()).map(|block| self.texts(block.id)).unwrap_or_default();
+        match (texts.first(), texts.last()) {
+            (Some(&first), Some(&last)) => (at(first, 0), at(last, self.text(last).map_or(0, str::len))),
+            _ => (place, place),
+        }
     }
 
     /// What is on `tile` from a place on, or of all: a box for each line of text, and one for each picture.
