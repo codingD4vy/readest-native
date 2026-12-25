@@ -1078,8 +1078,8 @@ impl Readest {
     }
 
     /// Its picture, or what stands for it.
-    pub fn face(&self, book: &Book, width: f32, look: Look) -> AnyElement {
-        let radius = px(if look.spine { 0. } else if width < 40. { 2. } else { 4. });
+    pub fn face(&self, book: &Book, width: f32, round: f32, look: Look) -> AnyElement {
+        let radius = px(if look.spine { 0. } else { round });
         let instead = fallback(book, width, (look.hide || look.plain).then_some(self.theme), &self.theme);
         let Some(path) = self.shelf.covers.get(&book.hash).filter(|_| !look.hide).cloned() else { return instead.draw() };
         let fit = if look.fit { ObjectFit::Contain } else { ObjectFit::Cover };
@@ -1088,7 +1088,8 @@ impl Readest {
 
     pub fn cover(&self, book: &Book, width: f32, small: bool, look: Look) -> AnyElement {
         let series = book.series().and_then(|s| s.1).filter(|_| look.number && !small);
-        let radius = px(if width < 40. { 2. } else { 4. });
+        let round = if width < 40. { 2. } else { 4. };
+        let radius = px(round);
         let moving = self.transfers.iter().find(|t| t.hash == book.hash && t.done < 1. && t.failed.is_none()).map(|t| t.done);
         let has_one = !look.hide && self.shelf.covers.contains_key(&book.hash);
         let t = self.theme;
@@ -1101,7 +1102,7 @@ impl Readest {
             .overflow_hidden()
             // One that is whole has its own shape, which isn't the box's.
             .when(width > 40. && !(look.fit && has_one), |el| el.raised(&t, Styled::shadow_md))
-            .child(self.face(book, width, look))
+            .child(self.face(book, width, round, look))
             .when(look.spine && has_one && !look.fit, |el| el.child(spine()))
             .children(series.map(|n| {
                 let tag = div().absolute().top_1().right_1().px_1().rounded(px(2.)).lined(&t).bg(if t.eink { t.base100 } else { t.base100.opacity(0.9) });
@@ -1138,7 +1139,7 @@ impl Readest {
             .gap_1()
             .children(books.iter().take(4).map(|b| {
                 let cover = div().relative().w(px(small)).h(px((width * COVER - 20.) / 2.)).rounded(px(2.)).overflow_hidden();
-                cover.child(self.face(b, small, Look { fit: false, ..look }))
+                cover.child(self.face(b, small, 2., Look { fit: false, ..look }))
             }))
             .children(self.render_pick(&all))
             .into_any_element()

@@ -1,3 +1,17 @@
+--- gpui/src/elements/img.rs
++++ gpui/src/elements/img.rs
+@@ -358,7 +358,10 @@
+ 
+                             let image_size = data.render_size(frame_index);
+ 
+-                            if style.aspect_ratio.is_none() {
++                            // Taffy makes a box at least as high as its proportions say, even one that is told its size.
++                            if style.aspect_ratio.is_none()
++                                && (style.size.width == Length::Auto || style.size.height == Length::Auto)
++                            {
+                                 style.aspect_ratio = Some(image_size.width / image_size.height);
+                             }
+ 
 --- gpui/src/elements/text.rs
 +++ gpui/src/elements/text.rs
 @@ -713,6 +713,18 @@
