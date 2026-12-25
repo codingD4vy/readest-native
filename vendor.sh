@@ -27,4 +27,8 @@ tar xzf "$T/gpui.crate" -C "$T"; mkdir vendor/gpui; for f in src resources Cargo
 # What draws on Android: it kept the keys for volume and media from the system, and opened no links.
 at https://github.com/itsbalamurali/gpui-mobile a6d4262a4d2b5cb75faf609b9e325e4df08f78c4 "$T/mobile"
 mkdir vendor/gpui-mobile; for f in src Cargo.toml README.md LICENSE-AGPL; do cp -R "$T/mobile/$f" vendor/gpui-mobile/; done
-for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+# What paints PDFs under Hayro: a chart clips each of its marks to the same rectangle, worked out anew every time.
+curl -sSfL https://static.crates.io/crates/vello_common/vello_common-0.4.0.crate -o "$T/vello.crate"
+echo "6d9447018538224861c1bd825471dcc67ffa973c97de666bf6296b72dbb2f166  $T/vello.crate" | sha256sum -c --quiet -
+tar xzf "$T/vello.crate" -C "$T"; mkdir vendor/vello_common; for f in src Cargo.toml README.md LICENSE-APACHE LICENSE-MIT; do cp -R "$T/vello_common-0.4.0/$f" vendor/vello_common/; done
+for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

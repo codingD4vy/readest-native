@@ -1,0 +1,168 @@
+diff -ruN vello_common/src/clip.rs vello_common/src/clip.rs
+--- vello_common/src/clip.rs	2026-12-25 15:04:42.619328222 +0000
++++ vello_common/src/clip.rs	2026-12-25 15:04:42.631713717 +0000
+@@ -25,19 +25,23 @@
+     ///
+     /// These bounds have already been intersected with the viewport.
+     bbox: RectU16,
++    /// The rectangle asked for, if it was one.
++    rect: Option<Rect>,
+ }
+ 
+ impl ClipData {
+-    fn to_clip_ref<'a>(&self, storage: &'a StripStorage) -> ClipRef<'a> {
++    fn to_clip_ref<'a>(&self, storage: &'a StripStorage, popped: Option<&Self>) -> ClipRef<'a> {
++        let strips_end = popped.map_or(storage.strips.len(), |p| p.strip_start as usize);
++        let alphas_end = popped.map_or(storage.alphas.len(), |p| p.alpha_start as usize);
+         ClipRef {
+             path: PathDataRef {
+                 strips: storage
+                     .strips
+-                    .get(self.strip_start as usize..)
++                    .get(self.strip_start as usize..strips_end)
+                     .unwrap_or(&[]),
+                 alphas: storage
+                     .alphas
+-                    .get(self.alpha_start as usize..)
++                    .get(self.alpha_start as usize..alphas_end)
+                     .unwrap_or(&[]),
+                 bbox: self.bbox,
+             },
+@@ -52,6 +56,9 @@
+     storage: StripStorage,
+     temp_storage: StripStorage,
+     clip_stack: Vec<ClipData>,
++    /// The clip popped last, still at the end of the storage: a chart clips each of its marks to
++    /// the same rectangle, and that is taken up again.
++    popped: Option<ClipData>,
+ }
+ 
+ impl Default for ClipContext {
+@@ -70,6 +77,7 @@
+             storage: main_storage,
+             temp_storage: StripStorage::default(),
+             clip_stack: vec![],
++            popped: None,
+         }
+     }
+ 
+@@ -77,6 +85,7 @@
+     #[inline]
+     pub fn reset(&mut self) {
+         self.clip_stack.clear();
++        self.popped = None;
+         self.storage.clear();
+         self.temp_storage.clear();
+     }
+@@ -84,7 +93,9 @@
+     /// Get the data of the current clip path.
+     #[inline]
+     pub fn get(&self) -> Option<ClipRef<'_>> {
+-        self.clip_stack.last().map(|c| c.to_clip_ref(&self.storage))
++        self.clip_stack
++            .last()
++            .map(|c| c.to_clip_ref(&self.storage, self.popped.as_ref()))
+     }
+ 
+     /// Push a new clip path to the stack.
+@@ -113,9 +124,14 @@
+     /// Push a rectangular clip path.
+     #[inline]
+     pub fn push_clip_rect(&mut self, rect: &Rect, strip_generator: &mut StripGenerator) {
++        if let Some(again) = self.popped.take_if(|p| p.rect == Some(*rect)) {
++            self.clip_stack.push(again);
++            return;
++        }
+         self.push_generated_clip(strip_generator, |generator, storage, existing_clip| {
+             generator.generate_filled_rect_fast(rect, storage, existing_clip)
+         });
++        self.clip_stack.last_mut().expect("just pushed").rect = Some(*rect);
+     }
+ 
+     fn push_generated_clip(
+@@ -124,11 +140,15 @@
+         generate: impl FnOnce(&mut StripGenerator, &mut StripStorage, Option<ClipRef<'_>>) -> ClipShape,
+     ) {
+         self.temp_storage.clear();
++        self.forget();
+ 
+         let alpha_start = self.storage.alphas.len() as u32;
+         let strip_start = self.storage.strips.len() as u32;
+ 
+-        let existing_clip = self.clip_stack.last().map(|c| c.to_clip_ref(&self.storage));
++        let existing_clip = self
++            .clip_stack
++            .last()
++            .map(|c| c.to_clip_ref(&self.storage, None));
+ 
+         let shape = generate(strip_generator, &mut self.temp_storage, existing_clip);
+ 
+@@ -139,15 +159,23 @@
+             strip_start,
+             shape,
+             bbox,
++            rect: None,
+         });
+     }
+ 
+     /// Pop the most recent clip path.
+     #[inline]
+     pub fn pop_clip(&mut self) {
+-        let data = self.clip_stack.pop().expect("clip stack underflowed");
+-        self.storage.strips.truncate(data.strip_start as usize);
+-        self.storage.alphas.truncate(data.alpha_start as usize);
++        self.forget();
++        self.popped = Some(self.clip_stack.pop().expect("clip stack underflowed"));
++    }
++
++    /// Give up the clip popped last.
++    fn forget(&mut self) {
++        if let Some(data) = self.popped.take() {
++            self.storage.strips.truncate(data.strip_start as usize);
++            self.storage.alphas.truncate(data.alpha_start as usize);
++        }
+     }
+ }
+ 
+@@ -837,7 +865,7 @@
+         first_strip_at_or_after, intersect,
+     };
+     use crate::geometry::RectU16;
+-    use crate::kurbo::{Affine, BezPath, Rect};
++    use crate::kurbo::{Affine, BezPath, Rect, Shape};
+     use crate::peniko::Fill;
+     use crate::strip::Strip;
+     use crate::strip_generator::{StripGenerator, StripStorage};
+@@ -913,6 +941,32 @@
+     }
+ 
+     #[test]
++    fn popped_rect_is_taken_up_again() {
++        let mut generator = StripGenerator::new(64, 64, Level::baseline());
++        let circle = crate::kurbo::Circle::new((32.0, 32.0), 28.0).to_path(0.1);
++        let (small, large) = (Rect::new(9.5, 5.0, 40.0, 50.5), Rect::new(3.0, 3.0, 60.0, 41.0));
++        let seen = |c: &ClipContext| {
++            let path = c.get().unwrap().path;
++            (path.strips.to_vec(), path.alphas.to_vec(), path.bbox)
++        };
++        let start = |generator: &mut StripGenerator| {
++            let mut c = ClipContext::new();
++            c.push_clip_path(circle.iter(), generator, Fill::NonZero, Affine::IDENTITY, None);
++            c
++        };
++        let mut c = start(&mut generator);
++        let alone = seen(&c);
++        for rect in [small, small, large, small, large, large] {
++            c.push_clip_rect(&rect, &mut generator);
++            let mut fresh = start(&mut generator);
++            fresh.push_clip_rect(&rect, &mut generator);
++            assert_eq!(seen(&c), seen(&fresh));
++            c.pop_clip();
++            assert_eq!(seen(&c), alone);
++        }
++    }
++
++    #[test]
+     fn intersect_partly_overlapping_strips() {
+         let path_1 = StripBuilder::new().add_strip(0, 0, 32, false).finish();
+ 
