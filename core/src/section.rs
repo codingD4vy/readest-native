@@ -12,7 +12,7 @@ use crate::{
     style::{self, Geometry, PageStyle},
     tint::{self, Tint},
 };
-use anyrender::ImageRenderer;
+use anyrender::{ImageRenderer, PaintScene, Scene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{BaseDocument, DocumentConfig, FontContext, NodeId, Point, StyleThreading, node::NodeData};
 use blitz_html::HtmlDocument;
@@ -247,6 +247,8 @@ pub struct Section {
     fragments: HashMap<String, Option<(f32, f32)>>,
     /// Its links, and where their lines are.
     links: Option<Vec<(NodeId, Vec<Rect>)>>,
+    /// Its texts, and how far on each goes.
+    ends: Option<Vec<(NodeId, f64)>>,
     base_cfi: String,
 }
 
@@ -289,6 +291,21 @@ pub fn label(html: &str, width: f32, height: f32, scale: f32) -> Image {
     let mut pixels = Vec::new();
     VelloCpuImageRenderer::new(width, height).render_to_vec(|scene| blitz_paint::paint_scene(scene, &mut doc, f64::from(scale), width, height, 0, 0), &mut pixels);
     Image { width, height, opaque: false, pixels }
+}
+
+/// A tile, still to be painted.
+pub struct Drawn {
+    scene: Scene,
+    width: u32,
+    height: u32,
+}
+
+impl Drawn {
+    pub fn paint(self) -> Image {
+        let mut pixels = Vec::new();
+        VelloCpuImageRenderer::new(self.width, self.height).render_to_vec(|scene| scene.append_scene(self.scene, kurbo::Affine::IDENTITY), &mut pixels);
+        Image { width: self.width, height: self.height, opaque: pixels.get(3) == Some(&255), pixels }
+    }
 }
 
 impl Section {
@@ -369,7 +386,7 @@ impl Section {
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
         let height = strip.map_or(style.height, |length| length.min((style.height * style.scale).round() / style.scale));
         let base_cfi = book.spine[index].cfi.clone();
-        Self { index, doc, width: g.tile, height, scale: style.scale, strip, fragments: HashMap::new(), links: None, base_cfi }
+        Self { index, doc, width: g.tile, height, scale: style.scale, strip, fragments: HashMap::new(), links: None, ends: None, base_cfi }
     }
 
     /// How many tiles the chapter takes.
@@ -427,18 +444,17 @@ impl Section {
         }
     }
 
-    pub fn paint(&mut self, tile: usize) -> Image {
+    /// What there is to paint on a tile. This is soon done; painting it takes most of the time, and can be on another thread.
+    pub fn drawn(&mut self, tile: usize) -> Drawn {
         self.scroll_to(tile);
         let size = |v: f32| (v * self.scale).round() as u32;
-        let (width, height) = (size(self.width), size(self.height));
-        let mut pixels = Vec::new();
-        VelloCpuImageRenderer::new(width, height).render_to_vec(
-            |scene| {
-                blitz_paint::paint_scene(scene, &mut self.doc, f64::from(self.scale), width, height, 0, 0);
-            },
-            &mut pixels,
-        );
-        Image { width, height, opaque: pixels.get(3) == Some(&255), pixels }
+        let mut drawn = Drawn { scene: Scene::new(), width: size(self.width), height: size(self.height) };
+        blitz_paint::paint_scene(&mut drawn.scene, &mut self.doc, f64::from(self.scale), drawn.width, drawn.height, 0, 0);
+        drawn
+    }
+
+    pub fn paint(&mut self, tile: usize) -> Image {
+        self.drawn(tile).paint()
     }
 
     /// The text nearest a point on `tile`.
@@ -615,20 +631,36 @@ impl Section {
         Some((r.x as f32, r.y as f32))
     }
 
+    /// How far on a line goes. One of a strip of which more than half is above is gone past.
+    fn end_of(&self, r: &blitz_dom::BoundingRect) -> f64 {
+        if self.strip.is_some() { r.y + r.height / 2.0 } else { r.x + r.width }
+    }
+
+    /// Finds how far on each text goes, which takes a while in a long chapter, before it is asked for.
+    pub fn find_ends(&mut self) {
+        self.scroll_to(0);
+        let end = |node| {
+            let rects = self.doc.text_rects(node, 0, self.text(node)?.len());
+            rects.iter().filter(|r| r.width > 0.0).map(|r| self.end_of(r)).reduce(f64::max).map(|end| (node, end))
+        };
+        self.ends = Some(self.texts(self.doc.root_element().id).into_iter().filter_map(end).collect());
+    }
+
     /// The first text on `tile`, or of a strip from `down` px below the start of that.
     pub fn first_on(&mut self, tile: usize, down: f32) -> Option<Place> {
-        self.scroll_to(tile);
-        let strip = self.strip.is_some();
-        // A line of a strip of which more than half is above is gone past.
-        let ahead = |r: &blitz_dom::BoundingRect| if strip { r.y + r.height / 2.0 > f64::from(down) } else { r.x + r.width > 0.0 };
-        self.texts(self.doc.root_element().id).into_iter().find_map(|node| {
+        if self.ends.is_none() {
+            self.find_ends();
+        }
+        let (start, at) = (self.in_chapter(0, 0.0, 0.0), self.in_chapter(tile, 0.0, 0.0));
+        let from = f64::from(if self.strip.is_some() { at.1 - start.1 + down } else { at.0 - start.0 });
+        self.scroll_to(0);
+        self.ends.iter().flatten().filter(|(_, end)| *end > from).find_map(|&(node, _)| {
             let content = self.text(node)?;
-            self.doc.text_rects(node, 0, content.len()).iter().any(|r| r.width > 0.0 && ahead(r)).then_some(())?;
             // The first letter not on an earlier tile: letters go on through the tiles in order.
             let letters: Vec<usize> = content.char_indices().map(|(i, _)| i).collect();
             let at = letters.partition_point(|&i| {
                 let next = i + content[i..].chars().next().map_or(0, char::len_utf8);
-                self.doc.text_rects(node, i, next).last().is_none_or(|r| !ahead(r))
+                self.doc.text_rects(node, i, next).last().is_none_or(|r| self.end_of(r) <= from)
             });
             Some(Place { node, offset: *letters.get(at)? })
         })

@@ -72,9 +72,7 @@ impl<P: Clone> Reader<'_, P> {
             }
         }
         wanted.sort_by(|a, b| off(&a.1).total_cmp(&off(&b.1)));
-        if let Some(p) = &mut self.painting {
-            p.missing |= !wanted.is_empty();
-        }
+        self.painting.missing |= !wanted.is_empty();
         self.wide.wanted = wanted;
         Ok((tiles, self.ink_beyond()?, self.highlights()?))
     }

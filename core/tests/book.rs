@@ -290,8 +290,9 @@ impl Ui {
             }
         }
     }
+    /// The next one that is painted: a strip that moves doesn't wait for that.
     fn page(&self) -> Page<Arc<Image>> {
-        self.until(|t| if let Tell::Page(p) = t { Some(*p) } else { None })
+        self.until(|t| if let Tell::Page(p) = t && p.tiles.iter().all(|t| t.image.width > 1) { Some(*p) } else { None })
     }
     fn ask(&self, ask: Ask) -> Page<Arc<Image>> {
         self.0.send(ask).unwrap();

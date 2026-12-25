@@ -1,6 +1,6 @@
 diff -ruN blitz/packages/blitz-dom/src/config.rs blitz/packages/blitz-dom/src/config.rs
---- blitz/packages/blitz-dom/src/config.rs	2026-12-25 06:42:40.574802414 +0000
-+++ blitz/packages/blitz-dom/src/config.rs	2026-12-25 06:42:40.593947671 +0000
+--- blitz/packages/blitz-dom/src/config.rs	2026-12-25 22:49:14.903497442 +0000
++++ blitz/packages/blitz-dom/src/config.rs	2026-12-25 22:49:14.920582824 +0000
 @@ -7,6 +7,9 @@
      shell::{ShellProvider, Viewport},
  };
@@ -29,8 +29,8 @@ diff -ruN blitz/packages/blitz-dom/src/config.rs blitz/packages/blitz-dom/src/co
              base_url: None,
              ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
 diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/document.rs
---- blitz/packages/blitz-dom/src/document.rs	2026-12-25 06:42:40.574668057 +0000
-+++ blitz/packages/blitz-dom/src/document.rs	2026-12-25 06:42:40.590453968 +0000
+--- blitz/packages/blitz-dom/src/document.rs	2026-12-25 22:49:14.903402038 +0000
++++ blitz/packages/blitz-dom/src/document.rs	2026-12-25 22:49:14.919767520 +0000
 @@ -116,6 +116,7 @@
          style_config::set_pref!("layout.css.counters.enabled", true);
          style_config::set_pref!("layout.css.font-size-adjust.enabled", true);
@@ -156,9 +156,21 @@ diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/
          let next = laid[li..].chars().next();
          if collapse && space(c) {
              if !in_space && next.is_some_and(space) {
+diff -ruN blitz/packages/blitz-dom/src/html.rs blitz/packages/blitz-dom/src/html.rs
+--- blitz/packages/blitz-dom/src/html.rs	2026-12-25 22:49:14.903691486 +0000
++++ blitz/packages/blitz-dom/src/html.rs	2026-12-25 22:49:14.919749226 +0000
+@@ -1,7 +1,7 @@
+ use crate::{BaseDocument, Document, DocumentConfig, DocumentMutator, PlainDocument};
+ use blitz_traits::node_id::NodeId;
+ 
+-pub trait HtmlParserProvider {
++pub trait HtmlParserProvider: Send + Sync {
+     fn parse_inner_html<'m, 'doc>(
+         &self,
+         mutr: &'m mut DocumentMutator<'doc>,
 diff -ruN blitz/packages/blitz-dom/src/iframe.rs blitz/packages/blitz-dom/src/iframe.rs
---- blitz/packages/blitz-dom/src/iframe.rs	2026-12-25 06:42:40.575014184 +0000
-+++ blitz/packages/blitz-dom/src/iframe.rs	2026-12-25 06:42:40.590830438 +0000
+--- blitz/packages/blitz-dom/src/iframe.rs	2026-12-25 22:49:14.903705934 +0000
++++ blitz/packages/blitz-dom/src/iframe.rs	2026-12-25 22:49:14.920018588 +0000
 @@ -55,6 +55,7 @@
          abort_signal: AbortSignal,
      ) -> DocumentConfig {
@@ -168,8 +180,8 @@ diff -ruN blitz/packages/blitz-dom/src/iframe.rs blitz/packages/blitz-dom/src/if
              base_url,
              ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
 diff -ruN blitz/packages/blitz-dom/src/layout/columns.rs blitz/packages/blitz-dom/src/layout/columns.rs
---- blitz/packages/blitz-dom/src/layout/columns.rs	2026-12-25 06:42:40.575040290 +0000
-+++ blitz/packages/blitz-dom/src/layout/columns.rs	2026-12-25 06:42:40.597344237 +0000
+--- blitz/packages/blitz-dom/src/layout/columns.rs	2026-12-25 22:49:14.903737457 +0000
++++ blitz/packages/blitz-dom/src/layout/columns.rs	2026-12-25 22:49:14.920983410 +0000
 @@ -7,10 +7,11 @@
  //! then map between that single-column flow and the columns: slice `i` (`start..end` of the
  //! flow) is shown `i * stride` to the right (to the left in a right-to-left root, whose columns
@@ -670,8 +682,8 @@ diff -ruN blitz/packages/blitz-dom/src/layout/columns.rs blitz/packages/blitz-do
          );
      }
 diff -ruN blitz/packages/blitz-dom/src/layout/construct.rs blitz/packages/blitz-dom/src/layout/construct.rs
---- blitz/packages/blitz-dom/src/layout/construct.rs	2026-12-25 06:42:40.575326074 +0000
-+++ blitz/packages/blitz-dom/src/layout/construct.rs	2026-12-25 06:42:40.596923742 +0000
+--- blitz/packages/blitz-dom/src/layout/construct.rs	2026-12-25 22:49:14.904054244 +0000
++++ blitz/packages/blitz-dom/src/layout/construct.rs	2026-12-25 22:49:14.920937396 +0000
 @@ -514,7 +514,7 @@
          let (mut index, reversed) = if tag_name == "ol" {
              (
@@ -682,8 +694,8 @@ diff -ruN blitz/packages/blitz-dom/src/layout/construct.rs blitz/packages/blitz-
                  el.attr_parsed(local_name!("reversed")).unwrap_or(false),
              )
 diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/blitz-dom/src/layout/inline/build.rs
---- blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-25 06:42:40.575087117 +0000
-+++ blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-25 06:42:40.597880546 +0000
+--- blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-25 22:49:14.903797136 +0000
++++ blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-25 22:49:14.921057125 +0000
 @@ -14,6 +14,7 @@
  
  use crate::{
@@ -900,8 +912,8 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
 +    out.into()
 +}
 diff -ruN blitz/packages/blitz-dom/src/layout/inline/layout.rs blitz/packages/blitz-dom/src/layout/inline/layout.rs
---- blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-25 06:42:40.575105487 +0000
-+++ blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-25 06:42:40.597521754 +0000
+--- blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-25 22:49:14.903820882 +0000
++++ blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-25 22:49:14.921016957 +0000
 @@ -23,6 +23,7 @@
  
  use stylo_taffy::StyleFlags;
@@ -965,8 +977,8 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/layout.rs blitz/packages/bl
                      ibox_order += 1;
                      let node = &self.nodes[NodeId::from_u64(ibox.id)];
 diff -ruN blitz/packages/blitz-dom/src/layout/inline/mod.rs blitz/packages/blitz-dom/src/layout/inline/mod.rs
---- blitz/packages/blitz-dom/src/layout/inline/mod.rs	2026-12-25 06:42:40.575139295 +0000
-+++ blitz/packages/blitz-dom/src/layout/inline/mod.rs	2026-12-25 06:42:40.597805897 +0000
+--- blitz/packages/blitz-dom/src/layout/inline/mod.rs	2026-12-25 22:49:14.903852920 +0000
++++ blitz/packages/blitz-dom/src/layout/inline/mod.rs	2026-12-25 22:49:14.921047931 +0000
 @@ -1,4 +1,4 @@
  mod build;
  mod layout;
@@ -974,8 +986,8 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/mod.rs blitz/packages/blitz
 -pub(crate) use build::{build_inline_layout_into, first_letter_skip};
 +pub(crate) use build::{build_inline_layout_into, first_letter_skip, is_space};
 diff -ruN blitz/packages/blitz-dom/src/layout/list.rs blitz/packages/blitz-dom/src/layout/list.rs
---- blitz/packages/blitz-dom/src/layout/list.rs	2026-12-25 06:42:40.575149732 +0000
-+++ blitz/packages/blitz-dom/src/layout/list.rs	2026-12-25 06:42:40.595277258 +0000
+--- blitz/packages/blitz-dom/src/layout/list.rs	2026-12-25 22:49:14.903864609 +0000
++++ blitz/packages/blitz-dom/src/layout/list.rs	2026-12-25 22:49:14.920786178 +0000
 @@ -26,6 +26,14 @@
          children.reverse();
      }
@@ -1075,8 +1087,8 @@ diff -ruN blitz/packages/blitz-dom/src/layout/list.rs blitz/packages/blitz-dom/s
          let result_1 = marker_for_style(&list_style("lower-alpha"), 0);
          let result_2 = marker_for_style(&list_style("lower-alpha"), 1);
 diff -ruN blitz/packages/blitz-dom/src/layout/table.rs blitz/packages/blitz-dom/src/layout/table.rs
---- blitz/packages/blitz-dom/src/layout/table.rs	2026-12-25 06:42:40.575351475 +0000
-+++ blitz/packages/blitz-dom/src/layout/table.rs	2026-12-25 06:42:40.597160814 +0000
+--- blitz/packages/blitz-dom/src/layout/table.rs	2026-12-25 22:49:14.904086256 +0000
++++ blitz/packages/blitz-dom/src/layout/table.rs	2026-12-25 22:49:14.920962046 +0000
 @@ -6,8 +6,7 @@
  
  use atomic_refcell::AtomicRefCell;
@@ -1415,8 +1427,8 @@ diff -ruN blitz/packages/blitz-dom/src/layout/table.rs blitz/packages/blitz-dom/
              });
  
 diff -ruN blitz/packages/blitz-dom/src/lib.rs blitz/packages/blitz-dom/src/lib.rs
---- blitz/packages/blitz-dom/src/lib.rs	2026-12-25 06:42:40.575371964 +0000
-+++ blitz/packages/blitz-dom/src/lib.rs	2026-12-25 06:42:40.591856186 +0000
+--- blitz/packages/blitz-dom/src/lib.rs	2026-12-25 22:49:14.904109332 +0000
++++ blitz/packages/blitz-dom/src/lib.rs	2026-12-25 22:49:14.920151630 +0000
 @@ -96,6 +96,14 @@
  pub use blitz_traits::node_id::NodeId;
  // Re-export taffy: it is part of blitz-dom's public API (e.g. `Node::style`,
@@ -1433,8 +1445,8 @@ diff -ruN blitz/packages/blitz-dom/src/lib.rs blitz/packages/blitz-dom/src/lib.r
  pub use document::{
      BaseDocument, BoundingRect, DocGuard, DocGuardMut, Document, PlainDocument, UserAgentStylesheet,
 diff -ruN blitz/packages/blitz-dom/src/mutator.rs blitz/packages/blitz-dom/src/mutator.rs
---- blitz/packages/blitz-dom/src/mutator.rs	2026-12-25 06:42:40.575383964 +0000
-+++ blitz/packages/blitz-dom/src/mutator.rs	2026-12-25 06:42:40.592074335 +0000
+--- blitz/packages/blitz-dom/src/mutator.rs	2026-12-25 22:49:14.904126307 +0000
++++ blitz/packages/blitz-dom/src/mutator.rs	2026-12-25 22:49:14.920167401 +0000
 @@ -1443,7 +1443,12 @@
          let (Some(rels), Some(href)) = (rel_attr, href_attr) else {
              return;
@@ -1450,8 +1462,8 @@ diff -ruN blitz/packages/blitz-dom/src/mutator.rs blitz/packages/blitz-dom/src/m
          }
  
 diff -ruN blitz/packages/blitz-dom/src/node/node.rs blitz/packages/blitz-dom/src/node/node.rs
---- blitz/packages/blitz-dom/src/node/node.rs	2026-12-25 06:42:40.575534520 +0000
-+++ blitz/packages/blitz-dom/src/node/node.rs	2026-12-25 06:42:40.598325526 +0000
+--- blitz/packages/blitz-dom/src/node/node.rs	2026-12-25 22:49:14.904331518 +0000
++++ blitz/packages/blitz-dom/src/node/node.rs	2026-12-25 22:49:14.921109077 +0000
 @@ -60,6 +60,8 @@
          const IS_IN_DOCUMENT = 0b00000100;
          /// Whether the node is an inline box whose in-flow content is block-level only
@@ -1481,8 +1493,8 @@ diff -ruN blitz/packages/blitz-dom/src/node/node.rs blitz/packages/blitz-dom/src
                      }
                      let x0 = inline_box.x;
 diff -ruN blitz/packages/blitz-dom/src/resolve.rs blitz/packages/blitz-dom/src/resolve.rs
---- blitz/packages/blitz-dom/src/resolve.rs	2026-12-25 06:42:40.575662313 +0000
-+++ blitz/packages/blitz-dom/src/resolve.rs	2026-12-25 06:42:40.591614067 +0000
+--- blitz/packages/blitz-dom/src/resolve.rs	2026-12-25 22:49:14.904474746 +0000
++++ blitz/packages/blitz-dom/src/resolve.rs	2026-12-25 22:49:14.920129137 +0000
 @@ -53,6 +53,18 @@
          self.resolve_with(current_time_for_animations, false);
      }
@@ -1511,8 +1523,8 @@ diff -ruN blitz/packages/blitz-dom/src/resolve.rs blitz/packages/blitz-dom/src/r
  
                      #[cfg(feature = "parallel-construct")]
 diff -ruN blitz/packages/blitz-dom/src/util.rs blitz/packages/blitz-dom/src/util.rs
---- blitz/packages/blitz-dom/src/util.rs	2026-12-25 06:42:40.575905187 +0000
-+++ blitz/packages/blitz-dom/src/util.rs	2026-12-25 06:42:40.593577731 +0000
+--- blitz/packages/blitz-dom/src/util.rs	2026-12-25 22:49:14.904696386 +0000
++++ blitz/packages/blitz-dom/src/util.rs	2026-12-25 22:49:14.920554036 +0000
 @@ -158,6 +158,11 @@
  pub(crate) fn parse_svg_image(source: &[u8]) -> Result<crate::node::SvgImageData, usvg::Error> {
      let options = usvg::Options {
@@ -1526,8 +1538,8 @@ diff -ruN blitz/packages/blitz-dom/src/util.rs blitz/packages/blitz-dom/src/util
      };
      crate::node::SvgImageData::from_data(source, &options)
 diff -ruN blitz/packages/blitz-html/src/html_document.rs blitz/packages/blitz-html/src/html_document.rs
---- blitz/packages/blitz-html/src/html_document.rs	2026-12-25 06:42:40.575979324 +0000
-+++ blitz/packages/blitz-html/src/html_document.rs	2026-12-25 06:42:40.599638324 +0000
+--- blitz/packages/blitz-html/src/html_document.rs	2026-12-25 22:49:14.904772875 +0000
++++ blitz/packages/blitz-html/src/html_document.rs	2026-12-25 22:49:14.921455831 +0000
 @@ -94,6 +94,23 @@
      }
  
@@ -1553,8 +1565,8 @@ diff -ruN blitz/packages/blitz-html/src/html_document.rs blitz/packages/blitz-ht
          // Readest's book paragraph rule: a selector list that can't be parsed is dropped whole,
          // so without `:has()` its `p` lost the rule too.
 diff -ruN blitz/packages/blitz-paint/src/render/border.rs blitz/packages/blitz-paint/src/render/border.rs
---- blitz/packages/blitz-paint/src/render/border.rs	2026-12-25 06:42:40.576279991 +0000
-+++ blitz/packages/blitz-paint/src/render/border.rs	2026-12-25 06:42:40.601595607 +0000
+--- blitz/packages/blitz-paint/src/render/border.rs	2026-12-25 22:49:14.905091511 +0000
++++ blitz/packages/blitz-paint/src/render/border.rs	2026-12-25 22:49:14.921756401 +0000
 @@ -247,7 +247,16 @@
                  Edge::Bottom => (&border.border_bottom_color, border.border_bottom_style),
                  Edge::Left => (&border.border_left_color, border.border_left_style),
@@ -1701,8 +1713,8 @@ diff -ruN blitz/packages/blitz-paint/src/render/border.rs blitz/packages/blitz-p
          }
      }
 diff -ruN blitz/packages/blitz-paint/src/render.rs blitz/packages/blitz-paint/src/render.rs
---- blitz/packages/blitz-paint/src/render.rs	2026-12-25 06:42:40.576411455 +0000
-+++ blitz/packages/blitz-paint/src/render.rs	2026-12-25 06:42:40.602857866 +0000
+--- blitz/packages/blitz-paint/src/render.rs	2026-12-25 22:49:14.905251729 +0000
++++ blitz/packages/blitz-paint/src/render.rs	2026-12-25 22:49:14.922066540 +0000
 @@ -93,24 +93,6 @@
      pub(crate) fn iter(self) -> impl ExactSizeIterator<Item = taffy::Line<f32>> + 'a {
          (0..self.positions.len()).map(move |index| self.get(index))
@@ -1807,8 +1819,8 @@ diff -ruN blitz/packages/blitz-paint/src/render.rs blitz/packages/blitz-paint/sr
                  0.0
              };
 diff -ruN blitz/packages/blitz-paint/src/text.rs blitz/packages/blitz-paint/src/text.rs
---- blitz/packages/blitz-paint/src/text.rs	2026-12-25 06:42:40.576221195 +0000
-+++ blitz/packages/blitz-paint/src/text.rs	2026-12-25 06:42:40.602594293 +0000
+--- blitz/packages/blitz-paint/src/text.rs	2026-12-25 22:49:14.905028844 +0000
++++ blitz/packages/blitz-paint/src/text.rs	2026-12-25 22:49:14.921918824 +0000
 @@ -620,8 +620,15 @@
          // draws one decoration per box rather than one stepped segment per differently-sized
          // run. Clearing preserves the allocation for the next line and inline context.
@@ -1856,8 +1868,8 @@ diff -ruN blitz/packages/blitz-paint/src/text.rs blitz/packages/blitz-paint/src/
  
                  // Accumulate this run's contribution to each decorating box on its ancestor
 diff -ruN blitz/packages/stylo_taffy/src/wrapper.rs blitz/packages/stylo_taffy/src/wrapper.rs
---- blitz/packages/stylo_taffy/src/wrapper.rs	2026-12-25 06:42:40.576643427 +0000
-+++ blitz/packages/stylo_taffy/src/wrapper.rs	2026-12-25 06:42:40.604564084 +0000
+--- blitz/packages/stylo_taffy/src/wrapper.rs	2026-12-25 22:49:14.905504164 +0000
++++ blitz/packages/stylo_taffy/src/wrapper.rs	2026-12-25 22:49:14.923859802 +0000
 @@ -21,7 +21,9 @@
      /// Flags for style information that Taffy needs but which is not part of the
      /// stylo [`ComputedValues`]
@@ -1879,9 +1891,21 @@ diff -ruN blitz/packages/stylo_taffy/src/wrapper.rs blitz/packages/stylo_taffy/s
          let border_styles = self.style.get_border();
          self.rect(taffy::Rect {
              left: convert::border(
+diff -ruN stylo/style/device/servo.rs stylo/style/device/servo.rs
+--- stylo/style/device/servo.rs	2026-12-25 22:49:14.907656015 +0000
++++ stylo/style/device/servo.rs	2026-12-25 22:49:15.097779328 +0000
+@@ -40,7 +40,7 @@
+ 
+ /// A trait used to query font metrics in clients of Stylo. This is used by Device to
+ /// query font metrics in a way that is specific to the client using Stylo.
+-pub trait FontMetricsProvider: Debug + Sync {
++pub trait FontMetricsProvider: Debug + Send + Sync {
+     /// Query the font metrics for the given font and the given base font size.
+     fn query_font_metrics(
+         &self,
 diff -ruN stylo/style/properties/longhands.toml stylo/style/properties/longhands.toml
---- stylo/style/properties/longhands.toml	2026-12-25 06:42:40.580021361 +0000
-+++ stylo/style/properties/longhands.toml	2026-12-25 06:42:40.625396302 +0000
+--- stylo/style/properties/longhands.toml	2026-12-25 22:49:14.909206480 +0000
++++ stylo/style/properties/longhands.toml	2026-12-25 22:49:15.283401563 +0000
 @@ -470,32 +470,33 @@
  spec = "https://drafts.csswg.org/css-backgrounds/#box-shadow"
  affects = "overflow"

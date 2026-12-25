@@ -1,35 +1,47 @@
-//! A PDF's pages are painted on threads of their own, so that a strip goes on moving meanwhile.
+//! Pages are painted, and an EPUB's chapters laid out, on threads of their own, so that what is
+//! read goes on moving meanwhile.
 
 use super::*;
-use crate::library::lock;
+use crate::{library::lock, section::Drawn};
 use std::sync::{LazyLock, Mutex};
 
 /// How many are painted at once: more than three pages are hardly seen together, and small devices
-/// have other things to do. Each painter keeps the letters it has painted, up to about 10 MB.
+/// have other things to do. Each painter keeps the letters of a PDF it has painted, up to about 10 MB.
 static PAINTERS: LazyLock<usize> = LazyLock::new(|| thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 3));
 
-pub(super) struct Job {
-    key: At,
-    /// Pixels to a point of the page, and to one of the screen's.
-    scale: f32,
-    screen: f32,
-    part: pdf::Part,
-    look: pdf::Look,
-    comic: bool,
-    made: u32,
+enum What {
+    /// Of a PDF, with pixels to a point of the page.
+    Page { scale: f32, part: pdf::Part, look: pdf::Look, comic: bool },
+    Tile(Drawn),
 }
 
-/// A picture painted, for which place, and by which look.
-type Done<P> = (At, u32, Painted<P>);
+enum Job {
+    /// With pixels to a point of the screen.
+    Paint { key: At, made: u32, screen: f32, what: What },
+    LayOut { book: Arc<Book>, chapter: usize, made: u32, style: Box<PageStyle>, fonts: FontContext },
+    /// To take apart a long one takes milliseconds, too.
+    Forget(Vec<Section>),
+}
+
+/// For which place, and by which look.
+enum Done<P> {
+    Picture(At, u32, Painted<P>),
+    /// None: it can't be laid out.
+    Chapter(usize, u32, Option<Box<Section>>),
+}
 
 pub(super) struct Painting<P> {
     jobs: mpsc::Sender<Job>,
     done: mpsc::Receiver<Done<P>>,
     /// What is being painted, and by which look: no more than there are painters, so that what shows
     /// by then comes next.
-    pub busy: Vec<(At, u32)>,
+    busy: Vec<(At, u32)>,
+    /// The chapter that is being laid out: one at a time, so that pages go on being painted.
+    laying: Option<(usize, u32)>,
+    /// Chapters that can't be.
+    broken: Vec<usize>,
     /// Counts the looks: a page painted by the last one is of no use.
-    pub made: u32,
+    made: u32,
     /// A page that shows is still to come.
     pub missing: bool,
     /// The strip moves, and doesn't wait for a page.
@@ -38,29 +50,66 @@ pub(super) struct Painting<P> {
 
 impl<P: Clone + Send + 'static> Painting<P> {
     /// Its threads end when this does.
-    pub fn new<'s>(scope: &'s thread::Scope<'s, '_>, pdf: &'s Pdf, picture: &'s (impl Fn(Image) -> P + Sync)) -> Self {
+    pub fn new<'s>(scope: &'s thread::Scope<'s, '_>, pdf: Option<&'s Pdf>, picture: &'s (impl Fn(Image) -> P + Sync)) -> Self {
         let (jobs, to_do) = mpsc::channel::<Job>();
         let (did, done) = mpsc::channel();
         let to_do = Arc::new(Mutex::new(to_do));
         let run = move || {
-            let mut painter = Painter::new(pdf);
+            let mut painter = pdf.map(Painter::new);
             loop {
                 let Ok(job) = lock(&to_do).recv() else { break };
-                let mut image = painter.paint(job.key.0, job.scale, Some(job.part), &job.look);
-                let paper = paper(&job.look);
-                if !job.comic {
-                    take_out_paper(&mut image, paper);
-                }
-                let covered = Arc::new(Covered::of(&image, image.width as f32 / job.screen));
-                if did.send((job.key, job.made, (picture(image), covered, Some(paper)))).is_err() {
+                let done = match job {
+                    Job::Paint { key, made, screen, what } => {
+                        let (image, paper) = match what {
+                            What::Tile(drawn) => {
+                                let image = drawn.paint();
+                                let paper = image.opaque.then(|| [image.pixels[0], image.pixels[1], image.pixels[2]]);
+                                (image, paper)
+                            }
+                            What::Page { scale, part, look, comic } => {
+                                let mut image = painter.as_mut().expect("a PDF").paint(key.0, scale, Some(part), &look);
+                                let paper = paper(&look);
+                                if !comic {
+                                    take_out_paper(&mut image, paper);
+                                }
+                                (image, Some(paper))
+                            }
+                        };
+                        let covered = Arc::new(Covered::of(&image, image.width as f32 / screen));
+                        Done::Picture(key, made, (picture(image), covered, paper))
+                    }
+                    Job::LayOut { book, chapter, made, style, fonts } => {
+                        let lay_out = || {
+                            let mut section = Section::load(&book, chapter, &style, &fonts)?;
+                            section.find_ends();
+                            Ok::<_, String>(Box::new(section))
+                        };
+                        // One that is too much for it is met again when the reader gets there, if ever.
+                        let section = std::panic::catch_unwind(std::panic::AssertUnwindSafe(lay_out));
+                        Done::Chapter(chapter, made, section.ok().and_then(|s| s.ok()))
+                    }
+                    Job::Forget(sections) => {
+                        drop(sections);
+                        continue;
+                    }
+                };
+                if did.send(done).is_err() {
                     break;
                 }
             }
         };
         for _ in 0..*PAINTERS {
+            // Layout recurses through a page's elements; some books nest them deep.
             thread::Builder::new().name("pages".into()).stack_size(32 << 20).spawn_scoped(scope, run.clone()).expect("a thread for the pages");
         }
-        Self { jobs, done, busy: Vec::new(), made: 0, missing: false, passes: false }
+        Self { jobs, done, busy: Vec::new(), laying: None, broken: Vec::new(), made: 0, missing: false, passes: false }
+    }
+}
+
+impl<P> Painting<P> {
+    /// Something is still to come from there.
+    pub fn works(&self) -> bool {
+        !self.busy.is_empty() || self.laying.is_some()
     }
 }
 
@@ -77,7 +126,7 @@ impl<P: Clone> Reader<'_, P> {
     /// Has the first of these painted that aren't yet, as many as go at once.
     pub(super) fn order(&mut self, parts: &[Piece]) {
         let (look, comic, screen) = (self.page_look(), self.is_comic(), self.style.scale);
-        let Some(painting) = &mut self.painting else { return };
+        let painting = &mut self.painting;
         let pixels = |v: f32| (v * screen).round();
         for (key, rect, place) in parts {
             if painting.busy.len() == *PAINTERS {
@@ -87,35 +136,84 @@ impl<P: Clone> Reader<'_, P> {
             if self.pictures.contains_key(key) || painting.busy.contains(&this) {
                 continue;
             }
-            let part = pdf::Part {
-                x: pixels(rect.x - place.0.x) as i32,
-                y: pixels(rect.y - place.0.y) as i32,
-                width: pixels(rect.width).min(8192.0) as u16,
-                height: pixels(rect.height).min(8192.0) as u16,
+            let what = match &self.doc {
+                Doc::Epub(_) => {
+                    let Some(section) = self.sections.get_mut(&key.0) else { continue };
+                    What::Tile(section.drawn(key.1))
+                }
+                Doc::Pdf { .. } => {
+                    let part = pdf::Part {
+                        x: pixels(rect.x - place.0.x) as i32,
+                        y: pixels(rect.y - place.0.y) as i32,
+                        width: pixels(rect.width).min(8192.0) as u16,
+                        height: pixels(rect.height).min(8192.0) as u16,
+                    };
+                    What::Page { scale: place.1 * screen, part, look: look.clone(), comic }
+                }
             };
-            if painting.jobs.send(Job { key: *key, scale: place.1 * screen, screen, part, look: look.clone(), comic, made: painting.made }).is_ok() {
+            if painting.jobs.send(Job::Paint { key: *key, made: painting.made, screen, what }).is_ok() {
                 painting.busy.push(this);
             }
         }
     }
 
-    /// Takes in what was painted, if anything; `waits` for it.
+    /// Has a chapter laid out, if none is.
+    pub(super) fn order_chapter(&mut self, chapter: usize) {
+        let (Doc::Epub(book), painting) = (&self.doc, &mut self.painting) else { return };
+        if painting.laying.is_some() || painting.broken.contains(&chapter) {
+            return;
+        }
+        let job = Job::LayOut { book: book.clone(), chapter, made: painting.made, style: Box::new(self.style.clone()), fonts: self.fonts.clone() };
+        if painting.jobs.send(job).is_ok() {
+            painting.laying = Some((chapter, painting.made));
+        }
+    }
+
+    /// Waits for a chapter if it is being laid out.
+    pub(super) fn wait_for_chapter(&mut self, chapter: usize) -> Result<()> {
+        while self.painting.laying == Some((chapter, self.painting.made)) {
+            self.collect(true)?;
+        }
+        Ok(())
+    }
+
+    /// Lets go of chapters that aren't `kept`.
+    pub(super) fn forget_chapters(&mut self, kept: impl Fn(usize) -> bool) {
+        let gone: Vec<_> = self.sections.extract_if(|i, _| !kept(*i)).map(|(_, s)| s).collect();
+        if !gone.is_empty() {
+            let _ = self.painting.jobs.send(Job::Forget(gone));
+        }
+    }
+
+    /// Takes in what was painted or laid out, if anything; `waits` for it.
     pub(super) fn collect(&mut self, waits: bool) -> Result<bool> {
-        let Some(painting) = &mut self.painting else { return Ok(false) };
-        let (key, made, picture) = match (waits, painting.done.try_recv()) {
+        let painting = &mut self.painting;
+        let done = match (waits, painting.done.try_recv()) {
             (_, Ok(done)) => done,
             (true, Err(mpsc::TryRecvError::Empty)) => painting.done.recv().map_err(|e| e.to_string())?,
             (true, Err(e)) => return Err(e.to_string()),
             (false, Err(e)) => {
                 if e == mpsc::TryRecvError::Disconnected {
-                    painting.busy.clear();
+                    (painting.busy, painting.laying) = (Vec::new(), None);
                 }
                 return Ok(false);
             }
         };
-        painting.busy.retain(|b| *b != (key, made));
-        if made == painting.made {
-            self.pictures.insert(key, picture);
+        match done {
+            Done::Picture(key, made, picture) => {
+                painting.busy.retain(|b| *b != (key, made));
+                if made == painting.made {
+                    self.pictures.insert(key, picture);
+                }
+            }
+            Done::Chapter(chapter, made, section) => {
+                painting.laying = None;
+                match section {
+                    _ if made != painting.made => {}
+                    Some(section) => drop(self.sections.entry(chapter).or_insert(*section)),
+                    None => painting.broken.push(chapter),
+                }
+            }
         }
         Ok(true)
     }
@@ -123,15 +221,14 @@ impl<P: Clone> Reader<'_, P> {
     /// Nothing that was painted fits any more.
     pub(super) fn paint_anew(&mut self) {
         self.pictures.clear();
-        if let Some(p) = &mut self.painting {
-            p.made += 1;
-        }
+        self.painting.made += 1;
+        self.painting.broken.clear();
     }
 
     /// Paper alone, for a page that is still to come.
     pub(super) fn blank(&self) -> Painted<P> {
         let image = Image { width: 1, height: 1, opaque: false, pixels: vec![0; 4] };
         let covered = Arc::new(Covered::of(&image, 1.0));
-        ((self.picture)(image), covered, Some(paper(&self.page_look())))
+        ((self.picture)(image), covered, self.fixed().then(|| paper(&self.page_look())))
     }
 }
