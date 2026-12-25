@@ -74,6 +74,8 @@ pub struct Shelf {
     /// The books picked, in select mode.
     pub picked: Option<HashSet<String>>,
     pub covers: HashMap<String, PathBuf>,
+    /// How high they are by their width.
+    shapes: std::cell::RefCell<HashMap<PathBuf, f32>>,
     count: usize,
     /// How many books are on the shelves that show, in groups as well.
     shown: usize,
@@ -104,7 +106,7 @@ impl Shelf {
         cx.subscribe_in(&search, window, |this, _, typed: &Typed, window, cx| this.typed_for_books(typed, window, cx))
         .detach();
         Self {
-            search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: HashMap::new(), count: 0, shown: 0,
+            search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: HashMap::new(), shapes: Default::default(), count: 0, shown: 0,
             scroll: ScrollHandle::new(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
             pace: Default::default(), timed: false, sorting: None, carry: None, places: Default::default(),
         }
@@ -139,6 +141,7 @@ impl Shelf {
             if !self.covers.contains_key(&book.hash) && path.exists() {
                 // It may have been looked for before it was there.
                 cx.remove_asset::<gpui::ImgResourceLoader>(&path.clone().into());
+                self.shapes.borrow_mut().remove(&path);
                 self.covers.insert(book.hash.clone(), path);
             }
         }
@@ -147,6 +150,7 @@ impl Shelf {
     /// A cover came, or another one than there was.
     pub fn cover(&mut self, library: &Shared, hash: String, cx: &mut App) {
         let path = lock(library).cover_path(&hash);
+        self.shapes.borrow_mut().remove(&path);
         cx.remove_asset::<gpui::ImgResourceLoader>(&path.clone().into());
         self.covers.insert(hash, path);
     }
@@ -554,6 +558,7 @@ impl Readest {
             .child(rule(&t))
             .child(mode("List", "list", cx))
             .child(mode("Grid", "grid", cx))
+            .child(mode("Masonry", "masonry", cx))
             .child(rule(&t))
             .child(div().h_8().flex().items_center().pl(px(28.)).text_xs().text_color(t.tint(theme::hsla(0x9ca3af), 1.)).child("Columns"))
             .child(
@@ -1086,6 +1091,16 @@ impl Readest {
         img(path).size_full().rounded(radius).object_fit(fit).with_fallback(move || instead.clone().draw()).into_any_element()
     }
 
+    /// How high a cover is: as high as all of them, or as its picture has it.
+    // ponytail: the pictures' sizes are read as they are first needed, about 20 µs each; on a thread of its own for libraries of many thousands
+    pub fn cover_high(&self, book: &Book, width: f32, look: Look) -> f32 {
+        let path = self.shelf.covers.get(&book.hash).filter(|_| look.own && !look.hide);
+        let shape = path.map(|p| *self.shelf.shapes.borrow_mut().entry(p.clone()).or_insert_with(|| {
+            image::image_dimensions(p).ok().filter(|s| s.0 > 0 && s.1 > 0).map_or(COVER, |(w, h)| h as f32 / w as f32)
+        }));
+        width * shape.unwrap_or(COVER)
+    }
+
     pub fn cover(&self, book: &Book, width: f32, small: bool, look: Look) -> AnyElement {
         let series = book.series().and_then(|s| s.1).filter(|_| look.number && !small);
         let round = if width < 40. { 2. } else { 4. };
@@ -1097,7 +1112,7 @@ impl Readest {
             .relative()
             .flex_none()
             .w(px(width))
-            .h(px(width * COVER))
+            .h(px(self.cover_high(book, width, look)))
             .rounded(radius)
             .overflow_hidden()
             // One that is whole has its own shape, which isn't the box's.

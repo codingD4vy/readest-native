@@ -133,16 +133,17 @@ impl Readest {
             None => glide("size", 0., 200., AWAY),
         };
         let inside = match cell {
-            Some(cell) => div().w(px(cell)).pl(px(cell * less / 2.)).pt(px(cover_in(cell) * COVER * less / 2.)).child(self.render_tile(item, cell * (1. - less), on, cx)),
+            Some(cell) => div().w(px(cell)).pl(px(cell * less / 2.)).pt(px(self.cover_shape(item, cover_in(cell), on.look) * less / 2.)).child(self.render_tile(item, cell * (1. - less), on, cx)),
             None => div().w_full().child(self.render_line(item, on, cx)),
         };
         let (at, width) = cover_at(cell);
+        let high = self.cover_shape(item, width, on.look);
         let ink = t.eink;
         let inside = div()
             .relative()
             .child(inside.when(source, |el| el.opacity(0.)))
             .when(source, |el| {
-                let slot = div().absolute().left(at.x).top(at.y).w(px(width)).h(px(width * COVER)).rounded(px(4.));
+                let slot = div().absolute().left(at.x).top(at.y).w(px(width)).h(px(high)).rounded(px(4.));
                 el.child(if ink { slot.border_1().border_dashed().border_color(t.text) } else { slot.bg(t.faint(0.07)) })
             })
             .children(aimed.filter(|a| matches!(a.to, To::Before | To::After)).map(|a| {
@@ -173,6 +174,10 @@ impl Readest {
             this.aim(e.event.position);
             cx.notify();
         }))
+    }
+
+    fn cover_shape(&self, item: &Item, width: f32, look: Look) -> f32 {
+        if let Item::Book(b) = item { self.cover_high(b, width, look) } else { width * COVER }
     }
 
     fn aim(&mut self, at: Point<Pixels>) {
@@ -337,7 +342,7 @@ impl Render for Lifted {
         let lift = curve(AWAY, part(self.since, 0., 200.));
         let (small, lift) = if t.eink { (0., 0.) } else { (small, lift) };
         let width = whole * (1. + 0.04 * lift) * (1. - 0.2 * small);
-        let in_by = (whole - width) / 2.;
+        let (in_by, high) = ((whole - width) / 2., app.cover_shape(&self.item, whole, self.look) / whole);
         let look = Look { number: false, only: false, ..self.look };
         let cover = match &self.item {
             Item::Book(b) => app.cover(b, width, true, look),
@@ -351,16 +356,16 @@ impl Render for Lifted {
         let lifted = div()
             .absolute()
             .left(at.x + px(in_by))
-            .top(at.y + px(in_by * COVER))
+            .top(at.y + px(in_by * high))
             .w(px(width))
-            .h(px(width * COVER))
+            .h(px(width * high))
             .rounded(px(4.))
             .bg(t.base100)
             .lined(&t)
             .when(!t.eink, |el| el.shadow(vec![shadow(14. * lift, 32. * lift, 0.22), shadow(1. + 2. * lift, 3. + 5. * lift, 0.12)]))
             .opacity(1. - 0.15 * small)
             .child(cover);
-        div().relative().w(px(whole + 32.)).h(px(whole * COVER + 32.)).cursor_grabbing().child(lifted)
+        div().relative().w(px(whole + 32.)).h(px(whole * high + 32.)).cursor_grabbing().child(lifted)
     }
 }
 

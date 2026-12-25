@@ -584,6 +584,7 @@ settings! {
     /// What is copied goes there too.
     copy_to_notebook: bool = false,
     // Library
+    /// `grid`, `masonry` or `list`.
     library_view_mode: String = "grid".into(),
     library_auto_columns: bool = true,
     library_columns: usize = if phone() { 3 } else { 6 },

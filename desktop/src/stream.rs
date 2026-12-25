@@ -26,6 +26,8 @@ pub struct Look {
     pub pages: bool,
     /// Inside a series: the place in it.
     pub number: bool,
+    /// A cover has its own proportions, and its tile grows with it.
+    pub own: bool,
 }
 
 impl Look {
@@ -33,7 +35,7 @@ impl Look {
         let on = |o: Option<bool>| o == Some(true);
         Self {
             hide: on(shelf.hide_covers), fit: shelf.cover_fit.as_deref() == Some("fit"), spine: on(shelf.skeuomorphic_covers),
-            plain: on(shelf.plain_placeholder_covers), only: on(shelf.cover_only), pages: on(shelf.show_page_count), number: false,
+            plain: on(shelf.plain_placeholder_covers), only: on(shelf.cover_only), pages: on(shelf.show_page_count), number: false, own: false,
         }
     }
 }
@@ -56,6 +58,8 @@ enum Line {
     Carousel,
     /// Tiles, and after the last of them one to add books.
     Tiles(Range<usize>, bool),
+    /// One of those that stand in columns, each under the last: which, or the one to add books, and in which column.
+    Stacked(Option<usize>, usize),
     Item(usize),
 }
 
@@ -85,17 +89,18 @@ fn side() -> f32 {
     if slim() { 16. } else { 8. }
 }
 
-/// `under` is how high an item is without its cover: what is written of it.
-fn rows(sections: &[Section], columns: usize, cell: f32, add: bool, steps: bool, under: &dyn Fn(&Section, &Item) -> f32) -> Vec<Row> {
+/// `under` is how high an item is without its cover: what is written of it. `own` is how high its cover is by itself.
+fn rows(sections: &[Section], columns: usize, cell: f32, add: bool, steps: bool, under: &dyn Fn(&Section, &Item) -> f32, own: &dyn Fn(&Section, &Item) -> f32) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut top = 0.;
-    let mut push = |section, line, height| {
-        rows.push(Row { section, line, top, height });
-        top += height;
-    };
     for (i, s) in sections.iter().enumerate() {
         let count = s.items.len();
-        let cover = cover_in(cell) * COVER + if slim() { 16. } else { 32. };
+        let mut push = |section, line, height| {
+            rows.push(Row { section, line, top, height });
+            top += height;
+        };
+        let around = if slim() { 16. } else { 32. };
+        let cover = cover_in(cell) * COVER + around;
         let tile = |of: &[Item]| cover + of.iter().map(|item| under(s, item)).fold(0., f32::max);
         if i > 0 {
             push(i, Line::Rule, if s.heading.is_some() { 9. } else { 13. });
@@ -106,6 +111,20 @@ fn rows(sections: &[Section], columns: usize, cell: f32, add: bool, steps: bool,
         match s.layout.as_str() {
             "carousel" => push(i, Line::Carousel, tile(&s.items) + if steps && count > columns { STEPS } else { 0. }),
             "list" => (0..count).for_each(|n| push(i, Line::Item(n), under(s, &s.items[n]).max(80. * COVER) + 17.)),
+            "masonry" => {
+                // Each goes under the shortest column.
+                let mut ends = vec![top; columns];
+                let first = rows.len();
+                let add = (add && i + 1 == sections.len()).then_some((None, cover));
+                let tiles = s.items.iter().enumerate().map(|(n, item)| (Some(n), own(s, item) + around + under(s, item)));
+                for (n, height) in tiles.chain(add) {
+                    let column = (0..columns).min_by(|a, b| ends[*a].total_cmp(&ends[*b])).unwrap_or(0);
+                    rows.push(Row { section: i, line: Line::Stacked(n, column), top: ends[column], height });
+                    ends[column] += height;
+                }
+                rows[first..].sort_by(|a, b| a.top.total_cmp(&b.top));
+                top = ends.into_iter().fold(top, f32::max);
+            }
             _ => {
                 let add = add && i + 1 == sections.len();
                 let all = count + usize::from(add);
@@ -122,12 +141,23 @@ fn rows(sections: &[Section], columns: usize, cell: f32, add: bool, steps: bool,
 /// Where a page further on, or back, begins: at a row, so that none is cut.
 pub fn page(rows: &[Row], at: f32, room: f32, forward: bool) -> f32 {
     if forward {
-        let cut = rows.iter().find(|r| r.top + r.height > at + room + 0.5);
-        return cut.map_or(at, |r| if r.top > at + 0.5 { r.top } else { at + room });
+        // Beside one that is higher than the page, it goes on with the next that is cut.
+        let mut cut = rows.iter().filter(|r| r.top + r.height > at + room + 0.5).peekable();
+        return cut.peek().is_some().then(|| cut.find(|r| r.top > at + 0.5).map_or(at + room, |r| r.top.min(at + room))).unwrap_or(at);
     }
     let end = rows.iter().rfind(|r| r.top + 0.5 < at).map_or(0., |r| r.top + r.height);
     let first = rows.iter().find(|r| end - r.top <= room + 0.5).map_or(0., |r| r.top);
+    let back = rows.iter().find(|r| r.top >= at - room - 1. && r.top < at - 1.).filter(|r| matches!(r.line, Line::Stacked(..)));
+    let first = back.map_or(first, |r| r.top);
+    // One in a column that this page cuts at the top shows whole on the one before.
+    let cut = rows.iter().filter(|r| matches!(r.line, Line::Stacked(..)) && r.top < at - 0.5 && r.top + r.height > at + 0.5 && r.height <= room);
+    let first = cut.map(|r| r.top + r.height - room).fold(first, f32::max);
     if first < at - 0.5 { first } else { (at - room).max(0.) }
+}
+
+/// How far down it all goes.
+fn length(rows: &[Row]) -> f32 {
+    rows.iter().rev().take(64).map(|r| r.top + r.height).fold(0., f32::max) + 34.
 }
 
 /// The fold of a book at the left of its cover, as light and shade: from where, how white, how much.
@@ -151,7 +181,10 @@ pub fn spine() -> impl IntoElement {
 
 impl Readest {
     pub fn rows(&self, sections: &[Section], (cell, columns): (f32, usize), add: bool, window: &Window) -> Vec<Row> {
-        rows(sections, columns, cell, add, add && self.steps(), &|s, item| self.under_cover(s, item, cover_in(cell), window))
+        rows(sections, columns, cell, add, add && self.steps(), &|s, item| self.under_cover(s, item, cover_in(cell), window), &|s, item| match item {
+            Item::Book(b) => self.cover_high(b, cover_in(cell), Look { own: true, ..Look::of(&s.shelf) }),
+            _ => cover_in(cell) * COVER,
+        })
     }
 
     /// How high what is written of an item is.
@@ -179,7 +212,7 @@ impl Readest {
         let seen = rows.iter().filter(|r| r.top + r.height > at - 200. && r.top < at + high + 200.);
         let shown: Vec<_> = seen.map(|row| {
             let s = &sections[row.section];
-            let look = Look { number: s.group_by == "series" && self.shelf.is_open() && s.layout == "grid", ..Look::of(&s.shelf) };
+            let look = Look { number: s.group_by == "series" && self.shelf.is_open() && s.layout != "list", own: s.layout == "masonry", ..Look::of(&s.shelf) };
             let on = On { shelf: &s.shelf.id, by: &s.group_by, look, inert, by_hand: s.by_hand && !inert && self.shelf.picked.is_none() && !readest_core::phone() };
             let inside: AnyElement = match &row.line {
                 Line::Rule => div().mx(px(edge())).mt_1().h(px(1.)).bg(t.tint(t.text, 0.1)).into_any_element(),
@@ -192,11 +225,18 @@ impl Readest {
                     let tiles: Vec<_> = range.clone().map(|i| self.render_cell(s, i, on, Some(cell), cx)).collect();
                     div().pl(px(side())).flex().children(tiles).when(*add, |el| el.child(self.render_add_tile(cell, cx))).into_any_element()
                 }
+                Line::Stacked(i, column) => {
+                    let tile = match i {
+                        Some(i) => self.render_cell(s, *i, on, Some(cell), cx),
+                        None => self.render_add_tile(cell, cx).into_any_element(),
+                    };
+                    div().absolute().top_0().left(px(side() + cell * *column as f32)).child(tile).into_any_element()
+                }
                 Line::Item(i) => self.render_cell(s, *i, on, None, cx),
             };
             div().absolute().left_0().w_full().top(px(row.top)).h(px(row.height)).child(inside)
         }).collect();
-        let length = rows.last().map_or(0., |r| r.top + r.height) + 34.;
+        let length = length(rows);
         let whole = div().id(id).size_full().overflow_y_scroll().track_scroll(scroll);
         (if inert { whole } else { self.carries(whole, cx) }).child(div().relative().w_full().h(px(length)).children(shown))
     }
@@ -270,7 +310,7 @@ impl Readest {
     pub fn render_turns(&self, rows: Vec<Row>, room: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let at = -f32::from(self.shelf.scroll.offset().y);
-        let length = rows.last().map_or(0., |r| r.top + r.height) + 34.;
+        let length = length(&rows);
         let (back, on) = (page(&rows, at, room, false), page(&rows, at, room, true));
         let go = |to: f32| cx.listener(move |this, _, _, cx| {
             this.shelf.scroll.set_offset(point(px(0.), px(-to)));
@@ -321,5 +361,9 @@ mod tests {
         assert_eq!((page(&rows, 600., 350., false), page(&rows, 300., 350., false), page(&rows, 50., 350., false)), (300., 0., 0.));
         // A row higher than the window is gone through in parts.
         assert_eq!((page(&rows, 200., 60., true), page(&rows, 260., 60., true), page(&rows, 200., 60., false)), (260., 300., 140.));
+        // Two columns: past one that is higher than the page, and back to all of what was cut.
+        let tile = |top: f32, height: f32, column: usize| Row { section: 0, line: Line::Stacked(Some(0), column), top, height };
+        let rows = [tile(0., 900., 0), tile(0., 200., 1), tile(200., 200., 1), tile(400., 200., 1)];
+        assert_eq!((page(&rows, 0., 350., true), page(&rows, 300., 350., false), length(&rows)), (200., 50., 934.));
     }
 }
