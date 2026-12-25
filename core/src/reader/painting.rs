@@ -2,10 +2,11 @@
 
 use super::*;
 use crate::library::lock;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
-/// How many are painted at once. Each painter keeps the letters it has painted, a few MB.
-const PAINTERS: usize = 2;
+/// How many are painted at once: more than three pages are hardly seen together, and small devices
+/// have other things to do. Each painter keeps the letters it has painted, up to about 10 MB.
+static PAINTERS: LazyLock<usize> = LazyLock::new(|| thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 3));
 
 pub(super) struct Job {
     key: At,
@@ -56,7 +57,7 @@ impl<P: Clone + Send + 'static> Painting<P> {
                 }
             }
         };
-        for _ in 0..PAINTERS {
+        for _ in 0..*PAINTERS {
             thread::Builder::new().name("pages".into()).stack_size(32 << 20).spawn_scoped(scope, run.clone()).expect("a thread for the pages");
         }
         Self { jobs, done, busy: Vec::new(), made: 0, missing: false, passes: false }
@@ -79,7 +80,7 @@ impl<P: Clone> Reader<'_, P> {
         let Some(painting) = &mut self.painting else { return };
         let pixels = |v: f32| (v * screen).round();
         for (key, rect, place) in parts {
-            if painting.busy.len() == PAINTERS {
+            if painting.busy.len() == *PAINTERS {
                 break;
             }
             let this = (*key, painting.made);
