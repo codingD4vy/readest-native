@@ -58,7 +58,7 @@ fn main() {
         page = ask("went there", Ask::Go(reader::Spot::Cfi(cfi.into()))).unwrap();
     }
     if let Some(zoom) = value("zoom") {
-        page = ask("zoomed", Ask::Zoom(zoom.parse().unwrap())).unwrap();
+        page = ask("zoomed", Ask::Zoom(zoom.parse().unwrap(), None)).unwrap();
     }
     for _ in 0..value("turns").map_or(0, |n| n.parse().unwrap()) {
         page = ask("turned", Ask::Turn(1)).unwrap_or(page);

@@ -11,7 +11,7 @@ use crate::{
     ui::{self, Raised, icon},
 };
 use gpui::{
-    Anchor, AnyElement, Bounds, ClickEvent, Context, Div, Entity, FontWeight, HighlightStyle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, Role, ScrollDelta, ScrollEvent,
+    Anchor, AnyElement, Bounds, ClickEvent, Context, Div, Entity, FontWeight, HighlightStyle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, Role, ScrollDelta, ScrollEvent, ScrollSource,
     ScrollHandle, SharedString, Stateful, StyledText, Task, TextLayout, Window, canvas, div, img, point, prelude::*, px, relative,
 };
 use readest_core::{
@@ -560,8 +560,11 @@ impl Readest {
                 }
                 cx.notify();
             }))
-            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(move |this, e: &ScrollEvent, window, cx| {
                 cx.stop_propagation();
+                if let Some(right) = this.reader.as_mut().and_then(|r| r.slid(e, window)) {
+                    return this.step_paragraph(if right { -1 } else { 1 });
+                }
                 let down = match e.delta {
                     ScrollDelta::Lines(d) => -d.y * crate::motion::NOTCH,
                     ScrollDelta::Pixels(d) => -f32::from(d.y),
@@ -576,7 +579,7 @@ impl Readest {
                     (p.past, p.wheel) = (to, Some(Instant::now()));
                     return cx.notify();
                 }
-                if down != 0. && p.wheel.is_none_or(|w| w.elapsed() >= Duration::from_millis(150)) {
+                if down != 0. && e.source != ScrollSource::Touch && p.wheel.is_none_or(|w| w.elapsed() >= Duration::from_millis(150)) {
                     p.wheel = Some(Instant::now());
                     this.step_paragraph(if down > 0. { 1 } else { -1 });
                 }
@@ -794,6 +797,13 @@ impl Readest {
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| {
                     if let Some(w) = this.words() {
                         w.held = false;
+                    }
+                }))
+                .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
+                    if let Some(right) = this.reader.as_mut().and_then(|r| r.slid(e, window)) {
+                        let speed = this.words().map_or(flash::SPEED, |w| w.speed);
+                        this.flash_speed(if right { speed.saturating_sub(flash::STEP) } else { speed + flash::STEP });
+                        cx.notify();
                     }
                 }))
                 .child(head)

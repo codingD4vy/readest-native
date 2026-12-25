@@ -348,7 +348,7 @@ impl Readest {
                 }
             });
         });
-        div().id("pen-size").role(gpui::Role::Slider).aria_label("Pen Size").w(px(172.)).h_4().cursor_pointer().child(line.size_full())
+        div().id("pen-size").role(gpui::Role::Slider).aria_label("Pen Size").relative().w(px(172.)).h_4().cursor_pointer().child(line.size_full()).child(crate::ui::finger())
     }
 }
 

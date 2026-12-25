@@ -1198,7 +1198,7 @@ fn a_pdf_loses_its_margins_and_goes_sideways_and_is_painted_in_parts() {
 
     // Zoomed far in: parts that touch, over all of the window, and more about it once there is time.
     ui.ask(of(|_| ()));
-    let mut near = ui.ask(Ask::Zoom(4.0));
+    let mut near = ui.ask(Ask::Zoom(4.0, None));
     near = if near.tiles.len() > 1 { near } else { ui.ask(Ask::Scroll(900.0, 700.0)) };
     let covered: f32 = near.tiles.iter().map(|t| {
         let r = t.rect;
@@ -1207,7 +1207,7 @@ fn a_pdf_loses_its_margins_and_goes_sideways_and_is_painted_in_parts() {
     }).sum();
     assert!((covered - 480_000.0).abs() < 600.0 && near.beyond.0 > 1700.0, "{covered} {:?}", near.beyond);
 
-    ui.ask(Ask::Zoom(1.0));
+    ui.ask(Ask::Zoom(1.0, None));
     let across = ui.ask(of(|s| (s.scrolled, s.scrolled_direction) = (true, "horizontal".into())));
     let first = across.tiles[0].rect;
     assert!((first.height - 800.0).abs() < 1.0 && across.sideways, "{first:?}");

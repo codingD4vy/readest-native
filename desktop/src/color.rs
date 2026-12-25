@@ -187,8 +187,8 @@ impl Readest {
         );
         ui::menu(&t)
             .w(px(220.))
-            .child(shades.w_full().h(px(150.)))
-            .child(hues.mt(px(10.)).w_full().h(px(20.)))
+            .child(div().relative().w_full().h(px(150.)).child(shades.size_full()).child(ui::finger()))
+            .child(div().relative().mt(px(10.)).w_full().h(px(20.)).child(hues.size_full()).child(ui::finger()))
             .child(div().mt(px(10.)).child(ui::input(&p.hex, &t).h_9().py(px(7.))))
     }
 }

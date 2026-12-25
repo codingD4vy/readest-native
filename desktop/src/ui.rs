@@ -2,7 +2,7 @@
 
 use crate::{Readest, field::Field, motion::{BAR, Fade, NOTCH, Roll}, theme::Theme};
 use gpui::{
-    Anchor, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, Div, ElementId, Entity, FontWeight, HitboxBehavior, Hsla, ListState,
+    Anchor, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, Div, ElementId, Entity, FontWeight, HitboxBehavior, Hsla, ListState, LongPressEvent,
     Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
     Stateful, Svg, Toggled, TouchDragEvent, TouchPhase, Window, anchored, canvas, deferred, div, fill, hsla, point, prelude::*, px, size, svg,
 };
@@ -412,6 +412,24 @@ fn takes_fingers(hitbox: Hitbox, window: &mut Window) {
     });
 }
 
+/// Calls back when a finger rests in here, which may take it, and then with where that goes until it is gone.
+pub fn held(on: impl Fn(&LongPressEvent, &mut Window, &mut App) -> bool + 'static) -> impl IntoElement {
+    canvas(|b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal), move |_, hitbox, window, _| {
+        window.on_mouse_event(move |e: &LongPressEvent, phase, window, cx| {
+            if e.phase != TouchPhase::Started {
+                if phase == DispatchPhase::Capture {
+                    on(e, window, cx);
+                }
+            } else if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) && on(e, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        });
+    })
+    .absolute()
+    .inset_0()
+}
+
 /// Hands on as the mouse's what a finger does after that; once in a window.
 pub fn fingers_move() -> impl IntoElement {
     canvas(|_, _, _| (), |_, _, window, _| {
@@ -424,6 +442,9 @@ pub fn fingers_move() -> impl IntoElement {
                 TouchPhase::Moved => PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() }),
                 _ => PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }),
             }, window, cx);
+            if e.phase != TouchPhase::Moved {
+                window.defer(cx, |window, _| window.leave_mouse());
+            }
         });
     })
     .absolute()

@@ -379,7 +379,7 @@ impl Readest {
                     up.update(cx, |this, cx| this.let_go(cx));
                 }
             });
-        }).size_full())
+        }).size_full()).child(crate::ui::finger())
     }
 
     fn hold(&mut self, held: Option<Held>, cx: &mut Context<Self>) {

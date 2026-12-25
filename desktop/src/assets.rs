@@ -53,7 +53,7 @@ icons! {
     "RiFontSize" "RiListSettingsLine" "RiLoader2Line" "RiMarkPenLine" "RiMarkdownLine" "RiPencilLine" "RiQuillPenLine"
     "RiRssLine" "RiSave3Line" "RiShareLine" "RiSparkling2Line" "RiTranslate2" "RiUploadCloud2Line" "RiVoiceAiFill"
     "RxLineHeight" "RxSlider" "SiDuckduckgo" "SiGoogle" "TbArrowAutofitHeight" "TbArrowAutofitWidth"
-    "TbArrowBarToRight" "TbBoxMargin" "TbBrandBing" "TbCarouselHorizontal" "TbCarouselVertical" "TbColumns1"
+    "TbArrowBarToRight" "TbBoxMargin" "TbBrandBing" "TbCarouselHorizontal" "TbCarouselVertical" "RiArrowDownLine" "TbColumns1"
     "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "TbTextDirectionRtl" "ToastError" "ToastInfo"
     "Triangle" "VscLibrary" "VscSymbolColor" "WinClose" "WinMax" "WinMin" "WinRestore"
 }

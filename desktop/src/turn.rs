@@ -4,16 +4,18 @@
 use crate::{
     Readest,
     motion::{Bezier, curve, part},
-    reader::{Said, Shot},
+    reader::{Reader, Said, Shot},
     theme,
 };
-use gpui::{AnyElement, App, BoxShadow, Context, Corners, RenderImage, Window, canvas, div, point, prelude::*, px};
+use gpui::{AnyElement, App, BoxShadow, Context, Corners, RenderImage, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px};
 use readest_core::{
+    phone,
+    reader::Ask,
     section,
     style::Geometry,
     turn::{Flip, Sheet, curl, mirror},
 };
-use std::{fmt::Write, sync::Arc, time::Instant};
+use std::{collections::VecDeque, fmt::Write, sync::Arc, time::Instant};
 
 /// Readest's names for them.
 pub const STYLES: [(&str, &str); 4] = [("push", "Push"), ("slide", "Slide"), ("curl", "Page Curl"), ("flip", "Page Flip")];
@@ -27,18 +29,34 @@ const MOST: f32 = 2_500_000.;
 /// One page gives way to another.
 pub struct Turning {
     from: Arc<Shot>,
+    /// What is before and after it, as far as it is known. A turn by itself goes to what is shown since.
+    beside: [Option<Arc<Shot>>; 2],
+    goes: Goes,
+    /// How far it was when it was last seen: 1 is a page on, and -1 one back. And which way that is.
+    way: f32,
     forward: bool,
-    /// From the first frame on, so that none of it is missed.
-    begun: Option<Instant>,
     flip: Option<(Flip, Instant)>,
     /// The page that moves, and of a spread what is under it, which is on its back.
     sheets: Option<(Sheet, Sheet)>,
     frame: Option<Arc<RenderImage>>,
 }
 
+enum Goes {
+    /// By itself, on or back; from the first frame on, so that none of it is missed.
+    Alone(bool, Option<Instant>),
+    Held,
+    /// Let go of there, to there, in so many ms; and how much faster than that a throw made it, 0 to 1.
+    Settles(f32, f32, Instant, f32, f32),
+}
+
 impl Turning {
     pub fn new(from: Arc<Shot>, forward: bool) -> Self {
-        Self { from, forward, begun: None, flip: None, sheets: None, frame: None }
+        Self { from, beside: [None, None], goes: Goes::Alone(forward, None), way: 0., forward, flip: None, sheets: None, frame: None }
+    }
+
+    /// What a finger is about to pull into sight came.
+    pub fn found(&mut self, by: isize, page: Option<Arc<Shot>>) {
+        self.beside[usize::from(by > 0)] = page;
     }
 
     /// Lets go of the last picture made.
@@ -49,12 +67,51 @@ impl Turning {
     }
 }
 
-/// Readest lets the paper itself say when it lies.
-fn flip(turn: &mut Turning) -> (bool, f32) {
-    let (flip, last) = turn.flip.get_or_insert_with(|| (Flip::new(!turn.forward), Instant::now()));
-    let passed = last.elapsed().as_secs_f32();
-    *last = Instant::now();
-    (flip.advance(passed), 0.)
+/// A finger that slides over the page.
+pub struct Swipe {
+    /// Where it was put down, and since when.
+    from: (f32, f32),
+    since: Instant,
+    /// Up or down, not to a side; and then maybe with the ruler.
+    upright: bool,
+    ruler: bool,
+    /// How far it went, and how far that was when it was known to slide: to the right, or down.
+    far: f32,
+    before: f32,
+    /// Where it was in the last moments.
+    lately: VecDeque<(Instant, f32)>,
+    /// How far on another turn had the pages when this finger took them over.
+    caught: Option<f32>,
+}
+
+impl Swipe {
+    fn went(&mut self, by: f32) {
+        self.far += by;
+        self.lately.push_back((Instant::now(), self.far));
+        while self.lately.len() > 2 && self.lately[1].0.elapsed().as_millis() > 90 {
+            self.lately.pop_front();
+        }
+    }
+
+    /// Since it last moved, in ms.
+    fn rests(&self) -> f32 {
+        self.lately.back().map_or(f32::MAX, |l| l.0.elapsed().as_secs_f32() * 1000.)
+    }
+
+    /// How fast it goes, in px a ms, over the last 90 ms or between the last two places; not at all if it rests.
+    fn speed(&self, last: bool) -> f32 {
+        let from = if last { self.lately.len().checked_sub(2).and_then(|i| self.lately.get(i)) } else { self.lately.front() };
+        let (Some(from), Some(to)) = (from, self.lately.back()) else { return 0. };
+        if self.rests() > 80. { 0. } else { (to.1 - from.1) / ((to.0 - from.0).as_secs_f32() * 1000.).max(1.) }
+    }
+}
+
+fn in_out(t: f32) -> f32 {
+    if t < 0.5 { 2. * t * t } else { 1. - (1. - t) * (1. - t) * 2. }
+}
+
+fn out(t: f32) -> f32 {
+    1. - (1. - t) * (1. - t)
 }
 
 impl Readest {
@@ -65,45 +122,265 @@ impl Readest {
         s.animated && !self.theme.eink && !s.scrolled && self.reader.as_ref().is_some_and(|r| !r.fixed || r.page.as_ref().is_some_and(|p| whole(p)))
     }
 
-    /// The page area while one page gives way to another; none once the new one lies there.
-    pub fn render_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
-        let r = self.reader.as_mut()?;
-        let mut turn = r.turning.take()?;
-        let (to, width, fixed) = (r.page.clone()?, r.style.width, r.fixed);
+    /// A finger slides over a page that turns: to a side it takes the page with it, up it has the bars come or go.
+    pub fn swiped(&mut self, e: &ScrollEvent, (x, y): (f32, f32), at: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
+        let (follows, disabled) = (self.turns_pages(), self.settings.disable_swipe);
+        let push = self.settings.page_turn_style == "push";
+        let Some(r) = &mut self.reader else { return };
+        match e.touch_phase {
+            TouchPhase::Started => {
+                let upright = y != 0.;
+                if r.selection.is_some() || r.chosen.is_some() || r.over.is_some() || !upright && disabled {
+                    return;
+                }
+                let mut swipe = Swipe { from: at, since: Instant::now(), upright, ruler: upright && self.settings.reading_ruler_enabled && r.ruler.has(at.1), far: 0., before: x + y, lately: VecDeque::new(), caught: None };
+                swipe.went(x + y);
+                if !upright {
+                    r.hide_bars();
+                    let mut beside = [None, None];
+                    if let Some(turn) = r.turning.take() {
+                        // Pushed pages go on from where they are; others lie at once.
+                        if push && !r.fixed {
+                            let to = match turn.goes {
+                                Goes::Alone(on, _) => if on { 1. } else { -1. },
+                                Goes::Held => 0.,
+                                Goes::Settles(_, to, ..) => to,
+                            };
+                            swipe.caught = Some(turn.way - to);
+                            if to != 0. {
+                                beside[usize::from(to < 0.)] = Some(turn.from.clone());
+                            }
+                        }
+                        turn.end(window, cx);
+                    }
+                    if follows && let Some(from) = r.page.clone() {
+                        r.turning = Some(Turning { beside, goes: Goes::Held, ..Turning::new(from, (x > 0.) == r.rtl()) });
+                        // The one that comes into sight first.
+                        let first = if (x > 0.) == r.rtl() { 1 } else { -1 };
+                        r.ask(Ask::Peek(first));
+                        r.ask(Ask::Peek(-first));
+                    }
+                }
+                r.swipe = Some(swipe);
+            }
+            TouchPhase::Moved => {
+                let Some(swipe) = &mut r.swipe else { return };
+                swipe.went(if swipe.upright { y } else { x });
+                if swipe.ruler {
+                    let (from, to) = (swipe.from.1, swipe.from.1 + swipe.far);
+                    // Its middle goes where the finger is.
+                    let top = from - r.ruler.high() / 2.;
+                    self.drag_ruler((from, top), to);
+                    return cx.notify();
+                }
+                // As far down it is for a bookmark; not from the window's edge, where the system has its own.
+                if let Some(pulled) = &mut r.pulled {
+                    pulled.far = swipe.far;
+                } else if swipe.upright && swipe.far >= 18. && swipe.from.1 >= 10. && !self.settings.disable_pull_down_to_bookmark {
+                    if std::mem::take(&mut r.bars) {
+                        r.swipe = None;
+                    } else {
+                        r.pulled = Some(crate::page::Pulled::new(swipe.far, r.page.as_ref().is_some_and(|p| p.bookmarked)));
+                    }
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                // What it did doesn't roll on.
+                window.prevent_default();
+                let Some(swipe) = r.swipe.take() else { return };
+                let on_purpose = e.touch_phase == TouchPhase::Ended;
+                if swipe.ruler {
+                    self.ruler_dragged();
+                } else if let Some(pulled) = &mut r.pulled {
+                    if pulled.let_go() && on_purpose {
+                        r.ask(Ask::Bookmark);
+                    }
+                } else if swipe.upright {
+                    r.bars = swipe.far < -10. && !r.bars && on_purpose;
+                } else {
+                    self.swipe_ends(swipe, on_purpose);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// How far a finger has the page: 1 is a page on, and -1 one back.
+    fn pulled(&self, swipe: &Swipe) -> f32 {
+        let r = self.reader.as_ref().expect("an open book");
+        let (width, on) = (r.style.width, if r.rtl() { 1. } else { -1. });
+        match self.settings.page_turn_style.as_str() {
+            "push" if !r.fixed => (swipe.caught.unwrap_or(0.) + swipe.far * on / width).clamp(-1., 1.),
+            // What a page is known by to be pulled isn't seen; and it doesn't go the other way.
+            style => {
+                let way = swipe.before * on;
+                let hidden = if matches!(style, "push" | "slide") { swipe.before.abs() } else { 0. };
+                ((swipe.far * on * way.signum() - hidden) / width).clamp(0., 1.) * way.signum()
+            }
+        }
+    }
+
+    /// The finger is gone: the page goes on, or back, as Readest judges it.
+    pub fn swipe_ends(&mut self, swipe: Swipe, on_purpose: bool) {
+        let from = self.pulled(&swipe);
         let style = self.settings.page_turn_style.clone();
-        let begun = *turn.begun.get_or_insert_with(Instant::now);
-        let (moving, turned) = match style.as_str() {
-            "flip" if !to.spread => flip(&mut turn),
-            "curl" | "flip" => {
-                let t = part(begun, 0., 450.);
-                (t < 1., if t < 0.5 { 2. * t * t } else { 1. - (1. - t) * (1. - t) * 2. })
+        let Some(r) = &mut self.reader else { return };
+        let (width, on) = (r.style.width, if r.rtl() { 1. } else { -1. });
+        let (far, passed) = (swipe.far * on, swipe.since.elapsed().as_secs_f32() * 1000.);
+        let Some(turn) = &mut r.turning else {
+            // The page stayed where it was: only the whole of it counts.
+            let turns = if r.fixed { far.abs() > 30. && far.abs() / passed > 0.2 } else { far.abs() / passed >= 0.05 };
+            if turns && on_purpose {
+                // The page turned to is seen whole again.
+                if r.fixed && !r.style.settings.scrolled && r.page.as_ref().is_some_and(|p| p.zoom != 1.) {
+                    r.ask(Ask::Zoom(1., None));
+                    r.ask(Ask::Turn(far.signum() as isize));
+                    self.set(|s| s.zoom_level = 100.);
+                } else {
+                    r.ask(Ask::Turn(far.signum() as isize));
+                }
             }
-            "slide" => {
-                let t = part(begun, 0., 300.);
-                (t < 1., curve(SLIDE, t))
-            }
-            _ if fixed => {
-                let t = part(begun, 0., 240.);
-                (t < 1., curve(SETTLE, t))
+            return;
+        };
+        let way = swipe.before * on;
+        let there = |by: f32| turn.beside[usize::from(by > 0.)].is_some();
+        let (mut to, mut lasts, mut thrown) = (0., 300., 0.);
+        let boost = |speed: f32, least: f32, most: f32| ((speed.abs() - least) / (most - least)).clamp(0., 1.);
+        match style.as_str() {
+            "push" if !r.fixed => {
+                let speed = swipe.speed(true) * on;
+                let by_speed = speed * 2.;
+                let by_way = if far.abs() > width * 0.06 { far.signum() } else { 0. };
+                let more = if by_speed.abs() > by_way.abs() { by_speed } else { by_way };
+                // A page that was caught is judged from where it was going.
+                to = (if swipe.caught.is_some() { 0. } else { far / width } + 0.5 + more).floor().clamp(-1., 1.);
             }
             _ => {
-                let t = part(begun, 0., 300.);
-                (t < 1., 1. - (1. - t) * (1. - t))
+                let (part, speed) = ((far * way.signum() / width).clamp(0., 1.), swipe.speed(false) * on * way.signum());
+                let turns = if matches!(style.as_str(), "push" | "slide") { part + speed * 240. / width > 0.5 } else { far * way.signum() / passed > 0.3 || part > 0.5 };
+                if turns {
+                    to = way.signum();
+                }
+                let left = (to - from).abs();
+                match style.as_str() {
+                    "push" => lasts = (240. * left / (speed.abs() / 0.3).clamp(1., 2.)).max(60.),
+                    "slide" => {
+                        thrown = if speed * if turns { 1. } else { -1. } > 0. { boost(speed, 0.2, 1.) } else { 0. };
+                        lasts = 450. * left;
+                        if thrown > 0. {
+                            lasts = (lasts / (1. + thrown)).max(lasts.min(90.));
+                        }
+                    }
+                    _ => lasts = if speed.abs() > 0.3 { left * width / speed.abs() } else { 240. * left }.clamp(100., 240.),
+                }
+            }
+        }
+        if !on_purpose {
+            to = 0.;
+        }
+        if to != 0. && !there(to) {
+            // It is the book's end, or the finger was faster than the page.
+            r.turning = None;
+            return r.ask(Ask::Turn(to as isize));
+        }
+        if let Some((flip, _)) = &mut turn.flip {
+            flip.let_go(to != 0., swipe.rests() / 1000.);
+        }
+        turn.goes = Goes::Settles(from, to, Instant::now(), lasts, thrown);
+        if to != 0. {
+            let _ = r.asks.send(Ask::Turn(to as isize));
+        }
+    }
+
+    /// The page area while one page gives way to another; none once the new one lies there.
+    pub fn render_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
+        let held = self.reader.as_ref()?.swipe.as_ref().filter(|s| !s.upright).map(|s| (self.pulled(s), s.from.0));
+        let r = self.reader.as_mut()?;
+        let mut turn = r.turning.take()?;
+        let (shown, width, fixed) = (r.page.clone()?, r.style.width, r.fixed);
+        let style = self.settings.page_turn_style.clone();
+        let flips = style == "flip" && !shown.spread;
+        // On phones Readest has other times for what isn't pushed.
+        let (mut lasts, ease): (f32, fn(f32) -> f32) = match style.as_str() {
+            "curl" | "flip" if phone() => (240., |t| t),
+            "slide" if phone() => (450., in_out),
+            "curl" | "flip" => (450., in_out),
+            "slide" => (300., |t| curve(SLIDE, t)),
+            _ if fixed => (240., |t| curve(SETTLE, t)),
+            _ => (300., out),
+        };
+        let (mut moving, way) = match &mut turn.goes {
+            Goes::Alone(on, begun) => {
+                let t = part(*begun.get_or_insert_with(Instant::now), 0., lasts);
+                (t < 1., ease(t) * if *on { 1. } else { -1. })
+            }
+            Goes::Held => (true, held.map_or(0., |h| h.0)),
+            Goes::Settles(from, to, since, takes, thrown) => {
+                lasts = *takes;
+                let t = part(*since, 0., lasts);
+                let eased = match style.as_str() {
+                    "slide" => in_out(t) * (1. - *thrown / 3.) + (1. - (1. - t).powi(3)) * *thrown / 3.,
+                    "curl" | "flip" => t,
+                    _ => ease(t),
+                };
+                (t < 1., *from + (*to - *from) * eased)
             }
         };
-        if !moving {
+        if way != 0. {
+            turn.forward = way > 0.;
+        }
+        let (forward, from) = (turn.forward, turn.from.clone());
+        let alone = matches!(turn.goes, Goes::Alone(..));
+        let beside = if alone { Some(shown.clone()) } else { turn.beside[usize::from(forward)].clone() };
+        // Where nothing is, or isn't yet, nothing gives way.
+        let Some(to) = beside else {
+            if !matches!(turn.goes, Goes::Held) {
+                turn.end(window, cx);
+                return None;
+            }
+            self.reader.as_mut()?.turning = Some(turn);
+            return Some(vec![self.leaf(&from, cx).into_any_element()]);
+        };
+        if flips {
+            let (flip, last) = turn.flip.get_or_insert_with(|| {
+                let across = held.map_or(0.9, |h| if shown.rtl { 1. - h.1 / width } else { h.1 / width });
+                (if alone { Flip::new(!forward) } else { Flip::hold(!forward, across) }, Instant::now())
+            });
+            let passed = last.elapsed().as_secs_f32();
+            *last = Instant::now();
+            if matches!(turn.goes, Goes::Held) { flip.pull(way.abs(), passed) } else { moving = flip.advance(passed) }
+        }
+        turn.way = way;
+        let (there, around) = match turn.goes {
+            Goes::Alone(..) => (true, &to),
+            Goes::Held => (false, &from),
+            // The page gone to is told of in a moment.
+            Goes::Settles(_, end, since, ..) => (end == 0. || !Arc::ptr_eq(&shown, &from) || since.elapsed().as_secs() > 1, if end == 0. { &from } else { &to }),
+        };
+        if !moving && there {
             turn.end(window, cx);
             return None;
         }
-        window.request_animation_frame();
+        let turned = way.abs();
+        if !matches!(turn.goes, Goes::Held) {
+            window.request_animation_frame();
+        }
         let whole = |v: f32| px((v * window.scale_factor()).round() / window.scale_factor());
-        let (from, forward, rtl) = (turn.from.clone(), turn.forward, to.rtl);
+        let rtl = shown.rtl;
         let layers = match style.as_str() {
             "slide" => {
                 // The page that goes, or comes back, is over the other, with a shadow about it.
                 let ((under, over), away) = if forward { ((&to, &from), turned) } else { ((&from, &to), 1. - turned) };
                 let shadow = BoxShadow { color: gpui::black().opacity(0.35), offset: point(px(0.), px(0.)), blur_radius: px(24.), spread_radius: px(0.), inset: false };
-                vec![self.leaf(under, cx).into_any_element(), self.leaf(over, cx).left(whole(if rtl { width } else { -width } * away)).shadow(vec![shadow]).into_any_element()]
+                let over = self.leaf(over, cx).left(whole(if rtl { width } else { -width } * away));
+                let over = if phone() {
+                    // There it is only at the edge that is seen.
+                    let (dark, clear) = (linear_color_stop(gpui::black().opacity(0.35), 0.), linear_color_stop(gpui::black().opacity(0.), 1.));
+                    over.child(div().absolute().top_0().bottom_0().w(px(28.)).bg(linear_gradient(if rtl { 270. } else { 90. }, dark, clear)).map(|el| if rtl { el.left(px(-28.)) } else { el.left(px(width)) }))
+                } else {
+                    over.shadow(vec![shadow])
+                };
+                vec![self.leaf(under, cx).into_any_element(), over.into_any_element()]
             }
             "curl" | "flip" => {
                 let (moves, under) = if forward { (&from, &to) } else { (&to, &from) };
@@ -139,7 +416,8 @@ impl Readest {
                 let beside = |shot: &Arc<Shot>, x: f32| div().absolute().top_0().left(whole(x)).size_full().child(self.render_page(Some(shot.clone()), true)).into_any_element();
                 let mut layers: Vec<_> = self.textured(self.theme.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
                 layers.extend([beside(&from, way * width * turned), beside(&to, way * width * (turned - 1.))]);
-                layers.extend(self.render_around(&to, false));
+                layers.extend(self.render_around(around, false));
+                layers.extend(around.bookmarked.then(|| crate::page::ribbon().into_any_element()));
                 layers
             }
         };
@@ -217,5 +495,21 @@ impl Readest {
             let _ = write!(html, "<div>{}</div>{}<div style='text-align:right'>{}</div></div></div>", status.join(" "), zone, text(&place.unwrap_or_default()));
         }
         Some(html)
+    }
+}
+
+impl Reader {
+    /// Whether a finger slid far to a side, to the right, once it is gone.
+    pub fn slid(&mut self, e: &ScrollEvent, window: &mut Window) -> Option<bool> {
+        let ScrollDelta::Pixels(by) = e.delta else { return None };
+        if e.source != ScrollSource::Touch {
+            return None;
+        }
+        self.slides = if e.touch_phase == TouchPhase::Started { 0. } else { self.slides } + f32::from(by.x);
+        if e.touch_phase != TouchPhase::Ended {
+            return None;
+        }
+        window.prevent_default();
+        Some(std::mem::take(&mut self.slides)).filter(|far| far.abs() > 50.).map(|far| far > 0.)
     }
 }

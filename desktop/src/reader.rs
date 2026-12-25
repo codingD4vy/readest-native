@@ -17,8 +17,8 @@ use crate::{
 use futures::{StreamExt, channel::mpsc as news};
 use gpui::{
     Anchor, AnyElement, Bounds, ClipboardItem, Context, CursorStyle, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, SharedString, Stateful, Task,
-    Window, canvas, div, fill, point, prelude::*, px, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, ScrollSource, SharedString, Stateful, Task,
+    TouchPhase, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use readest_core::{
     epub::TocItem,
@@ -68,7 +68,7 @@ enum Did {
 pub struct Reader {
     pub book: Book,
     pub path: PathBuf,
-    asks: mpsc::Sender<Ask>,
+    pub asks: mpsc::Sender<Ask>,
     pub contents: Arc<Vec<TocItem>>,
     pub numbers: Arc<Vec<u64>>,
     /// Where chapters start, 0 to 1 through the book.
@@ -100,7 +100,7 @@ pub struct Reader {
     /// What is selected is looked up, or translated.
     pub over: Option<crate::lookup::Over>,
     /// Where a press began, and whether it became a drag.
-    press: Option<((f32, f32), bool)>,
+    pub press: Option<((f32, f32), bool)>,
     pressed: Option<Instant>,
     /// Where a hand that drags the page last was.
     hand: Option<(f32, f32)>,
@@ -127,6 +127,16 @@ pub struct Reader {
     way: Option<Way>,
     /// One page gives way to another.
     pub turning: Option<Turning>,
+    /// A finger slides over the page; and pulled it down for a bookmark.
+    pub swipe: Option<crate::turn::Swipe>,
+    pub pulled: Option<crate::page::Pulled>,
+    /// An end of what is selected, or of a highlight, is pulled along; maybe over a corner of the page. And whether a finger selected.
+    pub stretch: Option<crate::handles::Stretch>,
+    pub pinch: Option<crate::handles::Pinch>,
+    /// How far a finger slid to the right, over what is seen by itself.
+    pub slides: f32,
+    pub corner: Option<crate::handles::Corner>,
+    pub touched: bool,
     pub slide: Option<f32>,
     pub number: Option<Entity<Field>>,
     pub side: Side,
@@ -223,7 +233,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
+            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pulled: None, stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -288,7 +298,7 @@ impl Reader {
         }
     }
 
-    fn at(&self, p: Point<Pixels>) -> (f32, f32) {
+    pub fn at(&self, p: Point<Pixels>) -> (f32, f32) {
         let o = self.area.get().origin;
         (f32::from(p.x - o.x), f32::from(p.y - o.y))
     }
@@ -421,10 +431,19 @@ impl Readest {
             Tell::Read(_) => {}
             Tell::Glide(by) => r.glide.turn(by),
             Tell::Sample { voice, text, lang } => self.play_sample(voice, text, lang, cx),
+            Tell::Peek(by, page) => {
+                if let Some(turn) = &mut r.turning {
+                    turn.found(by, page.map(|p| Arc::from(*p)));
+                }
+            }
             Tell::Page(page) => {
                 crate::times::arrived();
+                if r.pinch.is_some() && r.page.as_ref().is_none_or(|p| p.zoom != page.zoom) {
+                    r.pinch = None;
+                }
                 let first = r.page.is_none();
-                if turns && page.turned != 0 && let Some(from) = r.page.clone() {
+                // One that a finger turned is on its way.
+                if turns && page.turned != 0 && r.turning.is_none() && let Some(from) = r.page.clone() {
                     r.turning = Some(Turning::new(from, page.turned > 0));
                 }
                 let here = r.page.as_ref().map(|p| (p.contents, p.number));
@@ -666,7 +685,7 @@ impl Readest {
         if r.fixed {
             let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
             let zoom = (if by == 0 { 1. } else { ((zoom + 0.1 * by as f32) * 10.).round() / 10. }).clamp(0.5, 5.);
-            r.ask(Ask::Zoom(zoom));
+            r.ask(Ask::Zoom(zoom, None));
             // The book is opened as large again.
             self.set(|s| s.zoom_level = zoom * 100.);
         } else {
@@ -707,7 +726,7 @@ impl Readest {
     }
 
     /// Does to what is selected what the reader set to be done at once.
-    fn quick_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn quick_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let s = &self.settings;
         let Some(action) = s.annotation_quick_action.clone().filter(|_| s.enable_annotation_quick_actions) else { return };
         let Some(r) = self.reader.as_mut().filter(|r| r.selection.is_some()) else { return };
@@ -799,7 +818,11 @@ impl Readest {
             // Let go of outside of the window.
             return if e.pressed_button == Some(MouseButton::Left) { self.draw_to(to, cx) } else { self.draw_done(cx) };
         }
-        let near = r.press.is_none() && (to.1 < HEADER || to.1 > r.style.height - FOOTER);
+        if r.stretch.is_some() {
+            return;
+        }
+        // On phones, and in windows as narrow, only a tap has the bars come.
+        let near = !self.slim && !readest_core::phone() && r.press.is_none() && (to.1 < HEADER || to.1 > r.style.height - FOOTER);
         if near != r.near {
             r.near = near;
             cx.notify();
@@ -809,7 +832,7 @@ impl Readest {
         }
         let Some((from, dragging)) = &mut r.press else { return };
         if e.pressed_button != Some(MouseButton::Left) {
-            r.press = None;
+            (r.press, r.corner) = (None, None);
             return;
         }
         *dragging |= (from.0 - to.0).hypot(from.1 - to.1) > 4.;
@@ -821,7 +844,12 @@ impl Readest {
                 r.drag(from, to);
                 return cx.notify();
             }
+            r.touched = false;
             r.ask(Ask::Select { from, to });
+            if r.note().is_none() && (from.0 - to.0).hypot(from.1 - to.1) > 10. {
+                r.note_corner(to);
+                cx.notify();
+            }
         }
     }
 
@@ -844,14 +872,11 @@ impl Readest {
             return self.draw_done(cx);
         }
         let (press, since) = (r.press.take(), r.pressed.take());
+        r.corner = None;
         if let Some((_, true)) = press {
-            // The last of what was selected is on its way.
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(40)).await;
-                let _ = this.update_in(cx, |this, window, cx| this.quick_action(window, cx));
-            })
-            .detach();
+            self.selected(window, cx);
         }
+        let Some(r) = &mut self.reader else { return };
         if let Some((at, false)) = press {
             if r.selection.is_some() || r.chosen.is_some() {
                 r.close_popups();
@@ -864,7 +889,7 @@ impl Readest {
         cx.notify();
     }
 
-    fn wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn wheel(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let command = e.modifiers.secondary(cx);
         let Some(r) = &mut self.reader else { return };
         let (x, y) = match e.delta {
@@ -874,6 +899,15 @@ impl Readest {
         let on_note = r.note().map(|n| n.frame.contains(r.at(e.position).0, r.at(e.position).1));
         if on_note == Some(false) {
             return;
+        }
+        let touch = e.source == ScrollSource::Touch;
+        if touch && r.pinch.is_some() {
+            return;
+        }
+        let at = r.at(e.position);
+        // The ruler goes with a finger that begins on it.
+        if touch && on_note.is_none() && (r.swipe.is_some() || e.touch_phase == TouchPhase::Started && y != 0. && self.settings.reading_ruler_enabled && r.ruler.has(at.1)) {
+            return self.swiped(e, (x, y), at, window, cx);
         }
         // Pages that are to be seen whole come one at a time.
         let whole = r.fixed && r.style.settings.whole_pages() && r.page.as_ref().is_some_and(|p| p.zoom <= 1.);
@@ -886,6 +920,11 @@ impl Readest {
                 cx.notify();
             }
             return;
+        }
+        // A page larger than the window turns only once a finger pulls it past its edge.
+        let past = r.page.as_ref().is_none_or(|p| if x < 0. { p.aside >= p.beyond.0 - 1. } else { p.aside <= 1. });
+        if touch && (whole || !r.roams() || e.touch_phase == TouchPhase::Started && x != 0. && past) {
+            return self.swiped(e, (x, y), at, window, cx);
         }
         // Over a PDF larger than the window it moves that, until its end.
         let page = r.page.clone();
@@ -935,7 +974,7 @@ impl Readest {
         let menu = matches!(self.menu, Some(Menu::Page));
         let drawing = r.drawing.is_some();
         let bars = !drawing && (r.near || r.bars || menu || r.slide.is_some() || r.number.is_some());
-        let selecting = r.press.is_some_and(|p| p.1);
+        let selecting = r.press.is_some_and(|p| p.1) || r.stretch.is_some();
         let (shown, fades) = self.reader.as_mut().expect("an open book").shown.show(bars);
         if fades && !t.eink {
             window.request_animation_frame();
@@ -943,13 +982,15 @@ impl Readest {
         let shown = if t.eink { if bars { 1. } else { 0. } } else { shown };
         let card = self.render_card(shown, window, cx).filter(|_| !drawing);
         let turn = self.render_turn(window, cx);
+        let pulled = self.render_pulled(window);
+        let handles = self.render_handles(window, cx);
         let shot = self.reader.as_ref().and_then(|r| r.page.clone());
         let layers = turn.unwrap_or_else(|| {
             let mut layers: Vec<AnyElement> = self.textured(t.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
             layers.push(self.render_page(shot.clone(), false).into_any_element());
             layers.extend(self.render_ruler(window, cx));
             layers.extend(shot.iter().filter(|_| shown < 1.).flat_map(|shot| self.render_around(shot, true)));
-            layers.extend(shot.iter().filter(|p| p.bookmarked).map(|_| crate::page::ribbon().into_any_element()));
+            layers.extend(shot.iter().filter(|p| p.bookmarked && !bars && pulled.is_none()).map(|_| crate::page::ribbon().into_any_element()));
             layers
         });
         let footer = match shown > 0. {
@@ -985,9 +1026,17 @@ impl Readest {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::grab))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::wheel))
+            .on_pinch(cx.listener(Self::pinched))
+            // What is drawn takes a finger for a pen.
+            .when(drawing, |el| el.child(ui::finger()))
             .on_hover(cx.listener(Self::left))
-            .children(layers)
+            .child(self.hears_hold(cx))
+            .map(|el| match pulled {
+                Some((down, band)) => el.child(div().absolute().top(px(down)).left_0().size_full().children(layers)).children(band),
+                None => el.children(layers),
+            })
             .children(self.render_bubbles(cx))
+            .children(handles)
             .children(self.render_footnote(cx))
             .when(!selecting, |el| el.children(self.render_popup(cx)))
             .children(self.render_over(window, cx))

@@ -3,6 +3,7 @@
 use crate::{
     Readest,
     field::{Field, Typed},
+    motion::{Fade, part},
     reader::Shot,
     theme::{self, COLORS, Theme},
     ui::{self, Raised, icon},
@@ -16,7 +17,7 @@ use readest_core::{
     section::Rect,
     turn::Sheet,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 
 const WIDE: f32 = 300.;
 const HIGH: f32 = 44.;
@@ -42,28 +43,69 @@ pub fn mark(style: &str, color: Hsla, opacity: f32, r: Bounds<Pixels>, window: &
     }
 }
 
+const RIBBON: f32 = 44.;
+
 /// The bookmark at the page's top right.
 pub fn ribbon() -> impl IntoElement {
+    ribbon_of(RIBBON, true)
+}
+
+/// One this long; only its outline is there where none is.
+fn ribbon_of(high: f32, there: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        |b, _, window, _| {
-            let at = |x: f32, y: f32| b.origin + point(b.size.width * x, b.size.height * y);
-            let mut path = PathBuilder::fill();
-            path.move_to(at(0., 0.));
-            for (x, y) in [(1., 0.), (1., 1.), (0.5, 0.78), (0., 1.)] {
-                path.line_to(at(x, y));
+        move |b, _, window, _| {
+            let mut path = if there { PathBuilder::fill() } else { PathBuilder::stroke(px(2.)) };
+            let notch = high - (RIBBON * 0.22).round();
+            path.move_to(b.origin);
+            for (x, y) in [(24., 0.), (24., high), (12., notch), (0., high)] {
+                path.line_to(b.origin + point(px(x), px(y)));
             }
             path.close();
             if let Ok(path) = path.build() {
-                window.paint_path(path, theme::hsla(0xf44336));
+                window.paint_path(path, if there { theme::hsla(0xf44336) } else { gpui::white().opacity(0.9) });
             }
         },
     )
     .absolute()
     .top_0()
     .right_0()
-    .w(px(25.))
-    .h(px(44.))
+    .w(px(24.))
+    .h(px(high))
+}
+
+/// The page is pulled down, for a bookmark.
+pub struct Pulled {
+    pub far: f32,
+    /// It had one when that began.
+    had: bool,
+    /// The arrow turns over once it is far enough.
+    over: Fade,
+    /// Let go of, and on its way back.
+    since: Option<Instant>,
+}
+
+impl Pulled {
+    pub fn new(far: f32, had: bool) -> Self {
+        Self { far, had, over: Fade::new(200.), since: None }
+    }
+
+    /// How far the page follows: as the finger goes, and less the further that is.
+    fn down(&self) -> f32 {
+        let far = self.far.max(0.);
+        let back = self.since.map_or(0., |s| 1. - (1. - part(s, 0., 250.)).powi(3));
+        (far.min(120.) + (far - 120.).max(0.) * 0.35) * (1. - back)
+    }
+
+    fn enough(&self) -> bool {
+        self.far >= 100.
+    }
+
+    /// Whether that was far enough.
+    pub fn let_go(&mut self) -> bool {
+        self.since = Some(Instant::now());
+        self.enough()
+    }
 }
 
 /// The arrow between a popup and what it is for: under the popup when that is above.
@@ -216,7 +258,7 @@ fn quad(r: &Rect, origin: Point<Pixels>) -> Bounds<Pixels> {
 }
 
 /// A picture's place at its own size: while the window is resized the last page stays sharp, not stretched.
-fn whole(tile: &Tile<Arc<RenderImage>>, origin: Point<Pixels>, window: &Window) -> Bounds<Pixels> {
+pub fn whole(tile: &Tile<Arc<RenderImage>>, origin: Point<Pixels>, window: &Window) -> Bounds<Pixels> {
     let pixels = tile.image.size(0);
     let own = |v: gpui::DevicePixels| px(i32::from(v) as f32 / window.scale_factor());
     Bounds::new(quad(&tile.rect, origin).origin, size(own(pixels.width), own(pixels.height)))
@@ -288,6 +330,7 @@ impl Readest {
         let marks = self.marks(page.as_deref());
         let lines = r.drawing.as_ref().map(|d| d.over(&self.settings, r.style.width).0).unwrap_or_default();
         let below = px(readest_core::style::Geometry::band_below(&r.style.settings));
+        let pinch = r.pinch.as_ref().filter(|p| p.meant && !moves).map(|p| p.clone());
         let tint = self.ruler_tint();
         canvas(|_, _, _| (), move |bounds, _, window, _| {
             if !moves {
@@ -298,6 +341,16 @@ impl Readest {
             // A strip goes under the line above it, and the one below if that has its own room.
             let top = px(page.strip.unwrap_or(0.));
             let seen = Bounds::new(origin + point(px(0.), top), size(bounds.size.width, bounds.size.height - top - if page.strip.is_some() { below } else { px(0.) }));
+            if let Some(pinch) = &pinch {
+                // As it was, but as large as it is to be; what is marked on it comes back with the new one.
+                return within(seen, window, |window| {
+                    for tile in &page.tiles {
+                        let place = pinch.place(whole(tile, origin, window), origin);
+                        window.paint_quad(fill(place, tile.paper.map_or(gpui::white(), |[r, g, b]| theme::hsla(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)))));
+                        let _ = window.paint_image(place, place, Corners::default(), tile.image.clone(), 0, false);
+                    }
+                });
+            }
             within(seen, window, |window| {
                 let last = page.tiles.len().saturating_sub(1);
                 for (i, tile) in page.tiles.iter().enumerate() {
@@ -332,6 +385,47 @@ impl Readest {
             crate::times::shown();
         })
         .size_full()
+    }
+
+    /// How far down the page is pulled, and what shows above it.
+    pub fn render_pulled(&mut self, window: &mut Window) -> Option<(f32, Vec<AnyElement>)> {
+        let eink = self.theme.eink;
+        let r = self.reader.as_mut()?;
+        let pulled = r.pulled.as_mut()?;
+        let (down, enough) = (pulled.down(), pulled.enough());
+        if pulled.since.is_some() && (down < 0.5 || eink) {
+            r.pulled = None;
+            return None;
+        }
+        let (over, turns) = pulled.over.show(enough);
+        if turns || pulled.since.is_some() {
+            window.request_animation_frame();
+        }
+        // On e-ink nothing moves.
+        if eink {
+            return None;
+        }
+        let says = match (pulled.had, enough) {
+            (true, true) => "Release to remove bookmark",
+            (true, false) => "Pull down to remove bookmark",
+            (false, true) => "Release to add bookmark",
+            (false, false) => "Pull down to add bookmark",
+        };
+        let hint = div()
+            .absolute()
+            .right(px(48.))
+            // Just above the page, until there is room.
+            .top(px((down - 26.).min(12.)))
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(14.))
+            .text_color(gpui::white().opacity(0.9))
+            .child(icon("RiArrowDownLine", 14., gpui::white().opacity(0.9)).with_transformation(gpui::Transformation::rotate(gpui::percentage(over / 2.))))
+            .child(says);
+        let band = div().absolute().top_0().left_0().right_0().h(px(down)).overflow_hidden().bg(theme::hsla(0x6c717a)).child(hint);
+        Some((down, vec![band.into_any_element(), ribbon_of(down.max(RIBBON), pulled.had != enough).into_any_element()]))
     }
 
     /// The note over the page.
@@ -504,11 +598,11 @@ impl Readest {
     }
 
     /// The tools for a selection as the reader has them, each with whether a line is before it.
-    fn tools(&self, marked: bool) -> Vec<(&'static Tool, bool)> {
+    fn tools(&self) -> Vec<(&'static Tool, bool)> {
         let (mut out, mut line): (Vec<(&'static Tool, bool)>, bool) = (Vec::new(), false);
         for item in &self.settings.annotation_toolbar_items {
             line |= item == "separator";
-            if let Some(tool) = TOOLS.iter().find(|t| t.id == *item && !(marked && t.id == "tts") && !out.iter().any(|o| o.0.id == t.id)) {
+            if let Some(tool) = TOOLS.iter().find(|t| t.id == *item && !out.iter().any(|o| o.0.id == t.id)) {
                 let starts = std::mem::take(&mut line) && !out.is_empty();
                 out.push((tool, starts));
             }
@@ -532,7 +626,12 @@ impl Readest {
             "proofread" => self.proofread_selection(window, cx),
             "shareqr" => self.show_code(cx),
             "translate" => self.translate_selection(cx),
-            "tts" => self.speak(true, cx),
+            "tts" => {
+                if let Some(id) = self.reader.as_ref().and_then(|r| r.shown()).map(|h| h.id.clone()) {
+                    self.ask(Ask::SelectMark(id));
+                }
+                self.speak(true, cx)
+            }
             _ => {}
         }
     }
@@ -558,22 +657,25 @@ impl Readest {
         let up = above > height - below;
         let anchor = if up { first } else { last };
         let middle = (anchor.x + anchor.width / 2.).clamp(16., (width - 16.).max(16.));
-        let tools = self.tools(shown.is_some());
+        let tools = self.tools();
         let lines = tools.iter().filter(|t| t.1).count() as f32;
         let small = r.writing.is_none() && !shown.is_some_and(|h| r.reading && !h.note.is_empty());
         // Those that don't fit in one row go on in more.
         let rows = if small { grid(tools.len()).0 } else { 1 };
         let columns = grid(tools.len()).1;
-        let wide = if small { (columns as f32 * 44. + if rows > 1 { 0. } else { lines * 12. }).clamp(242., WIDE) } else { WIDE };
-        let high = HIGH * rows as f32;
-        let left = (middle - wide / 2.).clamp(10., (width - wide - 10.).max(10.));
+        // Larger in windows as wide as a tablet or less.
+        let aside = ui::big(10.);
+        let most = ui::big(WIDE).min(width - 2. * aside);
+        let wide = if small { (ui::big(44.) * columns as f32 + if rows > 1 { 0. } else { ui::big(12.) * lines }).max(ui::big(236.)).min(most) } else { most };
+        let high = ui::big(HIGH) * rows as f32;
+        let left = (middle - wide / 2.).clamp(aside, (width - wide - aside).max(aside));
         let back = popup_color(&t);
         let line = t.faint(0.2);
         let reading = shown.filter(|h| r.reading && !h.note.is_empty());
         let inside = if let Some(field) = &r.writing {
             let blue = theme::hsla(0x3b82f6);
             card(back, line, &t)
-                .h(px(EDITOR))
+                .h(px(ui::big(EDITOR)))
                 .p_4()
                 .flex()
                 .flex_col()
@@ -608,7 +710,7 @@ impl Readest {
                 }
                 let id = tool.id;
                 let button = if marked && id == "highlight" {
-                    ui::button("RiDeleteBinLine", 20., "Delete Highlight", &t).rounded_md().bg(t.base200).on_click(cx.listener(|this, _, _, cx| {
+                    ui::button("RiDeleteBinLine", 20., "Delete Highlight", &t).rounded_md().on_click(cx.listener(|this, _, _, cx| {
                         if let Some(r) = &mut this.reader
                             && let Some(id) = r.chosen.take()
                         {
@@ -622,7 +724,7 @@ impl Readest {
                 buttons.push(button.into_any_element());
             }
             if rows == 1 {
-                card(back, line, &t).h(px(HIGH)).px_2().flex().items_center().justify_between().children(buttons)
+                card(back, line, &t).h(px(ui::big(HIGH))).px_2().flex().items_center().justify_between().children(buttons)
             } else {
                 let cell = ((wide - 18.) / columns as f32).floor();
                 let cells = buttons.into_iter().zip(&tools).enumerate().map(|(i, (b, tool))| {
@@ -639,11 +741,11 @@ impl Readest {
             self.render_options(&style, &color, back, line, cx)
         });
         let triangle = arrow(up, back).left(px(middle - left - 7.));
-        let popup = div().absolute().left(px(left)).w(px(wide)).flex().flex_col().gap(px(7.));
+        let popup = div().absolute().left(px(left)).w(px(wide)).flex().flex_col().gap(px(ui::big(7.) + 1.));
         Some(if up {
             popup.bottom(px(height - above)).children(options).child(inside).child(triangle.bottom(px(-6.))).into_any_element()
         } else {
-            popup.top(px((below + 6.).min((height - high - 10.).max(0.)))).child(inside).children(options).child(triangle.top(px(-6.))).into_any_element()
+            popup.top(px((below + 6.).min((height - high - aside).max(0.)))).child(inside).children(options).child(triangle.top(px(-6.))).into_any_element()
         })
     }
 
@@ -654,7 +756,7 @@ impl Readest {
             let on = name == style;
             let own = if on { color.to_owned() } else { self.settings.highlight_styles.get(name).cloned().unwrap_or_else(|| "yellow".into()) };
             let shade = theme::highlight(&own);
-            let letter = div().size_4().flex().items_center().justify_center().text_size(px(16.)).line_height(px(16.)).child("A");
+            let letter = div().size(px(ui::big(16.))).flex().items_center().justify_center().text_size(px(16.)).line_height(px(16.)).child("A");
             div()
                 .id(name)
                 .role(gpui::Role::Button)
@@ -663,7 +765,7 @@ impl Readest {
                     "underline" => "Underline",
                     _ => "Squiggly",
                 })
-                .size(px(30.))
+                .size(px(ui::big(30.)))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -676,7 +778,7 @@ impl Readest {
                     letter.rounded(px(2.)).bg(shade).text_color(theme::hsla(0x1f2937))
                 } else {
                     let under = canvas(|_, _, _| (), move |b, _, window, _| mark(name, shade, 1., b, window));
-                    letter.relative().child(under.absolute().inset_0())
+                    letter.relative().child(under.absolute().top_0().h_full().left(px(ui::big(8.) - 5.5)).w(px(11.)))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.restyle(name, &own, cx)))
         });
@@ -687,21 +789,21 @@ impl Readest {
                 .id(name)
                 .role(gpui::Role::Button)
                 .aria_label(name)
-                .size_4()
+                .size(px(ui::big(16.)))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_full()
                 .bg(theme::highlight(name))
                 .cursor_pointer()
-                .when(on, |el| el.child(icon("FaCheck", 9., theme::hsla(0x171717))))
+                .when(on, |el| el.child(icon("FaCheck", ui::big(10.), theme::hsla(0x171717))))
                 .on_click(cx.listener(move |this, _, _, cx| this.restyle(&style, name, cx)))
         });
         let own = self.settings.user_highlight_colors.iter().enumerate().map(|(i, c)| {
             let (on, style, hex) = (c.hex == color, style.clone(), c.hex.clone());
             let el = div().id(("own", i)).role(gpui::Role::Button).aria_label(c.label.clone().unwrap_or_else(|| hex.clone()));
-            el.size_4().flex_none().flex().items_center().justify_center().rounded_full().bg(theme::highlight(&hex)).cursor_pointer()
-                .when(on, |el| el.child(icon("FaCheck", 9., theme::hsla(0x171717))))
+            el.size(px(ui::big(16.))).flex_none().flex().items_center().justify_center().rounded_full().bg(theme::highlight(&hex)).cursor_pointer()
+                .when(on, |el| el.child(icon("FaCheck", ui::big(10.), theme::hsla(0x171717))))
                 .on_click(cx.listener(move |this, _, _, cx| this.restyle(&style, &hex, cx)))
         });
         let own: Vec<_> = own.collect();
@@ -710,8 +812,8 @@ impl Readest {
             .flex()
             .items_center()
             .justify_between()
-            .child(div().flex().gap_2().children(styles))
-            .child(div().h(px(30.)).px_2().flex().items_center().gap(px(6.)).rounded_full().border_1().border_color(line).bg(back).id("colors").max_w(px(178.)).overflow_x_scroll().children(colors).children(own))
+            .child(div().flex().gap(px(ui::big(8.))).children(styles))
+            .child(div().h(px(ui::big(30.))).px(px(ui::big(8.))).flex().items_center().gap(px(ui::big(6.))).rounded_full().border_1().border_color(line).bg(back).id("colors").max_w(px(ui::big(178.))).overflow_x_scroll().children(colors).children(own))
     }
 }
 

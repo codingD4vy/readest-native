@@ -376,7 +376,14 @@ impl Readest {
                         cx.notify();
                     }
                 }))
-                .child(picture)
+                .on_pinch(cx.listener(|this, e: &gpui::PinchEvent, window, cx| {
+                    let by = 1. + e.delta;
+                    if let Some(v) = this.viewer() {
+                        (v.held, v.moved) = (None, e.phase != gpui::TouchPhase::Ended);
+                    }
+                    this.viewer_zoom(move |s| s * by, Some(e.position), window, cx);
+                }))
+                .child(picture.when(v.scale > 1., |el| el.child(crate::ui::finger())))
                 .children(controls)
                 .when(label && at > 0, |el| el.child(beside(true, cx)))
                 .when(label && at + 1 < of, |el| el.child(beside(false, cx)))

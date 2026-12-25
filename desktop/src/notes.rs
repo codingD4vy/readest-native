@@ -12,7 +12,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, Bounds, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, HighlightStyle, Hsla, ListAlignment, ListOffset, ListState, SharedString,
-    Stateful, StyledText, Window, canvas, div, fill, list, point, prelude::*, px, size,
+    Stateful, StyledText, TouchPhase, Window, canvas, div, fill, list, point, prelude::*, px, size,
 };
 use readest_core::{
     cfi,
@@ -523,11 +523,20 @@ impl Readest {
                 div().absolute().top_0().left_0().right_0().py_2().map(|el| if editable { el.child(when).child(buttons) } else { el.flex().items_center().child(when.flex_1()).child(buttons) }),
             )
         });
-        let (go, over) = (id.clone(), id);
+        let (go, over, held, this) = (id.clone(), id.clone(), id, cx.entity().downgrade());
         card.cursor_pointer()
             .hover(move |s| s.bg(t.base300.opacity(if current { 1. } else { 0.55 })))
             .child(div().flex().items_start().gap_2().child(lead).child(said))
             .children(foot)
+            .child(ui::held(move |e, _, cx| {
+                // A finger that rests on it has its buttons come.
+                e.phase == TouchPhase::Started && this.update(cx, |this, cx| {
+                    if let Some(r) = &mut this.reader {
+                        r.side.notes.over = Some(held.clone());
+                    }
+                    cx.notify();
+                }).is_ok()
+            }))
             .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                 if let Some(r) = &mut this.reader {
                     let now = &mut r.side.notes.over;

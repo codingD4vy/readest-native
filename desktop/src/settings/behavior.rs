@@ -7,6 +7,7 @@ use crate::{
     ui::{self, Raised, card, heading},
 };
 use gpui::{Context, Div, Role, Window, div, prelude::*, px};
+use readest_core::phone;
 
 /// What can happen to text as soon as it is selected, by Readest's names: its label, its icon, and
 /// what a message says when it is chosen.
@@ -30,14 +31,16 @@ impl Readest {
         if fixed {
             scroll.push(self.number_if(s.scrolled, "Overlap Pixels", s.scrolling_overlap, 10., (0., 200.), cx, |s, v| s.scrolling_overlap = v));
         }
+        let tap = |on_phones: &'static str, else_: &'static str| if phone() { on_phones } else { else_ };
         let mut pages = vec![
-            self.toggle("Click to Paginate", !s.disable_click, cx, |s, on| s.disable_click = !on),
-            self.toggle_if(!s.disable_click, "Click Both Sides", s.fullscreen_click_area, cx, |s, on| s.fullscreen_click_area = on),
-            self.toggle_if(!s.disable_click && !s.fullscreen_click_area, "Swap Click Sides", s.swap_click_area, cx, |s, on| s.swap_click_area = on),
-            self.toggle("Disable Double Click", s.disable_double_click, cx, |s, on| s.disable_double_click = on),
+            self.toggle(tap("Tap to Paginate", "Click to Paginate"), !s.disable_click, cx, |s, on| s.disable_click = !on),
+            self.toggle("Swipe to Paginate", !s.disable_swipe, cx, |s, on| s.disable_swipe = !on),
+            self.toggle_if(!s.disable_click, tap("Tap Both Sides", "Click Both Sides"), s.fullscreen_click_area, cx, |s, on| s.fullscreen_click_area = on),
+            self.toggle_if(!s.disable_click && !s.fullscreen_click_area, tap("Swap Tap Sides", "Swap Click Sides"), s.swap_click_area, cx, |s, on| s.swap_click_area = on),
+            self.toggle(tap("Disable Double Tap", "Disable Double Click"), s.disable_double_click, cx, |s, on| s.disable_double_click = on),
         ];
         if self.reader.is_some() && !fixed {
-            pages.push(self.choice("Open Images", &s.image_viewer_gesture, options([("tap", "Click"), ("longPress", "Long Press")]), cx, |s, v| s.image_viewer_gesture = v));
+            pages.push(self.choice("Open Images", &s.image_viewer_gesture, options([("tap", tap("Tap", "Click")), ("longPress", "Long Press")]), cx, |s, v| s.image_viewer_gesture = v));
         }
         pages.extend([
             self.toggle("Show Page Navigation Buttons", s.show_pagination_buttons, cx, |s, on| s.show_pagination_buttons = on),
@@ -55,6 +58,7 @@ impl Readest {
             .child(card([self.leads("Keyboard Shortcuts", "Customize keyboard and mouse controls", cx, super::Sub::Shortcuts)], t))
             .child(heading("Annotation Tools", t))
             .child(card([
+                self.toggle("Pull-Down to Bookmark", !s.disable_pull_down_to_bookmark, cx, |s, on| s.disable_pull_down_to_bookmark = !on),
                 self.toggle("Enable Quick Actions", quick, cx, |s, on| s.enable_annotation_quick_actions = on),
                 self.choice_if(quick, "Quick Action", s.annotation_quick_action.as_deref().unwrap_or_default(), actions, cx, |s, v| {
                     s.annotation_quick_action = Some(v).filter(|v| !v.is_empty());

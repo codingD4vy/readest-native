@@ -19,6 +19,19 @@
              {
                  line_wrapper.truncate_wrapped_line(
                      text.clone(),
+--- gpui/src/gestures.rs
++++ gpui/src/gestures.rs
+@@ -1023,6 +1023,10 @@
+         };
+     }
+ 
++    pub(crate) fn stop_momentum(&mut self) {
++        self.momentum = None;
++    }
++
+     pub(crate) fn has_momentum(&self) -> bool {
+         self.momentum.is_some()
+     }
 --- gpui/src/text_system/line_layout.rs
 +++ gpui/src/text_system/line_layout.rs
 @@ -448,7 +448,8 @@
@@ -42,3 +55,40 @@
                      if let (None, Some(first_nw)) = (indent, first_non_whitespace_ix) {
                          indent = Some(
                              Self::MAX_INDENT.min(first_nw.saturating_sub(last_wrap_ix) as u32),
+--- gpui/src/window.rs
++++ gpui/src/window.rs
+@@ -6867,7 +6867,13 @@
+             RecognizedTouchGesture::Scroll(scroll_wheel) => {
+                 self.mouse_position = scroll_wheel.position;
+                 cx.propagate_event = true;
++                self.default_prevented = false;
+                 self.dispatch_mouse_event(&scroll_wheel, cx);
++                // What a swipe turned or put away doesn't roll on.
++                if self.default_prevented && scroll_wheel.touch_phase == crate::TouchPhase::Ended {
++                    self.touch_gestures.stop_momentum();
++                }
++                self.leave_mouse();
+             }
+             RecognizedTouchGesture::Tap { down, up } => {
+                 self.mouse_position = up.position;
+@@ -6875,6 +6881,7 @@
+                 self.dispatch_mouse_event(&down, cx);
+                 cx.propagate_event = true;
+                 self.dispatch_mouse_event(&up, cx);
++                self.leave_mouse();
+             }
+             RecognizedTouchGesture::TouchDrag(touch_drag) => {
+                 self.mouse_position = touch_drag.start_position;
+@@ -6915,6 +6922,12 @@
+         }
+     }
+ 
++    /// A finger that is gone hovers over nothing.
++    pub fn leave_mouse(&mut self) {
++        self.mouse_position = point(px(-1.), px(-1.));
++        self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position);
++    }
++
+     fn schedule_long_press_timer(&mut self, cx: &mut App) {
+         self.long_press_timer.take();
+         let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {

@@ -47,6 +47,8 @@ pub enum Ask {
     Style(Box<PageStyle>),
     /// Screens on (1) or back (-1).
     Turn(isize),
+    /// The screen after the one shown (1), or before it (-1), for a finger that pulls it into sight.
+    Peek(isize),
     /// All highlights go.
     ClearNotes,
     /// Notes of another copy of the book, or of another app.
@@ -86,12 +88,21 @@ pub enum Ask {
     Forward,
     /// A PDF larger than the window: moves over it.
     Scroll(f32, f32),
-    /// A PDF's size, 1 where it fits the window.
-    Zoom(f32),
+    /// A PDF's size, 1 where it fits the window. What was at the first of these points is then at the other.
+    Zoom(f32, Option<[(f32, f32); 2]>),
     /// For what this voice is to be tried with.
     Sample(String),
     Select { from: (f32, f32), to: (f32, f32) },
     SelectWord(f32, f32),
+    /// The text of this highlight is selected.
+    SelectMark(String),
+    /// A finger rests on a point: the word there is selected, or a picture is seen by itself, or what to do with it is offered.
+    Hold(f32, f32),
+    /// The end of what is selected (or its start), or of this highlight, is pulled to a point: over whole words when a
+    /// finger still rests from selecting the first, on whichever side. `done` once it is let go of.
+    Stretch { id: Option<String>, end: bool, to: (f32, f32), words: bool, done: bool },
+    /// A turn that what is selected goes on over.
+    TurnSelecting(isize),
     Deselect,
     Tap(f32, f32),
     /// The pointer is here, with nothing pressed.
@@ -160,6 +171,8 @@ pub enum Tell<P> {
     /// The page number of each contents entry, and how far through the book chapters start.
     Numbers { contents: Vec<u64>, ticks: Vec<f64> },
     Page(Box<Page<P>>),
+    /// None where the book ends.
+    Peek(isize, Option<Box<Page<P>>>),
     /// The strip is to be moved this far, in a while: a turn, where those are animated.
     Glide(f32),
     /// A picture or a table is to be seen by itself.
@@ -255,6 +268,8 @@ pub struct Page<P> {
     /// How much of a PDF's page is out of the window across and down, and how much of that above it.
     pub beyond: (f32, f32),
     pub above: f32,
+    /// And how much of it is to the left of what is seen.
+    pub aside: f32,
     /// That strip goes from left to right.
     pub sideways: bool,
     /// It was turned to: from the page before it (1) or the one after (-1).
@@ -452,6 +467,8 @@ struct Reader<'a, P> {
     /// Whether the strip was scrolled, and where to isn't noted yet.
     moving: bool,
     selected: Option<Part>,
+    /// What is stretched, as it was before that.
+    fixed: Option<Part>,
     found: Option<Part>,
     /// All that a search found, and where those of a chapter are in it.
     results: Arc<Vec<(usize, Vec<Spot>)>>,
@@ -494,7 +511,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, selected: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
+            run: None, moving: false, selected: None, fixed: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -541,7 +558,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             let superseded = queue.front().is_some_and(|next| {
                 matches!(
                     (&ask, next),
-                    (Ask::Style(_), Ask::Style(_)) | (Ask::Select { .. }, Ask::Select { .. }) | (Ask::Fraction(_), Ask::Fraction(_)) | (Ask::Point(..), Ask::Point(..))
+                    (Ask::Style(_), Ask::Style(_)) | (Ask::Select { .. }, Ask::Select { .. }) | (Ask::Stretch { done: false, .. }, Ask::Stretch { .. }) | (Ask::Fraction(_), Ask::Fraction(_)) | (Ask::Point(..), Ask::Point(..))
                 )
             });
             if !superseded && let Err(e) = self.answer(ask) {
@@ -570,6 +587,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         match ask {
             Ask::Style(style) => self.restyle(*style),
             Ask::Turn(by) => self.turn(by),
+            Ask::Peek(by) => self.peek(by),
             Ask::Section(by) => {
                 let (i, before) = self.stand()?;
                 let to = match by {
@@ -671,11 +689,24 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.show()
             }
             Ask::Sample(voice) => self.sample(voice),
-            Ask::Zoom(zoom) => {
+            Ask::Zoom(zoom, held) => {
                 let zoom = zoom.clamp(0.5, 5.0);
-                self.over.1 *= zoom / self.zoom;
+                let by = zoom / self.zoom;
+                let screen = self.screen(self.at)?;
+                let corner = self.places(&screen).first().map(|p| self.cropped(screen[0], p));
                 self.zoom = zoom;
                 self.pictures.clear();
+                self.over.1 *= by;
+                if let (Some([(x, y), to]), Some(corner)) = (held, corner) {
+                    self.over.0 = by * (x - corner.x) - to.0;
+                    if self.flows() {
+                        self.keep_over()?;
+                        let top = self.window().0;
+                        self.scroll(by * (y - top) - (to.1 - top))?;
+                    } else {
+                        self.over.1 = by * (y - corner.y) - to.1;
+                    }
+                }
                 self.keep_over()?;
                 self.show()
             }
@@ -699,6 +730,26 @@ impl<'a, P: Clone> Reader<'a, P> {
                     None => None,
                 };
                 self.select(word)
+            }
+            Ask::SelectMark(id) => {
+                let part = self.part_of(&id);
+                self.select(part)
+            }
+            Ask::Hold(x, y) => {
+                // Between two lines it is at the nearer one.
+                for aside in [0.0, -8.0, 8.0] {
+                    self.answer(Ask::SelectWord(x, y + aside))?;
+                    if self.selected.is_some() || self.over_page.is_some() {
+                        return Ok(());
+                    }
+                }
+                self.look_at(if self.style.settings.image_viewer_gesture == "longPress" { Look::At(x, y) } else { Look::File(x, y) })
+            }
+            Ask::Stretch { id, end, to, words, done } => self.stretch(id, end, to, words, done),
+            Ask::TurnSelecting(by) => {
+                let kept = self.selected.take();
+                self.turn(by)?;
+                if kept.is_some() { self.select(kept) } else { Ok(()) }
             }
             Ask::Extend { back, word } => {
                 let part = match self.selected.clone() {
@@ -1308,6 +1359,22 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.moved()
     }
 
+    /// Makes the page that a turn would show, and stays here.
+    fn peek(&mut self, by: isize) -> Result<()> {
+        let page = match self.turned(self.at, by)? {
+            Some(to) => {
+                let here = (self.at, self.over, std::mem::take(&mut self.shown));
+                (self.at, self.over.1) = (to, if by < 0 { f32::MAX } else { 0.0 });
+                let page = self.keep_over().and_then(|()| self.page());
+                (self.at, self.over, self.shown) = here;
+                Some(Box::new(page?))
+            }
+            None => None,
+        };
+        (self.tell)(Tell::Peek(by, page));
+        Ok(())
+    }
+
     fn go_to_fraction(&mut self, fraction: f64) -> Result<()> {
         self.over = (0.0, 0.0);
         let fraction = fraction.clamp(0.0, 1.0);
@@ -1627,18 +1694,93 @@ impl<'a, P: Clone> Reader<'a, P> {
         }))
     }
 
-    fn part_between(&mut self, from: (f32, f32), to: (f32, f32)) -> Result<Option<Part>> {
-        let Some((a, ax, ay)) = self.tile_at(from.0, from.1)? else { return Ok(None) };
-        let Some((mut b, mut bx, mut by)) = self.tile_at(to.0, to.1)? else { return Ok(None) };
-        if a.0 != b.0 {
-            // Selections stay in the chapter they start in: to its end, or from its start.
-            let (first, last) = (a.0 < b.0, self.tiles(a.0)? - 1);
-            b = (a.0, if first { last } else { 0 });
-            (bx, by) = if first { (f32::MAX / 4.0, f32::MAX / 4.0) } else { (0.0, 0.0) };
-            if matches!(self.doc, Doc::Epub(_)) {
-                (bx, by) = if first { (Geometry::new(&self.style).tile, self.style.height) } else { (0.0, 0.0) };
+    /// The tile at a point. Selections stay in the chapter they start in: to its end, or from its start.
+    fn tile_in(&mut self, chapter: usize, (x, y): (f32, f32)) -> Result<Option<(At, f32, f32)>> {
+        let Some((at, x, y)) = self.tile_at(x, y)? else { return Ok(None) };
+        Ok(Some(match at.0.cmp(&chapter) {
+            std::cmp::Ordering::Equal => (at, x, y),
+            std::cmp::Ordering::Less => ((chapter, 0), 0.0, 0.0),
+            std::cmp::Ordering::Greater => {
+                let (x, y) = if matches!(self.doc, Doc::Epub(_)) { (Geometry::new(&self.style).tile, self.style.height) } else { (f32::MAX / 4.0, f32::MAX / 4.0) };
+                ((chapter, self.tiles(chapter)? - 1), x, y)
+            }
+        }))
+    }
+
+    fn part_of(&self, id: &str) -> Option<Part> {
+        self.marks.values().flatten().find(|m| m.id == id).map(|m| m.part.clone())
+    }
+
+    /// Pulls an end of what is selected, or of a highlight, along; the other stays where it is, over pages too.
+    fn stretch(&mut self, id: Option<String>, end: bool, to: (f32, f32), words: bool, done: bool) -> Result<()> {
+        if self.fixed.is_none() {
+            let part = match &id {
+                Some(id) => self.part_of(id),
+                None => self.selected.clone(),
+            };
+            self.fixed = match part {
+                Some(Part::Epub(i, a, b)) => {
+                    let (a, b) = self.section(i)?.in_order(a, b);
+                    Some(Part::Epub(i, a, b))
+                }
+                part => part,
+            };
+        }
+        let part = match self.fixed.clone() {
+            Some(Part::Epub(i, a, b)) => match self.tile_in(i, to)? {
+                Some((at, x, y)) => {
+                    let section = self.section(i)?;
+                    let place = section.place_at(at.1, x, y);
+                    let word = if words { section.word_at(at.1, x, y) } else { None };
+                    let first = |a: Place, b: Place| section.in_order(a, b).0 == a;
+                    place.map(|p| match word.unwrap_or((p, p)) {
+                        (from, _) if words && first(from, a) => (from, b),
+                        (_, to) if words => (a, if first(to, b) { b } else { to }),
+                        _ if end => (a, p),
+                        _ => (p, b),
+                    }).filter(|(a, b)| a != b).map(|(a, b)| Part::Epub(i, a, b))
+                }
+                None => None,
+            },
+            Some(Part::Pdf(i, r)) => match self.tile_in(i, to)? {
+                Some((_, x, y)) => {
+                    let text = self.text(i);
+                    text.place_at(x, y).map(|p| {
+                        let word = if words { text.word_at(x, y).unwrap_or(p..p) } else { p..p };
+                        if words { r.start.min(word.start)..r.end.max(word.end) } else if end { r.start.min(p)..r.start.max(p) } else { r.end.min(p)..r.end.max(p) }
+                    }).filter(|r| !r.is_empty()).map(|r| Part::Pdf(i, r))
+                }
+                None => None,
+            },
+            _ => None,
+        };
+        if done {
+            self.fixed = None;
+        }
+        let Some(id) = id else { return if part.is_some() { self.select(part) } else { Ok(()) } };
+        if let Some(part) = part && let Some(new) = self.note_of("annotation", &part)? {
+            let mut config = self.open.config();
+            if let Some(note) = config.booknotes.iter_mut().find(|n| n.id == id) {
+                (note.cfi, note.text) = (new.cfi, new.text);
+                if let Some(letters) = new.rest.get("letters") {
+                    note.rest.insert("letters".into(), letters.clone());
+                }
+                // KOReader's places are of the old text; Readest's server is told to forget them.
+                for key in ["xpointer0", "xpointer1", "crosspoint"] {
+                    note.rest.insert(key.into(), serde_json::Value::Null);
+                }
             }
         }
+        if done {
+            return self.change(&[id], |_| ());
+        }
+        self.marks.clear();
+        self.show()
+    }
+
+    fn part_between(&mut self, from: (f32, f32), to: (f32, f32)) -> Result<Option<Part>> {
+        let Some((a, ax, ay)) = self.tile_at(from.0, from.1)? else { return Ok(None) };
+        let Some((b, bx, by)) = self.tile_in(a.0, to)? else { return Ok(None) };
         Ok(match &self.doc {
             Doc::Epub(_) => {
                 let section = self.section(a.0)?;
@@ -2196,6 +2338,12 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn show(&mut self) -> Result<()> {
+        let page = self.page()?;
+        (self.tell)(Tell::Page(Box::new(page)));
+        Ok(())
+    }
+
+    fn page(&mut self) -> Result<Page<P>> {
         let screen = self.screen(self.at)?;
         // Where a pair of a PDF's pages starts, whichever of them was asked for.
         self.at = screen[0];
@@ -2234,7 +2382,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             }
             None => None,
         };
-        let page = Page {
+        Ok(Page {
             ink, picked, drawn: self.ink.drawn, tiles, number, numbers, printed, left, progress, found, results, reached, spoken, ahead, columns, back,
             note: self.popup(),
             contents,
@@ -2248,13 +2396,12 @@ impl<'a, P: Clone> Reader<'a, P> {
             end: self.at_end()?,
             beyond: (beyond.0.max(0.0), beyond.1.max(0.0)),
             above: if self.flows() { 0.0 } else { self.over.1 },
+            aside: self.over.0,
             sideways: self.sideways(),
             turned: std::mem::take(&mut self.turned),
             rtl: self.rtl(),
             spread: !self.flows() && if self.fixed() { screen.len() > 1 } else { Geometry::new(&self.style).columns == 2 },
-        };
-        (self.tell)(Tell::Page(Box::new(page)));
-        Ok(())
+        })
     }
 
     /// The last contents entry at or before the page shown.

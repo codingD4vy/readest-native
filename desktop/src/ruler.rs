@@ -33,6 +33,14 @@ fn room(s: &Settings, fixed: bool) -> f32 {
 }
 
 impl Ruler {
+    pub fn has(&self, y: f32) -> bool {
+        self.page.is_some() && self.is.y <= y && y <= self.is.y + self.is.height
+    }
+
+    pub fn high(&self) -> f32 {
+        self.is.height
+    }
+
     /// Where it is now, on its way.
     fn now(&self) -> (Rect, bool) {
         let Some((from, since)) = self.from else { return (self.is, false) };
@@ -180,7 +188,7 @@ impl Readest {
         let app = cx.entity();
         let handle = |id: &'static str| {
             let app = app.clone();
-            div().id(id).absolute().left_0().right_0().h_4().cursor(CursorStyle::ResizeUpDown).occlude().on_mouse_down(MouseButton::Left, move |e, _, cx| {
+            div().id(id).absolute().left_0().right_0().h_4().cursor(CursorStyle::ResizeUpDown).occlude().child(crate::ui::finger()).on_mouse_down(MouseButton::Left, move |e, _, cx| {
                 cx.stop_propagation();
                 app.update(cx, |app, cx| {
                     app.pull = Some(Pull::Ruler(f32::from(e.position.y), is.y));

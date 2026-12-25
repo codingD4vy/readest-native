@@ -12,7 +12,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
-    Pixels, Point, ScrollHandle, SharedString, Stateful, Window, div, img, point, prelude::*, px,
+    Pixels, Point, ScrollHandle, SharedString, Stateful, TouchPhase, Window, div, img, point, prelude::*, px,
 };
 use readest_core::{
     bookshelves,
@@ -750,9 +750,18 @@ impl Readest {
             Item::Book(b) => (vec![b.hash.clone()], None),
             Item::Group { name, books, .. } => (hashes(books), Some(name.clone())),
         };
-        let (left, right) = (all.clone(), all);
+        let (left, right, held) = (all.clone(), all.clone(), all);
         let group = open.is_some();
+        let this = cx.entity().downgrade();
+        // A finger that rests on it picks it.
+        let held = ui::held(move |e, _, cx| {
+            e.phase == TouchPhase::Started && this.update(cx, |this, cx| {
+                this.pick_books(&held);
+                cx.notify();
+            }).is_ok()
+        });
         el.cursor_pointer()
+            .child(held)
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if this.shelf.picked.is_some() || e.modifiers().secondary(cx) {
                     this.pick_books(&left);
@@ -1122,7 +1131,7 @@ impl Readest {
         let few = ui::wide() <= 500.;
         let act = |name: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>, does: fn(&mut Self, Vec<String>, &mut Window, &mut Context<Self>)| {
             let color = if label == "Delete" { theme::hsla(0xef4444) } else { t.text };
-            let el = div().id(label).role(gpui::Role::Button).aria_label(label).when(few, |el| el.w(px(54.))).flex().flex_col().items_center().gap_1().text_color(color).child(icon(name, 20., color)).child(label);
+            let el = div().id(label).role(gpui::Role::Button).aria_label(label).when(few, |el| el.whitespace_nowrap()).flex().flex_col().items_center().gap_1().text_color(color).child(icon(name, 20., color)).child(label);
             if !on {
                 return el.opacity(0.5);
             }
@@ -1139,7 +1148,7 @@ impl Readest {
                 .items_center()
                 .gap_x_6()
                 .gap_y_3()
-                .when(few, |el| el.w(px(320.)).flex_wrap())
+                .when(few, |el| el.w(px(320.)).grid().grid_cols(4))
                 .p_4()
                 .rounded_lg()
                 .bg(t.base300)

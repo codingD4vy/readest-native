@@ -354,7 +354,7 @@ impl Readest {
         let (left, top, up, middle) = beside(&l.at, fit, page)?;
         let is = l.place.unwrap_or(Rect { x: left, y: top, width: fit.0, height: fit.1 });
         let (title, body) = self.lookup_parts(l, Some(is), window, cx);
-        let grip = div().id("grip").absolute().bottom_0().right_0().size_5().cursor(gpui::CursorStyle::ResizeUpLeftDownRight).on_mouse_down(MouseButton::Left, pulls(true, is, cx)).child(lines_of_grip(t.faint(0.4)));
+        let grip = div().id("grip").absolute().bottom_0().right_0().size_5().cursor(gpui::CursorStyle::ResizeUpLeftDownRight).on_mouse_down(MouseButton::Left, pulls(true, is, cx)).child(lines_of_grip(t.faint(0.4))).child(ui::finger());
         let hidden = is.y < 0. || l.place.is_some() || (if up { l.at[0].y - 12. < is.y + is.height - 1. } else { l.at[l.at.len() - 1].y + l.at[l.at.len() - 1].height + 12. > is.y + 1. });
         let area = l.is.clone();
         let popup = frame(&t).left(px(is.x)).top(px(is.y)).w(px(is.width)).h(px(is.height)).pt_2().flex().flex_col()
@@ -375,7 +375,7 @@ impl Readest {
         let small = |name: &'static str, icon_size: f32, label: &'static str| ui::button(name, icon_size, label, &t).size_6().rounded_md();
         let slot = || div().size_8().flex().items_center().justify_center();
         let title = div().id("title").h_8().flex_none().px_2().flex().items_center().justify_between()
-            .when_some(is, |el, is| el.cursor(gpui::CursorStyle::OpenHand).on_mouse_down(MouseButton::Left, pulls(false, is, cx)))
+            .when_some(is, |el, is| el.relative().cursor(gpui::CursorStyle::OpenHand).child(ui::finger()).on_mouse_down(MouseButton::Left, pulls(false, is, cx)))
             .child(slot().when(l.words.len() > 1, |el| el.child(ui::button("MdArrowBack", 20., "Back", &t).on_click(cx.listener(|this, _, window, cx| this.next_word(None, window, cx))))))
             .child(div().min_w_0().flex_1().flex().items_center().justify_center().gap_1()
                 .child(small("MdVolumeUp", 18., "Speak").when(l.speaks.is_none(), |el| el.opacity(0.6)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| this.say_word(cx))))
