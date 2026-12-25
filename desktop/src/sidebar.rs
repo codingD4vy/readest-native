@@ -252,6 +252,9 @@ impl Readest {
         let searching = side.searching;
         let menu = self.menu == Some(Menu::Book);
         let slim = self.slim;
+        // A phone on its side leaves the contents little height: the card gives way. A keyboard doesn't lay it down.
+        let high = self.tall + f32::from(crate::device::around().keyboard);
+        let short = high < 640. && (!readest_core::phone() || f32::from(self.room.width) > high);
         let first = match slim {
             true => self.sheet_back("Close", 24., cx, |this, _, _| this.set(|s| s.is_side_bar_visible = false)),
             false => self.side_button(cx).occlude(),
@@ -272,14 +275,19 @@ impl Readest {
                         _ => self.pick("Clear Annotations", "", cx, move |this, _, _| this.dialog = Some(crate::dialogs::Dialog::Clear(marked))),
                     };
                     let sorted = self.settings.sorted_t_o_c;
+                    let mut top: Vec<AnyElement> = short.then(|| self.pick("Book Details", "", cx, move |this, _, cx| this.show_details(&hash, cx)).into_any_element()).into_iter().collect();
+                    // Each part but the first begins with a line.
+                    let links = self.link_items(cx).into_iter().skip(usize::from(!short));
+                    top.extend(links);
+                    if !top.is_empty() {
+                        top.push(ui::rule(&t).into_any_element());
+                    }
                     el.child(ui::drop_by(
                         4.,
                         if slim { Anchor::TopRight } else { Anchor::TopCenter },
                         ui::menu(&t)
                             .min_w(px(220.))
-                            .child(self.pick("Book Details", "", cx, move |this, _, cx| this.show_details(&hash, cx)))
-                            .children(self.link_items(cx))
-                            .child(ui::rule(&t))
+                            .children(top)
                             .child(self.pick("Proofread", "", cx, |this, _, cx| this.show_rules(cx)))
                             .child(ui::rule(&t))
                             .child(self.pick("Export Annotations", "", cx, |this, _, cx| this.show_export(cx)))
@@ -393,7 +401,7 @@ impl Readest {
             .children(self.textured(theme::written(t.base200), cx))
             .child(header)
             .children(search)
-            .child(card)
+            .when(!short, |el| el.child(card))
             .child(div().relative().flex_1().min_h_0().when(comes < 1., |el| el.opacity(comes)).child(body))
             .when(!results, |el| {
                 el.child(

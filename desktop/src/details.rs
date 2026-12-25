@@ -166,9 +166,7 @@ impl Readest {
             return div().w(px(wide)).h_full().flex_none().relative().flex().flex_col().bg(t.base100).text_color(t.text).text_size(px(14.)).line_height(px(21.)).border_l_1().border_color(if t.eink { t.text } else { t.base300 })
                 .child(crate::drags_window(div().id("details-head")).child(head)).child(ui::scrolls(div().flex_1(), inside)).child(edge).into_any_element();
         }
-        self.shade(cx).flex().items_center().justify_center().p_4()
-            .child(ui::dialog_box(if edits { 600. } else { 480. }, &t).max_h(relative(0.9)).child(head).child(ui::scrolls(div().flex_1(), inside)))
-            .into_any_element()
+        self.placed(1., self.shade(cx), ui::dialog_box(if edits { 600. } else { 480. }, &t).max_h(relative(0.9)).child(head).child(ui::scrolls(div().flex_1(), inside)))
     }
 
     /// What is over the form that changes them.

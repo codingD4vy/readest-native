@@ -496,20 +496,20 @@ impl Readest {
             this.close_dialog(window, cx);
             cx.notify();
         }));
+        // The words that are read take more of the window.
+        let part = if view == View::Main { 0.8 } else { 0.65 };
         if self.slim {
-            // The words that are read take more of the window.
-            let part = if view == View::Main { 0.8 } else { 0.65 };
             return self.sheet_dialog(part, t.base100, div().relative().flex_1().min_h_0().flex().flex_col().children(head).child(div().flex_1().min_h_0().px_4().flex().flex_col().child(body)), cx);
         }
-        self.shade(cx).flex().items_center().justify_center().p_4()
-            .child(
+        self.placed(
+                part,
+                self.shade(cx),
                 ui::dialog_box(420., &t)
                     .map(|el| if view == View::Voice { el.h(high) } else { el.max_h(high) })
                     .children(head)
                     .child(div().flex_1().min_h_0().px_4().flex().flex_col().child(body))
                     .when(view == View::Main, |el| el.child(div().absolute().top_1().right_3().child(close))),
             )
-            .into_any_element()
     }
 
     fn listen_main(&mut self, heard: &Heard, window: &mut Window, cx: &mut Context<Self>) -> Div {

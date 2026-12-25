@@ -11,10 +11,18 @@ use std::{cell::Cell, time::{Duration, Instant}};
 thread_local! {
     /// The window that is drawn: how wide it is, as Readest's styles ask it.
     static WIDE: Cell<f32> = const { Cell::new(f32::MAX) };
+    /// And how high, with what a keyboard covers of it.
+    static HIGH: Cell<f32> = const { Cell::new(f32::MAX) };
 }
 
-pub fn fit(wide: f32) {
+pub fn fit(wide: f32, high: f32) {
     WIDE.set(wide);
+    HIGH.set(high);
+}
+
+/// Dialogs have the whole height of a window this low.
+pub fn short() -> bool {
+    HIGH.get() < 640.
 }
 
 pub fn wide() -> f32 {
@@ -351,6 +359,8 @@ pub fn menu(t: &Theme) -> Stateful<Div> {
         .id("menu")
         .role(Role::Menu)
         .occlude()
+        .max_h(px((HIGH.get() - 96.).max(96.)))
+        .overflow_y_scroll()
         .flex()
         .flex_col()
         .p(px(10.))
@@ -1090,14 +1100,11 @@ impl Readest {
             let body = scrolls(div().my_2().flex_1().min_h_0(), div().id(id).size_full().child(body));
             return self.sheet_dialog(part, t.base100, div().flex_1().min_h_0().flex().flex_col().child(self.sheet_head(title, part, cx)).child(body), cx);
         }
-        self.shade(cx)
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_4()
-            .child(zoomed(
-                t.large,
-                dialog_box(width, &t)
+        let body = if short() { scrolls(div().flex_1().min_h_0(), div().id("body").size_full().child(body)).into_any_element() } else { body.into_any_element() };
+        self.placed(
+            part,
+            self.shade(cx),
+            dialog_box(width, &t)
                     .child(
                         div()
                             .h_12()
@@ -1113,14 +1120,21 @@ impl Readest {
                             }))),
                     )
                     .child(body),
-            ))
-            .into_any_element()
+        )
+    }
+
+    /// A dialog's box where it belongs: in the middle, or on the edge of a low window with this part of its height.
+    pub fn placed(&self, part: f32, shade: Div, inside: Stateful<Div>) -> AnyElement {
+        let high = self.room.height * part;
+        let shade = shade.flex().justify_center();
+        let shade = if short() { shade.items_end().child(zoomed(self.theme.large, inside.h(high).max_h(high))) } else { shade.items_center().p_4().child(zoomed(self.theme.large, inside)) };
+        shade.into_any_element()
     }
 }
 
 /// As high as this, or as a narrow window lets it be.
 pub fn tall(high: f32) -> Div {
-    if slim() { div().h_full() } else { div().h(px(high)) }
+    if slim() || short() { div().h_full() } else { div().h(px(high)) }
 }
 
 pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {

@@ -427,21 +427,16 @@ impl Readest {
         }
         // In a book, what a setting does shows behind.
         let shade = gpui::hsla(0., 0., 0., if t.eink { 0. } else if self.reader.is_some() { 0.2 } else { 0.5 });
-        self.shade(cx)
-            .bg(shade)
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_4()
-            .child(
+        self.placed(
+            part,
+            self.shade(cx).bg(shade),
                 ui::dialog_box(self.dialog_width(), &t)
                     .bg(t.base200)
                     .h(self.room.height * if self.room.width < self.room.height { 0.5 } else { 0.65 })
                     .child(bar)
                     .child(page)
                     .children(foot),
-            )
-            .into_any_element()
+        )
     }
 
     fn custom_tab(&self, cx: &mut Context<Self>) -> Div {

@@ -330,7 +330,7 @@ impl Readest {
         READS.set(self.reader.is_some());
         let room = Self::room(window);
         (self.tall, self.room) = (f32::from(window.viewport_size().height - device::around().keyboard), room);
-        ui::fit(f32::from(room.width));
+        ui::fit(f32::from(room.width), f32::from(room.height + device::around().keyboard));
         self.slim = ui::slim();
         self.phone = self.slim || phone() && room.width <= room.height;
         self.inset = if phone() { Self::frame(window) } else { Edges::default() };

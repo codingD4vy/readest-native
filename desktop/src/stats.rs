@@ -260,7 +260,7 @@ impl Readest {
         }
         let inside = div().id(SharedString::from(id)).px_6().child(body);
         let inside = ui::dialog_box(560., &t).relative().h(px(high)).child(bar).child(ui::scrolls(div().flex_1(), inside)).children(asked);
-        self.shade(cx).flex().items_center().justify_center().child(ui::zoomed(t.large, inside)).into_any_element()
+        self.placed(1., self.shade(cx), inside)
     }
 
     fn stats_trail(&self, from: &'static str, title: SharedString, about: SharedString, right: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
