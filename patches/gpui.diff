@@ -46,6 +46,15 @@
                      && boundaries.len() >= max_lines.saturating_sub(1)
 --- gpui/src/text_system/line_wrapper.rs
 +++ gpui/src/text_system/line_wrapper.rs
+@@ -407,7 +407,7 @@
+                 if line >= max_lines - 1 && !text[ix + grapheme.len()..].trim().is_empty() {
+                     // Newline on the last allowed line with real content
+                     // below. Truncate here.
+-                    let truncated = trim_truncation_end(&text[..truncate_ix]);
++                    let truncated = trim_truncation_end(&text[..whole_words(&text, last_wrap_ix, truncate_ix)]);
+                     let result = SharedString::from(format!("{truncated}{truncation_affix}"));
+                     let runs = truncate_runs(
+                         runs,
 @@ -445,7 +445,7 @@
  
              if line < max_lines - 1 {
@@ -55,6 +64,31 @@
                      if let (None, Some(first_nw)) = (indent, first_non_whitespace_ix) {
                          indent = Some(
                              Self::MAX_INDENT.min(first_nw.saturating_sub(last_wrap_ix) as u32),
+@@ -494,7 +494,7 @@
+             }
+ 
+             if line >= max_lines - 1 && width > wrap_width {
+-                let truncated = trim_truncation_end(&text[..truncate_ix]);
++                let truncated = trim_truncation_end(&text[..whole_words(&text, last_wrap_ix, truncate_ix)]);
+                 let result = SharedString::from(format!("{truncated}{truncation_affix}"));
+                 let runs = truncate_runs(
+                     runs,
+@@ -574,6 +574,15 @@
+     }
+ }
+ 
++/// As browsers clamp lines: the last one ends with a whole word, unless its first is too long for it.
++fn whole_words(text: &str, line_start: usize, fits: usize) -> usize {
++    LineWrapper::break_indices(text)
++        .take_while(|ix| text[..*ix].trim_end().len() <= fits)
++        .last()
++        .filter(|ix| *ix > line_start)
++        .unwrap_or(fits)
++}
++
+ fn truncate_runs(
+     runs: &[TextRun],
+     removed: Range<usize>,
 --- gpui/src/window.rs
 +++ gpui/src/window.rs
 @@ -6867,7 +6867,13 @@
