@@ -2,13 +2,14 @@
 
 **Unofficial.** This is not made or supported by the makers of [Readest](https://github.com/readest/readest), so please don't take its bugs to them. It is early: keep a backup of a library you care about.
 
-Readest without a browser, in Rust: its library, reader, settings and sync, for EPUB and PDF, with shelves, custom themes, drawing on pages and Read Aloud. The desktop app is drawn by GPUI. Pages of EPUBs are laid out by Blitz and painted by vello_cpu, pages of PDFs are painted by hayro. No webview, no JavaScript. The screens, words, icons and colors follow Readest's nightly (`f1a5861`).
+Readest without a browser, in Rust: its library, reader, settings and sync, for EPUB, PDF, MOBI, AZW3, FB2, CBZ, TXT and Markdown, with shelves, custom themes, drawing on pages, dictionaries, translation, statistics and Read Aloud. The apps are drawn by GPUI. Pages of EPUBs are laid out by Blitz and painted by vello_cpu, pages of PDFs are painted by hayro. No webview, no JavaScript. The screens, words, icons and colors follow Readest's nightly (`f1a5861`).
 
 | | |
 | --- | --- |
 | `core/` | Everything but the UI: books, page layout and painting, positions, highlights, search, the library, sync. `reader::open` and `sync::Sync` run on threads of their own, for any UI. |
-| `desktop/` | The Windows and Linux app |
-| `patches/`, `vendor.sh` | Patches to Blitz, Stylo and Taffy: those of Readest Lite, and hyphenation |
+| `desktop/` | The Windows and Linux app, and the screens of the one for Android |
+| `mobile/` | What is Android's own: its activity, the service that reads aloud, and the script that makes the APK |
+| `patches/`, `vendor.sh` | Patches to Blitz, Stylo, Taffy, Parley, GPUI and gpui-mobile |
 
 ## Build
 
@@ -19,6 +20,8 @@ cargo test --release
 ```
 
 Linux needs `libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev`. A Windows release must be built on Windows; `.github/workflows/build.yml` makes both.
+
+For Android, `bash mobile/apk.sh aarch64` makes an APK. It needs the Android SDK and NDK; `.github/workflows/android.yml` shows how. The Android app is not released yet.
 
 `cargo build --profile quick` is much faster to build and nearly as fast to run.
 
@@ -48,7 +51,6 @@ Sign in from the menu at the top right: with a code in the browser (the way Read
 
 - It is one more device of the account. Readest allows three on its free plan, and asks which to sign out when there are more. Its list calls this one "Unknown device".
 - Books added before signing in stay on this computer until **Upload** or **Upload All** is chosen.
-- Books in other formats are on the shelf, but can't be opened yet.
 - The sign-in is kept in `account.json` in the library's folder, readable by its owner only. The password is not kept.
 
 `core/tests/sync.rs` syncs two devices through a Readest server, which `READEST_SERVER` names: a `server.json` with the addresses of one that is self-hosted. In the library's folder, that file points the app to it too.
@@ -63,16 +65,13 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## Not there yet
 
-- An Android app. The core is meant for it too; its screens are to be written.
-- Paragraph mode, speed reading, and auto scroll over pages that turn (it works in scrolled mode)
-- Dictionaries, translation, proofreading
-- Of Settings: the Language, Integrations and AI pages; shortcuts and the toolbar to customize; the reading ruler, code and dialogue highlighting; the voice library, media controls and audio cache of Read Aloud
-- Of the menus: reading statistics, vocabulary, and Advanced Settings (backup, moving the library, the cache and the PIN work in the core, without screens yet); for PDFs split pages
-- Of Read Aloud: voices without a connection, audio kept for offline use, voice previews and favorites
-- The notebook, editing a book's details, OPDS catalogs, the image viewer
-- MOBI, AZW3, FB2, CBZ, TXT and Markdown
+- Android: voices of the phone itself, the share sheet, and a few dialogs that are still laid out for a desktop
+- Vocabulary, translating a whole book in place, the command palette and the search in Settings, the quote card, Word Lens, Chinese conversion
+- Watched folders, feeds, and books from the web
+- Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
+- Other languages for the app itself
+- Voices without a connection
 - Vertical and right-to-left books open, but are laid out wrong. Small kana stand beside their kanji, and tables wider than the page are cut off.
-- KOReader doesn't follow the places read here
 
 ## For developers
 
