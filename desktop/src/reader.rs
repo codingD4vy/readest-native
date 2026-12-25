@@ -246,6 +246,11 @@ impl Reader {
     }
 
     /// Whether there is more of the page than the window shows, for a hand to drag into view.
+    /// Text is being selected.
+    pub fn selects(&self) -> bool {
+        self.press.is_some_and(|p| p.1) || self.stretch.is_some()
+    }
+
     fn roams(&self) -> bool {
         let Some(page) = self.page.as_ref().filter(|_| self.note().is_none()) else { return false };
         page.strip.is_some() || page.beyond.0 > 1. || page.beyond.1 > 1.
@@ -981,7 +986,7 @@ impl Readest {
         let menu = matches!(self.menu, Some(Menu::Page));
         let drawing = r.drawing.is_some();
         let bars = !drawing && (r.near || r.bars || menu || r.slide.is_some() || r.number.is_some());
-        let selecting = r.press.is_some_and(|p| p.1) || r.stretch.is_some();
+        let selecting = r.selects();
         let (shown, fades) = self.reader.as_mut().expect("an open book").shown.show(bars);
         if fades && !t.eink {
             window.request_animation_frame();

@@ -155,10 +155,19 @@ pub const TOOLS: [Tool; 11] = [
     Tool { id: "shareqr", label: "Share as QR Code", icon: "MdQrCode2" },
 ];
 
+/// What a selection is on, as browsers have it.
+#[derive(Clone, Copy)]
+enum Lit {
+    Tint(Hsla),
+    /// The letters turn light on it.
+    Turned(Hsla),
+}
+
 /// What is marked on the page, or in a note over it.
 struct Marks {
     highlights: Vec<Shown>,
     selection: Vec<Rect>,
+    lit: Lit,
     found: Vec<Rect>,
     reached: Vec<Rect>,
     spoken: (Vec<Rect>, String, Hsla),
@@ -196,7 +205,11 @@ impl Marks {
             crate::aloud::paint_spoken(&self.spoken.1, self.spoken.2, self.opacity, quad(r, origin), window);
         }
         for r in self.selection.iter().filter(here).filter(|_| !self.t.eink) {
-            window.paint_quad(fill(quad(r, origin), self.t.text.opacity(0.25)));
+            match self.lit {
+                Lit::Tint(color) => window.paint_quad(fill(quad(r, origin), color)),
+                Lit::Turned(color) if over => window.paint_quad(fill(quad(r, origin), color.opacity(0.35))),
+                Lit::Turned(_) => {}
+            }
         }
         for r in self.found.iter().filter(here) {
             let red = theme::hsla(0xff0000);
@@ -211,9 +224,11 @@ impl Marks {
             window.paint_quad(fill(quad(&grown, origin), theme::hsla(color)));
         }
         // On ink a tint is a grey smear: what is marked shows as the page's negative there.
-        let mut turned: Vec<&Rect> = self.highlights.iter().filter(|h| self.is_negative(h)).flat_map(|h| &h.rects).filter(within_it).collect();
-        if self.t.eink {
-            turned.extend(self.selection.iter().filter(within_it));
+        let mut turned: Vec<(&Rect, Option<Hsla>)> = self.highlights.iter().filter(|h| self.is_negative(h)).flat_map(|h| &h.rects).filter(within_it).map(|r| (r, None)).collect();
+        match self.lit {
+            _ if self.t.eink => turned.extend(self.selection.iter().filter(within_it).map(|r| (r, None))),
+            Lit::Turned(color) => turned.extend(self.selection.iter().filter(within_it).filter(|r| !tile.covers(r)).map(|r| (r, Some(color)))),
+            Lit::Tint(_) => {}
         }
         if !over || turned.is_empty() {
             return;
@@ -221,10 +236,10 @@ impl Marks {
         let image = self.negatives.borrow_mut().entry(tile.image.id).or_insert_with(|| negative(&tile.image)).clone();
         let paper = tile.paper.map_or(self.t.paper, |[r, g, b]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b));
         let whole = whole(tile, origin, window);
-        for r in turned {
+        for (r, on) in turned {
             let place = quad(r, origin);
             within(place, window, |window| {
-                window.paint_quad(fill(place, theme::hsla(paper ^ 0xffffff)));
+                window.paint_quad(fill(place, on.unwrap_or(theme::hsla(paper ^ 0xffffff))));
                 let _ = window.paint_image(whole, whole, Corners::default(), image.clone(), 0, false);
             });
         }
@@ -307,12 +322,25 @@ pub fn flat(app: &Readest, page: &Shot, scale: f32, by: f32, sheet: &mut Sheet) 
 }
 
 impl Readest {
+    /// Measured in Readest: a PDF has the accent color of forms, a dark page the theme's; else it is
+    /// the browser's own, which goes grey once the popup has the keyboard.
+    fn under_selected(&self) -> Lit {
+        let (t, r) = (self.theme, self.reader.as_ref().expect("an open book"));
+        match () {
+            () if r.fixed => Lit::Tint(theme::hsla(0x0075ff).opacity(0.25)),
+            () if t.dark => Lit::Tint(t.primary.opacity(0.4)),
+            () if r.selects() => Lit::Turned(theme::hsla(if cfg!(windows) { 0x0078d7 } else { 0x3367d1 })),
+            () => Lit::Tint(gpui::black().opacity(0.2157)),
+        }
+    }
+
     fn marks(&self, page: Option<&Shot>) -> Marks {
         let t = self.theme;
         let r = self.reader.as_ref().expect("an open book");
         Marks {
             highlights: page.map(|p| p.highlights.clone()).unwrap_or_default(),
             selection: r.selection.as_ref().filter(|s| !s.in_note).map(|s| s.rects.clone()).unwrap_or_default(),
+            lit: self.under_selected(),
             found: page.map(|p| p.found.clone()).unwrap_or_default(),
             reached: page.filter(|_| r.reached.is_some()).map(|p| p.reached.clone()).unwrap_or_default(),
             spoken: (r.listening.spoken.clone(), self.settings.tts_highlight_style.clone(), crate::aloud::color_of(&self.settings.tts_highlight_color)),
@@ -438,6 +466,7 @@ impl Readest {
         let marks = Marks {
             highlights: note.highlights.clone(),
             selection: r.selection.as_ref().filter(|s| s.in_note).map(|s| s.rects.clone()).unwrap_or_default(),
+            lit: self.under_selected(),
             found: Vec::new(),
             reached: Vec::new(),
             spoken: Default::default(),
