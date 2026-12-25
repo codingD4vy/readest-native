@@ -30,6 +30,7 @@ jobs:
             ~/.cargo/git/db
             target/${{ matrix.arch }}-linux-android
             target/quick
+            target/release
           key: android-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'patches/*', 'vendor.sh') }}
       # With the key of mobile/key.sh once GitHub has that, and one of its own until then.
       - env:
@@ -37,7 +38,7 @@ jobs:
           PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           if [ -n "$KEY" ]; then echo "$KEY" | base64 -d > "$RUNNER_TEMP/key"; export ANDROID_KEY=$RUNNER_TEMP/key ANDROID_KEY_PASS=$PASS; fi; unset KEY PASS
-          mobile/apk.sh ${{ matrix.arch }}; rm -f "$RUNNER_TEMP/key"
+          mobile/apk.sh ${{ matrix.arch }} ${{ matrix.arch == 'aarch64' && 'release' || 'quick' }}; rm -f "$RUNNER_TEMP/key"
       - uses: actions/upload-artifact@v4
         with:
           name: readest-native-android-${{ matrix.arch }}

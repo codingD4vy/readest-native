@@ -268,17 +268,30 @@
              }
              if let Some(platform) = PLATFORM.get() {
                  platform.did_become_active();
-@@ -915,6 +960,7 @@
+@@ -914,9 +959,12 @@
+                     super::frame_source::schedule_frame();
                  }
                  if super::frame_source::take_frame() {
++                    let began = std::time::Instant::now();
                      if let Some(win) = platform.primary_window() {
 +                        move_finger(&win);
                          win.request_frame();
                      }
++                    super::pace_hint::took(began.elapsed(), super::frame_source::refresh_interval());
  
+                     // Drain lifecycle events that arrived during rendering
+                     // (e.g. rotation triggers TerminateWindow while we were
 --- gpui-mobile/src/android/mod.rs
 +++ gpui-mobile/src/android/mod.rs
-@@ -236,6 +236,10 @@
+@@ -157,6 +157,7 @@
+ pub mod host;
+ pub mod jni;
+ pub mod keyboard;
++mod pace_hint;
+ pub mod platform;
+ pub mod platform_view;
+ mod system_font_fallback;
+@@ -236,6 +237,10 @@
      pub y: f32,
      /// `AMOTION_EVENT_ACTION_*` action masked to a single pointer.
      pub action: u32,
@@ -289,6 +302,63 @@
  }
  
  // ── shared logging helper ─────────────────────────────────────────────────────
+--- gpui-mobile/src/android/pace_hint.rs
++++ gpui-mobile/src/android/pace_hint.rs
+@@ -0,0 +1,54 @@
++//! Tells the system how long frames take and how long they may: it clocks the processor by that, as it does
++//! for apps drawn by its own views. A thread that works a few milliseconds and then rests looks idle
++//! otherwise, and gets a slow core at a slow rate.
++
++use std::{cell::OnceCell, ffi::c_void, time::Duration};
++
++type Manager = *mut c_void;
++type Session = *mut c_void;
++
++struct Hint {
++    session: Session,
++    report: unsafe extern "C" fn(Session, i64) -> i32,
++}
++
++thread_local! {
++    static HINT: OnceCell<Option<Hint>> = const { OnceCell::new() };
++}
++
++/// Of the thread that draws, before its first frame.
++fn begin(most: Duration) -> Option<Hint> {
++    // As Android has the thread of an app's views; without it, others may run first.
++    // SAFETY: plain calls about the thread itself.
++    let thread = unsafe {
++        libc::setpriority(libc::PRIO_PROCESS, 0, -10);
++        libc::gettid()
++    };
++    let symbol = |name: &[u8]| Some(super::window::load_libandroid_symbol(name)).filter(|s| !s.is_null());
++    let get = symbol(b"APerformanceHint_getManager\0")?;
++    let create = symbol(b"APerformanceHint_createSession\0")?;
++    let report = symbol(b"APerformanceHint_reportActualWorkDuration\0")?;
++    // SAFETY: Android 13's functions, as its performance_hint.h declares them; the session is kept for good.
++    let session = unsafe {
++        let get: unsafe extern "C" fn() -> Manager = std::mem::transmute(get);
++        let create: unsafe extern "C" fn(Manager, *const i32, usize, i64) -> Session = std::mem::transmute(create);
++        let manager = get();
++        if manager.is_null() {
++            return None;
++        }
++        create(manager, &thread, 1, most.as_nanos() as i64)
++    };
++    log::info!("frame hints: {}", if session.is_null() { "not here" } else { "on" });
++    // SAFETY: as above.
++    (!session.is_null()).then(|| Hint { session, report: unsafe { std::mem::transmute(report) } })
++}
++
++/// A frame took so long. The screen has one in `interval`, of which some is the compositor's.
++pub(super) fn took(work: Duration, interval: Duration) {
++    HINT.with(|hint| {
++        if let Some(hint) = hint.get_or_init(|| begin(interval * 3 / 5)) {
++            // SAFETY: a session of this thread; a duration has to be more than nothing.
++            unsafe { (hint.report)(hint.session, work.as_nanos().max(1) as i64) };
++        }
++    });
++}
 --- gpui-mobile/src/android/platform.rs
 +++ gpui-mobile/src/android/platform.rs
 @@ -1176,9 +1176,10 @@
@@ -307,6 +377,15 @@
      fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
 --- gpui-mobile/src/android/window.rs
 +++ gpui-mobile/src/android/window.rs
+@@ -107,7 +107,7 @@
+ // library fail to `dlopen` on older devices before our own code runs, so we
+ // always go through `dlsym`. Keep this dynamic lookup even if `ndk` grows
+ // nicer wrappers — reintroducing a static link would crash on pre-API-30.
+-fn load_libandroid_symbol(name: &[u8]) -> *mut c_void {
++pub(super) fn load_libandroid_symbol(name: &[u8]) -> *mut c_void {
+     debug_assert_eq!(name.last().copied(), Some(0));
+     static LIBANDROID: OnceLock<usize> = OnceLock::new();
+     let handle = *LIBANDROID.get_or_init(|| {
 @@ -184,7 +184,8 @@
  fn request_high_frame_rate(window: &NativeWindow) {
      let target_hz = match super::jni::query_display_refresh_rates() {

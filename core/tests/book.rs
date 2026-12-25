@@ -815,7 +815,7 @@ fn voicing(asked: Arc<std::sync::Mutex<Vec<(String, String)>>>) -> Voicing {
         let words: Vec<_> = text.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
         let each = 1.0 / words.len() as f32;
         Ok(Said {
-            mp3: include_bytes!("data/voice.mp3").to_vec(),
+            sound: include_bytes!("data/voice.mp3").to_vec(),
             words: words.iter().enumerate().map(|(i, w)| Word { at: 0.3 + i as f32 * each, text: w.to_string() }).collect(),
         })
     };
