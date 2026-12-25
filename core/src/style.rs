@@ -297,10 +297,14 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
     css
 }
 
+/// What a `div` may have in it and still be a paragraph: Readest's `INLINE_FORMATTING_TAGS`. A picture isn't one of them.
+const INLINE: &str = "a, b, em, i, strong, u, span, font, sup, sub, small, mark";
+
 /// The Paragraph part of the Layout settings.
 fn paragraphs(s: &Settings) -> String {
     let must = if s.override_layout { "!important" } else { "" };
     let align = if s.full_justification { "justify" } else { "start" };
+    let hyphens = if s.hyphenation { "auto" } else { "manual" };
     let (margin, line, words, letters, indent) = (s.paragraph_margin, s.line_height, s.word_spacing, s.letter_spacing, s.text_indent);
     // Lists and headings keep the book's spacing.
     let mut css = format!(
@@ -309,13 +313,14 @@ fn paragraphs(s: &Settings) -> String {
         [align=\"left\"] {{ text-align: left; }} [align=\"right\"] {{ text-align: right; }}
         [align=\"center\"] {{ text-align: center; }} [align=\"justify\"] {{ text-align: justify; }}
         body {{ line-height: unset; }}
-        :is(hgroup, header) p {{ text-align: unset; }}
-        p, blockquote, dd, div:not(:has(*:not(a, abbr, b, bdi, bdo, big, br, cite, code, del, dfn, em, font, i, img, ins, kbd, mark, q, rp, rt, ruby, s, samp, small, span, strike, strong, sub, sup, svg, svg *, time, tt, u, var, wbr))) {{
-            line-height: {line} {must}; word-spacing: {words}px {must}; letter-spacing: {letters}px {must}; text-indent: {indent}em {must}; }}
-        li {{ line-height: {line} {must}; }}
+        :is(hgroup, header) p {{ text-align: unset; hyphens: unset; }}
+        p, blockquote, dd, div:not(:has(*:not({INLINE}))) {{
+            line-height: {line} {must}; word-spacing: {words}px {must}; letter-spacing: {letters}px {must}; text-indent: {indent}em {must}; hyphens: {hyphens} {must}; }}
+        li {{ line-height: {line} {must}; hyphens: {hyphens} {must}; }}
         blockquote[align=\"center\"], div[align=\"center\"], p[align=\"center\"], dd[align=\"center\"], li p, ol p, ul p, td p {{
             text-indent: initial !important; }}
-        p {{ margin: {margin}em 0 {must}; }}
+        [data-aligned=\"center\"] {{ text-indent: initial !important; }}
+        p {{ margin: {margin}em 0 {must}; }} p > font:only-child {{ display: flow-root; }}
         :lang(zh), :lang(ja), :lang(ko) {{ widows: 1; orphans: 1; }}
         div.left *, p.left * {{ text-align: left; }} div.right *, p.right * {{ text-align: right; }}
         div.center *, p.center * {{ text-align: center; }} div.justify *, p.justify * {{ text-align: justify; }}
@@ -326,6 +331,7 @@ fn paragraphs(s: &Settings) -> String {
         css += &format!(
             "[data-aligned=\"center\"] {{ text-align: center !important; }} [data-aligned=\"right\"] {{ text-align: right !important; }}
             [data-aligned=\"{from}\"] {{ text-align: {to} !important; }}
+            blockquote:not(:has(*:not({INLINE}))) {{ margin: {margin}em 0 !important; }}
             div {{ margin-top: {margin}em !important; margin-bottom: {margin}em !important; }}
             ul, ol {{ padding-inline-start: min(1.5em, 40px); }} li {{ margin-inline-end: unset !important; }}
             ",

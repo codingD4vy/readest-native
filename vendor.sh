@@ -27,4 +27,4 @@ tar xzf "$T/gpui.crate" -C "$T"; mkdir vendor/gpui; for f in src resources Cargo
 # What draws on Android: it kept the keys for volume and media from the system, and opened no links.
 at https://github.com/itsbalamurali/gpui-mobile a6d4262a4d2b5cb75faf609b9e325e4df08f78c4 "$T/mobile"
 mkdir vendor/gpui-mobile; for f in src Cargo.toml README.md LICENSE-AGPL; do cp -R "$T/mobile/$f" vendor/gpui-mobile/; done
-for t in ${PATCHES:-blitz stylo taffy blitz-text blitz-files parley gpui gpui-mobile}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

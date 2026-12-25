@@ -81,7 +81,7 @@ fn blank_lines(doc: &HtmlDocument) -> Vec<NodeId> {
 /// Changes a chapter whose sheets are loaded. `width` and `height` are the text's on a page.
 pub fn prepare(doc: &mut HtmlDocument, style: &PageStyle, width: f32, height: f32) {
     let all = |doc: &HtmlDocument, what: &str| doc.query_selector_all(what).unwrap_or_default().to_vec();
-    let (pictures, aligns) = (all(doc, "img, svg"), style.settings.override_layout && !style.settings.use_book_layout);
+    let (pictures, aligns) = (all(doc, "img, svg"), !style.settings.use_book_layout);
     if style.settings.remove_blank_lines {
         for line in blank_lines(doc) {
             set(doc, line, "data-blank", "");
@@ -142,7 +142,8 @@ pub fn prepare(doc: &mut HtmlDocument, style: &PageStyle, width: f32, height: f3
     if aligns {
         for n in all(doc, "div, p, blockquote, dd") {
             let align = dom.0.resolved_style_value(n, "text-align");
-            if ["center", "left", "right", "justify"].contains(&&*align) {
+            // Only what is in the middle is told apart where the book's layout stays.
+            if align == "center" || style.settings.override_layout && ["left", "right", "justify"].contains(&&*align) {
                 changes.push((n, "data-aligned", align));
             }
         }

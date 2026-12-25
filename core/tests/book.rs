@@ -664,8 +664,28 @@ fn made_with(chapters: &[&str], css: &str, nav: Option<&str>) -> PathBuf {
     let mut picture = std::io::Cursor::new(Vec::new());
     image::RgbImage::new(40, 40).write_to(&mut picture, image::ImageFormat::Png).unwrap();
     add("p.png", picture.get_ref());
+    add("s.css", b".linked { margin-top: 50px }");
     zip.finish().unwrap();
     path
+}
+
+#[test]
+fn lines_are_made_up_as_browsers_do() {
+    // The link's word has a capital, as in Springer's books.
+    let text = r#"<link rel="styleSheet" type="text/css" href="s.css"/><div id="a">A</div><div id="b" class="linked">B</div>
+        <div><span class="wide"></span></div><div id="c">C</div><div class="wide">x<span class="wide"></span></div><div id="d">D</div>
+        <div><b id="e">E</b></div><div><span class="room"></span><b id="f">F</b></div><div><img id="g" src="p.png" alt=""/> a line with a picture</div>"#;
+    let css = "div { margin: 0 } .wide { display: inline-block; width: 100% } .room { padding-left: 20px; margin-right: 5px; border-left: 3px }";
+    let book = Arc::new(Book::open(&made(&[text], css)).unwrap());
+    let mut page = Section::load(&book, 0, &style(), &readest_core::fonts::of(&Settings::default())).unwrap();
+    let mut at = |id: &str| page.point_of_fragment(id).unwrap();
+    let line = 16.0 * 1.4;
+    let down = |a: (f32, f32), b: (f32, f32)| ((b.1 - a.1) * 10.0).round() / 10.0;
+    let (a, b, c, d) = (at("a"), at("b"), at("c"), at("d"));
+    assert_eq!(down(a, b), line + 50.0, "the sheet counts");
+    assert_eq!((down(b, c) - line).round(), line.round(), "a line has its height with only an empty box on it");
+    assert_eq!((down(c, d) - line).round(), (2.0 * line).round(), "and so has one after text");
+    assert_eq!((at("f").0 - at("e").0).round(), 25.0, "a span keeps its room, without a border that isn't drawn");
 }
 
 #[test]

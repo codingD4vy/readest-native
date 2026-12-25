@@ -299,7 +299,7 @@ impl Section {
             net_provider: Some(Arc::new(Files { book: book.clone(), style: style.clone(), width: g.text_width })),
             font_ctx: Some(fonts.clone()),
             style_threading: StyleThreading::Sequential,
-            hyphenate: style.settings.hyphenation.then(|| hyphenate(&source, book)).flatten(),
+            hyphenate: hyphenate(&source, book),
             ..DocumentConfig::default()
         };
         let mut doc = if item.xhtml {

@@ -1,6 +1,6 @@
 diff -ruN blitz/packages/blitz-dom/src/config.rs blitz/packages/blitz-dom/src/config.rs
---- blitz/packages/blitz-dom/src/config.rs	2026-12-24 06:01:46.512228491 +0000
-+++ blitz/packages/blitz-dom/src/config.rs	2026-12-24 06:01:46.525934307 +0000
+--- blitz/packages/blitz-dom/src/config.rs	2026-12-25 03:11:31.342709883 +0000
++++ blitz/packages/blitz-dom/src/config.rs	2026-12-25 03:11:31.354381556 +0000
 @@ -7,6 +7,9 @@
      shell::{ShellProvider, Viewport},
  };
@@ -29,9 +29,17 @@ diff -ruN blitz/packages/blitz-dom/src/config.rs blitz/packages/blitz-dom/src/co
              base_url: None,
              ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
 diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/document.rs
---- blitz/packages/blitz-dom/src/document.rs	2026-12-24 06:01:46.512125465 +0000
-+++ blitz/packages/blitz-dom/src/document.rs	2026-12-24 06:01:46.525536572 +0000
-@@ -307,6 +307,7 @@
+--- blitz/packages/blitz-dom/src/document.rs	2026-12-25 03:11:31.342620359 +0000
++++ blitz/packages/blitz-dom/src/document.rs	2026-12-25 03:11:31.353947249 +0000
+@@ -116,6 +116,7 @@
+         style_config::set_pref!("layout.css.counters.enabled", true);
+         style_config::set_pref!("layout.css.font-size-adjust.enabled", true);
+         style_config::set_pref!("layout.css.forced-color-adjust.enabled", true);
++        style_config::set_pref!("layout.css.hyphens.enabled", true);
+         style_config::set_pref!("layout.css.masking.enabled", true);
+         style_config::set_pref!("layout.css.math-properties.enabled", true);
+         style_config::set_pref!("layout.css.motion-path.enabled", true);
+@@ -307,6 +308,7 @@
      pub(crate) incremental_layout: bool,
      /// How deeply this document is nested within other documents
      /// (0 for a root document). Used to limit `<iframe>` nesting depth.
@@ -39,7 +47,7 @@ diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/
      pub(crate) subdocument_depth: usize,
  
      // Events
-@@ -574,6 +575,7 @@
+@@ -574,6 +576,7 @@
              pending_device_changes: DeviceChanges::empty(),
              style_threading: config.style_threading,
              incremental_layout: config.incremental.unwrap_or(true),
@@ -47,7 +55,7 @@ diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/
              subdocument_depth: config.subdocument_depth,
              devtool_settings: DevtoolSettings::default(),
              url: base_url,
-@@ -3855,6 +3857,7 @@
+@@ -3855,6 +3858,7 @@
          if i >= offset {
              break;
          }
@@ -55,7 +63,7 @@ diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/
          let next = laid[li..].chars().next();
          if collapse && space(c) {
              if !in_space && next.is_some_and(space) {
-@@ -3869,6 +3872,12 @@
+@@ -3869,6 +3873,12 @@
      from + li
  }
  
@@ -68,7 +76,7 @@ diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/
  /// The inverse of `laid_out_offset`: the last byte offset in `content` laid out at or before
  /// `at`, so a caret after a run of collapsed white space is after all of it.
  fn dom_offset(content: &str, at: usize, text: &str, from: usize, collapse: bool) -> usize {
-@@ -3885,6 +3894,7 @@
+@@ -3885,6 +3895,7 @@
              return last;
          }
          last = i;
@@ -77,8 +85,8 @@ diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/
          if collapse && space(c) {
              if !in_space && next.is_some_and(space) {
 diff -ruN blitz/packages/blitz-dom/src/iframe.rs blitz/packages/blitz-dom/src/iframe.rs
---- blitz/packages/blitz-dom/src/iframe.rs	2026-12-24 06:01:46.512505487 +0000
-+++ blitz/packages/blitz-dom/src/iframe.rs	2026-12-24 06:01:46.525509928 +0000
+--- blitz/packages/blitz-dom/src/iframe.rs	2026-12-25 03:11:31.342864351 +0000
++++ blitz/packages/blitz-dom/src/iframe.rs	2026-12-25 03:11:31.353916192 +0000
 @@ -55,6 +55,7 @@
          abort_signal: AbortSignal,
      ) -> DocumentConfig {
@@ -88,8 +96,8 @@ diff -ruN blitz/packages/blitz-dom/src/iframe.rs blitz/packages/blitz-dom/src/if
              base_url,
              ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
 diff -ruN blitz/packages/blitz-dom/src/layout/columns.rs blitz/packages/blitz-dom/src/layout/columns.rs
---- blitz/packages/blitz-dom/src/layout/columns.rs	2026-12-24 06:01:46.512538483 +0000
-+++ blitz/packages/blitz-dom/src/layout/columns.rs	2026-12-24 06:01:46.526357730 +0000
+--- blitz/packages/blitz-dom/src/layout/columns.rs	2026-12-25 03:11:31.342886616 +0000
++++ blitz/packages/blitz-dom/src/layout/columns.rs	2026-12-25 03:11:31.355284998 +0000
 @@ -7,10 +7,11 @@
  //! then map between that single-column flow and the columns: slice `i` (`start..end` of the
  //! flow) is shown `i * stride` to the right (to the left in a right-to-left root, whose columns
@@ -590,8 +598,8 @@ diff -ruN blitz/packages/blitz-dom/src/layout/columns.rs blitz/packages/blitz-do
          );
      }
 diff -ruN blitz/packages/blitz-dom/src/layout/construct.rs blitz/packages/blitz-dom/src/layout/construct.rs
---- blitz/packages/blitz-dom/src/layout/construct.rs	2026-12-24 06:01:46.512812817 +0000
-+++ blitz/packages/blitz-dom/src/layout/construct.rs	2026-12-24 06:01:46.526250411 +0000
+--- blitz/packages/blitz-dom/src/layout/construct.rs	2026-12-25 03:11:31.343123969 +0000
++++ blitz/packages/blitz-dom/src/layout/construct.rs	2026-12-25 03:11:31.355244083 +0000
 @@ -514,7 +514,7 @@
          let (mut index, reversed) = if tag_name == "ol" {
              (
@@ -602,8 +610,8 @@ diff -ruN blitz/packages/blitz-dom/src/layout/construct.rs blitz/packages/blitz-
                  el.attr_parsed(local_name!("reversed")).unwrap_or(false),
              )
 diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/blitz-dom/src/layout/inline/build.rs
---- blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-24 06:01:46.512592486 +0000
-+++ blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-24 06:01:46.526432622 +0000
+--- blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-25 03:11:31.342968877 +0000
++++ blitz/packages/blitz-dom/src/layout/inline/build.rs	2026-12-25 03:11:31.355362019 +0000
 @@ -14,6 +14,7 @@
  
  use crate::{
@@ -620,22 +628,19 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
  ) {
      // Get the inline context's root node's text styles
      let root_node = &nodes[inline_context_root_node_id];
-@@ -87,6 +89,14 @@
+@@ -87,6 +89,11 @@
      let mut text_transformer = TextTransformer::default();
      text_transformer.word_break(&builder);
      let mut text_nodes = Vec::new();
-+    // Paragraphs, not headings, tables or code.
-+    let tag = std::iter::successors(Some(root_node), |n| n.parent.map(|p| &nodes[p]))
-+        .find_map(|n| match &n.data {
-+            NodeData::Element(e) => Some(&*e.name.local),
-+            _ => None,
-+        });
-+    let hyphenate =
-+        hyphenate.filter(|_| matches!(tag, Some("p" | "li" | "blockquote" | "dd" | "div")));
++    let hyphenate = hyphenate.filter(|_| {
++        root_node
++            .primary_styles()
++            .is_some_and(|s| s.slow_clone_hyphens() == style::values::computed::Hyphens::Auto)
++    });
  
      if let Some(before_id) = root_node.before() {
          build_inline_layout_recursive(
-@@ -97,6 +107,7 @@
+@@ -97,6 +104,7 @@
              before_id,
              &text_transform,
              scale,
@@ -643,7 +648,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
          );
      }
      for child_id in root_node.children.iter().copied() {
-@@ -108,6 +119,7 @@
+@@ -108,6 +116,7 @@
              child_id,
              &text_transform,
              scale,
@@ -651,7 +656,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
          );
      }
      if let Some(after_id) = root_node.after() {
-@@ -119,10 +131,23 @@
+@@ -119,10 +128,23 @@
              after_id,
              &text_transform,
              scale,
@@ -675,7 +680,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
      text_layout.text_nodes = text_nodes;
      return;
  
-@@ -134,6 +159,7 @@
+@@ -134,6 +156,7 @@
          node_id: NodeId,
          parent_text_transform: &CaseTransform,
          scale: f32,
@@ -683,7 +688,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
      ) {
          let node = &nodes[node_id];
  
-@@ -198,6 +224,7 @@
+@@ -198,6 +221,7 @@
                                  child_id,
                                  &text_transform,
                                  scale,
@@ -691,7 +696,16 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
                              );
                          }
                          builder.pop_style_span();
-@@ -260,6 +287,7 @@
+@@ -249,6 +273,8 @@
+                                 });
+ 
+                             builder.push_style_span(style);
++                            let [first, last] = side_spaces(node);
++                            push_space(builder, node_id, first * scale);
+                             let start = builder.text().len();
+ 
+                             if let Some(before_id) = node.before() {
+@@ -260,6 +286,7 @@
                                      before_id,
                                      &text_transform,
                                      scale,
@@ -699,7 +713,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
                                  );
                              }
  
-@@ -272,6 +300,7 @@
+@@ -272,6 +299,7 @@
                                      child_id,
                                      &text_transform,
                                      scale,
@@ -707,7 +721,7 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
                                  );
                              }
                              if let Some(after_id) = node.after() {
-@@ -283,6 +312,7 @@
+@@ -283,9 +311,11 @@
                                      after_id,
                                      &text_transform,
                                      scale,
@@ -715,6 +729,10 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
                                  );
                              }
                              text_nodes.push((node_id, start, builder.text().len()));
++                            push_space(builder, node_id, last * scale);
+ 
+                             builder.pop_style_span();
+                         }
 @@ -329,12 +359,13 @@
                          letter_box,
                          parent_text_transform,
@@ -730,7 +748,58 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
                  }
                  text_nodes.push((node_id, start, builder.text().len()));
              }
-@@ -367,3 +398,27 @@
+@@ -346,6 +377,50 @@
+     }
+ }
+ 
++/// Marks the id of a box in a line that is only a space of the span with that id.
++const SPACE: u64 = 1 << 63;
++
++pub(crate) fn is_space(inline_box_id: u64) -> bool {
++    inline_box_id & SPACE != 0
++}
++
++/// What a span keeps free before its content and after it: margin, border and padding.
++/// ponytail: one that begins a line after a soft wrap leaves it on the line before; and shares of
++/// the container's width are none.
++fn side_spaces(node: &crate::Node) -> [f32; 2] {
++    let Some(style) = node.primary_styles() else {
++        return [0.; 2];
++    };
++    let (margin, border, padding) = (style.get_margin(), style.get_border(), style.get_padding());
++    let own = |margin: &style::values::computed::Margin, border: app_units::Au, line: style::values::computed::BorderStyle, padding: &style::values::computed::NonNegativeLengthPercentage| {
++        let margin = match margin {
++            style::values::generics::length::GenericMargin::LengthPercentage(m) => m.to_length().map_or(0., |l| l.px()),
++            _ => 0.,
++        };
++        let border = if line.none_or_hidden() { 0. } else { border.to_f32_px() };
++        margin + border + padding.0.to_length().map_or(0., |l| l.px())
++    };
++    let sides = [
++        own(&margin.margin_left, border.border_left_width.0, border.border_left_style, &padding.padding_left),
++        own(&margin.margin_right, border.border_right_width.0, border.border_right_style, &padding.padding_right),
++    ];
++    if style.get_inherited_box().direction == style::computed_values::direction::T::Rtl { [sides[1], sides[0]] } else { sides }
++}
++
++fn push_space(builder: &mut TreeBuilder<'_, TextBrush>, node_id: NodeId, width: f32) {
++    if width != 0. {
++        builder.push_inline_box(InlineBox {
++            id: node_id.as_u64() | SPACE,
++            kind: InlineBoxKind::OutOfFlow,
++            index: 0,
++            width,
++            height: 0.,
++            baseline: None,
++            vertical_align: Default::default(),
++        });
++    }
++}
++
+ /// The `::first-letter` box of text node `text_id`'s block and the byte range of the text it
+ /// holds, if it holds part of this text.
+ pub(crate) fn first_letter_skip(
+@@ -367,3 +442,27 @@
      }
      None
  }
@@ -759,9 +828,27 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/build.rs blitz/packages/bli
 +    out.into()
 +}
 diff -ruN blitz/packages/blitz-dom/src/layout/inline/layout.rs blitz/packages/blitz-dom/src/layout/inline/layout.rs
---- blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-24 06:01:46.512615892 +0000
-+++ blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-24 06:01:46.526390729 +0000
-@@ -615,8 +615,12 @@
+--- blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-25 03:11:31.342985698 +0000
++++ blitz/packages/blitz-dom/src/layout/inline/layout.rs	2026-12-25 03:11:31.355322925 +0000
+@@ -23,6 +23,7 @@
+ 
+ use stylo_taffy::StyleFlags;
+ 
++use super::is_space;
+ use crate::layout::LayoutPassState;
+ use crate::layout::resolve_calc_value;
+ use crate::stylo_to_parley;
+@@ -508,6 +509,9 @@
+ 
+         // Update inline boxes
+         for ibox in inline_layout.layout.inline_boxes_mut() {
++            if is_space(ibox.id) {
++                continue;
++            }
+             let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
+             let margin = style
+                 .margin()
+@@ -615,14 +619,21 @@
                  // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
                  // we need to store both a min-content and max-content size on each box.
                  let content_sizes = inline_layout.layout.calculate_content_widths();
@@ -776,9 +863,47 @@ diff -ruN blitz/packages/blitz-dom/src/layout/inline/layout.rs blitz/packages/bl
  
                  #[cfg(feature = "floats")]
                  let float_width = match available_space.width {
+                     AvailableSpace::MinContent => {
+                         let mut width: f32 = 0.0;
+                         for ibox in inline_layout.layout.inline_boxes_mut() {
++                            if is_space(ibox.id) {
++                                continue;
++                            }
+                             let (is_floated, margin) = {
+                                 let style =
+                                     self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
+@@ -660,6 +671,9 @@
+                         let mut right_band: f32 = 0.0;
+                         let mut width: f32 = 0.0;
+                         for ibox in inline_layout.layout.inline_boxes_mut() {
++                            if is_space(ibox.id) {
++                                continue;
++                            }
+                             let (float, clear, margin) = {
+                                 let style =
+                                     self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
+@@ -1114,6 +1128,9 @@
+                     after_content |= run.advance() > 0.0;
+                 }
+                 if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = item {
++                    if is_space(ibox.id) {
++                        continue;
++                    }
+                     let order = ibox_order;
+                     ibox_order += 1;
+                     let node = &self.nodes[NodeId::from_u64(ibox.id)];
+diff -ruN blitz/packages/blitz-dom/src/layout/inline/mod.rs blitz/packages/blitz-dom/src/layout/inline/mod.rs
+--- blitz/packages/blitz-dom/src/layout/inline/mod.rs	2026-12-25 03:11:31.343009410 +0000
++++ blitz/packages/blitz-dom/src/layout/inline/mod.rs	2026-12-25 03:11:31.355351896 +0000
+@@ -1,4 +1,4 @@
+ mod build;
+ mod layout;
+ 
+-pub(crate) use build::{build_inline_layout_into, first_letter_skip};
++pub(crate) use build::{build_inline_layout_into, first_letter_skip, is_space};
 diff -ruN blitz/packages/blitz-dom/src/layout/list.rs blitz/packages/blitz-dom/src/layout/list.rs
---- blitz/packages/blitz-dom/src/layout/list.rs	2026-12-24 06:01:46.512660243 +0000
-+++ blitz/packages/blitz-dom/src/layout/list.rs	2026-12-24 06:01:46.526127932 +0000
+--- blitz/packages/blitz-dom/src/layout/list.rs	2026-12-25 03:11:31.343017675 +0000
++++ blitz/packages/blitz-dom/src/layout/list.rs	2026-12-25 03:11:31.354850084 +0000
 @@ -26,6 +26,14 @@
          children.reverse();
      }
@@ -878,8 +1003,8 @@ diff -ruN blitz/packages/blitz-dom/src/layout/list.rs blitz/packages/blitz-dom/s
          let result_1 = marker_for_style(&list_style("lower-alpha"), 0);
          let result_2 = marker_for_style(&list_style("lower-alpha"), 1);
 diff -ruN blitz/packages/blitz-dom/src/layout/table.rs blitz/packages/blitz-dom/src/layout/table.rs
---- blitz/packages/blitz-dom/src/layout/table.rs	2026-12-24 06:01:46.512841674 +0000
-+++ blitz/packages/blitz-dom/src/layout/table.rs	2026-12-24 06:01:46.526274593 +0000
+--- blitz/packages/blitz-dom/src/layout/table.rs	2026-12-25 03:11:31.343144712 +0000
++++ blitz/packages/blitz-dom/src/layout/table.rs	2026-12-25 03:11:31.355267356 +0000
 @@ -6,8 +6,7 @@
  
  use atomic_refcell::AtomicRefCell;
@@ -1218,8 +1343,8 @@ diff -ruN blitz/packages/blitz-dom/src/layout/table.rs blitz/packages/blitz-dom/
              });
  
 diff -ruN blitz/packages/blitz-dom/src/lib.rs blitz/packages/blitz-dom/src/lib.rs
---- blitz/packages/blitz-dom/src/lib.rs	2026-12-24 06:01:46.512864023 +0000
-+++ blitz/packages/blitz-dom/src/lib.rs	2026-12-24 06:01:46.525675695 +0000
+--- blitz/packages/blitz-dom/src/lib.rs	2026-12-25 03:11:31.343160289 +0000
++++ blitz/packages/blitz-dom/src/lib.rs	2026-12-25 03:11:31.354116148 +0000
 @@ -96,6 +96,14 @@
  pub use blitz_traits::node_id::NodeId;
  // Re-export taffy: it is part of blitz-dom's public API (e.g. `Node::style`,
@@ -1235,9 +1360,26 @@ diff -ruN blitz/packages/blitz-dom/src/lib.rs blitz/packages/blitz-dom/src/lib.r
  pub use config::{DocumentConfig, StyleThreading};
  pub use document::{
      BaseDocument, BoundingRect, DocGuard, DocGuardMut, Document, PlainDocument, UserAgentStylesheet,
+diff -ruN blitz/packages/blitz-dom/src/mutator.rs blitz/packages/blitz-dom/src/mutator.rs
+--- blitz/packages/blitz-dom/src/mutator.rs	2026-12-25 03:11:31.343170534 +0000
++++ blitz/packages/blitz-dom/src/mutator.rs	2026-12-25 03:11:31.354126534 +0000
+@@ -1443,7 +1443,12 @@
+         let (Some(rels), Some(href)) = (rel_attr, href_attr) else {
+             return;
+         };
+-        if !rels.split_ascii_whitespace().any(|rel| rel == "stylesheet") {
++        // Capitals make no difference, and what is only an alternative isn't taken.
++        let is = |word: &str| {
++            rels.split_ascii_whitespace()
++                .any(|rel| rel.eq_ignore_ascii_case(word))
++        };
++        if !is("stylesheet") || is("alternate") {
+             return;
+         }
+ 
 diff -ruN blitz/packages/blitz-dom/src/node/node.rs blitz/packages/blitz-dom/src/node/node.rs
---- blitz/packages/blitz-dom/src/node/node.rs	2026-12-24 06:01:46.513037385 +0000
-+++ blitz/packages/blitz-dom/src/node/node.rs	2026-12-24 06:01:46.526493096 +0000
+--- blitz/packages/blitz-dom/src/node/node.rs	2026-12-25 03:11:31.343275835 +0000
++++ blitz/packages/blitz-dom/src/node/node.rs	2026-12-25 03:11:31.355474855 +0000
 @@ -60,6 +60,8 @@
          const IS_IN_DOCUMENT = 0b00000100;
          /// Whether the node is an inline box whose in-flow content is block-level only
@@ -1257,9 +1399,18 @@ diff -ruN blitz/packages/blitz-dom/src/node/node.rs blitz/packages/blitz-dom/src
          let auto_scrollbars = self.auto_scrollbars.get();
          if auto_scrollbars & Self::AUTO_SCROLLBAR_X != 0 {
              flags |= stylo_taffy::StyleFlags::AUTO_SCROLLBAR_X;
+@@ -2448,7 +2453,7 @@
+                     union(&mut line_rect, x0, y0, x1, y1);
+                 }
+                 PositionedLayoutItem::InlineBox(inline_box) => {
+-                    if !is_in_target(NodeId::from_u64(inline_box.id)) {
++                    if crate::layout::inline::is_space(inline_box.id) || !is_in_target(NodeId::from_u64(inline_box.id)) {
+                         continue;
+                     }
+                     let x0 = inline_box.x;
 diff -ruN blitz/packages/blitz-dom/src/resolve.rs blitz/packages/blitz-dom/src/resolve.rs
---- blitz/packages/blitz-dom/src/resolve.rs	2026-12-24 06:01:46.513181823 +0000
-+++ blitz/packages/blitz-dom/src/resolve.rs	2026-12-24 06:01:46.525650219 +0000
+--- blitz/packages/blitz-dom/src/resolve.rs	2026-12-25 03:11:31.343379518 +0000
++++ blitz/packages/blitz-dom/src/resolve.rs	2026-12-25 03:11:31.354064769 +0000
 @@ -53,6 +53,18 @@
          self.resolve_with(current_time_for_animations, false);
      }
@@ -1287,9 +1438,24 @@ diff -ruN blitz/packages/blitz-dom/src/resolve.rs blitz/packages/blitz-dom/src/r
                      );
  
                      #[cfg(feature = "parallel-construct")]
+diff -ruN blitz/packages/blitz-dom/src/util.rs blitz/packages/blitz-dom/src/util.rs
+--- blitz/packages/blitz-dom/src/util.rs	2026-12-25 03:11:31.343546199 +0000
++++ blitz/packages/blitz-dom/src/util.rs	2026-12-25 03:11:31.354363917 +0000
+@@ -158,6 +158,11 @@
+ pub(crate) fn parse_svg_image(source: &[u8]) -> Result<crate::node::SvgImageData, usvg::Error> {
+     let options = usvg::Options {
+         fontdb: Arc::clone(&*FONT_DB),
++        // What a picture names is no file of this device: usvg would look for one by that name.
++        image_href_resolver: usvg::ImageHrefResolver {
++            resolve_string: Box::new(|_, _| None),
++            ..Default::default()
++        },
+         ..Default::default()
+     };
+     crate::node::SvgImageData::from_data(source, &options)
 diff -ruN blitz/packages/blitz-html/src/html_document.rs blitz/packages/blitz-html/src/html_document.rs
---- blitz/packages/blitz-html/src/html_document.rs	2026-12-24 06:01:46.513535441 +0000
-+++ blitz/packages/blitz-html/src/html_document.rs	2026-12-24 06:01:46.526765813 +0000
+--- blitz/packages/blitz-html/src/html_document.rs	2026-12-25 03:11:31.343595311 +0000
++++ blitz/packages/blitz-html/src/html_document.rs	2026-12-25 03:11:31.356350994 +0000
 @@ -94,6 +94,23 @@
      }
  
@@ -1315,8 +1481,8 @@ diff -ruN blitz/packages/blitz-html/src/html_document.rs blitz/packages/blitz-ht
          // Readest's book paragraph rule: a selector list that can't be parsed is dropped whole,
          // so without `:has()` its `p` lost the rule too.
 diff -ruN blitz/packages/blitz-paint/src/render/border.rs blitz/packages/blitz-paint/src/render/border.rs
---- blitz/packages/blitz-paint/src/render/border.rs	2026-12-24 06:01:46.513853902 +0000
-+++ blitz/packages/blitz-paint/src/render/border.rs	2026-12-24 06:01:46.526987106 +0000
+--- blitz/packages/blitz-paint/src/render/border.rs	2026-12-25 03:11:31.343817244 +0000
++++ blitz/packages/blitz-paint/src/render/border.rs	2026-12-25 03:11:31.356928185 +0000
 @@ -247,7 +247,16 @@
                  Edge::Bottom => (&border.border_bottom_color, border.border_bottom_style),
                  Edge::Left => (&border.border_left_color, border.border_left_style),
@@ -1463,8 +1629,8 @@ diff -ruN blitz/packages/blitz-paint/src/render/border.rs blitz/packages/blitz-p
          }
      }
 diff -ruN blitz/packages/blitz-paint/src/render.rs blitz/packages/blitz-paint/src/render.rs
---- blitz/packages/blitz-paint/src/render.rs	2026-12-24 06:01:46.513964801 +0000
-+++ blitz/packages/blitz-paint/src/render.rs	2026-12-24 06:01:46.527089986 +0000
+--- blitz/packages/blitz-paint/src/render.rs	2026-12-25 03:11:31.343888554 +0000
++++ blitz/packages/blitz-paint/src/render.rs	2026-12-25 03:11:31.357032109 +0000
 @@ -93,24 +93,6 @@
      pub(crate) fn iter(self) -> impl ExactSizeIterator<Item = taffy::Line<f32>> + 'a {
          (0..self.positions.len()).map(move |index| self.get(index))
@@ -1569,8 +1735,8 @@ diff -ruN blitz/packages/blitz-paint/src/render.rs blitz/packages/blitz-paint/sr
                  0.0
              };
 diff -ruN blitz/packages/blitz-paint/src/text.rs blitz/packages/blitz-paint/src/text.rs
---- blitz/packages/blitz-paint/src/text.rs	2026-12-24 06:01:46.513792599 +0000
-+++ blitz/packages/blitz-paint/src/text.rs	2026-12-24 06:01:46.527072115 +0000
+--- blitz/packages/blitz-paint/src/text.rs	2026-12-25 03:11:31.343773144 +0000
++++ blitz/packages/blitz-paint/src/text.rs	2026-12-25 03:11:31.357015190 +0000
 @@ -620,8 +620,15 @@
          // draws one decoration per box rather than one stepped segment per differently-sized
          // run. Clearing preserves the allocation for the next line and inline context.
@@ -1618,8 +1784,8 @@ diff -ruN blitz/packages/blitz-paint/src/text.rs blitz/packages/blitz-paint/src/
  
                  // Accumulate this run's contribution to each decorating box on its ancestor
 diff -ruN blitz/packages/stylo_taffy/src/wrapper.rs blitz/packages/stylo_taffy/src/wrapper.rs
---- blitz/packages/stylo_taffy/src/wrapper.rs	2026-12-24 06:01:46.514207242 +0000
-+++ blitz/packages/stylo_taffy/src/wrapper.rs	2026-12-24 06:01:46.528103319 +0000
+--- blitz/packages/stylo_taffy/src/wrapper.rs	2026-12-25 03:11:31.344144727 +0000
++++ blitz/packages/stylo_taffy/src/wrapper.rs	2026-12-25 03:11:31.358748272 +0000
 @@ -21,7 +21,9 @@
      /// Flags for style information that Taffy needs but which is not part of the
      /// stylo [`ComputedValues`]
@@ -1642,8 +1808,8 @@ diff -ruN blitz/packages/stylo_taffy/src/wrapper.rs blitz/packages/stylo_taffy/s
          self.rect(taffy::Rect {
              left: convert::border(
 diff -ruN stylo/style/properties/longhands.toml stylo/style/properties/longhands.toml
---- stylo/style/properties/longhands.toml	2026-12-24 06:01:46.517479376 +0000
-+++ stylo/style/properties/longhands.toml	2026-12-24 06:01:46.541263922 +0000
+--- stylo/style/properties/longhands.toml	2026-12-25 03:11:31.346556991 +0000
++++ stylo/style/properties/longhands.toml	2026-12-25 03:11:31.375922317 +0000
 @@ -470,32 +470,33 @@
  spec = "https://drafts.csswg.org/css-backgrounds/#box-shadow"
  affects = "overflow"
