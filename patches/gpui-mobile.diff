@@ -361,7 +361,43 @@
 +}
 --- gpui-mobile/src/android/platform.rs
 +++ gpui-mobile/src/android/platform.rs
-@@ -1176,9 +1176,10 @@
+@@ -371,24 +371,23 @@
+             // outlines, but NOT COLR v1 (used by Android 13+ / API 33+).
+             // If the system font lacks CBDT tables we load a bundled
+             // CBDT-based NotoColorEmoji from the APK assets instead.
+-            let system_emoji_path = "/system/fonts/NotoColorEmoji.ttf";
++            // Android 13 and later keep the old one beside the new; Samsung has its own.
+             let mut emoji_loaded = false;
+ 
+             // Mapped like the other fonts. The probe reads only the table
+             // directory at the start of the file; a font that is not usable is
+             // unmapped again.
+-            if let Ok(system_emoji_map) = map_font_file(Path::new(system_emoji_path)) {
+-                if font_has_cbdt_tables(&system_emoji_map) {
+-                    log::info!(
+-                        "system emoji font has CBDT tables — using it ({} bytes)",
+-                        system_emoji_map.len()
+-                    );
+-                    font_data.push(std::borrow::Cow::Borrowed(leak_mapping(system_emoji_map)));
++            for path in [
++                "/system/fonts/SamsungColorEmoji.ttf",
++                "/system/fonts/NotoColorEmoji.ttf",
++                "/system/fonts/NotoColorEmojiLegacy.ttf",
++            ] {
++                let map = map_font_file(Path::new(path)).ok();
++                if let Some(map) = map.filter(|map| font_has_cbdt_tables(map)) {
++                    log::info!("emoji font: {path} ({} bytes)", map.len());
++                    font_data.push(std::borrow::Cow::Borrowed(leak_mapping(map)));
+                     emoji_loaded = true;
+-                } else {
+-                    log::info!(
+-                        "system emoji font is COLR v1 (no CBDT) — will try bundled fallback"
+-                    );
++                    break;
+                 }
+             }
+ 
+@@ -1176,9 +1175,10 @@
      }
  
      fn open_url(&self, url: &str) {
