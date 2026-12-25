@@ -245,6 +245,8 @@ impl Readest {
         let label = v.bars && v.until > Instant::now();
         let (w, h) = (w * v.scale, h * v.scale);
         let (left, top) = ((view.0 - w) / 2. + v.at.0, (view.1 - h) / 2. + v.at.1);
+        // It is over all of the window, also where the system has its bars.
+        let inset = self.inset;
         let table = matches!(v.what, What::Table(_));
         // A table that is larger than the window starts at its beginning.
         let (left, top) = if table && v.scale <= 1. { ((view.0 - w).max(0.) / 2. + v.at.0, (view.1 - h).max(0.) / 2. + v.at.1) } else { (left, top) };
@@ -318,7 +320,7 @@ impl Readest {
         let (caption, at, of) = match &v.what { What::Picture(p) => (p.caption.clone(), p.at, p.of), What::Table(_) => (String::new(), 0, 1) };
         let percent = if table { (v.scale * 20.).round() * 5. } else { (v.scale / exact * 100.).round() };
         let controls = v.bars.then(|| {
-            div().absolute().right_4().top_2().flex().flex_col().gap_4()
+            div().absolute().right(px(16.) + inset.right).top(px(8.) + inset.top).flex().flex_col().gap_4()
                 .child(act(circle("IoClose", 40., 24., "Close"), cx, |this, _, _| this.end_viewer()))
                 .when(!table, |el| el.child(act(circle("IoDownloadOutline", 40., 24., "Save Image"), cx, |this, _, cx| {
                     if let Some(Viewer { what: What::Picture(p), .. }) = this.viewer() {
@@ -336,7 +338,7 @@ impl Readest {
             if back { el.left_4() } else { el.right_4() }
         };
         Some(
-            div().id("viewer").absolute().inset_0().occlude().overflow_hidden().bg(if t.eink { t.base100 } else { shade(0.5) }).font_weight(FontWeight::NORMAL)
+            div().id("viewer").absolute().top(-inset.top).bottom(-inset.bottom).left(-inset.left).right(-inset.right).occlude().overflow_hidden().bg(if t.eink { t.base100 } else { shade(0.5) }).font_weight(FontWeight::NORMAL)
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.viewer().is_some_and(|v| std::mem::take(&mut v.moved)) {
                         return;
@@ -388,11 +390,11 @@ impl Readest {
                 .when(label && at + 1 < of, |el| el.child(beside(false, cx)))
                 .when(v.bars && !caption.is_empty(), |el| {
                     let wide = (view.0 - 32.).min(672.);
-                    el.child(div().id("caption").absolute().bottom_4().left(px((view.0 - wide) / 2.)).w(px(wide)).max_h(px(view.1 * 0.3)).overflow_y_scroll().rounded_lg().px_4().py_2().text_sm().text_center().bg(back).text_color(front)
+                    el.child(div().id("caption").absolute().bottom(px(16.) + inset.bottom).left(px((view.0 - wide) / 2.)).w(px(wide)).max_h(px(view.1 * 0.3)).overflow_y_scroll().rounded_lg().px_4().py_2().text_sm().text_center().bg(back).text_color(front)
                         .on_click(|_, _, cx| cx.stop_propagation()).child(SharedString::from(caption)))
                 })
                 .when(label, |el| {
-                    el.child(div().absolute().top(px(48.)).left_0().right_0().flex().justify_center().child(div().rounded_full().px_3().py_1().text_sm().bg(back).text_color(front).child(format!("{percent:.0}%"))))
+                    el.child(div().absolute().top(px(48.) + inset.top).left_0().right_0().flex().justify_center().child(div().rounded_full().px_3().py_1().text_sm().bg(back).text_color(front).child(format!("{percent:.0}%"))))
                 })
                 .into_any_element(),
         )

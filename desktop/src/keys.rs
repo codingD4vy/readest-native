@@ -282,7 +282,7 @@ impl Readest {
         }
         // A phone's Back. What nobody takes leaves the app, as the system has it.
         if crate::phone() && pressed.as_deref() == Some(ESCAPE) {
-            if self.step_back(window, cx) || self.cover.is_some() && self.viewer_key(ESCAPE, window, cx) || self.reader_back(cx) || self.reader.is_none() && self.shelf_back() {
+            if self.step_back(window, cx) || self.viewer_key(ESCAPE, window, cx) || self.solo_key(ESCAPE, Some(event), cx) || self.reader_back(cx) || self.reader.is_none() && self.shelf_back() {
             } else if self.reader.is_some() {
                 self.close_book();
             } else {

@@ -10,16 +10,18 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Role, Window, div, prelude::*, px};
 use readest_core::{
     reader::{Aloud, Ask},
-    speech::{self, VOICES, Voice, player},
+    speech::{self, Voice, player},
 };
 use std::sync::Arc;
 
-/// Under this name Readest keeps what is liked of these voices.
-const ENGINE: &str = "edge-tts";
+/// Readest's online voices, and what it calls them.
+const ONLINE: (&str, &str) = ("edge-tts", "Edge TTS");
 
 pub struct Shelf {
     filter: Entity<Field>,
     female: Option<bool>,
+    /// Only this one's voices show.
+    engine: Option<&'static str>,
     /// Those that were liked when the list was opened: one that comes or goes would move the rows under the pointer.
     listed: Vec<String>,
     /// The voice that is tried, whether it is heard yet, and what plays it.
@@ -32,12 +34,24 @@ impl Shelf {
     pub fn new(cx: &mut Context<Readest>) -> Self {
         let filter = cx.new(|cx| Field::new("Filter voices", cx));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
-        Self { filter, female: None, listed: Vec::new(), tried: None, lang: None }
+        Self { filter, female: None, engine: None, listed: Vec::new(), tried: None, lang: None }
     }
 }
 
-fn key(id: &str) -> String {
-    format!("{ENGINE}:{id}")
+/// Under this name Readest keeps that it is liked.
+fn key(v: &Voice) -> String {
+    format!("{}:{}", if v.own.is_some() { "native-tts" } else { ONLINE.0 }, v.id)
+}
+
+fn engine(v: &Voice) -> (&'static str, &'static str) {
+    v.own.map_or(ONLINE, |o| *o.0)
+}
+
+/// Whose voices there are for a language, in their order.
+fn engines(lang: &str) -> Vec<(&'static str, &'static str)> {
+    let mut out: Vec<_> = speech::voices(lang).into_iter().map(engine).collect();
+    out.dedup();
+    out
 }
 
 fn base(lang: &str) -> &str {
@@ -46,7 +60,7 @@ fn base(lang: &str) -> &str {
 
 /// A language's name without its country.
 fn name_of(lang: &str) -> String {
-    let known = VOICES.iter().find(|v| v.lang == lang).or_else(|| VOICES.iter().find(|v| base(v.lang) == base(lang)));
+    let known = speech::all().find(|v| v.lang == lang).or_else(|| speech::all().find(|v| base(v.lang) == base(lang)));
     known.map_or_else(|| lang.to_owned(), |v| if v.lang == lang { v.language.to_owned() } else { v.language.split(" (").next().unwrap_or(v.language).to_owned() })
 }
 
@@ -56,14 +70,14 @@ impl Readest {
         let book = self.reader.as_ref().and_then(|r| r.languages.first()).map(|l| base(l).to_lowercase());
         let own = || self.voices.lang.clone().unwrap_or_else(|| {
             let said = ["LC_ALL", "LANG"].iter().find_map(|v| std::env::var(v).ok()).map(|v| base(&v).to_owned());
-            said.filter(|l| VOICES.iter().any(|v| base(v.lang) == l)).unwrap_or_else(|| "en".into())
+            said.filter(|l| speech::all().any(|v| base(v.lang) == l)).unwrap_or_else(|| "en".into())
         });
         book.filter(|l| !l.is_empty()).unwrap_or_else(own)
     }
 
     fn chosen_voice(&self, lang: &str) -> Option<&'static Voice> {
         let id = self.settings.tts_preferred_voices.get(base(lang))?;
-        VOICES.iter().find(|v| v.id == *id)
+        speech::find(id)
     }
 
     /// What the row that leads to the voices says of them.
@@ -74,8 +88,9 @@ impl Readest {
 
     /// The list is opened anew.
     pub fn look_at_voices(&mut self, cx: &mut Context<Self>) {
-        (self.voices.female, self.voices.tried) = (None, None);
+        (self.voices.female, self.voices.engine, self.voices.tried) = (None, None, None);
         self.voices.filter.update(cx, |f, cx| f.set("", cx));
+        crate::device::know_voices(cx);
     }
 
     /// Has a voice say something, or be silent again.
@@ -100,10 +115,11 @@ impl Readest {
 
     pub fn play_sample(&mut self, voice: String, text: String, lang: String, cx: &mut Context<Self>) {
         let Some(tried) = self.voices.tried.as_mut().filter(|t| t.0 == voice) else { return };
-        let (text, lang) = if text.is_empty() { (speech::sample(&voice).to_owned(), voice.clone()) } else { (text, lang) };
+        let own = || speech::find(&voice).map_or(voice.as_str(), |v| v.lang);
+        let (text, lang) = if text.is_empty() { (speech::sample(own()).to_owned(), own().to_owned()) } else { (text, lang) };
         let (sender, mut told) = mpsc::unbounded();
         let cloud = self.sync.cloud.clone();
-        let say: speech::Say = Arc::new(move |text, lang, voice| cloud.say(text, lang, voice));
+        let say = crate::device::with_own_voices(Arc::new(move |text, lang, voice| cloud.say(text, lang, voice)));
         tried.2 = Some(player::preview(say, player::device(), text, lang, voice.clone(), move |t| drop(sender.unbounded_send(t))));
         cx.spawn(async move |this, cx| {
             while let Some(told) = told.next().await {
@@ -125,17 +141,34 @@ impl Readest {
         .detach();
     }
 
+    /// Whose voices show: everyone's at first.
+    pub fn engine_row(&self, lang: &str, cx: &mut Context<Self>) -> AnyElement {
+        let all = engines(lang);
+        let now = self.voices.engine.filter(|e| all.iter().any(|a| a.0 == *e)).unwrap_or("");
+        let options = [("", "All")].into_iter().chain(all).map(|(id, name)| (id.into(), name.into())).collect();
+        ui::row("Voice Engine", div().w(px(200.)).child(self.select("Voice Engine", now, options, false, cx, |this, to, _| {
+            let known = speech::all().map(|v| engine(v).0).find(|e| *e == to);
+            (this.voices.engine, this.voices.female, this.voices.tried) = (known, None, None);
+        })))
+    }
+
     /// The voices of a language: `chosen` has a check, and `pick` is for the one that is clicked.
     pub fn voice_list(&self, lang: &str, chosen: Option<&str>, window: &mut Window, cx: &mut Context<Self>, pick: impl Fn(&mut Self, &'static Voice, &mut Context<Self>) + Clone + 'static) -> Div {
         let t = self.theme;
         let shelf = &self.voices;
         let asked = shelf.filter.read(cx).text().trim().to_lowercase();
-        let all = speech::voices(lang);
+        let mut all = speech::voices(lang);
+        if let Some(only) = shelf.engine.filter(|e| all.iter().any(|v| engine(v).0 == *e)) {
+            all.retain(|v| engine(v).0 == only);
+        }
+        let (gendered, female) = (all.iter().any(|v| v.female.is_some()), shelf.female.filter(|f| all.iter().any(|v| v.female == Some(*f))));
+        let nothing = if female.is_none() && asked.is_empty() { "No voices available" } else { "No voices match this filter" };
         let fits = |v: &Voice| {
-            shelf.female.is_none_or(|f| v.female == Some(f)) && (asked.is_empty() || format!("{} {} {}", v.name().0, v.language, v.name().1.unwrap_or("")).to_lowercase().contains(&asked))
+            female.is_none_or(|f| v.female == Some(f)) && (asked.is_empty() || format!("{} {} {}", v.name().0, v.language, v.name().1.unwrap_or("")).to_lowercase().contains(&asked))
         };
+        let female_now = female;
         let genders = [(None, "All"), (Some(true), "Female"), (Some(false), "Male")].map(|(female, name)| {
-            let on = shelf.female == female;
+            let on = female_now == female;
             div().id(name).role(Role::RadioButton).aria_label(name).h(px(36.)).px_4().flex().items_center().rounded_full().text_size(px(12.)).font_weight(FontWeight::MEDIUM).cursor_pointer()
                 .map(|el| if on { el.bg(t.base300) } else { el.text_color(t.faint(0.6)) }).child(name)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -144,7 +177,7 @@ impl Readest {
                 }))
         });
         let fit: Vec<_> = all.into_iter().filter(|v| fits(v)).collect();
-        let liked: Vec<_> = fit.iter().copied().filter(|v| shelf.listed.contains(&key(v.id))).collect();
+        let liked: Vec<_> = fit.iter().copied().filter(|v| shelf.listed.contains(&key(v))).collect();
         let mut row = |v: &'static Voice, list: &'static str| -> AnyElement {
             let ((name, more), on, pick, lang) = (v.name(), chosen == Some(v.id), pick.clone(), lang.to_owned());
             let badge = v.female.map(|f| div().flex_none().px_2().rounded_full().text_xs().bg(t.base200).child(if f { "Female" } else { "Male" }));
@@ -165,13 +198,13 @@ impl Readest {
                     this.try_voice(v, &lang, cx);
                     cx.notify();
                 }));
-            let likes = self.settings.tts_favorite_voices.contains(&key(v.id));
+            let likes = self.settings.tts_favorite_voices.contains(&key(v));
             let heart = div().id("heart").role(Role::Button).aria_label(if likes { format!("Remove {name} from favorites") } else { format!("Add {name} to favorites") }).tooltip(ui::tip(if likes { "Remove from favorites" } else { "Add to favorites" }, &t))
                 .size_10().flex_none().rounded_full().flex().items_center().justify_center().cursor_pointer()
                 .child(icon(if likes { "MdFavorite" } else { "MdFavoriteBorder" }, 20., if likes { t.text } else { t.faint(0.5) }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    let key = key(v.id);
+                    let key = key(v);
                     this.set(|s| if likes { s.tts_favorite_voices.retain(|k| *k != key) } else { s.tts_favorite_voices.push(key) });
                     cx.notify();
                 }));
@@ -189,12 +222,21 @@ impl Readest {
                 .into_any_element()
         };
         let none = fit.is_empty();
-        let (liked, fit): (Vec<_>, Vec<_>) = (liked.into_iter().map(|v| row(v, "Favorites")).collect(), fit.into_iter().map(|v| row(v, "Edge TTS")).collect());
+        let mut groups = vec![("Favorites", liked.into_iter().map(|v| row(v, "Favorites")).collect::<Vec<_>>())];
+        for of in fit.chunk_by(|a, b| engine(a) == engine(b)) {
+            let name = engine(of[0]).1;
+            groups.push((name, of.iter().map(|v| row(v, engine(v).0)).collect()));
+        }
+        let clear = (!asked.is_empty()).then(|| {
+            div().id("clear-voices").role(Role::Button).aria_label("Clear").tooltip(ui::tip("Clear", &t)).size_8().flex_none().flex().items_center().justify_center().rounded_lg().cursor_pointer().hover(move |s| s.bg(t.base200))
+                .child(icon("MdClose", 16., t.faint(0.6)))
+                .on_click(cx.listener(|this, _, _, cx| this.voices.filter.update(cx, |f, cx| f.set("", cx))))
+        });
         div().w_full().flex().flex_col().gap_4()
-            .child(div().h_9().flex().items_center().rounded_lg().bg(t.base100).when(t.eink, |el| el.border_1().border_color(t.text)).child(icon("MdSearch", 16., t.faint(0.5)).ml_3()).child(div().flex_1().h(px(21.)).px_2().child(shelf.filter.clone())))
-            .child(div().flex().child(div().flex().p(px(2.)).rounded_full().bg(t.base200).children(genders)))
-            .when(none, |el| el.child(div().px_4().py_6().text_center().text_color(t.faint(0.7)).child("No voices match this filter")))
-            .children([("Favorites", liked), ("Edge TTS", fit)].into_iter().filter(|l| !l.1.is_empty()).map(|(title, rows)| {
+            .child(div().h_9().flex().items_center().rounded_lg().bg(t.base100).when(t.eink, |el| el.border_1().border_color(t.text)).child(icon("MdSearch", 16., t.faint(0.5)).ml_3()).child(div().flex_1().h(px(21.)).px_2().child(shelf.filter.clone())).children(clear))
+            .when(gendered, |el| el.child(div().flex().child(div().flex().p(px(2.)).rounded_full().bg(t.base200).children(genders))))
+            .when(none, |el| el.child(div().px_4().py_6().text_center().text_color(t.faint(0.7)).child(nothing)))
+            .children(groups.into_iter().filter(|l| !l.1.is_empty()).map(|(title, rows)| {
                 div().child(ui::heading(title, &t)).child(ui::card(rows, &t))
             }))
     }
@@ -207,7 +249,7 @@ impl Readest {
         let language = if book {
             div().py(px(8.)).text_color(t.faint(0.7)).child(name_of(&lang)).into_any_element()
         } else {
-            let mut all: Vec<&str> = VOICES.iter().map(|v| base(v.lang)).collect();
+            let mut all: Vec<&str> = speech::all().map(|v| base(v.lang)).collect();
             all.sort_unstable();
             all.dedup();
             let mut all: Options = all.into_iter().map(|l| (l.to_owned().into(), name_of(l).into())).collect();
@@ -219,7 +261,7 @@ impl Readest {
         div()
             .child(self.trail("TTS", "Voice Library", cx))
             .child(self.about(about))
-            .child(ui::card([ui::row("Language", language)], &t).mb_6())
+            .child(ui::card([self.engine_row(&lang, cx), ui::row("Language", language)], &t).mb_6())
             .child(self.voice_list(&lang, chosen, window, cx, move |this, v, _| {
                 let of = of.clone();
                 this.set(|s| drop(s.tts_preferred_voices.insert(of, v.id.to_owned())));

@@ -337,6 +337,12 @@ public class ReadestActivity extends GpuiInputActivity {
                     it.setRequestedOrientation(value.equals("portrait") ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT : value.equals("landscape") ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_USER);
                     break;
                 case "battery": return String.valueOf(((BatteryManager) it.getSystemService(BATTERY_SERVICE)).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
+                case "locale": return java.util.Locale.getDefault().toString();
+                case "voices": return Voices.all(it);
+                case "say": {
+                    String[] parts = value.split("\n", 2);
+                    return Voices.say(it, parts[0], parts[1]);
+                }
                 // As the plugin that Readest has for it does.
                 case "buzz": {
                     boolean light = value.equals("light");

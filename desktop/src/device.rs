@@ -4,8 +4,8 @@
 use crate::{Readest, motion::Fade, ui::{Raised, icon}};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{AnyElement, App, Context, Edges, Pixels, Window, div, prelude::*, px};
-use readest_core::phone;
-use std::{cell::Cell, collections::BTreeMap, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
+use readest_core::{phone, speech::{self, Said, Say, Trouble}};
+use std::{cell::Cell, collections::BTreeMap, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex}, time::{Duration, Instant}};
 
 /// What lies over the window, in its pixels.
 #[derive(Clone, Copy, Default)]
@@ -120,6 +120,40 @@ pub fn lively(touched: bool, cx: &mut App) {
     .detach();
 }
 
+/// Asks which voices of its own the phone has; it may take a while to say.
+pub fn know_voices(cx: &mut Context<Readest>) {
+    if !phone() {
+        return;
+    }
+    let told = crate::integrations::apart(|| ask("voices", ""));
+    cx.spawn(async move |this, cx| {
+        if let Ok(told) = told.await && !told.starts_with('!') {
+            speech::set_own(told);
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }
+    })
+    .detach();
+}
+
+/// What one of the phone's own voices makes of a text.
+fn spoken(text: &str, voice: &str) -> Result<Said, Trouble> {
+    // The voice's id ends with the line.
+    let path = ask("say", &format!("{voice}\n{text}"));
+    match path.strip_prefix('!') {
+        Some(e) => Err(Trouble::Offline(e.to_owned())),
+        None => {
+            let sound = std::fs::read(&path).map_err(|e| Trouble::Offline(e.to_string()));
+            let _ = std::fs::remove_file(&path);
+            Ok(Said { sound: sound?, words: Vec::new() })
+        }
+    }
+}
+
+/// Says it with the phone's voice where that is one of those, and as `online` does otherwise.
+pub fn with_own_voices(online: Say) -> Say {
+    Arc::new(move |text, lang, voice| if speech::find(voice).is_some_and(|v| v.own.is_some()) { spoken(text, voice) } else { online(text, lang, voice) })
+}
+
 /// Asks where to save a file of this name. What is written there has to be `put` then.
 pub fn save_path(cx: &App, folder: Option<PathBuf>, name: &str) -> impl Future<Output = Result<Option<PathBuf>, String>> + use<> {
     let name = name.to_owned();
@@ -195,6 +229,7 @@ impl Readest {
     /// Listens to the phone, from the first window on.
     pub fn hear_phone(window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut words) = WORDS.1.lock().unwrap().take() else { return };
+        know_voices(cx);
         cx.spawn_in(window, async move |this, cx| {
             while let Some((what, value)) = futures::StreamExt::next(&mut words).await {
                 let _ = this.update_in(cx, |this, window, cx| {

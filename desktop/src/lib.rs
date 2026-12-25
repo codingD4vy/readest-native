@@ -1047,6 +1047,10 @@ impl Render for Readest {
 
 /// Opens the library that is in a folder, and these books, with what draws on this system.
 pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
+    // Where desktops say which language the reader's is.
+    // SAFETY: nothing of ours runs yet that could read it meanwhile.
+    #[cfg(target_os = "android")]
+    unsafe { std::env::set_var("LANG", device::ask("locale", "")) };
     times::asked();
     // A library that can't be read is left as it is, and this says why.
     let give_up = |e: String| -> ! {

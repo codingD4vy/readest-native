@@ -222,6 +222,7 @@ impl Readest {
             let root = cx.global::<crate::windows::Common>().root.join("Cache").join("tts");
             say = speech::kept::kept(say, root, &r.book.hash, (s.tts_cache_megabytes as u64) << 20);
         }
+        say = crate::device::with_own_voices(say);
         // Words that are only said another way.
         let rules: Vec<_> = self.reader.iter().flat_map(|r| &r.rules).filter(|r| r.only_for_tts && r.enabled).cloned().collect();
         if !rules.is_empty() {
@@ -606,7 +607,7 @@ impl Readest {
                     cx.notify();
                 }))
         };
-        let voice = speech::VOICES.iter().find(|v| v.id == heard.voice).map_or("Voice", |v| v.name().0);
+        let voice = speech::find(heard.voice).map_or("Voice", |v| v.name().0);
         let timer = match heard.timer {
             Timer::ChapterEnd => "End of Chapter".into(),
             Timer::Minutes(_) => heard.seconds_left.map_or("Sleep Timer".into(), |s| clock(s as f32, false)),
@@ -654,13 +655,14 @@ impl Readest {
     }
 
     fn listen_voices(&self, heard: &Heard, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        self.voice_list(&heard.lang, Some(heard.voice), window, cx, |this, v, _| {
+        let engine = ui::card([self.engine_row(&heard.lang, cx)], &self.theme);
+        div().flex().flex_col().gap_4().child(engine).child(self.voice_list(&heard.lang, Some(heard.voice), window, cx, |this, v, _| {
             let Some(lang) = this.listens().map(|h| h.lang.clone()) else { return };
             let base = lang.split('-').next().unwrap_or(&lang).to_owned();
             this.set(|s| drop(s.tts_preferred_voices.insert(base, v.id.to_owned())));
             this.aloud(Aloud::Voice(lang, v.id.to_owned()));
             this.dialog = Some(Dialog::Listen(View::Main));
-        })
+        }))
         .pt_1()
     }
 }
