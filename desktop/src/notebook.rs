@@ -345,7 +345,7 @@ impl Readest {
                         this.focus.focus(window, cx);
                         cx.notify();
                     })))
-                    .child(div().flex_1().text_color(theme::hsla(0xef4444)).when(large, |el| el.child("Notebook is too large to save. Copy or remove some text to continue.")))
+                    .child(div().flex_1().text_color(t.error()).when(large, |el| el.child("Notebook is too large to save. Copy or remove some text to continue.")))
                     .child(div().text_color(t.faint(0.6)).child(status)),
             )
     }

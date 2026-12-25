@@ -353,6 +353,6 @@ impl Readest {
 }
 
 fn delete(t: &Theme) -> Stateful<Div> {
-    let red = if t.eink { t.text } else { theme::hsla(0xef4444) };
+    let red = if t.eink { t.text } else { t.error() };
     div().id("delete-ink").role(gpui::Role::Button).aria_label("Delete").tooltip(tip("Delete", t)).size_8().flex().items_center().justify_center().rounded_md().cursor_pointer().hover(|s| s.opacity(0.7)).child(icon("RiDeleteBinLine", 20., red))
 }

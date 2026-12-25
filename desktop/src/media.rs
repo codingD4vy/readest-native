@@ -36,6 +36,10 @@ fn after(seconds: f32) -> Duration {
 impl Readest {
     /// Tells the system what is read now, or that nothing is.
     pub fn show_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.as_playing(|this| this.show_media_of(window, cx));
+    }
+
+    fn show_media_of(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity_id();
         MEDIA.with_borrow_mut(|media| {
             let Some(heard) = self.listens() else {
@@ -109,6 +113,10 @@ impl Readest {
     }
 
     pub fn media_key(&mut self, key: Key) {
+        self.as_playing(|this| this.media_key_of(key));
+    }
+
+    fn media_key_of(&mut self, key: Key) {
         let Some(playing) = self.listens().map(|h| h.playing) else { return };
         let step = |on, sentence| Aloud::Step { on, sentence };
         self.aloud(match key {

@@ -196,6 +196,8 @@ pub struct Readest {
     pub room: Size<Pixels>,
     pub tray: Option<slim::Tray>,
     trays: [motion::Fade; 3],
+    /// The book that is still read aloud after it was left.
+    playing: Option<reader::Reader>,
     pub sheet: motion::Sheet,
     /// Between the shelf and a book.
     pass: Option<motion::Pass>,
@@ -236,7 +238,11 @@ impl Readest {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         // However the window is closed.
-        cx.on_release(|this, _| drop(this.end_book())).detach();
+        cx.on_release(|this, _| {
+            this.stop_playing();
+            this.end_book();
+        })
+        .detach();
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = this.update(cx, |this, cx| this.stays(window, cx));
@@ -297,7 +303,7 @@ impl Readest {
             of_shelf: (true, true),
             label: None,
             pull: None,
-            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(),
+            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(), playing: None,
             pass: None,
             came: None,
             going: None,
@@ -554,7 +560,9 @@ impl Readest {
             self.sync.ask(Do::Download(book.hash));
             return cx.notify();
         }
-        if !std::mem::take(&mut self.here) && !self.alone && !phone() && self.settings.open_book_in_new_window {
+        // The one that is read aloud comes back as it is.
+        let plays = self.playing.as_ref().is_some_and(|r| r.book.hash == hash);
+        if !std::mem::take(&mut self.here) && !plays && !self.alone && !phone() && self.settings.open_book_in_new_window {
             let hash = book.hash;
             return cx.defer(move |cx| windows::open_book(hash, cx));
         }
@@ -569,7 +577,11 @@ impl Readest {
             let opened = library.open_book(hash);
             self.settings = library.settings_in(opened.as_ref().ok().map(|o| o.hash.as_str()));
         }
-        match reader::Reader::open(self, book, window, cx) {
+        let opened = match self.playing.take_if(|_| plays) {
+            Some(reader) => Ok(reader),
+            None => reader::Reader::open(self, book, window, cx),
+        };
+        match opened {
             Ok(mut reader) => {
                 reader.notebook.open = self.settings.is_notebook_pinned && !self.slim;
                 self.reader = Some(reader);
@@ -591,13 +603,22 @@ impl Readest {
     }
 
     /// Back to the shelf. The book's thread saves its place and notes, and ends.
+    /// One that is read aloud goes on, unseen.
     pub fn close_book(&mut self) {
-        if let Some(reader) = self.end_book() {
+        if self.listens().is_some() && !self.alone {
+            self.push_last(false);
+            self.save_notebook();
+            self.stop_playing();
+            self.playing = self.reader.take();
+            self.pass = Some(motion::Pass::from_playing());
+        } else if let Some(reader) = self.end_book() {
             // It is only seen to leave.
             self.pass = Some(motion::Pass::new(Some(reader)));
-            self.set(|s| s.last_open_book = None);
-            self.menu = None;
+        } else {
+            return;
         }
+        self.set(|s| s.last_open_book = None);
+        self.menu = None;
     }
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -816,7 +837,7 @@ impl Readest {
         let new = render(self);
         // What was, is there again for as long as that takes to draw.
         let mut trade = |this: &mut Self| {
-            std::mem::swap(&mut this.reader, &mut pass.book);
+            std::mem::swap(&mut this.reader, if pass.plays { &mut this.playing } else { &mut pass.book });
             if let Some(was) = &mut pass.shelf {
                 this.shelf.trade(was);
             }

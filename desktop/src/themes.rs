@@ -92,7 +92,7 @@ impl Readest {
             .py_2()
             .flex()
             .gap_2()
-            .when(known, |el| el.child(small(ui::plate("Delete", theme::hsla(0xef4444), gpui::white(), &t)).on_click(cx.listener(|this, _, _, cx| this.keep_theme(false, cx)))))
+            .when(known, |el| el.child(small(ui::plate("Delete", t.error(), theme::hsla(theme::ERROR[1]), &t)).on_click(cx.listener(|this, _, _, cx| this.keep_theme(false, cx)))))
             .child(div().flex_1())
             .child(small(ui::plate("Cancel", t.base200, t.text, &t)).on_click(cx.listener(|this, _, _, cx| {
                 this.theme_editor = None;

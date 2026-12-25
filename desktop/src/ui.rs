@@ -1312,6 +1312,31 @@ impl RenderOnce for Appears {
     }
 }
 
+/// Something at the bottom that comes up the last 8 px to where it is, `below` above the edge.
+#[derive(IntoElement)]
+pub struct Rises {
+    id: ElementId,
+    what: Div,
+    below: f32,
+    still: bool,
+}
+
+pub fn rises(id: impl Into<ElementId>, what: Div, below: f32, t: &Theme) -> Rises {
+    Rises { id: id.into(), what, below, still: t.eink }
+}
+
+impl RenderOnce for Rises {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let since = *window.use_keyed_state(self.id, cx, |_, _| Moment::now()).read(cx);
+        let part = if self.still { 1. } else { crate::motion::part(since, 0., 200.) };
+        if part < 1. {
+            window.request_animation_frame();
+        }
+        let part = curve(TAILWIND, part);
+        self.what.bottom(px(self.below - 8. * (1. - part))).opacity(part)
+    }
+}
+
 /// An icon that goes round to where it is to be: `to` in parts of a turn.
 #[derive(IntoElement)]
 pub struct Turns {

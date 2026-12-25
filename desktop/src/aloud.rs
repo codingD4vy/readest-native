@@ -213,6 +213,8 @@ impl Readest {
             self.aloud(Aloud::Stop);
             return cx.notify();
         }
+        // Only one voice is heard.
+        self.stop_playing();
         let (cloud, s) = (self.sync.cloud.clone(), &self.settings);
         let shows = self.shows();
         let mut say: speech::Say = Arc::new(move |text, lang, voice| cloud.say(text, lang, voice));
@@ -334,6 +336,57 @@ impl Readest {
                 cx.notify();
             }));
         Some(div().absolute().left_0().right_0().bottom(px(bottom)).px_4().flex().justify_center().opacity(shows).child(card).into_any_element())
+    }
+
+    /// Does something with the book that is read aloud unseen as if it were open; with the open one if there is none.
+    pub fn as_playing<R>(&mut self, does: impl FnOnce(&mut Self) -> R) -> R {
+        let apart = self.playing.is_some();
+        if apart {
+            std::mem::swap(&mut self.reader, &mut self.playing);
+        }
+        let done = does(self);
+        if apart {
+            std::mem::swap(&mut self.reader, &mut self.playing);
+        }
+        done
+    }
+
+    pub fn stop_playing(&mut self) {
+        let Some(mut r) = self.playing.take() else { return };
+        r.ask(Ask::Aloud(Aloud::Stop));
+        r.end();
+        self.sync.ask(readest_core::sync::Do::Closed(r.book.hash.clone()));
+    }
+
+    /// Over the shelf, the book that is still read aloud: a press opens it.
+    pub fn render_playing(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let t = self.theme;
+        let r = self.playing.as_ref().filter(|_| self.shelf.picked.is_none())?;
+        let heard = r.listening.heard.as_deref()?;
+        let hash = r.book.hash.clone();
+        let cover = match self.shelf.covers.get(&hash) {
+            Some(path) => img(path.clone()).size_10().flex_none().rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
+            None => div().size_10().flex_none().rounded_full().lined(&t).bg(t.base200).flex().items_center().justify_center().child(icon("MdMenuBook", ui::big(20.), t.faint(0.4))).into_any_element(),
+        };
+        let (name, label) = if heard.playing { ("MdPauseCircleFilled", "Pause") } else { ("MdPlayCircleFilled", "Play") };
+        let wide = f32::from(self.room.width);
+        let pill = div().id("playing").role(Role::Button).aria_label(format!("Open Book: {}", r.book.title)).occlude().h(px(56.)).max_w(px(wide - 32.)).when(self.slim, |el| el.min_w(px(wide * 0.6)))
+            .px_2().flex().items_center().gap_2().rounded_full().bg(if t.eink { t.base100 } else { t.base300 }).raised(&t, Styled::shadow_lg).text_color(t.text).cursor_pointer()
+            .child(cover)
+            .child(div().flex_1().min_w_0().truncate().text_sm().child(r.book.title.clone()))
+            .children(heard.seconds_left.map(|s| div().flex_none().text_xs().text_color(t.text.opacity(0.7)).child(clock(s as f32, false))))
+            .child(glyph(name, 30., 4., label, &t).on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.as_playing(|this| this.aloud(Aloud::Toggle));
+            })))
+            .child(glyph("MdClose", 20., 4., "Stop reading aloud", &t).on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.stop_playing();
+                cx.notify();
+            })))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_book(&hash, window, cx)));
+        let below = 16. + f32::from(self.inset.bottom) / 4.;
+        Some(ui::rises("playing", div().absolute().left_0().right_0().bottom(px(below)).flex().justify_center().child(pill), below, &t))
     }
 
     fn small_cover(&self, width: f32, height: f32, radius: f32) -> AnyElement {

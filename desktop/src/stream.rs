@@ -236,7 +236,8 @@ impl Readest {
             };
             div().absolute().left_0().w_full().top(px(row.top)).h(px(row.height)).child(inside)
         }).collect();
-        let length = length(rows);
+        // The last row has to come clear of the bar over it.
+        let length = length(rows) + if self.playing.is_some() && !inert { 64. } else { 0. };
         let whole = div().id(id).size_full().overflow_y_scroll().track_scroll(scroll);
         (if inert { whole } else { self.carries(whole, cx) }).child(div().relative().w_full().h(px(length)).children(shown))
     }

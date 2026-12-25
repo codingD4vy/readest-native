@@ -397,6 +397,7 @@ impl Readest {
             .child(div().relative().flex_1().min_h_0().child(body).children(self.render_way_up()).when(!texts, |el| el.child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain))))
             .when(self.steps() && !empty && !texts, |el| el.child(self.render_turns(rows, f32::from(scroll.bounds().size.height), cx)))
             .when(self.shelf.picked.is_some() && self.dialog.is_none(), |el| el.child(self.render_pick_bar(cx)))
+            .children(self.render_playing(cx))
             .children(match self.menu.clone() {
                 Some(Menu::OnBook(hash, at)) => self.book_menu(&hash, cx).map(|m| ui::menu_at(at, m).into_any_element()),
                 Some(Menu::OnGroup(books, at)) => Some(ui::menu_at(at, self.group_menu(books, cx)).into_any_element()),

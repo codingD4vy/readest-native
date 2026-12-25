@@ -72,7 +72,7 @@ fn shown() -> impl Iterator<Item = Shown> {
 }
 
 fn sure(confidence: f64) -> gpui::Hsla {
-    theme::hsla(if confidence >= 90. { 0x22c55e } else if confidence >= 70. { 0xeab308 } else { 0xef4444 })
+    theme::hsla(if confidence >= 90. { 0x22c55e } else if confidence >= 70. { 0xeab308 } else { theme::ERROR[0] })
 }
 
 impl Readest {
@@ -588,7 +588,7 @@ impl Readest {
             let input = e.fields.iter().find(|f| f.0 == key).map(|f| f.1.clone());
             let required = ["title", "author"].contains(&key);
             let below = match (e.errors.get(key), e.sources.get(key)) {
-                (Some(error), _) => Some(div().pt_1().flex().items_center().gap_1().text_size(px(11.2)).child(icon("MdError", 14., theme::hsla(0xef4444))).child(error.clone())),
+                (Some(error), _) => Some(div().pt_1().flex().items_center().gap_1().text_size(px(11.2)).child(icon("MdError", 14., t.error())).child(error.clone())),
                 (_, Some((name, sure_))) => Some(div().pt_1().flex().items_center().gap_1().text_size(px(11.2)).child(icon("MdOutlineInfo", 12., sure(*sure_))).child(format!("{}{} ({sure_}%)", name[..1.min(name.len())].to_uppercase(), name.get(1..).unwrap_or_default()))),
                 _ => None,
             };
@@ -783,7 +783,7 @@ impl Readest {
                         })))
                         .child(ui::plate("Save", t.text, t.base100, &t).on_click(cx.listener(|this, _, _, cx| this.add_engine(cx))))),
             ))
-            .when(!s.error.is_empty(), |el| el.child(div().text_color(theme::hsla(0xef4444)).child(s.error)));
+            .when(!s.error.is_empty(), |el| el.child(div().text_color(t.error()).child(s.error)));
         self.over_edit(ui::scrolls(div().flex_1(), body), 480., cx)
     }
 

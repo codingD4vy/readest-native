@@ -724,7 +724,7 @@ impl Readest {
                 .child(self.on_stats(flat("all").px_2().child(if all { "Deselect" } else { "Select All" }), cx, move |s| s.checked = hashes.clone()))
                 .child(div().flex_1())
                 .child(able(flat("Merge").px_2().gap_1().child(icon("MdCallMerge", 20., t.text)).child("Merge"), picked.len() > 1, Asked::Keep(picked.clone(), keep), cx))
-                .child(able(flat("Delete").px_2().gap_1().child(icon("MdOutlineDelete", 20., theme::hsla(0xef4444))).child("Delete"), !picked.is_empty(), Asked::Delete(picked.clone()), cx))
+                .child(able(flat("Delete").px_2().gap_1().child(icon("MdOutlineDelete", 20., t.error())).child("Delete"), !picked.is_empty(), Asked::Delete(picked.clone()), cx))
         });
         let rows = f.totals.iter().map(|b| {
             if !selecting {
@@ -761,7 +761,7 @@ impl Readest {
         let others: Vec<Total> = f.totals.iter().filter(|t| t.hash != b.hash).cloned().collect();
         let mut acts = vec![act("MdCallMerge", "Merge Statistics", t.text, Asked::Into(of.clone(), others, HashSet::new()), cx)];
         if have.is_some() {
-            acts.push(act("MdOutlineDelete", "Delete Statistics", theme::hsla(0xef4444), Asked::Delete(vec![of.clone()]), cx));
+            acts.push(act("MdOutlineDelete", "Delete Statistics", t.error(), Asked::Delete(vec![of.clone()]), cx));
         }
         div().pb_6().child(head)
             .map(|el| match have {

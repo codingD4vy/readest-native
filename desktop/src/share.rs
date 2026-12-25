@@ -144,7 +144,7 @@ impl Readest {
             let front = if main { t.base100 } else { t.text };
             div().id(label.clone()).role(gpui::Role::Button).aria_label(label.clone()).w_full().h_12().rounded(px(16.)).flex().items_center().justify_center().gap_2().font_weight(FontWeight::SEMIBOLD).bg(if main { t.primary } else { t.base200 }).lined(&t).text_color(front).cursor_pointer().hover(|s| s.opacity(0.9)).fades(t).child(icon(name, 20., front)).child(label)
         };
-        let error = s.error.clone().map(|e| div().text_xs().text_color(theme::hsla(0xef4444)).child(e));
+        let error = s.error.clone().map(|e| div().text_xs().text_color(t.error()).child(e));
         let mut body = div().px_6().py_4().pt_2().flex().flex_col().gap_5().child(hero);
         body = match &s.made {
             None => {
@@ -208,7 +208,7 @@ impl Readest {
                     )
                     .child(
                         div().flex().items_center().justify_center().text_xs().text_color(t.faint(0.6)).child(format!("Expires {until}")).child(div().mx(px(6.)).child("·"))
-                            .child(ui::link(if busy { "Revoking…" } else { "Revoke share" }, theme::hsla(0xef4444)).on_click(cx.listener(|this, _, window, cx| this.end_share(window, cx)))),
+                            .child(ui::link(if busy { "Revoking…" } else { "Revoke share" }, t.error()).on_click(cx.listener(|this, _, window, cx| this.end_share(window, cx)))),
                     )
                     .children(error)
             }

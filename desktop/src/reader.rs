@@ -221,9 +221,10 @@ impl Reader {
         })
         .detach();
         app.sync.ask(Do::Opened(book.hash.clone(), asks.clone()));
+        let teller = book.hash.clone();
         let news = cx.spawn_in(window, async move |this, cx| {
             while let Some(tell) = told.next().await {
-                if this.update_in(cx, |this, window, cx| this.told(tell, window, cx)).is_err() {
+                if this.update_in(cx, |this, window, cx| this.told_by(&teller, tell, window, cx)).is_err() {
                     break;
                 }
             }
@@ -408,6 +409,17 @@ impl Readest {
             r.hint = Some((says.into(), gone));
         }
         cx.notify();
+    }
+
+    fn told_by(&mut self, hash: &str, tell: Tell<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playing.as_ref().is_none_or(|r| r.book.hash != hash) {
+            return self.told(tell, window, cx);
+        }
+        self.as_playing(|this| this.told(tell, window, cx));
+        // It was read to its end, or something else ended that.
+        if self.playing.as_ref().is_some_and(|r| r.listening.heard.is_none()) {
+            self.stop_playing();
+        }
     }
 
     fn told(&mut self, tell: Tell<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {

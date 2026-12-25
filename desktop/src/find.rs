@@ -369,7 +369,7 @@ impl Readest {
                             .when(open, |el| el.child(ui::drop_down(Anchor::TopRight, self.render_ways(false, rules, cx)))),
                     ),
             )
-            .children(side.finding.problem.clone().map(|p| div().px_2().text_xs().text_color(theme::hsla(0xef4444)).child(p)))
+            .children(side.finding.problem.clone().map(|p| div().px_2().text_xs().text_color(t.error()).child(p)))
             .children(recent.map(|recent| {
                 let terms = recent.into_iter().enumerate().map(|(i, term)| {
                     div().id(("recent", i)).flex_none().max_w(relative(0.6)).px_3().py(px(2.)).rounded_full().bg(t.base100).text_xs().text_color(t.faint(0.7)).cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.5))).truncate().child(term.clone())

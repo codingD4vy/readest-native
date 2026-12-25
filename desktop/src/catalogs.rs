@@ -5,7 +5,6 @@ use crate::{
     dialogs::{Dialog, plain},
     field::{Field, Typed},
     integrations::apart,
-    theme,
     ui::{self, Fades, Raised, icon},
 };
 use futures::StreamExt;
@@ -270,7 +269,7 @@ impl Readest {
             .child(div().flex_1().min_w_0().child(div().text_sm().child("Allow Self-Signed Certificate")).child(div().text_xs().line_height(px(16.)).text_color(t.faint(0.6)).child("Skips certificate checks for this server. Turn it off if the server has a valid certificate")));
         let body = div().px_6().pb_6().flex().flex_col().gap_4()
             .child(field("Catalog Name *", 0))
-            .child(field("OPDS URL *", 1).children(form.error.clone().map(|e| div().px_1().text_xs().text_color(theme::hsla(0xef4444)).child(e))))
+            .child(field("OPDS URL *", 1).children(form.error.clone().map(|e| div().px_1().text_xs().text_color(t.error()).child(e))))
             .child(trust).child(field("Username (optional)", 2)).child(field("Password (optional)", 3))
             .child(field("Custom Headers (optional)", 4).child(div().px_1().text_xs().text_color(t.faint(0.6)).child("Add one header per line using \"Header-Name: value\".")))
             .child(field("Description (optional)", 5))
@@ -465,7 +464,7 @@ impl Readest {
             Some(Err(e)) => {
                 let address = stop.address.clone();
                 self.middle(
-                    div().max_w(px(448.)).child(div().mb_4().text_xl().font_weight(FontWeight::BOLD).text_color(theme::hsla(0xef4444)).child("Cannot Load Page"))
+                    div().max_w(px(448.)).child(div().mb_4().text_xl().font_weight(FontWeight::BOLD).text_color(t.error()).child("Cannot Load Page"))
                         .child(div().mb_4().text_center().text_color(t.faint(0.7)).child(if e.is_empty() { "An error occurred".to_owned() } else { e.clone() }))
                         .child(ui::plate("Reload Page", t.primary, t.on_primary(), &t).on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(b) = &mut this.browser {

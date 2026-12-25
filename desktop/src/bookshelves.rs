@@ -360,7 +360,7 @@ impl Readest {
         }));
         let wrong = m.drafts.iter().find_map(|(id, d)| Some(format!("{}: {}", all.iter().find(|s| s.definition.id == *id)?.definition.title(), d.problem()?)));
         let state = match wrong {
-            Some(wrong) => div().text_color(if t.eink { t.text } else { theme::hsla(0xef4444) }).child(wrong),
+            Some(wrong) => div().text_color(if t.eink { t.text } else { t.error() }).child(wrong),
             None => div().text_color(t.faint(0.65)).child(if m.saved { "Saved" } else { "" }),
         };
         if slim {
@@ -468,7 +468,7 @@ impl Readest {
                 cx.notify();
             }))
         };
-        let red = if t.eink { t.text } else { theme::hsla(0xef4444) };
+        let red = if t.eink { t.text } else { t.error() };
         div()
             .flex()
             .flex_col()
@@ -668,7 +668,7 @@ impl Readest {
                             back(this);
                             cx.notify();
                         })))
-                        .child(ui::plate(does, if delete { theme::hsla(0xef4444) } else { t.text }, if delete { gpui::white() } else { t.base100 }, &t).on_click(cx.listener(
+                        .child(ui::plate(does, if delete { t.error() } else { t.text }, if delete { theme::hsla(theme::ERROR[1]) } else { t.base100 }, &t).on_click(cx.listener(
                             move |this, _, _, cx| if delete { this.delete_shelf(cx) } else { this.reset_shelf(cx) },
                         ))),
                 ),

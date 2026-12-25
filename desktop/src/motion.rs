@@ -60,13 +60,19 @@ pub fn part(since: Moment, delay: f32, lasts: f32) -> f32 {
 pub struct Pass {
     pub book: Option<Reader>,
     pub shelf: Option<Was>,
+    /// The book that leaves is still read aloud.
+    pub plays: bool,
     /// From the first frame on, so that none of it is missed.
     begun: Option<Moment>,
 }
 
 impl Pass {
     pub fn new(book: Option<Reader>) -> Self {
-        Self { book, shelf: None, begun: None }
+        Self { book, shelf: None, plays: false, begun: None }
+    }
+
+    pub fn from_playing() -> Self {
+        Self { plays: true, ..Self::new(None) }
     }
 
     pub fn from(shelf: Was) -> Self {

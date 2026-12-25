@@ -4,7 +4,6 @@ use crate::{
     Readest,
     dialogs::Dialog,
     field::{Field, Typed},
-    theme,
     ui,
 };
 use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, Window, div, prelude::*, px};
@@ -102,7 +101,7 @@ impl Readest {
                 .child(div().text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(div().mt(px(6.)).text_color(t.faint(0.7)).child(about))
         };
-        let error = form.error.clone().map(|e| div().text_center().text_color(theme::hsla(0xef4444)).child(e));
+        let error = form.error.clone().map(|e| div().text_center().text_color(t.error()).child(e));
         let quiet = |label: &'static str| ui::plate(label, t.base200, t.text, &t);
         let inside = if let Some(devices) = &form.devices {
             let limit = devices.limit.unwrap_or(0);
