@@ -115,6 +115,16 @@ pub struct Share {
     pub expires_at: String,
 }
 
+/// A shared book that is the reader's now.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Taken {
+    pub book_hash: String,
+    /// Where who shared it was in it.
+    pub cfi: Option<String>,
+    pub already_owned: bool,
+}
+
 /// A sign-in to approve in a browser that is signed in to Readest.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Code {
@@ -599,6 +609,25 @@ impl Cloud {
         let author = Some(&book.author).filter(|a| !a.is_empty());
         let answer = self.call("POST", "share/create", Some(&json!({ "bookHash": book.hash, "expirationDays": days, "title": book.title, "author": author, "format": book.format, "cfi": cfi })))?;
         serde_json::from_value(answer).map_err(|_| Error::Other("Could not create share link".into()))
+    }
+
+    /// Has a book that someone shared put among the reader's own in the cloud.
+    pub fn take_share(&self, token: &str) -> Answer<Taken> {
+        let answer = self.call("POST", &format!("share/{}/import", encode(token)), Some(&json!({})))?;
+        serde_json::from_value(answer).map_err(|_| Error::Other("Could not import shared book".into()))
+    }
+
+    /// Gets a shared book's file into `dir`, under the book's name.
+    pub fn shared_book(&self, token: &str, dir: &Path) -> Answer<PathBuf> {
+        let about = self.api("GET", &format!("share/{}", encode(token)), None, None)?;
+        let text = |key: &str| safe_name(about[key].as_str().unwrap_or_default());
+        let io = |e: std::io::Error| Error::Other(format!("Can't save the book: {e}"));
+        fs::create_dir_all(dir).map_err(io)?;
+        let path = dir.join(format!("{}.{}", text("title"), text("format").to_lowercase()));
+        self.fetch(&format!("{}/share/{}/download", self.server.api, encode(token)), &mut fs::File::create(&path).map_err(io)?, &|_, _| {})?;
+        // It is counted for who shared it.
+        let _ = self.api("POST", &format!("share/{}/download/confirm", encode(token)), None, None);
+        Ok(path)
     }
 
     pub fn unshare(&self, share: &Share) -> Answer<()> {

@@ -89,7 +89,7 @@ pub fn beside(at: &[Rect], (width, height): (f32, f32), page: (f32, f32)) -> Opt
 
 impl Readest {
     /// What the tools are for: the text and where it is.
-    fn chosen_text(&mut self) -> Option<(String, Vec<Rect>)> {
+    pub fn chosen_text(&mut self) -> Option<(String, Vec<Rect>)> {
         let r = self.reader.as_ref()?;
         let (text, at) = r.shown().map(|h| (h.text.clone(), h.rects.clone())).or(r.selection.as_ref().map(|s| (s.text.clone(), s.rects.clone())))?;
         (!text.trim().is_empty()).then_some((text, at))

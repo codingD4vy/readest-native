@@ -159,6 +159,8 @@ pub struct Readest {
     pub transfers: Vec<Transfer>,
     /// Opened as soon as it is downloaded.
     pub wanted: Option<String>,
+    /// Where a link is to in a book, until that is open.
+    spot: Option<(String, String)>,
     pub shelf: shelf::Shelf,
     pub reader: Option<reader::Reader>,
     pub menu: Option<Menu>,
@@ -289,7 +291,7 @@ impl Readest {
             theme: Theme::of(&settings, false, window),
             shelf,
             account: sync.cloud.account(),
-            library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, reader: None, menu: None,
+            library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, spot: None, reader: None, menu: None,
             unfolded: HashMap::new(), dialog: None, details: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).pale(0.7).lines()),
             theme_editor: None,
@@ -587,6 +589,7 @@ impl Readest {
                 reader.notebook.open = self.settings.is_notebook_pinned && !self.slim;
                 self.reader = Some(reader);
                 self.pass = Some(motion::Pass::new(None));
+                self.go_to_spot();
                 let hash = Some(hash.to_owned());
                 let beside = !self.slim;
                 self.set(|s| {

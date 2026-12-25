@@ -19,7 +19,7 @@ macro_rules! icons {
 icons! {
     "AlertInfo" "BiPencil" "BsPencilSquare" "BsTranslate" "CgColorPicker" "Context" "FaCheck" "FaChevronDown"
     "FaHeadphones" "FaSearch" "FaTimes" "FiBookOpen" "FiChevronDown" "FiChevronLeft" "FiChevronUp" "FiCopy" "FiImage"
-    "FiLink" "FiMinus" "FiPlus" "FiSearch" "HiOutlineFolder" "HiOutlineFolderAdd" "HiOutlineFolderRemove"
+    "FiLink" "FiMinus" "FiPlus" "FiSearch" "FiShare" "HiOutlineFolder" "HiOutlineFolderAdd" "HiOutlineFolderRemove"
     "HighlighterBody" "HighlighterTip" "IoAccessibilityOutline" "IoAdd" "IoBook" "IoBookmark" "IoCaretBack"
     "IoCaretForward" "IoCheckmarkCircle" "IoChevronBack" "IoChevronDown" "IoChevronForward" "IoClose" "IoCopyOutline"
     "IoDownloadOutline" "IoEllipsisVertical" "IoExpand" "IoFileTray" "IoFilter" "IoGridOutline" "IoHome" "IoIosBuild"

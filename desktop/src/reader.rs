@@ -8,7 +8,7 @@ use crate::{
     dialogs::Dialog,
     drags_window,
     field::{Field, Typed},
-    settings::QUICK,
+    settings::quick,
     sidebar::{Side, Tab},
     status,
     theme::{self, Theme, bytes},
@@ -768,6 +768,7 @@ impl Readest {
             "tts" => self.speak(true, cx),
             "dictionary" => self.look_up_selection(None, window, cx),
             "translate" => self.translate_selection(cx),
+            "share" => self.share_selection(),
             // Another device's, which this app can't do yet: the tools are there.
             _ => {}
         }
@@ -1382,7 +1383,7 @@ impl Readest {
     /// The button for what is done to text as it is selected, and its menu.
     fn quick_button(&self, cx: &mut Context<Self>) -> Div {
         let (t, now) = (self.theme, self.settings.annotation_quick_action.clone());
-        let chosen = QUICK.iter().find(|q| Some(q.0) == now.as_deref());
+        let chosen = quick().find(|q| Some(q.0) == now.as_deref());
         let label = if chosen.is_some() { "Disable Quick Action" } else { "Enable Quick Action on Selection" };
         let size = ui::big(18.);
         let button = ui::mute_button("HighlighterBody", 0., label.into(), &t).occlude().when(chosen.is_some(), |el| el.bg(t.base300.opacity(0.5)));
@@ -1402,14 +1403,14 @@ impl Readest {
                 cx.notify();
             })))
             .when(open, |el| {
-                let lines = QUICK.map(|(name, label, icon, tip)| {
+                let lines: Vec<_> = quick().map(|&(name, label, icon, tip)| {
                     let on = now.as_deref() == Some(name);
                     self.pick(format!("Instant {label}"), icon, cx, move |this, _, cx| {
                         this.set(|s| s.annotation_quick_action = (!on).then(|| name.into()));
                         this.say(if on { format!("Instant {label} Disabled") } else { tip.into() }, false, cx);
                     })
                     .when(on, |el| el.bg(t.base300.opacity(0.85)))
-                });
+                }).collect();
                 let draw = self.pick("Instant Draw", "PiScribbleLoop", cx, |this, _, cx| this.toggle_drawing(cx));
                 el.child(ui::drop_down(Anchor::TopLeft, ui::menu(&t).bg(t.base200).children(lines).child(draw)))
             })

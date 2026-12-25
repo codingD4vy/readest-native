@@ -141,7 +141,7 @@ fn grid(count: usize) -> (usize, usize) {
 }
 
 /// What can be done with what is selected, in Readest's order.
-pub const TOOLS: [Tool; 11] = [
+const TOOLS: [Tool; 12] = [
     Tool { id: "copy", label: "Copy", icon: "FiCopy" },
     Tool { id: "copylink", label: "Copy Link", icon: "FiLink" },
     Tool { id: "highlight", label: "Highlight", icon: "PiHighlighterFill" },
@@ -152,8 +152,14 @@ pub const TOOLS: [Tool; 11] = [
     Tool { id: "translate", label: "Translate", icon: "BsTranslate" },
     Tool { id: "tts", label: "Speak", icon: "FaHeadphones" },
     Tool { id: "proofread", label: "Proofread", icon: "IoIosBuild" },
+    Tool { id: "share", label: "Share", icon: "FiShare" },
     Tool { id: "shareqr", label: "Share as QR Code", icon: "MdQrCode2" },
 ];
+
+/// Those there are here: only a phone has a screen for sharing.
+pub fn tools() -> impl Iterator<Item = &'static Tool> {
+    TOOLS.iter().filter(|t| t.id != "share" || crate::phone())
+}
 
 /// What a selection is on, as browsers have it.
 #[derive(Clone, Copy)]
@@ -653,7 +659,7 @@ impl Readest {
         let (mut out, mut line): (Vec<(&'static Tool, bool)>, bool) = (Vec::new(), false);
         for item in &self.settings.annotation_toolbar_items {
             line |= item == "separator";
-            if let Some(tool) = TOOLS.iter().find(|t| t.id == *item && !out.iter().any(|o| o.0.id == t.id)) {
+            if let Some(tool) = tools().find(|t| t.id == *item && !out.iter().any(|o| o.0.id == t.id)) {
                 let starts = std::mem::take(&mut line) && !out.is_empty();
                 out.push((tool, starts));
             }
@@ -675,6 +681,7 @@ impl Readest {
             "contextdictionary" => self.look_up_selection(Some(readest_core::dictionary::CONTEXT), window, cx),
             "copylink" => self.copy_link(cx),
             "proofread" => self.proofread_selection(window, cx),
+            "share" => self.share_selection(),
             "shareqr" => self.show_code(cx),
             "translate" => self.translate_selection(cx),
             "tts" => {
@@ -684,6 +691,13 @@ impl Readest {
                 self.speak(true, cx)
             }
             _ => {}
+        }
+    }
+
+    pub fn share_selection(&mut self) {
+        if let Some((text, _)) = self.chosen_text() {
+            crate::device::share(&text);
+            self.reader.iter_mut().for_each(|r| r.close_popups());
         }
     }
 

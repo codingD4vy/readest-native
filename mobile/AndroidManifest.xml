@@ -71,7 +71,32 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/*" />
             </intent-filter>
+            <!-- Links: to a book, to a highlight in one, and to one that was shared. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="readest" />
+                <data android:host="book" />
+                <data android:host="annotation" />
+                <data android:host="share" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="web.readest.com" />
+                <data android:pathPrefix="/s/" />
+                <data android:pathPrefix="/o/book/" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
+        <provider android:name=".Sent" android:authorities="com.readest.native_app.sent" android:exported="false" android:grantUriPermissions="true" />
         <activity android:name="dev.gpui.mobile.GpuiPathPicker" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name=".VoiceService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>

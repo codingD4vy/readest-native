@@ -13,6 +13,8 @@ use readest_core::{
     cloud::Share,
     kosync::Kosync,
     library::{Book, lock, now, told_by},
+    links::{self, Link},
+    reader::{Ask, Spot},
     sync::Do,
 };
 
@@ -56,6 +58,92 @@ impl Readest {
             Some(Dialog::Share(s)) => Some(s),
             _ => None,
         }
+    }
+
+    /// Gives a book's file to another app.
+    pub fn send_book(&mut self, hash: &str, cx: &mut Context<Self>) {
+        self.pick_mode(false);
+        let Some((path, name)) = ({
+            let library = lock(&self.library);
+            library.book(hash).map(|b| (library.book_path(b), format!("{}.{}", readest_core::cloud::safe_name(b.source_title.as_deref().unwrap_or(&b.title)), b.file_name().rsplit('.').next().unwrap_or_default())))
+        }) else { return };
+        if !path.exists() {
+            return self.say("Book file is not available locally", true, cx);
+        }
+        let sent = crate::device::send(path, name);
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = sent.await {
+                let _ = this.update(cx, |this, cx| this.say(e, true, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Opens what a link from another app is to.
+    pub fn open_link(&mut self, link: String, window: &mut Window, cx: &mut Context<Self>) {
+        match links::read(&link) {
+            Some(Link::Book { hash, cfi }) => self.open_at(hash, cfi, window, cx),
+            Some(Link::Share(_)) if self.account.is_none() => self.say("Sign in to import shared books", false, cx),
+            Some(Link::Share(token)) => self.take_share(token, window, cx),
+            None => self.say("Only links to books in Readest can be opened here yet.", true, cx),
+        }
+    }
+
+    fn open_at(&mut self, hash: String, cfi: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if lock(&self.library).book(&hash).is_none_or(|b| b.deleted_at.is_some()) {
+            return self.say("Book not in your library", true, cx);
+        }
+        self.spot = cfi.map(|cfi| (hash.clone(), cfi));
+        if self.reader.as_ref().is_some_and(|r| r.book.hash == hash) {
+            return self.go_to_spot();
+        }
+        if self.reader.is_some() {
+            self.close_book();
+        }
+        self.open_book(&hash, window, cx);
+    }
+
+    /// Once the book is open that a link had a place in.
+    pub fn go_to_spot(&mut self) {
+        if let Some((_, cfi)) = self.spot.take_if(|s| self.reader.as_ref().is_some_and(|r| r.book.hash == s.0)) {
+            self.ask(Ask::Go(Spot::Cfi(cfi)));
+        }
+    }
+
+    /// A book that someone shared becomes one of the reader's own, and opens where they were in it.
+    fn take_share(&mut self, token: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (cloud, library) = (self.sync.cloud.clone(), self.library.clone());
+        let work = apart(move || {
+            let taken = cloud.take_share(&token).map_err(|e| e.to_string())?;
+            let dir = {
+                let library = lock(&library);
+                if library.book(&taken.book_hash).is_some_and(|b| b.deleted_at.is_none()) {
+                    return Ok((taken, None));
+                }
+                library.dir().to_owned()
+            };
+            let folder = std::env::temp_dir().join(format!("readest-{token}"));
+            let book = cloud.shared_book(&token, &folder).map_err(|e| e.to_string()).and_then(|file| readest_core::library::copy_in(&dir, &file));
+            let _ = std::fs::remove_dir_all(folder);
+            // The cloud has it, and its cover.
+            Ok::<_, String>((taken, Some(Book { uploaded_at: Some(now()), ..book? })))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = work.await.unwrap_or_else(|_| Err("Could not import shared book".into()));
+            let _ = this.update_in(cx, |this, window, cx| match done {
+                Ok((taken, new)) => {
+                    if let Some(book) = new {
+                        lock(&this.library).add(book);
+                        this.shelf.changed(&this.library, cx);
+                        this.sync.ask(Do::Changed);
+                    }
+                    this.open_at(taken.book_hash, taken.cfi, window, cx);
+                    this.say(if taken.already_owned { "Already in your library" } else { "Added to your library" }, false, cx);
+                }
+                Err(e) => this.say(e, true, cx),
+            });
+        })
+        .detach();
     }
 
     fn make_share(&mut self, cx: &mut Context<Self>) {
@@ -176,6 +264,7 @@ impl Readest {
             }
             Some(share) => {
                 let (address, copied, busy) = (share.url.clone(), s.copied, s.busy);
+                let text = format!("{}\n{address}", s.book.title);
                 let until = share.expires_at.parse::<jiff::Timestamp>().map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%b %-d, %Y, %-I:%M %p").to_string()).unwrap_or_default();
                 let copy = cx.listener({
                     let address = address.clone();
@@ -206,6 +295,7 @@ impl Readest {
                                     .child(icon(if copied { "IoCheckmarkCircle" } else { "IoCopyOutline" }, 16., t.base100)).child(if copied { "Copied" } else { "Copy" }).on_click(copy),
                             ),
                     )
+                    .when(crate::phone(), |el| el.child(wide("Share via…".into(), "IoShareSocialOutline", false).on_click(move |_, _, _| crate::device::share(&text))))
                     .child(
                         div().flex().items_center().justify_center().text_xs().text_color(t.faint(0.6)).child(format!("Expires {until}")).child(div().mx(px(6.)).child("·"))
                             .child(ui::link(if busy { "Revoking…" } else { "Revoke share" }, t.error()).on_click(cx.listener(|this, _, window, cx| this.end_share(window, cx)))),

@@ -1,5 +1,6 @@
 package com.readest.native_app;
 
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.database.Cursor;
@@ -143,7 +144,10 @@ public class ReadestActivity extends GpuiInputActivity {
         if (intent == null) return;
         List<Uri> uris = new ArrayList<>();
         String action = String.valueOf(intent.getAction());
-        if (action.equals(Intent.ACTION_VIEW) && intent.getData() != null) {
+        String link = action.equals(Intent.ACTION_SEND) ? intent.getStringExtra(Intent.EXTRA_TEXT) : action.equals(Intent.ACTION_VIEW) ? intent.getDataString() : null;
+        if (link != null && !intent.hasExtra(Intent.EXTRA_STREAM) && !link.startsWith("content:") && !link.startsWith("file:")) {
+            tell("link", link);
+        } else if (action.equals(Intent.ACTION_VIEW) && intent.getData() != null) {
             uris.add(intent.getData());
         } else if (action.equals(Intent.ACTION_SEND)) {
             uris.add(intent.getParcelableExtra(Intent.EXTRA_STREAM));
@@ -298,6 +302,11 @@ public class ReadestActivity extends GpuiInputActivity {
         }
     }
 
+    /** Asks which app gets it. */
+    private void share(Intent what) {
+        startActivity(Intent.createChooser(what.setAction(Intent.ACTION_SEND), null));
+    }
+
     private void keep(boolean awake) {
         if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -319,6 +328,22 @@ public class ReadestActivity extends GpuiInputActivity {
                     String kind = MimeTypeMap.getSingleton().getMimeTypeFromExtension(value.substring(value.lastIndexOf('.') + 1));
                     it.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(kind == null ? "application/octet-stream" : kind).putExtra(Intent.EXTRA_TITLE, value), SAVE);
                     return chosen.take();
+                }
+                case "share": it.share(new Intent().putExtra(Intent.EXTRA_TEXT, value).setType("text/plain")); break;
+                case "send": {
+                    String[] parts = value.split("\n", 2);
+                    empty(Sent.folder(it));
+                    Sent.folder(it).mkdirs();
+                    File file = new File(Sent.folder(it), new File(parts[1]).getName());
+                    try (InputStream in = new FileInputStream(parts[0]); OutputStream out = new FileOutputStream(file)) {
+                        copy(in, out);
+                    }
+                    Uri uri = Sent.uri(file.getName());
+                    Intent sent = new Intent().putExtra(Intent.EXTRA_STREAM, uri).setType(it.getContentResolver().getType(uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    // The system's own screen shows its name, too.
+                    sent.setClipData(ClipData.newRawUri(null, uri));
+                    it.share(sent);
+                    break;
                 }
                 case "put": it.put(new File(value)); break;
                 case "folder":

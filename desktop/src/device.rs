@@ -170,6 +170,17 @@ pub fn save_path(cx: &App, folder: Option<PathBuf>, name: &str) -> impl Future<O
     }
 }
 
+/// Asks which app is to have a text. A phone has a screen of its own for that.
+pub fn share(text: &str) {
+    ask("share", text);
+}
+
+/// The same with a file, which goes there under this name.
+pub fn send(path: PathBuf, name: String) -> impl Future<Output = Result<(), String>> {
+    let sent = crate::integrations::apart(move || ask("send", &format!("{}\n{name}", path.display())));
+    async move { sent.await.unwrap_or_default().strip_prefix('!').map_or(Ok(()), |e| Err(e.to_owned())) }
+}
+
 /// On a phone the system has the file from here; elsewhere it is where it was to be.
 pub fn put(path: &Path) -> Result<(), String> {
     let done = if phone() { ask("put", &path.to_string_lossy()) } else { String::new() };
@@ -237,6 +248,7 @@ impl Readest {
                     match &*what {
                         "open" => this.add_all(files(), true, window, cx),
                         "add" => this.add_all(files(), false, window, cx),
+                        "link" => this.open_link(value, window, cx),
                         "failed" => this.say(value, true, cx),
                         "volume" => this.turn(if value == "up" { -1 } else { 1 }),
                         #[cfg(target_os = "android")]

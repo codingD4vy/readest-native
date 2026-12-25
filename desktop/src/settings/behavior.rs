@@ -3,7 +3,7 @@
 use super::options;
 use crate::{
     Readest,
-    page::{TOOLS, Tool},
+    page::{Tool, tools},
     ui::{self, Fades, Raised, card, heading},
 };
 use gpui::{AnyElement, Context, Div, Role, Window, div, prelude::*, px};
@@ -11,14 +11,19 @@ use readest_core::phone;
 
 /// What can happen to text as soon as it is selected, by Readest's names: its label, its icon, and
 /// what a message says when it is chosen.
-pub const QUICK: [(&str, &str, &str, &str); 6] = [
+const QUICK: [(&str, &str, &str, &str); 7] = [
     ("copy", "Copy", "FiCopy", "Copy text after selection"),
     ("highlight", "Highlight", "PiHighlighterFill", "Highlight text after selection"),
     ("search", "Search", "FiSearch", "Search text after selection"),
     ("dictionary", "Dictionary", "LuBookA", "Look up text in dictionary after selection"),
     ("translate", "Translate", "BsTranslate", "Translate text after selection"),
     ("tts", "Speak", "FaHeadphones", "Read text aloud after selection"),
+    ("share", "Share", "FiShare", "Share text after selection"),
 ];
+
+pub fn quick() -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str, &'static str)> {
+    QUICK.iter().filter(|q| q.0 != "share" || crate::phone())
+}
 
 impl Readest {
     pub fn behavior_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -49,7 +54,7 @@ impl Readest {
         ]);
         let quick = s.enable_annotation_quick_actions;
         let mut actions = options([("", "None")]);
-        actions.extend(QUICK.map(|q| (q.0.into(), q.1.into())));
+        actions.extend(self::quick().map(|q| (q.0.into(), q.1.into())));
         // What only phones have.
         let mut device = vec![
             self.toggle("E-Ink Mode", s.is_eink, cx, |s, on| s.is_eink = on),
@@ -136,20 +141,20 @@ impl Readest {
     pub fn toolbar_page(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let items = &self.settings.annotation_toolbar_items;
-        let known = |id: &str| TOOLS.iter().find(|t| t.id == id);
+        let known = |id: &str| tools().find(|t| t.id == id);
         // Tools this app hasn't got stay where they are, for the apps that have.
         let shown: Vec<(usize, &String)> = items.iter().enumerate().filter(|(_, i)| *i == "separator" || known(i).is_some()).collect();
-        let hidden: Vec<&Tool> = TOOLS.iter().filter(|t| !items.iter().any(|i| i == t.id)).collect();
+        let hidden: Vec<&Tool> = tools().filter(|t| !items.iter().any(|i| i == t.id)).collect();
         let small = |label: &'static str, on: bool| div().id(label).role(Role::Button).h_6().px(px(9.)).flex().items_center().rounded_lg().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).child(label).map(|el| if on { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t) } else { el.text_color(t.faint(0.2)) });
         let all = small("Add all", !hidden.is_empty()).when(!hidden.is_empty(), |el| el.on_click(cx.listener(|this, _, _, cx| {
             this.set(|s| {
-                let others: Vec<String> = s.annotation_toolbar_items.drain(..).filter(|i| i != "separator" && !TOOLS.iter().any(|t| t.id == *i)).collect();
-                s.annotation_toolbar_items = TOOLS.iter().map(|t| t.id.to_owned()).chain(others).collect();
+                let others: Vec<String> = s.annotation_toolbar_items.drain(..).filter(|i| i != "separator" && !tools().any(|t| t.id == *i)).collect();
+                s.annotation_toolbar_items = tools().map(|t| t.id.to_owned()).chain(others).collect();
             });
             cx.notify();
         })));
         let none = small("Clear all", !shown.is_empty()).when(!shown.is_empty(), |el| el.on_click(cx.listener(|this, _, _, cx| {
-            this.set(|s| s.annotation_toolbar_items.retain(|i| i != "separator" && !TOOLS.iter().any(|t| t.id == *i)));
+            this.set(|s| s.annotation_toolbar_items.retain(|i| i != "separator" && !tools().any(|t| t.id == *i)));
             cx.notify();
         })));
         let line = || div().h_5().w(px(1.)).bg(t.faint(0.25));
@@ -213,7 +218,7 @@ struct Chip(Option<usize>, String);
 
 impl Render for Chip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let tool = TOOLS.iter().find(|t| t.id == self.1);
+        let tool = tools().find(|t| t.id == self.1);
         div().size_8().rounded_md().bg(gpui::black().opacity(0.6)).flex().items_center().justify_center()
             .child(match tool { Some(tool) => ui::icon(tool.icon, 16., gpui::white()).into_any_element(), None => div().h_5().w(px(1.)).bg(gpui::white()).into_any_element() })
     }

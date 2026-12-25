@@ -1483,6 +1483,7 @@ impl Readest {
                     picked.into_iter().for_each(|h| this.sync.ask(Do::Download(h)));
                     this.pick_mode(false);
                 }))
+                .when(crate::phone(), |el| el.child(act("IoShareSocialOutline", "Send", one, cx, |this, picked, _, cx| this.send_book(&picked[0], cx))))
                 .child(act("MdDelete", "Delete", any, cx, |this, picked, _, _| this.dialog = Some(Dialog::Delete(picked, false))))
                 .child(act("MdOutlineCancel", "Cancel", true, cx, |this, _, _, _| this.pick_mode(false))),
         )
