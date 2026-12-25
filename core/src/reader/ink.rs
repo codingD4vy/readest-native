@@ -388,6 +388,21 @@ impl<P: Clone> Reader<'_, P> {
         Ok((out, picked))
     }
 
+    /// That of all pages there are while fingers zoom them.
+    pub(super) fn ink_beyond(&mut self) -> Result<Vec<(P, Rect)>> {
+        self.read_ink();
+        // ponytail: of a page zoomed far in it is less sharp until they are gone; all of it at that size takes too long.
+        let by = (2.0 / self.zoom).min(1.0);
+        let mut out = Vec::new();
+        for (page, rect) in self.sheets()? {
+            let all = Rect { x: 0.0, y: 0.0, width: rect.width * by, height: rect.height * by };
+            let traces = self.traces_on(page, all);
+            let ink = self.wet(traces, all, usize::MAX).0;
+            out.extend(ink.into_iter().map(|(p, r)| (p, Rect { x: rect.x + r.x / by, y: rect.y + r.y / by, width: r.width / by, height: r.height / by })));
+        }
+        Ok(out)
+    }
+
     /// The pictures of these strokes that are in `seen`, and how many of them had to be painted: no more than `most`.
     fn wet(&mut self, traces: Vec<Trace>, seen: Rect, most: usize) -> (Vec<(P, Rect)>, usize) {
         if traces.is_empty() {

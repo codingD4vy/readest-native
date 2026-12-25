@@ -89,11 +89,14 @@ impl Readest {
             (p.ratio, p.to) = (p.ratio.clamp(0.5 / zoom, 5. / zoom), at);
         } else if (p.ratio - 1.).abs() > 0.08 {
             *p = Pinch { ratio: 1., from: at, to: at, meant: true };
+            let _ = r.asks.send(Ask::Spread(true));
         }
         if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             let to = (zoom * p.ratio * 100.).round() / 100.;
             if !p.meant || to == zoom || e.phase == TouchPhase::Cancelled {
-                r.pinch = None;
+                if r.pinch.take().is_some_and(|p| p.meant) {
+                    r.ask(Ask::Spread(false));
+                }
             } else {
                 // Seen until the page is there as large as that.
                 let held = [p.from, p.to];

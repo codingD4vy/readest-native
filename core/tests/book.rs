@@ -1451,3 +1451,36 @@ fn ink_is_painted_in_patches() {
     let parts = apart.iter().flat_map(|(_, of)| [0.0, 100.0].map(|x| paint(of, 200.0, half(x), 2.0))).flatten().collect();
     assert!(laid(parts) == laid(paint(&all, 200.0, page, 2.0).into_iter().collect()));
 }
+
+#[test]
+fn fingers_that_zoom_find_all_of_the_pages_around() {
+    let mut scrolled = style();
+    scrolled.settings.scrolled = true;
+    scrolled.height = 500.0;
+    let (ui, dir) = opened(PAPER, scrolled);
+    let there = |page: &Page<Arc<Image>>| page.tiles.iter().all(|t| t.image.width > 1);
+    let high = |page: &Page<Arc<Image>>| page.tiles.iter().map(|t| t.rect.y + t.rect.height).fold(0.0, f32::max);
+    let page = ui.page();
+    assert!(page.tiles.len() == 1 && there(&page), "one page fills the window");
+    // Both are there, where they are on the strip, and stay as they were in the window.
+    let mut wide = ui.ask(Ask::Spread(true));
+    while !there(&wide) {
+        wide = ui.page();
+    }
+    assert_eq!((wide.tiles.len(), wide.tiles[0].rect), (2, page.tiles[0].rect));
+    assert!((ui.ask(Ask::Spread(false)).tiles.len(), wide.number) == (1, page.number));
+    // Of one zoomed far in only parts are painted at that size, and the rest from a small picture of it.
+    let near = ui.ask(Ask::Zoom(4.0, None));
+    let mut wide = ui.ask(Ask::Spread(true));
+    while !there(&wide) {
+        wide = ui.page();
+    }
+    let sum = |page: &Page<Arc<Image>>| page.tiles.iter().map(|t| t.rect.width * t.rect.height).sum::<f32>();
+    assert!(high(&wide) > 2.0 * high(&near) && sum(&wide) > 4.0 * sum(&near), "{} {}", high(&wide), high(&near));
+    assert!(wide.tiles.iter().any(|t| t.of.is_some()) && wide.tiles.iter().any(|t| t.of.is_none()));
+    // Once they are gone, it is only what shows.
+    let far = ui.ask(Ask::Zoom(0.5, None));
+    assert!(there(&far) && far.tiles.iter().all(|t| t.of.is_none()));
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}

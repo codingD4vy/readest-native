@@ -297,6 +297,9 @@ fn level(r: &Rect, origin: Point<Pixels>, window: &Window) -> Bounds<Pixels> {
 
 /// A picture's place at its own size: while the window is resized the last page stays sharp, not stretched.
 pub fn whole(tile: &Tile<Arc<RenderImage>>, origin: Point<Pixels>, window: &Window) -> Bounds<Pixels> {
+    if let Some(of) = &tile.of {
+        return quad(of, origin);
+    }
     let pixels = tile.image.size(0);
     // Paper alone, until the page is painted.
     if pixels.width.0 == 1 {
@@ -406,7 +409,10 @@ impl Readest {
             // As it was, with all that is marked on it, but as large as it is to be.
             let (mut tiles, mut ink) = (page.tiles.clone(), page.ink.clone());
             if let Some(pinch) = &pinch {
-                tiles.iter_mut().for_each(|t| (t.ratio, _) = (pinch.ratio, pinch.place(&mut t.rect)));
+                for t in &mut tiles {
+                    t.ratio *= pinch.ratio;
+                    [Some(&mut t.rect), t.of.as_mut()].into_iter().flatten().for_each(|r| pinch.place(r));
+                }
                 ink.iter_mut().map(|i| &mut i.1).chain(marks.rects()).for_each(|r| pinch.place(r));
             }
             within(seen, window, |window| {
@@ -420,7 +426,7 @@ impl Readest {
                             Some(_) => tile.rect,
                             None => Rect { x: left, y: 0., width: right - left, height: f32::from(bounds.size.height) },
                         };
-                        window.paint_quad(fill(if fixed { whole(tile, origin, window) } else { quad(&beside, origin) }, theme::hsla(r << 16 | g << 8 | b)));
+                        window.paint_quad(fill(if fixed && tile.of.is_none() { whole(tile, origin, window) } else if fixed { quad(&tile.rect, origin) } else { quad(&beside, origin) }, theme::hsla(r << 16 | g << 8 | b)));
                     }
                 }
                 if let Some((r, color)) = &tint {
@@ -430,7 +436,7 @@ impl Readest {
                     let whole = whole(tile, origin, window);
                     marks.paint(tile, false, origin, window);
                     // The last tile of a chapter's strip ends before its picture does.
-                    let part = if page.strip.is_some() && !fixed { quad(&tile.rect, origin) } else { whole };
+                    let part = if page.strip.is_some() && !fixed || tile.of.is_some() { quad(&tile.rect, origin) } else { whole };
                     within(part, window, |window| drop(window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false)));
                     marks.paint(tile, true, origin, window);
                 }

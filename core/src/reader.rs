@@ -37,6 +37,7 @@ mod ink;
 mod media;
 mod note;
 mod painting;
+mod spread;
 mod timed;
 pub use alone::{Alone, Flash, Flashes, From as FlashFrom};
 pub use aloud::{Aloud, Heard, Timer, Voicing};
@@ -93,6 +94,8 @@ pub enum Ask {
     ScrollTo(f32),
     /// A PDF's size, 1 where it fits the window. What was at the first of these points is then at the other.
     Zoom(f32, Option<[(f32, f32); 2]>),
+    /// Two fingers zoom it, or no more: until then a page has what is around the window, too.
+    Spread(bool),
     /// For what this voice is to be tried with.
     Sample(String),
     /// The mouse is pressed, once, twice or three times: what is dragged over from here on is selected by letters, words
@@ -303,6 +306,8 @@ pub struct Tile<P> {
     pub rect: Rect,
     /// How many times its own size it is shown, while fingers zoom it.
     pub ratio: f32,
+    /// Where all of its picture is, of one that shows only a part of that.
+    pub of: Option<Rect>,
 }
 
 /// Where a picture has a background of its own, of a PDF's page or a box in a chapter. What is
@@ -329,7 +334,8 @@ impl<P> Tile<P> {
     pub fn covers(&self, r: &Rect) -> bool {
         let c = &self.covered;
         let at = |v: f32| (v / c.step / self.ratio).round().max(0.0) as usize;
-        let (x, y) = (r.x - self.rect.x, r.y - self.rect.y);
+        let from = self.of.as_ref().unwrap_or(&self.rect);
+        let (x, y) = (r.x - from.x, r.y - from.y);
         let row = |y: usize| c.spots.chunks(c.columns.max(1)).nth(y).unwrap_or_default();
         let spots = (at(y)..=at(y + r.height)).flat_map(|y| row(y).iter().take(at(x + r.width) + 1).skip(at(x)));
         // Letters cover some of it anyway, a background most.
@@ -522,6 +528,7 @@ struct Reader<'a, P> {
     shown: Vec<Shown>,
     ink: ink::Drawing,
     inks: Vec<ink::Sheet<P>>,
+    wide: spread::Spread,
     numbered: bool,
     /// Where the contents entries are: chapter and part of it, and Readest's page number.
     parts_of_contents: Vec<(usize, f64)>,
@@ -544,7 +551,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, selected: None, press: None, fixed: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), numbered: false,
+            run: None, moving: false, selected: None, press: None, fixed: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -727,12 +734,16 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.pass()
             }
             Ask::Sample(voice) => self.sample(voice),
+            Ask::Spread(on) => {
+                self.wide = spread::Spread { on: on && self.fixed(), ..Default::default() };
+                self.pass()
+            }
             Ask::Zoom(zoom, held) => {
                 let zoom = zoom.clamp(0.5, 5.0);
                 let by = zoom / self.zoom;
                 let screen = self.screen(self.at)?;
                 let corner = self.places(&screen).first().map(|p| self.cropped(screen[0], p));
-                self.zoom = zoom;
+                (self.zoom, self.wide) = (zoom, Default::default());
                 self.paint_anew();
                 self.over.1 *= by;
                 if let (Some([(x, y), to]), Some(corner)) = (held, corner) {
@@ -1216,7 +1227,7 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// The tiles seen when the window starts `past` px into one.
     fn strip(&mut self, at: At, past: f32) -> Result<Vec<At>> {
-        let room = self.window().1;
+        let room = self.window().1 + self.wide.past;
         let (mut out, mut end) = (vec![at], self.height_of(at)? - past);
         while end < room {
             let Some(next) = self.next_on_strip(*out.last().unwrap(), 1)? else { break };
@@ -2517,7 +2528,10 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn show(&mut self) -> Result<()> {
-        let page = self.page()?;
+        let mut page = self.page()?;
+        if self.wide.on {
+            self.spread(&mut page)?;
+        }
         (self.tell)(Tell::Page(Box::new(page)));
         Ok(())
     }
@@ -2531,7 +2545,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         for (&at, place) in screen.iter().zip(&places) {
             for (key, rect) in self.parts(at, place, 0.0) {
                 let (image, covered, paper) = self.painted(key, &rect, place)?;
-                tiles.push(Tile { image, covered, paper, rect, ratio: 1.0 });
+                tiles.push(Tile { image, covered, paper, rect, ratio: 1.0, of: None });
             }
         }
         let beyond = if self.fixed() { (self.beyond(false)?, self.beyond(true)?) } else { (0.0, 0.0) };
@@ -2598,6 +2612,10 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// Paints a tile of one of the screens around this one that isn't yet. False when they all are.
     fn paint_ahead(&mut self) -> bool {
+        if self.wide.on {
+            self.paint_beyond();
+            return false;
+        }
         // A chapter that fails to load says so when the reader gets to it.
         let here = self.screen(self.at).unwrap_or_default();
         let mut around = here.clone();
