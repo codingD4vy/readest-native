@@ -432,6 +432,9 @@ impl Worker {
         // Looks back a day, in case a device's changes arrived late, and at everything once in a while.
         let everything = asked || empty || now().saturating_sub(last) > 3 * DAY;
         let mut since = if everything { 0 } else { last.saturating_sub(DAY) };
+        // The shelves come before the books that go on them, so that those are at their places from the first on.
+        // Books don't wait for a cloud that has trouble with these.
+        let shared = self.get_shared();
         let (mut newer, mut count) = (HashSet::new(), 0);
         let books_too = lock(&self.library).settings().sync_books;
         while books_too {
@@ -462,7 +465,7 @@ impl Worker {
         let _ = self.covers.send(list);
         self.push()?;
         self.pull_stats()?;
-        self.get_shared()?;
+        shared?;
         lock(&self.library).set(|s| s.synced_at = now());
         Ok(count)
     }
