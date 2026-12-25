@@ -61,7 +61,7 @@ impl Readest {
         if r.fixed {
             return self.say("Replacing text is for books whose text flows.", true, cx);
         }
-        let with = cx.new(|cx| Field::new("Enter text...", cx));
+        let with = cx.new(|cx| Field::new("Enter text...", cx).pale(0.4));
         let _typed = cx.subscribe_in(&with, window, |this, _, typed: &Typed, window, cx| match typed {
             Typed::Enter => this.apply_proof(cx),
             Typed::Escape => {

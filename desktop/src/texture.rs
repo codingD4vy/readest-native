@@ -17,8 +17,17 @@ pub const GIVEN: [(&str, &[u8]); 8] = [
     ("night-sky", include_bytes!("../assets/textures/night-sky.jpg")),
 ];
 
-/// The picture, the color it lies on, how much of it shows in percent, and whether it is dark.
-type Key = (String, u32, u8, bool);
+/// What a picture is made for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Look {
+    /// To lie on a color, so much of it showing in percent, in the light or the dark.
+    On(u32, u8, bool),
+    /// To cover a card of so many dots. GPUI only looks at the four dots nearest to a place, so a
+    /// picture much larger than its card would be grainy there.
+    Card(u32, u32),
+}
+
+type Key = (String, Look);
 
 /// Each is made once for a color; none while it is being made, or where it can't be.
 #[derive(Default)]
@@ -37,11 +46,11 @@ impl Readest {
         if id == "none" || self.theme.eink && !self.settings.is_color_eink {
             return None;
         }
-        let (key, fit) = ((id.to_owned(), color, (opacity * 100.) as u8, self.theme.dark), fit.to_owned());
+        let (key, fit) = ((id.to_owned(), Look::On(color, (opacity * 100.) as u8, self.theme.dark)), fit.to_owned());
         Some((self.texture(key, cx)?, fit))
     }
 
-    /// One picture as it is over a color. It is made on another thread the first time.
+    /// One picture as it is wanted. It is made on another thread the first time.
     pub fn texture(&self, key: Key, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         if let Some(made) = self.textures.0.borrow().get(&key) {
             return made.clone();
@@ -59,8 +68,13 @@ impl Readest {
         }
         all.insert(key.clone(), None);
         drop(all);
-        let (_, color, percent, dark) = key;
-        let made = cx.background_spawn(async move { blend(&bytes?, color, u32::from(percent), dark) });
+        let look = key.1;
+        let made = cx.background_spawn(async move {
+            match look {
+                Look::On(color, percent, dark) => blend(&bytes?, color, u32::from(percent), dark),
+                Look::Card(w, h) => card(&bytes?, w, h),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let made = made.await;
             let _ = this.update(cx, |this, cx| {
@@ -71,6 +85,16 @@ impl Readest {
         .detach();
         None
     }
+}
+
+/// The picture in the size in which it covers so much, if it is larger.
+fn card(bytes: &[u8], w: u32, h: u32) -> Option<Arc<RenderImage>> {
+    let picture = image::load_from_memory(bytes).ok()?;
+    let by = (w as f32 / picture.width() as f32).max(h as f32 / picture.height() as f32).min(1.);
+    let mut picture = picture.resize_exact((picture.width() as f32 * by).ceil() as u32, (picture.height() as f32 * by).ceil() as u32, image::imageops::FilterType::Triangle).into_rgba8();
+    // As GPUI wants them: blue first.
+    picture.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(picture)])))
 }
 
 /// The picture on a color: multiplied with it, or in the dark whichever is lighter, by Readest's
@@ -92,6 +116,17 @@ fn blend(bytes: &[u8], color: u32, percent: u32, dark: bool) -> Option<Arc<Rende
         *p = image::Rgba([on[2], on[1], on[0], 255]);
     }
     Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(picture)])))
+}
+
+/// Covers a card with rounded corners: from its top, and as much of it at either side.
+pub fn cover(image: &Arc<RenderImage>, b: Bounds<Pixels>, round: Pixels, window: &mut gpui::Window) {
+    let own = image.size(0);
+    let (w, h) = (i32::from(own.width) as f32, i32::from(own.height) as f32);
+    let scale = (f32::from(b.size.width) / w).max(f32::from(b.size.height) / h);
+    let (w, h) = (px(w * scale), px(h * scale));
+    let place = Bounds::new(b.origin + point((b.size.width - w) / 2., px(0.)), size(w, h));
+    // Its line lies over the edge, and nothing is to show past that.
+    let _ = window.paint_image(b.dilate(px(-1.)), place, Corners::all(round - px(1.)), image.clone(), 0, false);
 }
 
 /// Lays it as CSS lays a background: `cover` and `contain` by the box, else at its own size; and again beside itself.

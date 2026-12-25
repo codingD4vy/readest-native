@@ -105,7 +105,26 @@
      removed: Range<usize>,
 --- gpui/src/window.rs
 +++ gpui/src/window.rs
-@@ -6867,7 +6867,13 @@
+@@ -5377,7 +5377,8 @@
+             if shape_bounds.is_empty() {
+                 continue;
+             }
+-            let blur_radius = shadow.blur_radius.scale(scale_factor);
++            // As in CSS: the shaders want the deviation, which is half of it.
++            let blur_radius = shadow.blur_radius.scale(scale_factor) * 0.5;
+             self.next_frame.scene.insert_primitive(Shadow {
+                 order: 0,
+                 blur_radius,
+@@ -5426,7 +5427,7 @@
+             };
+             self.next_frame.scene.insert_primitive(Shadow {
+                 order: 0,
+-                blur_radius: shadow.blur_radius.scale(scale_factor),
++                blur_radius: shadow.blur_radius.scale(scale_factor) * 0.5,
+                 bounds: element_bounds,
+                 content_mask,
+                 corner_radii: element_corner_radii,
+@@ -6867,7 +6868,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -119,7 +138,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +6881,7 @@
+@@ -6875,6 +6882,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -127,7 +146,7 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +6922,12 @@
+@@ -6915,6 +6923,12 @@
          }
      }
  

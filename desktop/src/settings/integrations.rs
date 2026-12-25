@@ -39,9 +39,9 @@ fn typed(form: &Joining, i: usize, cx: &gpui::App) -> String {
 impl Readest {
     fn service(&self, picture: &'static str, title: &'static str, status: String, to: Sub, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        div().id(title).group(title).role(Role::Button).aria_label(title).w_full().ml(px(-1.)).py_3().flex().items_center().gap_3().cursor_pointer()
+        div().id(title).group(title).role(Role::Button).aria_label(title).w_full().px_4().py_3().flex().items_center().gap_3().cursor_pointer()
             .child(div().size_9().flex_none().rounded_full().flex().items_center().justify_center().bg(t.base200).group_hover(title, move |s| s.bg(t.base300.opacity(0.7))).child(icon(picture, 20., t.faint(0.7))))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).child(div().truncate().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.))).text_color(t.faint(0.65)).child(status)))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).child(div().truncate().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.85))).text_color(t.faint(0.65)).child(status)))
             .child(icon("MdChevronRight", 20., t.faint(0.5)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.join(to, cx);
@@ -59,16 +59,16 @@ impl Readest {
         };
         div()
             .child(
-                div().mt_4().mb_6().px_4().child(div().mb(px(6.)).text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("Integrations"))
-                    .child(div().text_sm().line_height(px(22.)).text_color(t.faint(0.7)).child("Connect Readest to external services for sync, highlights, and catalogs.")),
+                div().mb_6().px_4().child(div().h_8().mb(px(6.)).flex().items_center().font_weight(FontWeight::SEMIBOLD).child(ui::tight("Integrations", 18.)))
+                    .child(div().text_sm().line_height(px(22.75)).text_color(t.faint(0.7)).child("Connect Readest to external services for sync, highlights, and catalogs.")),
             )
             .child(ui::heading("Reading Sync", &t))
-            .child(card([
+            .child(ui::full_card([
                 self.service("RiBookOpenLine", "KOReader", status(s.kosync.enabled, &s.kosync.username), Sub::Kosync, cx),
                 self.service("RiBookReadLine", "Readwise", status(s.readwise.enabled, ""), Sub::Readwise, cx),
             ], &t))
             .child(ui::heading("Content Sources", &t))
-            .child(card([self.service("RiRssLine", "OPDS Catalogs", match s.opds_catalogs.len() { 0 => "No catalogs".into(), 1 => "1 catalog".into(), n => format!("{n} catalogs") }, Sub::Catalogs, cx)], &t))
+            .child(ui::full_card([self.service("RiRssLine", "OPDS Catalogs", match s.opds_catalogs.len() { 0 => "No catalogs".into(), 1 => "1 catalog".into(), n => format!("{n} catalogs") }, Sub::Catalogs, cx)], &t))
     }
 
     /// Opens the page of a service, with what is typed there.
@@ -177,11 +177,15 @@ impl Readest {
     }
 
     /// A field under its name.
-    pub fn labeled(&self, label: &'static str, field: &Entity<Field>, tall: bool) -> Div {
-        let t = &self.theme;
+    pub fn labeled(&self, label: &'static str, field: &Entity<Field>, tall: bool, cx: &gpui::App) -> Div {
+        let (t, none) = (&self.theme, field.read(cx).text().is_empty());
         div().flex().flex_col().gap(px(6.))
             .child(div().pl_4().text_size(px(ui::em(11.2))).line_height(px(ui::em(16.8))).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label))
-            .child(ui::input(field, t).when(tall, |el| el.h(px(96.))))
+            .child(ui::input(field, t).map(|el| match tall {
+                false => el.h_11().py(px(11.)),
+                // Written as it is sent; the hint smaller than that.
+                true => el.h(px(98.)).font_family(ui::MONO).when(none, |el| el.text_size(px(12.)).line_height(px(16.))),
+            }))
     }
 
     fn wrong(&self) -> Option<Div> {
@@ -191,7 +195,10 @@ impl Readest {
     fn connects(&self, ready: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let busy = self.joining.as_ref().is_some_and(|f| f.busy);
-        div().flex().justify_end().child(ui::plate(if busy { "Connecting…" } else { "Connect" }, t.primary, t.on_primary(), &t).px_5().when(busy || !ready, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| this.connect(cx))))
+        div().flex().justify_end().child({
+            let label = if busy { "Connecting…" } else { "Connect" };
+            if busy || !ready { ui::plate(label, t.faint(0.1), t.faint(0.2), &t).cursor_default() } else { ui::plate(label, t.primary, t.on_primary(), &t) }
+        }.h_10().px_5().on_click(cx.listener(|this, _, _, cx| this.connect(cx))))
     }
 
     fn disconnects(&self, cx: &mut Context<Self>, does: fn(&mut Self)) -> Div {
@@ -223,26 +230,22 @@ impl Readest {
             .child(card([ui::row("Allow Self-Signed Certificate", knob)], &t)).into_any_element()
     }
 
-    fn about(&self, says: String) -> Div {
-        div().mt(px(-10.)).mb_5().px_4().text_sm().line_height(px(22.)).text_color(self.theme.faint(0.7)).child(says)
-    }
-
     pub fn kosync_page(&self, cx: &mut Context<Self>) -> Div {
         let (t, k) = (self.theme, &self.settings.kosync);
         let page = self.trail("Integrations", "KOReader Sync", cx);
         let Some(form) = &self.joining else { return page };
-        let headers = |field| {
-            div().flex().flex_col().gap(px(6.)).child(self.labeled("Custom Headers (optional)", field, true)).child(div().px_4().text_xs().text_color(t.faint(0.6)).child("Add one header per line using \"Header-Name: value\"."))
+        let headers = |field, cx: &gpui::App| {
+            div().flex().flex_col().gap(px(6.)).child(self.labeled("Custom Headers (optional)", field, true, cx)).child(div().pt(px(3.)).text_xs().text_color(t.faint(0.6)).child("Add one header per line using \"Header-Name: value\"."))
         };
         if k.userkey.is_empty() {
             let ready = (0..3).all(|i| !typed(form, i, cx).is_empty());
-            return div().child(page).child(self.about("Connect to your KOReader Sync server.".into())).child(
+            return div().child(page).child(self.about("Connect to your KOReader Sync server.")).child(
                 div().flex().flex_col().gap_4()
-                    .child(self.labeled("Server URL", &form.fields[0], false))
+                    .child(self.labeled("Server URL", &form.fields[0], false, cx))
                     .child(self.self_signed(form.self_signed, cx))
-                    .child(self.labeled("Username", &form.fields[1], false))
-                    .child(self.labeled("Password", &form.fields[2], false))
-                    .child(headers(&form.fields[3]))
+                    .child(self.labeled("Username", &form.fields[1], false, cx))
+                    .child(self.labeled("Password", &form.fields[2], false, cx))
+                    .child(headers(&form.fields[3], cx))
                     .children(self.wrong())
                     .child(self.connects(ready, cx)),
             );
@@ -270,7 +273,7 @@ impl Readest {
                     }]))
                 })
                 .child(self.self_signed(k.allow_self_signed_cert, cx))
-                .child(headers(&form.fields[1]))
+                .child(headers(&form.fields[1], cx))
                 .children(self.wrong())
                 .child(self.disconnects(cx, |this| {
                     this.set(|s| (s.kosync.userkey, s.kosync.enabled, s.kosync.username) = (String::new(), false, String::new()));
@@ -278,21 +281,35 @@ impl Readest {
         )
     }
 
+    /// What unfolds the rest of a form.
+    fn advanced(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let turned = self.unfolded.get("Advanced").map_or(0., |f| f[1].show_now());
+        div().id("Advanced").role(Role::Button).aria_label("Advanced").py(px(3.5)).flex().items_center().gap_1().text_sm().line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.7)).cursor_pointer().hover(move |s| s.text_color(t.text))
+            .child(icon("MdExpandMore", 16., t.faint(0.7)).with_transformation(gpui::Transformation::rotate(gpui::percentage(turned / 2.)))).child("Advanced")
+            .on_click(cx.listener(|this, _, _, cx| {
+                let on = !this.is_unfolded("Advanced");
+                for fade in this.unfolded.entry("Advanced").or_insert_with(|| crate::motion::Fade::folds(false)) {
+                    fade.show(on);
+                }
+                cx.notify();
+            }))
+    }
+
     pub fn readwise_page(&self, cx: &mut Context<Self>) -> Div {
         let (t, r) = (self.theme, &self.settings.readwise);
         let page = self.trail("Integrations", "Readwise", cx);
         let Some(form) = &self.joining else { return page };
         if r.access_token.is_empty() {
-            let link = div().id("token-page").text_color(t.primary).cursor_pointer().child("readwise.io/access_token").on_click(cx.listener(|_, _, _, cx| cx.open_url("https://readwise.io/access_token")));
-            let about = div().mt(px(-10.)).mb_5().px_4().text_sm().line_height(px(22.)).text_color(t.faint(0.7)).child("Connect your Readwise account to sync highlights. Get your access token at").child(link);
+            let link = div().id("token-page").text_color(t.primary).cursor_pointer().underline().child("readwise.io/access_token").on_click(cx.listener(|_, _, _, cx| cx.open_url("https://readwise.io/access_token")));
+            let about = self.about("Connect your Readwise account to sync highlights. Get your access token at").child(div().flex().child(link).child("."));
             return div().child(page).child(about).child(
                 div().flex().flex_col().gap_4()
-                    .child(self.labeled("Access Token", &form.fields[0], false))
-                    .child(div().flex().child(self.fold("Advanced", "Advanced", "", 4., cx).gap_2()))
-                    .when(self.is_unfolded("Advanced"), |el| {
-                        el.child(self.labeled("Custom URL", &form.fields[1], false))
-                            .child(self.tips(&["Leave blank to use the official Readwise API. Set a custom URL only to target a self-hosted, Readwise-compatible service."]))
-                    })
+                    .child(self.labeled("Access Token", &form.fields[0], false, cx))
+                    .child(div().child(self.advanced(cx)).when(self.is_unfolded("Advanced"), |el| {
+                        el.child(div().pt_3().flex().flex_col().gap_3().child(self.labeled("Custom URL", &form.fields[1], false, cx))
+                            .child(self.tips(&["Leave blank to use the official Readwise API. Set a custom URL only to target a self-hosted, Readwise-compatible service."])))
+                    }))
                     .children(self.wrong())
                     .child(self.connects(!typed(form, 0, cx).is_empty(), cx)),
             );

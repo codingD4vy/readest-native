@@ -129,7 +129,7 @@ fn under(range: Range, date: Date, i: usize) -> String {
 
 /// On this dialog's ground a card shows by the line around it.
 fn card(rows: impl IntoIterator<Item = AnyElement>, t: &theme::Theme) -> Div {
-    ui::card(rows, t).pl_4().border_1().border_color(if t.eink { t.text } else { t.base200 })
+    ui::card(rows, t)
 }
 
 fn numeric() -> Div {

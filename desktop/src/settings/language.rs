@@ -6,7 +6,8 @@ use crate::{
     dialogs::Dialog,
     field::Field,
     lookup::Editing,
-    ui::{self, card, heading, icon, switch},
+    theme,
+    ui::{self, card, heading, icon},
 };
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Role, Stateful, Window, div, prelude::*, px};
 use readest_core::{
@@ -46,7 +47,7 @@ impl Readest {
     pub fn language_tab(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         div()
-            .child(heading("Dictionaries", &t).mt_3())
+            .child(heading("Dictionaries", &t).mt_0())
             .child(card([self.leads("Manage Dictionaries", "", cx, Sub::Dictionaries(Editing::No))], &t))
     }
 
@@ -57,7 +58,7 @@ impl Readest {
             let (name, badge, dead) = match id.as_str() {
                 dictionary::WIKTIONARY => ("Wiktionary".to_owned(), "Built-in", false),
                 dictionary::WIKIPEDIA => ("Wikipedia".to_owned(), "Built-in", false),
-                dictionary::CONTEXT => ("Context Dictionary".to_owned(), "Built-in", self.account.is_none()),
+                dictionary::CONTEXT => ("Context Dictionary".to_owned(), "", self.account.is_none()),
                 web if web.starts_with("web:") => (s.dictionary_settings.web(web)?.0, "Web", false),
                 id => {
                     let it = s.custom_dictionaries.iter().find(|d| d.id == id && d.deleted_at.is_none())?;
@@ -91,15 +92,15 @@ impl Readest {
         };
         let size = self.settings.dictionary_settings.font_scale;
         let sizes = options([("0.85", "85%"), ("1", "100%"), ("1.15", "115%"), ("1.3", "130%"), ("1.5", "150%"), ("1.75", "175%")]);
-        let note = |text: &'static str| div().mt_2().px_4().text_size(px(ui::em(11.2))).line_height(px(ui::em(15.4))).text_color(t.faint(0.65)).child(text);
+        let note = |text: &'static str| div().mt_1().px_4().text_size(px(ui::em(11.2))).line_height(px(ui::em(18.2))).text_color(t.faint(0.65)).child(text);
         div()
             .child(self.trail("Language", "Dictionaries", cx).children(modes))
-            .child(card(rows, &t))
-            .child(heading("Appearance", &t))
+            .child(ui::full_card(rows, &t))
+            .child(heading("Appearance", &t).mt_4())
             .child(card([self.choice("Font Size", &size.to_string(), sizes, cx, |s, v| s.dictionary_settings.font_scale = v.parse().unwrap_or(1.))], &t))
             .child(note("Sets the text size of dictionary results, independent of the reading view."))
             .child(
-                div().mt_4().flex().gap_2()
+                div().mt_4().flex().gap(px(10.))
                     .child(add("Import Dictionary").on_click(cx.listener(|this, _, _, cx| this.choose_dictionaries(cx))))
                     .child(add("Add Web Search").on_click(cx.listener(|this, _, window, cx| this.name_dictionary(None, window, cx)))),
             )
@@ -108,8 +109,10 @@ impl Readest {
                 "StarDict bundles need .ifo, .idx, and .dict.dz files (.syn optional).",
                 "MDict bundles use .mdx files; companion .mdd and .css files are optional.",
                 "DICT bundles need a .index file and a .dict.dz file.",
+                "Slob bundles need a .slob file.",
+                "Babylon dictionaries are single .bgl files.",
                 "Select all the bundle files together when importing.",
-            ]))
+            ]).mt_4())
     }
 
     /// How Readest's AI is to explain words.
@@ -118,7 +121,7 @@ impl Readest {
         let own = d.context_prompt_id.as_deref() == Some("custom");
         let words = |text: &'static str| div().px_4().text_size(px(ui::em(11.2))).line_height(px(ui::em(15.4))).text_color(t.faint(0.65)).child(text);
         let field = own.then(|| {
-            div().mt_3().flex().flex_col().gap_2().child(self.labeled("Dictionary Instructions", &self.prompt, true))
+            div().mt_3().flex().flex_col().gap_2().child(self.labeled("Dictionary Instructions", &self.prompt, true, cx))
                 .child(words("The selected text, surrounding passage, book title, and author are included automatically. Leave blank to use the default prompt."))
                 .child(words("Variables: {{sourceLang}}, {{targetLang}}, {{bookTitle}}, {{bookAuthor}}"))
         });
@@ -136,7 +139,7 @@ impl Readest {
         let t = self.theme;
         let (id, on) = (l.id.clone(), self.settings.dictionary_settings.is_on(&l.id) && !l.dead);
         let toggled = id.clone();
-        let knob = switch(if on { "Disable" } else { "Enable" }, on, &t).when(!l.dead, |el| el.on_click(cx.listener(move |this, _, _, cx| {
+        let knob = ui::switch_if(!l.dead, true, if on { "Disable" } else { "Enable" }, on, &t).when(!l.dead, |el| el.on_click(cx.listener(move |this, _, _, cx| {
             this.set(|s| {
                 s.dictionary_settings.provider_enabled.insert(toggled.clone(), !on);
             });
@@ -147,10 +150,14 @@ impl Readest {
             if deletes { ui::button("IoMdCloseCircleOutline", 20., "Delete", &t) } else { ui::button("MdEdit", 16., "Edit", &t) }
                 .on_click(cx.listener(move |this, _, window, cx| if deletes { this.delete_dictionary(&id, cx) } else { this.name_dictionary(Some(id.clone()), window, cx) }))
         });
-        let badge = div().flex_none().px_2().rounded_full().text_xs().bg(t.base200).text_color(t.faint(0.7)).child(l.badge);
+        let badge = (!l.badge.is_empty()).then(|| div().flex_none().h_5().px(px(10.)).flex().items_center().rounded_full().text_xs().line_height(px(18.)).bg(t.base200).child(l.badge));
         let name = div().flex().items_center().gap_2()
-            .child(div().id("handle").cursor(gpui::CursorStyle::OpenHand).child(icon("MdDragIndicator", 16., t.faint(0.6))))
-            .child(div().min_w_0().truncate().when(l.dead, |el| el.text_color(t.faint(0.5))).child(l.name.clone()));
+            .child(div().id("handle").h_7().w_5().flex_none().flex().items_center().justify_center().cursor(gpui::CursorStyle::OpenHand).child(icon("MdDragIndicator", 16., t.faint(0.6))))
+            .child(div().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).when(l.dead, |el| el.text_color(t.faint(0.6))).child(l.name.clone()))
+                .when(l.dead && l.id == dictionary::CONTEXT, |el| {
+                    let ink = theme::hsla(theme::WARNING[0]);
+                    el.child(div().mt_1().flex().items_center().gap_1().text_xs().line_height(px(16.)).text_color(ink).child(icon("MdInfoOutline", 14., ink)).child("Sign in to use it."))
+                }));
         let to = id.clone();
         div().id(gpui::SharedString::from(id.clone())).w_full()
             .on_drag(Moved(id, l.name), |moved, _, _, cx| {
@@ -168,7 +175,7 @@ impl Readest {
                 });
                 cx.notify();
             }))
-            .child(div().w_full().flex().items_center().gap_4().child(div().flex_1().min_w_0().child(name)).child(badge).child(knob).children(more))
+            .child(div().w_full().px_3().py_2().flex().items_center().gap_2().hover(move |s| s.bg(t.base200.opacity(0.4))).child(div().flex_1().min_w_0().child(name)).children(badge).child(knob).children(more))
             .into_any_element()
     }
 

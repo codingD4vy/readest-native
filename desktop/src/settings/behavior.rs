@@ -6,7 +6,7 @@ use crate::{
     page::{TOOLS, Tool},
     ui::{self, Raised, card, heading},
 };
-use gpui::{Context, Div, Role, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Role, Window, div, prelude::*, px};
 use readest_core::phone;
 
 /// What can happen to text as soon as it is selected, by Readest's names: its label, its icon, and
@@ -31,6 +31,7 @@ impl Readest {
         if fixed {
             scroll.push(self.number_if(s.scrolled, "Overlap Pixels", s.scrolling_overlap, 10., (0., 200.), cx, |s, v| s.scrolling_overlap = v));
         }
+        scroll.push(self.toggle_if(s.scrolled, "Hide Scrollbar", s.hide_scrollbar, cx, |s, on| s.hide_scrollbar = on));
         let tap = |on_phones: &'static str, else_: &'static str| if phone() { on_phones } else { else_ };
         let mut pages = vec![
             self.toggle(tap("Tap to Paginate", "Click to Paginate"), !s.disable_click, cx, |s, on| s.disable_click = !on),
@@ -74,14 +75,20 @@ impl Readest {
             device.push(self.toggle("Auto-hide Cursor", s.autohide_cursor, cx, |s, on| s.autohide_cursor = on));
         }
         device.push(self.toggle("Reverse Mouse Wheel", s.reverse_wheel_paging, cx, |s, on| s.reverse_wheel_paging = on));
-        // ponytail: other keys than these come with a page turner's own settings.
-        let keys = phone().then(|| div().child(heading("Page Turner", t)).child(card([self.toggle("Use Volume Keys", s.volume_keys_to_flip, cx, |s, on| s.volume_keys_to_flip = on)], t)));
+        let turner = &s.hardware_page_turner;
+        let mut keys = vec![self.toggle("Custom Page Turner", turner.enabled, cx, |s, on| s.hardware_page_turner.enabled = on)];
+        if phone() {
+            keys.insert(0, self.toggle("Use Volume Keys", s.volume_keys_to_flip, cx, |s, on| s.volume_keys_to_flip = on));
+        }
+        keys.extend(crate::keys::TURNS.map(|(id, label)| self.turner_row(id, label, cx)));
         div()
-            .child(heading("Scroll", t).mt_3())
+            .child(heading("Scroll", t).mt_0())
             .child(card(scroll, t))
             .child(heading("Pagination", t))
             .child(card(pages, t))
-            .children(keys)
+            .child(heading("Page Turner", t))
+            .child(card(keys, t))
+            .child(div().mt_1().px_4().text_size(px(ui::em(11.2))).line_height(px(ui::em(18.2))).text_color(t.faint(0.65)).child("Press a button on your remote controller or keyboard after tapping \"Set key\"."))
             .child(heading("Shortcuts", t))
             .child(card([self.leads("Keyboard Shortcuts", "Customize keyboard and mouse controls", cx, super::Sub::Shortcuts)], t))
             .child(heading("Annotation Tools", t))
@@ -94,8 +101,7 @@ impl Readest {
                 self.toggle("Show Instant Draw Button", s.show_instant_draw_button, cx, |s, on| s.show_instant_draw_button = on),
                 self.toggle("Copy to Notebook", s.copy_to_notebook, cx, |s, on| s.copy_to_notebook = on),
                 self.toggle("Copy with Citation", s.copy_with_citation, cx, |s, on| s.copy_with_citation = on),
-                self.leads("Customize Toolbar", "", cx, super::Sub::Toolbar),
-            ], t))
+            ], t).child(ui::low(self.leads("Customize Toolbar", "", cx, super::Sub::Toolbar), t)))
             .child(heading("Animation", t))
             .child(card([
                 self.toggle_if(!s.is_eink, "Paging Animation", s.animated && !s.is_eink, cx, |s, on| s.animated = on),
@@ -103,6 +109,27 @@ impl Readest {
             ], t))
             .child(heading("Device", t))
             .child(card(device, t))
+    }
+
+    /// One thing a page turner does, and the key for it.
+    fn turner_row(&self, id: &'static str, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let (t, turner) = (self.theme, &self.settings.hardware_page_turner);
+        let (can, key) = (turner.enabled, turner.bindings.get(id).cloned().flatten());
+        let listens = self.learning.as_ref().is_some_and(|l| l.id == id);
+        let word = |name: &'static str, shown: String| {
+            div().id(name).role(Role::Button).aria_label(format!("{label}: {shown}")).py_1().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.85))).text_color(t.faint(0.7)).child(shown)
+                .when(can, |el| el.cursor_pointer().hover(move |s| s.text_color(t.text)))
+        };
+        let clear = (key.is_some() && !listens).then(|| word("clear", "Clear".into()).when(can, |el| el.on_click(cx.listener(move |this, _, _, cx| {
+            this.set(|s| drop(s.hardware_page_turner.bindings.insert(id.into(), None)));
+            cx.notify();
+        }))));
+        let shown = if listens { "Listening…".into() } else { key.map_or("Set key".into(), |k| k.shown()) };
+        let set = word("set", shown).when(can, |el| el.on_click(cx.listener(move |this, _, _, cx| {
+            if listens { this.learning = None } else { this.listen_for_key(id, None, cx) }
+            cx.notify();
+        })));
+        super::dim(can, ui::row(label, div().id(id).flex().items_center().gap_5().children(clear).child(set)))
     }
 
     /// The tools as the reader wants them: those in the toolbar, and the others.
@@ -113,7 +140,7 @@ impl Readest {
         // Tools this app hasn't got stay where they are, for the apps that have.
         let shown: Vec<(usize, &String)> = items.iter().enumerate().filter(|(_, i)| *i == "separator" || known(i).is_some()).collect();
         let hidden: Vec<&Tool> = TOOLS.iter().filter(|t| !items.iter().any(|i| i == t.id)).collect();
-        let small = |label: &'static str, on: bool| div().id(label).role(Role::Button).h_6().px_2().flex().items_center().rounded_md().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).child(label).map(|el| if on { el.cursor_pointer().hover(move |s| s.bg(t.base300)) } else { el.opacity(0.4) });
+        let small = |label: &'static str, on: bool| div().id(label).role(Role::Button).h_6().px(px(9.)).flex().items_center().rounded_lg().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).child(label).map(|el| if on { el.cursor_pointer().hover(move |s| s.bg(t.base300)) } else { el.text_color(t.faint(0.2)) });
         let all = small("Add all", !hidden.is_empty()).when(!hidden.is_empty(), |el| el.on_click(cx.listener(|this, _, _, cx| {
             this.set(|s| {
                 let others: Vec<String> = s.annotation_toolbar_items.drain(..).filter(|i| i != "separator" && !TOOLS.iter().any(|t| t.id == *i)).collect();
@@ -130,7 +157,7 @@ impl Readest {
             let tool = known(id);
             let label = tool.map_or("Separator", |t| t.label);
             div().id(("chip", at)).role(Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).size_8().flex().items_center().justify_center().rounded_md().cursor(gpui::CursorStyle::OpenHand).hover(move |s| s.bg(t.base200))
-                .child(match tool { Some(tool) => ui::icon(tool.icon, 16., t.text).into_any_element(), None => line().into_any_element() })
+                .child(match tool { Some(tool) => ui::icon(tool.icon, ui::big(20.), t.text).into_any_element(), None => line().into_any_element() })
                 .on_drag(Chip(Some(at), id.clone()), |chip, _, _, cx| { let chip = chip.clone(); cx.new(|_| chip) })
                 .drag_over::<Chip>(move |s, _, _, _| s.bg(t.base200))
                 .on_drop(cx.listener(move |this, chip: &Chip, _, cx| { cx.stop_propagation(); this.move_tool(chip, Some(at), cx) }))
@@ -141,7 +168,7 @@ impl Readest {
         }).collect();
         let tray = hidden.into_iter().map(|t| (t.id, t.label, Some(t.icon))).chain([("separator", "Separator", None)]).map(|(id, label, name)| {
             div().id(id).role(Role::Button).aria_label(label).flex().items_center().gap(px(6.)).rounded_md().border_1().border_color(if t.eink { t.text } else { t.base300 }).bg(t.base100).px(px(10.)).py(px(6.)).text_sm().cursor(gpui::CursorStyle::OpenHand)
-                .child(match name { Some(name) => ui::icon(name, 16., t.text).into_any_element(), None => line().h_4().into_any_element() }).child(label)
+                .child(match name { Some(name) => ui::icon(name, 16., t.text).into_any_element(), None => div().w_4().flex().justify_center().child(line().h_4()).into_any_element() }).child(label)
                 .on_drag(Chip(None, id.into()), |chip, _, _, cx| { let chip = chip.clone(); cx.new(|_| chip) })
                 .on_click(cx.listener(move |this, _, _, cx| this.move_tool(&Chip(None, id.into()), None, cx)))
         }).collect::<Vec<_>>();
@@ -149,8 +176,8 @@ impl Readest {
         let name = |text: &'static str| div().mb_2().text_sm().font_weight(gpui::FontWeight::MEDIUM).text_color(t.faint(0.7)).child(text);
         let empty = bar.is_empty();
         div()
-            .child(self.trail("Behavior", "Customize Toolbar", cx).mb_1().child(all).child(none))
-            .child(div().mb_6().px_4().text_color(t.faint(0.7)).child("Drag tools between the rows to show or hide them and reorder the toolbar. You can also tap a tool to move it."))
+            .child(self.trail("Behavior", "Customize Toolbar", cx).mt(px(-16.)).child(div().flex().gap_1().child(all).child(none)))
+            .child(self.about("Drag tools between the rows to show or hide them and reorder the toolbar. You can also tap a tool to move it."))
             .child(div().px_4().mb_5().child(name("In toolbar")).child(div().flex().child(
                 zone().id("toolbar").border_1().border_color(if t.eink { t.text } else { t.faint(0.2) }).bg(crate::page::popup_color(&t)).raised(&t, Styled::shadow_2xl).children(bar)
                     .when(empty, |el| el.child(div().px_1().text_sm().text_color(t.faint(0.5)).child("No tools, drag one here")))

@@ -90,9 +90,9 @@ impl Readest {
             around.push(self.number("Opacity", s.header_footer_bg_opacity, 0.05, (0.1, 1.), cx, |s, v| s.header_footer_bg_opacity = v));
         }
         div()
-            .child(div().px_4().py_3().child(self.toggle("Override Book Layout", s.override_layout, cx, |s, on| s.override_layout = on)))
+            .child(div().px_4().child(self.toggle("Override Book Layout", s.override_layout, cx, |s, on| s.override_layout = on)))
             .children(self.writing_mode(cx))
-            .child(heading("Paragraph", t).mt_2())
+            .child(heading("Paragraph", t))
             .child(card(paragraph, t))
             .child(heading("Page", t))
             .child(card(page, t))

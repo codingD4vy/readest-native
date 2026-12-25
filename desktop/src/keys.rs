@@ -6,6 +6,7 @@ use crate::{
     settings::{Sub, Tab},
     ui::{self, card, heading, icon},
 };
+use readest_core::library::KeyBinding;
 use gpui::{AnyElement, Context, Div, FontWeight, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, NavigationDirection, Role, Window, div, prelude::*, px};
 use std::{collections::BTreeMap, time::{Duration, Instant}};
 
@@ -24,7 +25,7 @@ const fn action(id: &'static str, keys: &'static [&'static str], label: &'static
 const SECTIONS: [&str; 7] = ["General", "Navigation", "Text to Speech", "Selection", "Zoom", "Window", "Notes"];
 
 /// In the order they are asked: the first that has something to do does it.
-pub const ACTIONS: [Action; 53] = [
+pub const ACTIONS: [Action; 54] = [
     action("onSwitchSideBar", &["ctrl+Tab", "alt+Tab"], "Switch Sidebar Tab", "General"),
     action("onToggleSideBar", &["s"], "Toggle Sidebar", "General"),
     action("onOpenTableOfContents", &[], "Toggle Table of Contents", "General"),
@@ -56,6 +57,7 @@ pub const ACTIONS: [Action; 53] = [
     action("onReadAloudSelection", &["ctrl+r"], "Read Aloud Selection", "Selection"),
     action("onAdjustTextSelection", &["shift+ArrowLeft", "shift+ArrowRight", "ctrl+shift+ArrowLeft", "ctrl+shift+ArrowRight"], "Adjust Text Selection", "Selection"),
     action("onOpenFontLayoutSettings", &["shift+f", "ctrl+,"], "Open Settings", "General"),
+    action("onOpenCommandPalette", &["ctrl+shift+p", "cmd+shift+p"], "Open Command Palette", "General"),
     action("onOpenShortcutsHelp", &["shift+?"], "Show Keyboard Shortcuts", "General"),
     action("onOpenBooks", &["ctrl+o"], "Open Books", "General"),
     action("onToggleFullscreen", &["F11"], "Toggle Fullscreen", "Window"),
@@ -124,6 +126,35 @@ fn written(k: &Keystroke) -> Option<String> {
     let m = k.modifiers;
     let key = if key == "+" { "plus".into() } else { key };
     Some([(m.control, "ctrl+"), (m.alt, "alt+"), (m.shift, "shift+"), (m.platform, "meta+")].iter().filter(|m| m.0).map(|m| m.1).collect::<String>() + &key)
+}
+
+/// What a page turner's keys can do, by Readest's names.
+pub const TURNS: [(&str, &str); 4] = [("pagePrev", "Previous Page"), ("pageNext", "Next Page"), ("sectionPrev", "Previous Section"), ("sectionNext", "Next Section")];
+
+/// What was pressed, as Readest keeps it for a page turner. None for a modifier alone.
+// ponytail: Readest takes a modifier alone, too, and a gamepad's buttons; GPUI tells of neither here.
+fn binding(k: &Keystroke) -> Option<KeyBinding> {
+    const SIGNS: [(&str, &str); 21] = [
+        ("-_", "Minus"), ("=+", "Equal"), ("[{", "BracketLeft"), ("]}", "BracketRight"), ("\\|", "Backslash"), (";:", "Semicolon"), ("'\"", "Quote"), ("`~", "Backquote"), (",<", "Comma"), (".>", "Period"), ("/?", "Slash"),
+        ("1!", "Digit1"), ("2@", "Digit2"), ("3#", "Digit3"), ("4$", "Digit4"), ("5%", "Digit5"), ("6^", "Digit6"), ("7&", "Digit7"), ("8*", "Digit8"), ("9(", "Digit9"), ("0)", "Digit0"),
+    ];
+    const OTHERS: [(&str, &str, &str); 11] = [
+        ("space", "Space", "Space"), ("left", "ArrowLeft", "Arrow Left"), ("right", "ArrowRight", "Arrow Right"), ("up", "ArrowUp", "Arrow Up"), ("down", "ArrowDown", "Arrow Down"), ("pageup", "PageUp", "Page Up"), ("pagedown", "PageDown", "Page Down"), ("enter", "Enter", "Enter"),
+        ("xf86audionext", "MediaTrackNext", "Media Next"), ("xf86audioprev", "MediaTrackPrevious", "Media Previous"), ("xf86audioplay", "MediaPlayPause", "Media Play/Pause"),
+    ];
+    written(k)?;
+    let key = &*k.key;
+    let (id, label) = if let Some(o) = OTHERS.iter().find(|o| o.0 == key) {
+        (o.1.to_owned(), o.2.to_owned())
+    } else if key.chars().count() == 1 {
+        let id = SIGNS.iter().find(|s| s.0.contains(key)).map_or_else(|| format!("Key{}", key.to_uppercase()), |s| s.1.to_owned());
+        (id, key.to_uppercase())
+    } else {
+        let id = NAMES.iter().find(|n| n.1 == key).map_or_else(|| key.to_uppercase(), |n| n.0.to_owned());
+        (id.clone(), id)
+    };
+    let m = k.modifiers;
+    Some(KeyBinding { source: "dom".into(), id, label, ctrl_key: m.control, alt_key: m.alt, shift_key: m.shift, meta_key: m.platform })
 }
 
 /// For the reader's eyes: `Ctrl+Shift+→`.
@@ -208,7 +239,7 @@ fn reset(chosen: &mut Chosen, id: &str) {
 
 /// A key is waited for: for which action, and instead of which.
 pub struct Learning {
-    id: &'static str,
+    pub id: &'static str,
     instead: Option<String>,
     since: Instant,
     /// One that others have.
@@ -225,6 +256,19 @@ impl Readest {
             return;
         }
         if let Some(l) = &self.learning {
+            if TURNS.iter().any(|t| t.0 == l.id) {
+                if let Some(key) = binding(&event.keystroke).filter(|_| !event.is_held) {
+                    let id = l.id;
+                    self.learning = None;
+                    self.set(|s| {
+                        // It does only one thing.
+                        s.hardware_page_turner.bindings.values_mut().filter(|b| b.as_ref().is_some_and(|b| b.same(&key))).for_each(|b| *b = None);
+                        s.hardware_page_turner.bindings.insert(id.into(), Some(key));
+                    });
+                }
+                cx.stop_propagation();
+                return cx.notify();
+            }
             if !event.is_held && l.asks.is_none() {
                 match pressed {
                     Some(p) if p == ESCAPE => self.learning = None,
@@ -247,7 +291,31 @@ impl Readest {
             cx.stop_propagation();
             return cx.notify();
         }
+        if self.palette_key(pressed.as_deref().unwrap_or_default(), cx) || self.turner_key(event, window) {
+            cx.stop_propagation();
+            return cx.notify();
+        }
         self.act_on(pressed.unwrap_or_default(), Some(event), window, cx);
+    }
+
+    /// A key of a page turner. Held down it turns no more, but it does nothing else either.
+    fn turner_key(&mut self, event: &KeyDownEvent, window: &mut Window) -> bool {
+        let turner = &self.settings.hardware_page_turner;
+        if !turner.enabled || self.menu.is_some() || self.dialog.is_some() || self.cover.is_some() || !self.focus.is_focused(window) || self.reader.as_ref().is_some_and(|r| r.near()) {
+            return false;
+        }
+        let Some(key) = binding(&event.keystroke) else { return false };
+        let Some(does) = turner.bindings.iter().find(|b| b.1.as_ref().is_some_and(|b| b.same(&key))).map(|b| b.0.clone()) else { return false };
+        let (by, section) = (if does.ends_with("Next") { 1 } else { -1 }, does.starts_with("section"));
+        match self.reader.is_some() {
+            // Only a book has parts.
+            false if section => return false,
+            _ if event.is_held => {}
+            true if section => self.ask(readest_core::reader::Ask::Section(by)),
+            true => self.turn(by),
+            false => self.turn_shelf(by > 0, window),
+        }
+        true
     }
 
     /// The buttons at a mouse's side are keys, too.
@@ -279,6 +347,10 @@ impl Readest {
             let done = match id {
                 "onToggleFullscreen" => {
                     window.toggle_fullscreen();
+                    true
+                }
+                "onOpenCommandPalette" => {
+                    self.toggle_palette(window, cx);
                     true
                 }
                 "onOpenShortcutsHelp" if matches!(self.dialog, Some(Dialog::Shortcuts)) => {
@@ -348,13 +420,14 @@ impl Readest {
         self.set(|s| bind(&mut s.custom_shortcuts, id, &key, instead.as_deref()));
     }
 
-    fn listen_for_key(&mut self, id: &'static str, instead: Option<String>, cx: &mut Context<Self>) {
+    pub fn listen_for_key(&mut self, id: &'static str, instead: Option<String>, cx: &mut Context<Self>) {
         self.learning = Some(Learning { id, instead, since: Instant::now(), asks: None });
         // It doesn't wait forever.
+        let long = Duration::from_secs(if TURNS.iter().any(|t| t.0 == id) { 8 } else { 15 });
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(15)).await;
+            cx.background_executor().timer(long).await;
             let _ = this.update(cx, |this, cx| {
-                if this.learning.as_ref().is_some_and(|l| l.asks.is_none() && l.since.elapsed() >= Duration::from_secs(15)) {
+                if this.learning.as_ref().is_some_and(|l| l.asks.is_none() && l.since.elapsed() >= long) {
                     this.learning = None;
                     cx.notify();
                 }
@@ -373,8 +446,8 @@ impl Readest {
                 this.learning = None;
                 this.set(|s| s.custom_shortcuts.clear());
                 cx.notify();
-            })) } else { el.opacity(0.4) });
-        let mut page = div().child(self.trail("Behavior", "Keyboard Shortcuts", cx).mb_1().child(all)).child(div().mb_6().px_4().text_color(t.faint(0.7)).child("Choose the keyboard keys or mouse buttons that control Readest."));
+            })) } else { el.text_color(t.faint(0.2)) });
+        let mut page = div().child(self.trail("Behavior", "Keyboard Shortcuts", cx).mt(px(-16.)).child(all)).child(self.about("Choose the keyboard keys or mouse buttons that control Readest."));
         for section in SECTIONS {
             let rows: Vec<AnyElement> = ACTIONS.iter().filter(|a| a.section == section).map(|a| self.shortcut_row(a, cx)).collect();
             if !rows.is_empty() {
@@ -505,6 +578,16 @@ mod tests {
     fn one_shortcut_however_it_is_written() {
         assert_eq!(["ctrl+shift+}", "shift+=", "ctrl+=", "opt+ArrowLeft", " ", "shift+?", "ctrl+plus"].map(plain), ["ctrl+}", "+", "ctrl+=", "alt+left", "space", "?", "ctrl++"]);
         assert_eq!(["ctrl+shift+ArrowRight", " ", "y", "F11", "shift+plus"].map(shown), ["Ctrl+Shift+→", "Space", "Y", "F11", "Shift++"]);
+    }
+
+    #[test]
+    fn a_page_turners_keys_are_kept_as_readest_keeps_them() {
+        let key = |k: &'static str| binding(&Keystroke::parse(k).unwrap()).unwrap();
+        let of = |k: &'static str| (key(k).id, key(k).shown());
+        assert_eq!(["b", "ctrl-pageup", "shift-1", "f5", "xf86audionext"].map(of), [("KeyB", "B"), ("PageUp", "Ctrl + Page Up"), ("Digit1", "Shift + 1"), ("F5", "F5"), ("MediaTrackNext", "Media Next")].map(|(a, b)| (a.to_owned(), b.to_owned())));
+        assert!(key("b").same(&key("b")) && !key("b").same(&key("ctrl-b")));
+        let kept = r#"{"enabled":true,"bindings":{"pageNext":{"source":"dom","id":"KeyB","label":"B"},"refresh":null}}"#;
+        assert!(serde_json::from_str::<readest_core::library::PageTurner>(kept).unwrap().bindings["pageNext"].as_ref().unwrap().same(&key("b")));
     }
 
     #[test]

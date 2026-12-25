@@ -392,6 +392,40 @@ impl Settings {
 
 use crate::phone;
 
+/// Keys of the reader's own for turning pages: `pagePrev`, `pageNext`, `sectionPrev`, `sectionNext`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageTurner {
+    pub enabled: bool,
+    pub bindings: std::collections::BTreeMap<String, Option<KeyBinding>>,
+}
+
+/// A key as the web knows it: the place it has on a keyboard (`KeyA`), and what is written on it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct KeyBinding {
+    /// `dom`, or `native` and `gamepad` for what other devices have.
+    pub source: String,
+    pub id: String,
+    pub label: String,
+    pub ctrl_key: bool,
+    pub alt_key: bool,
+    pub shift_key: bool,
+    pub meta_key: bool,
+}
+
+impl KeyBinding {
+    pub fn same(&self, other: &Self) -> bool {
+        Self { label: String::new(), ..self.clone() } == Self { label: String::new(), ..other.clone() }
+    }
+
+    /// `Ctrl + Page Up`
+    pub fn shown(&self) -> String {
+        let before = [(self.ctrl_key, "Ctrl + "), (self.alt_key, "Alt + "), (self.shift_key, "Shift + "), (self.meta_key, "Meta + ")];
+        before.iter().filter(|b| b.0).map(|b| b.1).collect::<String>() + &self.label
+    }
+}
+
 /// One of the things books are sorted by, and which way.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Criterion {
@@ -643,6 +677,9 @@ settings! {
     annotation_toolbar_items: Vec<String> = ["copy", "highlight", "annotate", "search", "dictionary", "translate", "tts", "proofread"].map(Into::into).into(),
     /// Keys the reader chose, by Readest's names of what they do.
     custom_shortcuts: std::collections::BTreeMap<String, Vec<String>> = Default::default(),
+    hardware_page_turner: PageTurner = Default::default(),
+    /// What was last taken from the Command Palette, the last first.
+    recent_commands: Vec<String> = Vec::new(),
     code_highlighting: bool = false,
     code_language: String = "auto-detect".into(),
     /// What is said is set apart: by what is behind it, its color, its weight.

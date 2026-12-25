@@ -54,7 +54,7 @@ impl Readest {
         });
         let styles = options([("highlight", "Highlighter"), ("underline", "Underline"), ("strikethrough", "Strikethrough"), ("squiggly", "Squiggly"), ("outline", "Outline")]);
         div()
-            .child(heading("Voices", &t).mt_3())
+            .child(heading("Voices", &t).mt_0())
             .child(card([self.leads("Voice Library", self.voice_status(), cx, super::Sub::Voices)], &t))
             .child(heading("TTS Highlighting", &t))
             .child(card([

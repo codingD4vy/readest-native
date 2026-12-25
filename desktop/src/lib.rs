@@ -8,6 +8,7 @@
 mod account;
 mod aloud;
 mod assets;
+mod bar;
 mod bookshelves;
 mod carry;
 mod catalogs;
@@ -30,6 +31,7 @@ mod motion;
 mod notebook;
 mod notes;
 mod page;
+mod palette;
 mod passing;
 mod proofread;
 mod reader;
@@ -281,7 +283,7 @@ impl Readest {
             account: sync.cloud.account(),
             library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, reader: None, menu: None,
             unfolded: HashMap::new(), dialog: None, details: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
-            css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).lines()),
+            css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).pale(0.7).lines()),
             theme_editor: None,
             stats: None,
             total: None,

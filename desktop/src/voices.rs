@@ -191,11 +191,11 @@ impl Readest {
         let none = fit.is_empty();
         let (liked, fit): (Vec<_>, Vec<_>) = (liked.into_iter().map(|v| row(v, "Favorites")).collect(), fit.into_iter().map(|v| row(v, "Edge TTS")).collect());
         div().w_full().flex().flex_col().gap_4()
-            .child(ui::input(&shelf.filter, &t).h(px(36.)))
+            .child(div().h_9().flex().items_center().rounded_lg().bg(t.base100).when(t.eink, |el| el.border_1().border_color(t.text)).child(icon("MdSearch", 16., t.faint(0.5)).ml_3()).child(div().flex_1().h(px(21.)).px_2().child(shelf.filter.clone())))
             .child(div().flex().child(div().flex().p(px(2.)).rounded_full().bg(t.base200).children(genders)))
             .when(none, |el| el.child(div().px_4().py_6().text_center().text_color(t.faint(0.7)).child("No voices match this filter")))
             .children([("Favorites", liked), ("Edge TTS", fit)].into_iter().filter(|l| !l.1.is_empty()).map(|(title, rows)| {
-                div().child(ui::heading(title, &t)).child(ui::card(rows, &t).border_1().border_color(t.base200))
+                div().child(ui::heading(title, &t)).child(ui::card(rows, &t))
             }))
     }
 
@@ -218,8 +218,8 @@ impl Readest {
         let of = base(&lang).to_owned();
         div()
             .child(self.trail("TTS", "Voice Library", cx))
-            .child(div().mb_4().px_4().text_size(px(12.)).text_color(t.faint(0.65)).child(about))
-            .child(ui::card([ui::row("Language", language)], &t).mb_4())
+            .child(self.about(about))
+            .child(ui::card([ui::row("Language", language)], &t).mb_6())
             .child(self.voice_list(&lang, chosen, window, cx, move |this, v, _| {
                 let of = of.clone();
                 this.set(|s| drop(s.tts_preferred_voices.insert(of, v.id.to_owned())));

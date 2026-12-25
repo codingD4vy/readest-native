@@ -114,6 +114,19 @@ pub fn has(name: &str) -> bool {
     BUNDLED.iter().any(|b| b.0 == name) || known().collection.family_id(name).is_some()
 }
 
+/// What this device has for any font with serifs, any without, and any whose letters are as wide as each other.
+pub fn generic() -> &'static [String; 3] {
+    use parley::GenericFamily::{Monospace, SansSerif, Serif};
+    static NAMES: LazyLock<[String; 3]> = LazyLock::new(|| {
+        let of = &mut known().collection;
+        [Serif, SansSerif, Monospace].map(|kind| {
+            let id = of.generic_families(kind).next();
+            id.and_then(|id| of.family_name(id)).unwrap_or_default().to_owned()
+        })
+    });
+    &NAMES
+}
+
 /// The names of the system's fonts, in order.
 pub fn of_system() -> &'static [String] {
     &FONTS.1

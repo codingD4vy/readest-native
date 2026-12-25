@@ -16,7 +16,7 @@ use crate::{
     Menu, Readest,
     dialogs::Dialog,
     phone,
-    ui::{self, Raised, heading, icon, noted, row, switch},
+    ui::{self, Raised, heading, icon, noted, row},
 };
 use gpui::{Anchor, AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, uniform_list};
 use readest_core::library::Settings;
@@ -54,7 +54,7 @@ pub fn options<const N: usize>(all: [(&'static str, &'static str); N]) -> Option
     all.map(|(value, label)| (value.into(), label.into())).to_vec()
 }
 
-const TABS: [(Tab, &str, &str); 8] = [
+pub const TABS: [(Tab, &str, &str); 8] = [
     (Tab::Font, "RiFontSize", "Font"),
     (Tab::Layout, "RiDashboardLine", "Layout"),
     (Tab::Theme, "VscSymbolColor", "Theme"),
@@ -119,14 +119,14 @@ impl Readest {
 
     /// One that says more of itself.
     fn toggle_noted(&self, can: bool, label: &'static str, note: &'static str, on: bool, cx: &mut Context<Self>, set: impl Fn(&mut Settings, bool) + 'static) -> AnyElement {
-        let knob = switch(label, on, &self.theme);
+        let knob = ui::switch_if(can, false, label, on, &self.theme);
         let knob = if can {
             knob.on_click(cx.listener(move |this, _, _, cx| {
                 this.set(|s| set(s, !on));
                 cx.notify();
             }))
         } else {
-            knob.cursor_default()
+            knob
         };
         dim(can, noted(label, note, knob, &self.theme))
     }
@@ -140,7 +140,7 @@ impl Readest {
         &self, can: bool, label: &'static str, value: f32, step: f32, range: (f32, f32), cx: &mut Context<Self>, set: impl Fn(&mut Settings, f32) + Clone + 'static,
     ) -> AnyElement {
         let range = if can { range } else { (value, value) };
-        dim(can, row(label, self.stepper(label, value, step, range, cx, move |this, value, _| this.set(|s| set(s, value)))))
+        row(label, self.stepper(label, value, step, range, cx, move |this, value, _| this.set(|s| set(s, value))))
     }
 
     /// A setting that is one of several.
@@ -151,7 +151,7 @@ impl Readest {
     fn choice_if(
         &self, can: bool, label: &'static str, now: &str, options: Options, cx: &mut Context<Self>, set: impl Fn(&mut Settings, String) + Clone + 'static,
     ) -> AnyElement {
-        dim(can, row(label, div().max_w(gpui::relative(0.6)).child(self.value(can, label, now, options, cx, move |this, value, _| this.set(|s| set(s, value))))))
+        row(label, div().max_w(gpui::relative(0.6)).child(self.value(can, label, now, options, cx, move |this, value, _| this.set(|s| set(s, value)))))
     }
 
     /// The value something has, which opens the others.
@@ -170,7 +170,9 @@ impl Readest {
             .pl_2()
             .flex()
             .items_center()
+            .gap_1()
             .min_w_0()
+            .when(!can, |el| el.text_color(t.faint(0.4)))
             .child(div().min_w_0().truncate().child(shown))
             .child(icon("MdArrowDropDown", 20., t.faint(0.55)))
             .when(can, |el| {
@@ -184,7 +186,9 @@ impl Readest {
                 let (on, set) = (value == now, set.clone());
                 self.pick(label, ui::check(on), cx, move |this, _, cx| set(this, value.to_string(), cx)).py(px(6.)).pr_3()
             });
-            ui::drop_down(Anchor::TopRight, ui::menu(&t).min_w(px(140.)).p(px(6.)).children(lines.collect::<Vec<_>>()))
+            // A long list is moved through.
+            let lines = div().id("options").max_h(px(400.)).overflow_y_scroll().children(lines.collect::<Vec<_>>());
+            ui::drop_down(Anchor::TopRight, ui::menu(&t).min_w(px(140.)).p(px(6.)).child(lines))
         });
         div().relative().child(button).children(lines)
     }
@@ -204,7 +208,7 @@ impl Readest {
             .cursor_pointer()
             .child(
                 div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).when(!status.is_empty(), |el| {
-                    el.child(div().truncate().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.))).text_color(t.faint(0.65)).child(status))
+                    el.child(div().truncate().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.85))).text_color(t.faint(0.65)).child(status))
                 }),
             )
             .child(icon("MdChevronRight", 20., t.faint(0.5)))
@@ -221,12 +225,10 @@ impl Readest {
     /// Above such a page: the one it belongs to, to go back to, and its name.
     pub fn trail(&self, from: &'static str, title: &'static str, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let name = |text: &'static str| div().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(text);
+        let name = |text: &'static str| div().line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(ui::tight(text, 18.));
         div()
-            .mt_4()
             .mb_4()
             .px_4()
-            .min_h_8()
             .flex()
             .items_center()
             .gap_2()
@@ -236,6 +238,11 @@ impl Readest {
             })))
             .child(icon("MdChevronRight", 20., t.faint(0.4)))
             .child(div().flex_1().child(name(title).text_color(t.faint(0.7))))
+    }
+
+    /// What such a page is for, under its name.
+    pub fn about(&self, says: impl Into<SharedString>) -> Div {
+        div().mt(px(-10.)).mb_6().px_4().line_height(px(ui::em(22.75))).text_color(self.theme.faint(0.7)).child(says.into())
     }
 
     /// One of several, on a button that opens them.
@@ -294,6 +301,11 @@ impl Readest {
         if phone() || self.room.width < self.room.height { (room * 0.75).max(520.).min(room) } else { (room * 0.5).clamp(520., 600.) }
     }
 
+    /// The room at either side of a page of them.
+    fn side(&self) -> f32 {
+        if self.slim { 24. } else { 0.1 * self.dialog_width() }
+    }
+
     pub fn render_settings(&self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let tabs = TABS.map(|(to, name, label)| {
@@ -308,7 +320,7 @@ impl Readest {
                 .px_2()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_1()
                 .rounded_lg()
                 .cursor_pointer()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -324,6 +336,10 @@ impl Readest {
                     cx.notify();
                 }))
         });
+        let search = ui::button("FiSearch", 20., "Search Settings", &t).on_click(cx.listener(|this, _, window, cx| {
+            this.toggle_palette(window, cx);
+            cx.notify();
+        }));
         let more = self.menu == Some(Menu::More);
         let menu = 
                 div()
@@ -364,7 +380,7 @@ impl Readest {
                     .child(
                         div().relative().h_8().flex().justify_center().line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(title)
                             .when(whole, |el| el.child(div().absolute().left_3().top(px(-4.)).child(self.sheet_back("Back", 32., cx, |this, window, cx| if this.sub.take().is_none() && this.theme_editor.take().is_none() { this.close_dialog(window, cx) }))))
-                            .child(div().absolute().right_3().top(px(-4.)).child(menu)),
+                            .child(div().absolute().right_3().top(px(-4.)).flex().gap_2().child(search).child(menu)),
                     )
                     .child(div().id("settings-tabs").h_10().ml_3().flex().items_center().gap_1().overflow_x_scroll().children(tabs))
             }
@@ -374,11 +390,10 @@ impl Readest {
                 .px_2()
                 .flex()
                 .items_center()
-                .gap_1()
-                .children(tabs)
-                .child(div().flex_1())
-                .child(menu)
-                .child(ui::round("MdClose", 24., ui::big(16.), "Close", &t).bg(t.base300.opacity(0.65)).ml_2().mr_2().on_click(cx.listener(|this, _, window, cx| {
+                .child(ui::strip("settings-tabs", tabs, &t, window, cx))
+                .child(search)
+                .child(menu.ml_2())
+                .child(ui::round("MdClose", 24., ui::big(16.), "Close", &t).bg(t.base300.opacity(0.65)).ml_2().mr_1().on_click(cx.listener(|this, _, window, cx| {
                     this.close_dialog(window, cx);
                     cx.notify();
                 }))),
@@ -404,10 +419,9 @@ impl Readest {
             Tab::Voice => self.voice_tab(cx),
             Tab::Custom => self.custom_tab(cx),
         };
-        let side = if self.slim { 24. } else { 0.1 * self.dialog_width() };
         let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + self.joining.as_ref().map_or(0, Joining::long) * 10 } else { 0 });
         let foot = self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx));
-        let page = ui::scrolls(div().flex_1(), div().id(id).px(px(side)).pb_6().child(page)).pages();
+        let page = ui::scrolls(div().flex_1(), div().id(id).px(px(self.side())).pt_4().pb_6().child(page)).pages();
         if self.slim {
             return self.sheet_dialog(part, t.base200, div().flex_1().min_h_0().flex().flex_col().child(bar).child(page).children(foot), cx);
         }
@@ -459,8 +473,8 @@ impl Readest {
                 this.set(|s| s.user_stylesheet = css);
                 cx.notify();
             }));
-        div().child(heading("Custom Content CSS", t).mt_3()).child(
-            div().relative().h(px(200.)).p_4().rounded(px(16.)).bg(t.base100).child(self.css.clone()).when(changed, |el| el.child(apply)),
+        div().child(heading("Custom Content CSS", t).mt_0()).child(
+            div().relative().h(px(200.)).p_4().rounded(px(16.)).bg(t.base100).border_1().border_color(if t.eink { t.text } else { t.base200 }).child(self.css.clone()).when(changed, |el| el.child(apply)),
         )
     }
 }

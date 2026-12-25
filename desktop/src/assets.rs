@@ -37,7 +37,7 @@ icons! {
     "MdKeyboardDoubleArrowRight" "MdLabelOff" "MdLabelOutline" "MdLanguage" "MdLibraryBooks" "MdLock" "MdLockOpen"
     "MdManageSearch" "MdMenu" "MdMenuBook" "MenuArrow" "MdNewLabel" "MdNightlightRound" "MdOpenInNew" "MdOutlineArrowOutward"
     "MdOutlineAutoMode" "MdOutlineCancel" "MdOutlineCheck" "MdOutlineCloudDownload" "MdOutlineCloudUpload"
-    "MdOutlineDelete" "MdOutlineDragIndicator" "MdOutlineEdit" "MdOutlineHeadphones" "MdOutlineInfo" "MdOutlineMenu"
+    "MdOutlineDarkMode" "MdOutlineDelete" "MdOutlineDragIndicator" "MdOutlineEdit" "MdOutlineHeadphones" "MdOutlineInfo" "MdOutlineLightMode" "MdOutlineMenu"
     "MdOutlinePause" "MdOutlinePushPin" "MdOutlineScreenRotation" "MdOutlineSearch" "MdOutlineSensors" "MdOutlineTextRotationNone"
     "MdPauseCircleFilled" "MdPlayArrow" "MdPlayCircleFilled" "MdPodcasts" "MdPushPin" "MdQrCode2" "MdRefresh"
     "MdRemove" "MdRestartAlt" "MdSearch" "MdSettings" "MdSkipNext" "MdSkipPrevious" "MdStop" "MdSync" "MdSyncProblem"

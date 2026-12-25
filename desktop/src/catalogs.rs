@@ -93,16 +93,16 @@ impl Readest {
     // Those that are kept.
 
     /// The catalogs, in Settings or in a dialog of their own.
-    pub fn catalogs(&self, wide: f32, cx: &mut Context<Self>) -> Div {
+    pub fn catalogs(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let own = &self.settings.opds_catalogs;
-        let small = |label: &'static str| div().text_size(px(11.2)).line_height(px(16.8)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label);
-        let add = div().id("add-catalog").role(Role::Button).aria_label("Add Catalog").h_8().px_3().flex().items_center().gap(px(6.)).rounded_lg().border_1().border_color(if t.eink { t.text } else { t.base300 }).bg(t.base100).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200))
+        let small = |label: &'static str| div().text_size(px(12.8)).line_height(px(19.2)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label);
+        let add = div().id("add-catalog").role(Role::Button).aria_label("Add Catalog").h_8().px_3().flex().items_center().gap(px(6.)).rounded_lg().border_1().border_color(if t.eink { t.text } else { t.base200 }).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6)).border_color(t.base300))
             .child(icon("IoAdd", 16., t.text)).child("Add Catalog").on_click(cx.listener(|this, _, _, cx| this.edit_catalog(None, cx)));
-        let half = (wide - 12.) / 2.;
-        let card = || div().w(px(half)).flex_none().flex().flex_col().rounded(px(16.)).bg(t.base100).border_1().border_color(if t.eink { t.text } else { t.base200 });
+        let grid = || div().grid().grid_cols(if self.slim { 1 } else { 2 }).gap_3();
+        let card = || div().min_w_0().flex().flex_col().rounded(px(16.)).bg(t.base100).border_1().border_color(if t.eink { t.text } else { t.base200 });
         let name = |c: &Catalog| {
-            div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_sm().font_weight(FontWeight::SEMIBOLD)
+            div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_sm().line_height(px(20.)).font_weight(FontWeight::SEMIBOLD)
                 .children(c.icon.clone().map(|i| div().flex_none().child(i))).child(div().truncate().child(c.name.clone()))
         };
         let cards: Vec<AnyElement> = own.iter().enumerate().map(|(i, c)| {
@@ -130,14 +130,13 @@ impl Readest {
         }).collect();
         let known: Vec<AnyElement> = POPULAR.iter().filter(|p| !own.iter().any(|c| c.url.trim().eq_ignore_ascii_case(p.1))).map(|p| {
             let c = Catalog { name: p.0.into(), url: p.1.into(), description: Some(p.2.into()), icon: Some(p.3.into()), ..Default::default() };
-            let act = |label: &'static str| div().id(SharedString::from(format!("{label} {}", p.0))).role(Role::Button).aria_label(format!("{label} {}", p.0)).px_2().py_1().flex().items_center().gap_1().rounded_md().text_xs().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200));
+            let act = |label: &'static str| div().id(SharedString::from(format!("{label} {}", p.0))).role(Role::Button).aria_label(format!("{label} {}", p.0)).px_2().py_1().flex().items_center().gap_1().rounded_md().text_xs().line_height(px(16.)).font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200));
             let (added, opened) = (c.clone(), c.clone());
             card().p_4().gap(px(10.))
-                .child(name(&c))
+                .child(name(&c).flex_none())
                 .child(div().line_clamp(2).text_xs().line_height(px(19.5)).text_color(t.faint(0.7)).child(p.2))
-                .child(div().flex_1())
                 .child(
-                    div().pt_3().border_t_1().border_color(t.base200).flex().justify_end().gap_1()
+                    div().mt_auto().pt_3().border_t_1().border_color(t.base200).flex().justify_end().gap_1()
                         .child(act("Add").child(icon("IoAdd", 16., t.text)).child("Add").on_click(cx.listener(move |this, _, _, cx| {
                             this.keep_catalog(added.clone());
                             cx.notify();
@@ -149,15 +148,15 @@ impl Readest {
         let none = own.is_empty().then(|| {
             div().p_12().rounded_lg().border_2().border_dashed().border_color(t.base300).flex().flex_col().items_center()
                 .child(icon("IoBook", 48., t.faint(0.4)))
-                .child(div().mt_4().mb_2().font_weight(FontWeight::SEMIBOLD).child("No catalogs yet"))
-                .child(div().mb_4().text_sm().text_center().text_color(t.faint(0.7)).child("Add your first OPDS catalog to start browsing books"))
-                .child(ui::plate("Add Your First Catalog", t.primary, t.on_primary(), &t).h_8().on_click(cx.listener(|this, _, _, cx| this.edit_catalog(None, cx))))
+                .child(div().mt_4().mb_2().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child("No catalogs yet"))
+                .child(div().mb_4().text_sm().line_height(px(20.)).text_center().text_color(t.faint(0.7)).child("Add your first OPDS catalog to start browsing books"))
+                .child(ui::plate("Add Your First Catalog", t.primary, t.on_primary(), &t).h_8().px(px(13.)).on_click(cx.listener(|this, _, _, cx| this.edit_catalog(None, cx))))
         });
         div()
             .child(div().mb_3().pl_4().flex().items_center().justify_between().child(small("My Catalogs")).child(add))
             .children(none)
-            .child(div().flex().flex_wrap().gap_3().children(cards))
-            .when(!known.is_empty(), |el| el.child(div().mt_10().mb_3().pl_4().child(small("Popular Catalogs"))).child(div().flex().flex_wrap().gap_3().children(known)))
+            .child(grid().children(cards))
+            .when(!known.is_empty(), |el| el.child(div().mt_10().mb_3().pl_4().child(small("Popular Catalogs"))).child(grid().children(known)))
     }
 
     pub fn show_catalogs(&mut self) {
@@ -168,7 +167,7 @@ impl Readest {
         let t = self.theme;
         let head = div().mb_8().child(div().mb(px(6.)).text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("OPDS Catalogs"))
             .child(div().text_sm().line_height(px(22.)).text_color(t.faint(0.7)).child("Browse and download books from online catalogs"));
-        let all = div().px_6().pb_6().child(head).child(self.catalogs(592., cx));
+        let all = div().px_6().pb_6().child(head).child(self.catalogs(cx));
         self.panel("Online Library", 640., ui::tall(560.).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("catalogs").pt_4().child(all)).pages()), cx)
     }
 
@@ -296,7 +295,7 @@ impl Readest {
             self.leave_book(true, window, cx);
         }
         (self.dialog, self.menu, self.sub) = (None, None, None);
-        let search = cx.new(|cx| Field::new("Search in OPDS Catalog...", cx));
+        let search = cx.new(|cx| Field::new("Search in OPDS Catalog...", cx).pale(0.5));
         let _typed = cx.subscribe(&search, |this, _, _: &Typed, cx| {
             let Some(b) = &mut this.browser else { return };
             b.waits = Some(cx.spawn(async move |this, cx| {
@@ -719,6 +718,6 @@ impl Readest {
     }
 
     pub fn catalogs_page(&self, cx: &mut Context<Self>) -> Div {
-        div().child(self.trail("Integrations", "OPDS Catalogs", cx)).child(self.catalogs(472., cx))
+        div().child(self.trail("Integrations", "OPDS Catalogs", cx)).child(self.about("Browse and download books from online catalogs.")).child(self.catalogs(cx))
     }
 }

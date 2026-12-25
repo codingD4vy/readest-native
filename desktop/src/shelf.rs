@@ -102,7 +102,7 @@ pub fn percent(book: &Book) -> Option<String> {
 
 impl Shelf {
     pub fn new(window: &mut Window, cx: &mut Context<Readest>) -> Self {
-        let search = cx.new(|cx| Field::new("Search Books...", cx));
+        let search = cx.new(|cx| Field::new("Search Books...", cx).pale(0.5));
         cx.subscribe_in(&search, window, |this, _, typed: &Typed, window, cx| this.typed_for_books(typed, window, cx))
         .detach();
         Self {
@@ -267,6 +267,12 @@ fn hashes(books: &[Arc<Book>]) -> Vec<String> {
 }
 
 impl Readest {
+    pub fn toggle_on_top(&mut self, cx: &mut Context<Self>) {
+        let on = !self.settings.always_on_top;
+        self.set(|s| s.always_on_top = on);
+        cx.defer(move |cx| crate::windows::each(cx, |_, window, _| crate::windows::on_top(window, on)));
+    }
+
     pub fn shelf_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if !self.focus.is_focused(window) {
@@ -775,11 +781,7 @@ impl Readest {
             .child(rule(&t))
             .when(!crate::phone(), |el| el.child(self.pick("Open Book in New Window", ui::check(windows), cx, move |this, _, _| this.set(|s| s.open_book_in_new_window = !windows)))
             .child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()))
-            .child(self.pick("Always on Top", ui::check(self.settings.always_on_top), cx, |this, _, cx| {
-                let on = !this.settings.always_on_top;
-                this.set(|s| s.always_on_top = on);
-                cx.defer(move |cx| crate::windows::each(cx, |_, window, _| crate::windows::on_top(window, on)));
-            })))
+            .child(self.pick("Always on Top", ui::check(self.settings.always_on_top), cx, |this, _, cx| this.toggle_on_top(cx))))
             .child(item(mode, mode_icon, &t).on_click(cx.listener(|this, _, _, cx| {
                 this.next_theme_mode();
                 cx.notify();

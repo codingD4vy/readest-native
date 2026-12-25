@@ -1,12 +1,12 @@
 //! Settings: Font, and the page of the reader's own fonts behind it.
 
-use super::{Sub, options};
+use super::Sub;
 use crate::{
     Menu, Readest,
     field::{Field, Typed},
     ui::{self, Raised, card, heading, icon, row},
 };
-use gpui::{Anchor, AnyElement, Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Subscription, anchored, deferred, div, prelude::*, px, uniform_list};
+use gpui::{Anchor, AnyElement, Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Stateful, Subscription, anchored, deferred, div, prelude::*, px, uniform_list};
 use readest_core::{
     fonts::{self, CJK_SANS_SERIF, CJK_SERIF, MONOSPACE, SANS_SERIF, SERIF},
     library::{Settings, lock},
@@ -25,7 +25,19 @@ type Set = fn(&mut Settings, String);
 
 /// What the interface knows a font by. Bitter's file starts at its thinnest; the covers' is as it is read.
 pub fn face(name: &SharedString) -> SharedString {
-    if *name == "Bitter" { "Bitter Cover".into() } else { name.clone() }
+    let [serif, sans, _] = fonts::generic();
+    match &**name {
+        "Bitter" => "Bitter Cover".into(),
+        // These two are any such font.
+        "Serif Font" => serif.into(),
+        "Sans-Serif Font" => sans.into(),
+        _ => name.clone(),
+    }
+}
+
+/// A list over its button.
+fn above(list: impl IntoElement) -> Div {
+    div().absolute().right_0().top_0().child(deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.)).child(div().pb_1().child(list))).with_priority(2))
 }
 
 impl Readest {
@@ -73,17 +85,17 @@ impl Readest {
         div().w_full().h(px(LINE)).px_2().child(line)
     }
 
-    fn font_choice(&self, label: &'static str, now: &str, offered: &[&[&str]], cx: &mut Context<Self>, set: Set) -> AnyElement {
+    fn font_button(&self, id: &'static str, shown: SharedString) -> Stateful<Div> {
         let t = self.theme;
-        let id = SharedString::from(label);
-        let open = self.menu == Some(Menu::Choice(id.clone()));
-        let shown = SharedString::from(now.to_owned());
-        let button = div()
-            .id(id.clone())
+        // One that isn't here is written in another of its kind.
+        let there = id == "Font Category" || fonts::has(&shown) || self.own_fonts().iter().any(|f| *f == *shown);
+        let face = if there { face(&shown) } else { (&fonts::generic()[match id { "Monospace Font" => 2, "Sans-Serif Font" => 1, _ => 0 }]).into() };
+        div()
+            .id(id)
             .role(gpui::Role::ComboBox)
-            .aria_label(id.clone())
+            .aria_label(id)
             .h_8()
-            .px_5()
+            .px(px(if self.slim { 11. } else { 21. }))
             .flex()
             .items_center()
             .gap_1()
@@ -92,8 +104,32 @@ impl Readest {
             .lined(&t)
             .cursor_pointer()
             .hover(move |s| s.bg(t.base300))
-            .child(div().truncate().when(self.faces, |el| el.font_family(face(&shown))).child(shown.clone()))
-            .child(icon("FiChevronUp", 16., t.text))
+            .child(div().truncate().when(self.faces, |el| el.font_family(face)).child(shown))
+            .child(icon("FiChevronUp", ui::big(16.), t.text))
+    }
+
+    /// Which of the two the book is in: on such a button, too.
+    fn font_category(&self, cx: &mut Context<Self>) -> AnyElement {
+        const BOTH: [(&str, &str); 2] = [("Serif", "Serif Font"), ("Sans-serif", "Sans-Serif Font")];
+        let (t, id) = (self.theme, "Font Category");
+        let now = BOTH.iter().find(|b| b.0.eq_ignore_ascii_case(&self.settings.default_font)).unwrap_or(&BOTH[0]);
+        let button = self.font_button(id, now.1.into()).on_click(cx.listener(move |this, _, _, cx| {
+            this.menu = Some(Menu::Choice(id.into()));
+            cx.notify();
+        }));
+        let list = (self.menu == Some(Menu::Choice(id.into()))).then(|| {
+            let lines = BOTH.map(|b| self.font_line(b.1.into(), b == *now, cx, |s, v| s.default_font = BOTH[usize::from(v == BOTH[1].1)].0.into()));
+            above(ui::menu(&t).w(px(176.)).px_0().bg(t.base200).children(lines))
+        });
+        row(id, div().relative().child(button).children(list))
+    }
+
+    fn font_choice(&self, label: &'static str, now: &str, offered: &[&[&str]], cx: &mut Context<Self>, set: Set) -> AnyElement {
+        let t = self.theme;
+        let id = SharedString::from(label);
+        let open = self.menu == Some(Menu::Choice(id.clone()));
+        let shown = SharedString::from(now.to_owned());
+        let button = self.font_button(label, shown.clone())
             .on_click(cx.listener(move |this, _, _, cx| {
                 let search = cx.new(|cx| Field::new("Search...", cx));
                 let typed = cx.subscribe(&search, |_, _, _: &Typed, cx| cx.notify());
@@ -160,7 +196,7 @@ impl Readest {
                 .child(main)
                 .when(!searching, |el| el.child(more));
             let both = div().flex().items_end().gap_4().children(beside).child(main);
-            div().absolute().right_0().top_0().child(deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.)).child(div().pb_1().child(both))).with_priority(2))
+            above(both)
         });
         row(label, div().relative().max_w(gpui::relative(0.6)).child(button).children(list))
     }
@@ -192,8 +228,8 @@ impl Readest {
             .child(tall(self.font_choice("Monospace Font", &s.monospace_font, &[&MONOSPACE], cx, |s, v| s.monospace_font = v)))
             .child(self.ignored("monospace", cx));
         div()
-            .child(div().px_4().py_3().child(self.toggle("Override Book Font", s.override_font, cx, |s, on| s.override_font = on)))
-            .child(heading("Font Size", t).mt_2())
+            .child(div().px_4().child(self.toggle("Override Book Font", s.override_font, cx, |s, on| s.override_font = on)))
+            .child(heading("Font Size", t))
             .child(card([
                 self.number("Default Font Size", s.default_font_size, 1., (s.minimum_font_size, 120.), cx, |s, v| s.default_font_size = v),
                 self.number("Minimum Font Size", s.minimum_font_size, 1., (1., 120.), cx, |s, v| {
@@ -204,7 +240,7 @@ impl Readest {
             .child(card([self.number("Font Weight", s.font_weight, 100., (100., 900.), cx, |s, v| s.font_weight = v)], t))
             .child(heading("Preferred Font", t))
             .child(card([
-                self.choice("Font Category", &s.default_font, options([("Serif", "Serif Font"), ("Sans-serif", "Sans-Serif Font")]), cx, |s, v| s.default_font = v),
+                self.font_category(cx),
                 faces.into_any_element(),
             ], t))
             .when(cjk, |el| {
@@ -213,7 +249,7 @@ impl Readest {
                 ], t))
             })
             .child(heading("Custom Fonts", t))
-            .child(card([self.leads("Manage Fonts", "", cx, Sub::Fonts(false))], t))
+            .child(card([], t).child(ui::low(self.leads("Manage Fonts", "", cx, Sub::Fonts(false)), t).border_t_0()))
     }
 
     fn import_fonts(&mut self, cx: &mut Context<Self>) {
@@ -258,7 +294,7 @@ impl Readest {
                 }))
         });
         let plain = |id: SharedString| {
-            div().id(id).relative().w(px(228.)).h_12().rounded(px(16.)).border_1().border_color(if t.eink { t.text } else { t.base200 }).bg(t.base100).flex().items_center().justify_center().gap_2()
+            div().id(id).relative().h_12().rounded(px(16.)).border_1().border_color(if t.eink { t.text } else { t.base200 }).bg(t.base100).flex().items_center().justify_center().gap_2()
         };
         let import = plain("Import Font".into())
             .role(gpui::Role::Button)
@@ -292,9 +328,16 @@ impl Readest {
                 })
         });
         let cards: Vec<_> = cards.collect();
+        // Not as the others have it: this page came first.
+        let back = div().id("back").role(gpui::Role::Button).aria_label("Font").font_weight(FontWeight::SEMIBOLD).cursor_pointer().child("Font").on_click(cx.listener(|this, _, _, cx| {
+            this.sub = None;
+            cx.notify();
+        }));
+        let crumbs = div().h_8().mb_6().flex().items_center().justify_between()
+            .child(div().flex().items_center().child(back).child(div().w(px(26.)).flex().justify_center().child(icon("MdChevronRight", 18., t.faint(0.4)))).child(div().font_weight(FontWeight::MEDIUM).child("Custom Fonts")));
         div()
-            .child(self.trail("Font", "Custom Fonts", cx).children(delete))
-            .child(div().flex().flex_wrap().gap_4().child(import).children(cards))
+            .child(crumbs.children(delete))
+            .child(div().grid().grid_cols(2).gap_4().child(import).children(cards))
             .child(self.tips(&["Supported font formats: .ttf, .otf, .woff, .woff2", "Custom fonts can be selected from the font lists in the Font panel"]).mt_6())
     }
 
@@ -304,11 +347,11 @@ impl Readest {
         div()
             .p_3()
             .rounded_lg()
-            .bg(t.base100.opacity(0.4))
+            .bg(t.base200.opacity(0.4))
             .text_color(t.faint(0.7))
             .text_size(px(ui::em(11.9)))
-            .line_height(px(ui::em(17.)))
+            .line_height(px(ui::em(17.85)))
             .child(div().mb(px(6.)).flex().items_center().gap(px(6.)).font_weight(FontWeight::MEDIUM).child(icon("MdInfoOutline", 16., t.faint(0.7))).child("Tips"))
-            .children(lines.iter().map(|line| div().flex().items_start().gap_2().child(dot()).child(div().flex_1().min_w_0().child(*line))))
+            .children(lines.iter().enumerate().map(|(i, line)| div().when(i > 0, |el| el.mt(px(2.))).flex().items_start().gap_2().child(dot()).child(div().flex_1().min_w_0().child(*line))))
     }
 }

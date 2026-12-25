@@ -5,7 +5,7 @@ use crate::{
     Readest,
     color::hex,
     field::{Field, Typed},
-    texture::{self, GIVEN},
+    texture::{self, GIVEN, Look},
     theme::{self, COLORS, THEMES, Theme},
     ui::{self, Raised, card, heading, icon, row},
 };
@@ -39,6 +39,31 @@ pub fn segment(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
         .when(!on, |el| el.text_color(t.faint(0.6)).hover(move |s| s.text_color(text)))
 }
 
+/// The last of the cards: it adds one.
+fn adds(label: &'static str, t: &Theme) -> Stateful<Div> {
+    div()
+        .id(label)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .p_3()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_end()
+        .gap_1()
+        .rounded_lg()
+        // A shadow shows through what has no color.
+        .bg(t.base200)
+        .raised(t, Styled::shadow_md)
+        .border_1()
+        .border_dashed()
+        // Tailwind's own color for a line that has none.
+        .border_color(if t.eink { t.text } else { theme::hsla(0xe5e7eb) })
+        .cursor_pointer()
+        .child(icon("PiPlus", ui::big(24.), t.text))
+        .child(div().max_w_full().truncate().font_weight(FontWeight::SEMIBOLD).child(label))
+}
+
 impl Readest {
     /// A part of the page that is about the shelf or about the books.
     fn scoped(&self, label: &'static str, shelf: bool, cx: &mut Context<Self>, set: fn(&mut Self, bool)) -> Div {
@@ -63,9 +88,9 @@ impl Readest {
             "dark" => true,
             _ => matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark),
         };
-        let modes = [("auto", "TbSunMoon", "Auto Mode"), ("light", "PiSun", "Light Mode"), ("dark", "PiMoon", "Dark Mode")].map(|(mode, name, label)| {
+        let modes = [("auto", "TbSunMoon", "Auto Mode"), ("light", "MdOutlineLightMode", "Light Mode"), ("dark", "MdOutlineDarkMode", "Dark Mode")].map(|(mode, name, label)| {
             let on = now_mode == mode;
-            segment(label, on, &t).tooltip(ui::tip(label, &t)).min_w(px(44.)).child(icon(name, 18., if on { t.text } else { t.faint(0.6) })).on_click(cx.listener(move |this, _, _, cx| {
+            segment(label, on, &t).tooltip(ui::tip(label, &t)).min_w(px(44.)).child(icon(name, ui::big(20.), if on { t.text } else { t.faint(0.6) })).on_click(cx.listener(move |this, _, _, cx| {
                 this.set(|s| if shelf { s.library_theme_mode = Some(mode.into()) } else { s.theme_mode = mode.into() });
                 cx.notify();
             }))
@@ -78,7 +103,7 @@ impl Readest {
             let on = now_color == name;
             let label = SharedString::from(label);
             let edit = custom.filter(|_| on).map(|custom| {
-                let el = div().id("edit-theme").role(gpui::Role::Button).aria_label("Edit Theme").absolute().top_2().right_2().child(icon("BiPencil", 16., c.text));
+                let el = div().id("edit-theme").role(gpui::Role::Button).aria_label("Edit Theme").absolute().top_2().right_2().child(icon("BiPencil", ui::big(16.), c.text));
                 el.on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.edit_theme(Some(&custom), cx);
@@ -89,12 +114,12 @@ impl Readest {
                 .role(gpui::Role::Button)
                 .aria_label(label.clone())
                 .relative()
-                .w(px(146.))
-                .h(px(80.))
+                .min_h(px(80.))
+                .p_3()
                 .flex()
                 .flex_col()
                 .items_center()
-                .justify_center()
+                .justify_end()
                 .rounded_lg()
                 .bg(c.base100)
                 .text_color(c.text)
@@ -103,42 +128,24 @@ impl Readest {
                 .border_color(if on { c.text } else { gpui::transparent_black() })
                 .cursor_pointer()
                 .child(div().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child("Aa"))
-                .child(div().max_w_full().px_2().truncate().font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(div().max_w_full().truncate().font_weight(FontWeight::SEMIBOLD).child(label))
                 .children(edit)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set(|s| if shelf { s.library_theme_color = Some(name.clone()) } else { s.theme_color = name.clone() });
                     cx.notify();
                 }))
         }).collect();
-        let new = div()
-            .id("new-theme")
-            .role(gpui::Role::Button)
-            .aria_label("Custom")
-            .w(px(146.))
-            .h(px(80.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .rounded_lg()
-            .border_1()
-            .border_dashed()
-            .border_color(t.text)
-            .cursor_pointer()
-            .hover(move |s| s.bg(t.base300.opacity(0.4)))
-            .child(icon("PiPlus", 24., t.text))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Custom"))
+        let new = adds("Custom", &t)
             .on_click(cx.listener(|this, _, _, cx| this.edit_theme(None, cx)));
         div()
-            .child(self.scoped("Theme", self.of_shelf.0, cx, |this, shelf| this.of_shelf.0 = shelf).mt_4())
-            .child(div().mt_4().px_4().child(row("Theme Mode", track(&t).children(modes))))
+            .child(self.scoped("Theme", self.of_shelf.0, cx, |this, shelf| this.of_shelf.0 = shelf))
+            .child(div().mt_2().px_4().child(row("Theme Mode", track(&t).children(modes))))
             .child(heading("Theme Color", &t))
-            .child(div().flex().flex_wrap().gap_4().children(colors).child(new))
+            .child(div().grid().grid_cols(3).gap_4().children(colors).child(new))
             .child(div().mt_6().px_4().child(self.toggle_if(t.dark, "Invert Image In Dark Mode", s.invert_img_color_in_dark, cx, |s, on| s.invert_img_color_in_dark = on)))
             .child(div().mt_6().px_4().child(self.toggle_if(!pdf, "Transparent Image Background", s.transparent_image_background, cx, |s, on| s.transparent_image_background = on)))
             .child(div().mt_6().px_4().child(self.toggle("Override Book Color", s.override_color, cx, |s, on| s.override_color = on)))
-            .child(self.background_part(cx))
+            .child(self.background_part(window.scale_factor(), cx))
             .child(self.highlight_part(cx))
             .child(self.marks_part(cx))
     }
@@ -165,28 +172,26 @@ impl Readest {
         .detach();
     }
 
-    fn background_part(&self, cx: &mut Context<Self>) -> Div {
+    fn background_part(&self, dots: f32, cx: &mut Context<Self>) -> Div {
         let (t, s, shelf) = (self.theme, &self.settings, self.of_shelf.1);
         let (now, opacity, fit) = s.texture(!shelf);
         let given = std::iter::once("none").chain(GIVEN.iter().map(|g| g.0)).map(|id| (SharedString::from(id), false));
         let own = s.custom_textures.iter().map(|c| (SharedString::from(c.id.clone()), true));
+        let wide = ((self.dialog_width() - 2. * self.side() - 32.) / 3. * dots) as u32;
         let cards: Vec<_> = given.chain(own).map(|(id, own)| {
-            // On white, at full strength: the picture itself.
-            let picture = (id != "none").then(|| self.texture((id.to_string(), 0xffffff, 100, false), cx)).flatten();
+            let picture = (id != "none").then(|| self.texture((id.to_string(), Look::Card(wide, (80. * dots) as u32)), cx)).flatten();
             let (on, choose, gone) = (id == now, id.clone(), id.clone());
             div()
                 .id(id.clone())
                 .role(gpui::Role::Button)
                 .aria_label(id)
                 .relative()
-                .w(px(146.))
-                .h(px(80.))
+                .min_h(px(80.))
                 .rounded_lg()
-                .overflow_hidden()
                 .bg(t.base100)
                 .raised(&t, Styled::shadow_md)
                 .cursor_pointer()
-                .children(picture.map(|p| canvas(|_, _, _| (), move |b, _, window, _| texture::lay(&p, "cover", b, window)).absolute().inset_0()))
+                .children(picture.map(|p| canvas(|_, _, _| (), move |b, _, window, _| texture::cover(&p, b, px(8.), window)).absolute().inset_0()))
                 .child(div().absolute().inset_0().rounded_lg().border_2().border_color(if on { t.text } else { t.base300 }))
                 .when(own, |el| {
                     let close = div().id("delete").role(gpui::Role::Button).aria_label("Delete").tooltip(ui::tip("Delete", &t));
@@ -209,25 +214,7 @@ impl Readest {
                     cx.notify();
                 }))
         }).collect();
-        let import = div()
-            .id("Import Image")
-            .role(gpui::Role::Button)
-            .aria_label("Import Image")
-            .w(px(146.))
-            .h(px(80.))
-            .p_3()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_end()
-            .gap_1()
-            .rounded_lg()
-            .border_1()
-            .border_dashed()
-            .border_color(t.text)
-            .cursor_pointer()
-            .child(icon("PiPlus", 24., t.text))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Import Image"))
+        let import = adds("Import Image", &t)
             .on_click(cx.listener(|this, _, _, cx| this.import_textures(cx)));
         let more = (now != "none").then(|| {
             let slider = self.slider("background-opacity", opacity, 0.05, cx, move |this, v| {
@@ -244,7 +231,7 @@ impl Readest {
         div()
             .mt_6()
             .child(self.scoped("Background Image", shelf, cx, |this, shelf| this.of_shelf.1 = shelf).mb_2())
-            .child(div().flex().flex_wrap().gap_4().children(cards).child(import))
+            .child(div().grid().grid_cols(3).gap_4().children(cards).child(import))
             .children(more)
     }
 
@@ -258,8 +245,9 @@ impl Readest {
         } else {
             let dots = [("transparent", None), ("yellow", Some(0xfacc15)), ("green", Some(0x4ade80)), ("blue", Some(0x60a5fa)), ("rose", Some(0xfb7185))].map(|(name, color)| {
                 let now = s.reading_ruler_color == name;
-                div().id(name).role(gpui::Role::Button).aria_label(name).size_8().rounded_full().border_2().border_color(if now { t.text } else { gpui::transparent_black() }).p(px(1.))
-                    .child(div().size_full().rounded_full().map(|el| match color { Some(c) => el.bg(theme::hsla(c)), None => el.border_1().border_color(t.faint(0.2)) }))
+                let ring = |out: f32, wide: f32, color| div().absolute().top(px(-1. - out)).left(px(-1. - out)).size(px(32. + 2. * out)).rounded_full().border(px(wide)).border_color(color);
+                div().id(name).role(gpui::Role::Button).aria_label(name).relative().size_8().rounded_full().border_1().border_color(if t.eink { t.text } else { t.base200 }).when_some(color, |el, c| el.bg(theme::hsla(c)))
+                    .when(now, |el| el.child(ring(1., 1., gpui::white())).child(ring(3., 2., t.text)))
                     .map(|el| if on { el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         this.set(|s| s.reading_ruler_color = name.into());
                         cx.notify();
@@ -275,13 +263,13 @@ impl Readest {
             } else {
                 self.number_if(on, "Lines to Highlight", s.reading_ruler_lines, 1., (1., 6.), cx, |s, v| s.reading_ruler_lines = v)
             },
-            row("Ruler Color", div().py_2().child(color)),
+            row("Ruler Color", color),
             self.number_if(on, "Opacity", s.reading_ruler_opacity, 0.1, (0.1, 0.9), cx, |s, v| s.reading_ruler_opacity = v),
         ], &t);
         let languages = readest_core::marked::LANGUAGES.map(|l| (l.into(), if l == "auto-detect" { "Auto".into() } else { SharedString::from(l) })).to_vec();
         let code = card([
             self.toggle("Enable Highlighting", s.code_highlighting, cx, |s, v| s.code_highlighting = v),
-            row("Code Language", div().w(px(160.)).when(!s.code_highlighting, |el| el.opacity(0.5)).child(self.select("Code Language", &s.code_language, languages, false, cx, |this, v, _| this.set(|s| s.code_language = v)))),
+            self.choice_if(s.code_highlighting, "Code Language", &s.code_language, languages, cx, |s, v| s.code_language = v),
         ], &t);
         let own = s.dialogue_highlight_custom_color;
         let mut said = vec![self.toggle_noted(true, "Background", if !s.dialogue_highlight { "Off" } else if own { "Custom" } else { "Follows the theme color" }, s.dialogue_highlight, cx, |s, v| s.dialogue_highlight = v)];
@@ -322,7 +310,7 @@ impl Readest {
             div().absolute().top(px(-34.)).left_1_2().ml(px(-52.)).w(px(104.)).h(px(26.)).px_1().py(px(4.)).line_height(px(16.)).rounded_md().border_1().border_color(t.base300).bg(t.base100).raised(&t, Styled::shadow_lg).text_xs().child(l.1.clone())
         });
         let (shown, color) = if name.is_empty() { (plain.to_owned(), t.faint(0.4)) } else { (name.clone(), t.faint(0.75)) };
-        let button = div().id(id.clone()).role(gpui::Role::Button).aria_label(shown.clone()).max_w_full().truncate().text_xs().text_color(color).cursor_pointer().child(shown);
+        let button = div().id(id.clone()).role(gpui::Role::Button).aria_label(shown.clone()).max_w_full().truncate().text_xs().line_height(px(16.)).text_color(color).cursor_pointer().child(shown);
         div().relative().w_full().flex().justify_center().child(button.on_click(cx.listener(move |this, _, window, cx| {
             let field = cx.new(|cx| Field::new("Name", cx));
             field.update(cx, |f, cx| f.set(name.clone(), cx));
@@ -349,7 +337,8 @@ impl Readest {
 
     fn highlight_part(&self, cx: &mut Context<Self>) -> Div {
         let (t, s) = (self.theme, &self.settings);
-        let cell = || div().w(px(82.)).flex().flex_col().items_center().gap(px(6.));
+        let cell = || div().min_w_0().flex().flex_col().items_center().gap(px(6.));
+        let grid = || div().w_full().grid().grid_cols(if self.slim { 3 } else { 5 }).gap_3();
         let five = COLORS.map(|(name, given)| {
             let color = s.custom_highlight_colors.get(name).and_then(|c| theme::read(c)).unwrap_or(given);
             let plain = match name { "red" => "Red", "yellow" => "Yellow", "green" => "Green", "blue" => "Blue", _ => "Violet" };
@@ -369,7 +358,7 @@ impl Readest {
         });
         let own: Vec<_> = s.user_highlight_colors.iter().enumerate().map(|(i, c)| {
             let gone = c.hex.clone();
-            let delete = div().id(("delete", i)).role(gpui::Role::Button).aria_label("Delete").absolute().top(px(-4.)).right(px(18.)).p(px(2.)).rounded_full().bg(theme::hsla(0xef4444)).cursor_pointer().child(icon("MdClose", 12., gpui::white()));
+            let delete = div().id(("delete", i)).role(gpui::Role::Button).aria_label("Delete").absolute().top(px(-4.)).right(px(-4.)).p(px(2.)).rounded_full().bg(theme::hsla(0xef4444)).cursor_pointer().child(icon("MdClose", 12., gpui::white()));
             cell()
                 .id(("own", i))
                 .group("own")
@@ -390,10 +379,10 @@ impl Readest {
                 })))
         }).collect();
         div().child(heading("Highlight Colors", &t)).child(card([
-            div().w_full().py_4().flex().justify_between().children(five).into_any_element(),
+            grid().py_4().children(five).into_any_element(),
             div().w_full().py_4()
                 .child(div().flex().items_center().justify_between().child(format!("Custom Colors ({count}/{OWN})")).child(add))
-                .when(count > 0, |el| el.child(div().mt_4().flex().flex_wrap().gap_3().children(own)))
+                .when(count > 0, |el| el.child(grid().mt_4().children(own)))
                 .into_any_element(),
             self.number("Opacity", s.highlight_opacity, 0.1, (0.1, 1.), cx, |s, v| s.highlight_opacity = v),
         ], &t))

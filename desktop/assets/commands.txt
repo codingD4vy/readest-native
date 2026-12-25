@@ -1,0 +1,69 @@
+Font|Override Book Font|Font|font,override,book,custom
+Font|Default Font Size|Font Size|font,size,default,px,pixels,text
+Font|Minimum Font Size|Font Size|font,size,minimum,min,small
+Font|Font Weight|Font Weight|font,weight,bold,light,thickness
+Font|Font Category|Preferred Font|font,family,serif,sans,default
+Font|CJK Font|CJK Font|font,cjk,chinese,japanese,korean,asian
+Font|Serif Font|Preferred Font|font,serif,family,typeface
+Font|Sans-Serif Font|Preferred Font|font,sans,serif,family,typeface
+Font|Monospace Font|Preferred Font|font,monospace,mono,code,fixed,width
+Layout|Override Book Layout|Layout|layout,override,book,custom
+Layout|Writing Mode|Layout|writing,mode,vertical,horizontal,direction,rtl,ltr
+Layout|Use Book Layout|Paragraph|paragraph,book,layout,default,original,preserve
+Layout|Paragraph Margin|Paragraph|paragraph,margin,spacing,gap
+Layout|Line Spacing|Paragraph|line,spacing,height,leading
+Layout|Word Spacing|Paragraph|word,spacing,gap
+Layout|Letter Spacing|Paragraph|letter,spacing,tracking,character
+Layout|Text Indent|Paragraph|paragraph,indent,first,line
+Layout|Full Justification|Paragraph|justify,justification,alignment,text,full
+Layout|Hyphenation|Paragraph|hyphen,hyphenation,break,word
+Layout|Remove Blank Lines|Paragraph|blank,empty,line,paragraph,spacing,br
+Layout|Additional Margin (%)|Page|page,margin,additional,gap,spacing,gutter,column
+Layout|Column Gap (px)|Page|column,gap,gutter,spine,spread,two,dual
+Layout|Maximum Number of Columns|Page|column,columns,max,count,multi
+Layout|Maximum Column Width|Page|width,max,inline,size,column
+Layout|Maximum Column Height|Page|height,max,block,size
+Layout|Show Header|Header & Footer|header,show,top,bar,title
+Layout|Show Footer|Header & Footer|footer,show,bottom,bar,page,number
+Layout|Reading Progress Style|Header & Footer|progress,display,page,number,percentage
+Layout|Solid Footer in Scrolled Mode|Header & Footer|footer,solid,scrolled,scroll,bottom,bar,band
+Layout|Font Size|Header & Footer|font,size,header,footer,progress,page,number,text
+Layout|Background Color|Header & Footer|background,color,transparent,text,header,footer,progress,page,number
+Theme|Theme Mode|Theme|theme,mode,dark,light,auto,system
+Theme|Invert Image In Dark Mode|Theme|invert,image,dark,mode,photo
+Theme|Transparent Image Background|Theme|image,white,background,transparent,diagram
+Theme|Override Book Color|Theme|override,book,color,custom
+Theme|Theme Color|Theme|theme,color,palette,accent
+Theme|Background Image|Theme|background,texture,image,paper,pattern,library,reader
+Theme|Highlight Colors|Highlight|highlight,color,annotation,marker
+Theme|Reading Ruler|Reading|reading,ruler,line,guide,focus
+Theme|Code Highlighting|Code|code,highlighting,syntax,programming
+Theme|Dialogue Highlighting|Theme|dialogue,dialog,speech,quote,highlight,theme
+Behavior|Scrolled Mode|Scroll|scroll,scrolled,mode,paginate,continuous
+Behavior|Single Section Scroll|Scroll|single,section,scroll,continuous,one,chapter
+Behavior|Overlap Pixels|Scroll|overlap,pixels,scroll,offset
+Behavior|Click to Paginate|Pagination|click,tap,paginate,page,turn
+Behavior|Click Both Sides|Pagination|click,tap,both,sides,fullscreen
+Behavior|Swap Click Sides|Pagination|swap,click,tap,sides,reverse
+Behavior|Disable Double Click|Pagination|disable,double,click,tap
+Behavior|Open Images|Pagination|image,viewer,gallery,tap,click,long,press,hold
+Behavior|Show Page Navigation Buttons|Pagination|show,pagination,buttons,navigation,arrows,chevron,page,turn
+Behavior|Stable Page Numbers|Pagination|stable,page,number,count,screen,calibrate,measured,pagination
+Behavior|Pull-Down to Bookmark|Annotation Tools|pull,down,bookmark,gesture
+Behavior|Enable Quick Actions|Annotation Tools|quick,actions,annotation,enable
+Behavior|Quick Action|Annotation Tools|quick,action,annotation,highlight,copy
+Behavior|Show Instant Draw Button|Annotation Tools|instant,draw,handwriting,pen,stylus,ink,button,toolbar
+Behavior|Copy to Notebook|Annotation Tools|copy,notebook,annotation,excerpt
+Behavior|Copy with Citation|Annotation Tools|copy,citation,cite,reference,source,quote
+Behavior|Paging Animation|Animation|paging,animation,transition,effect
+Behavior|E-Ink Mode|Device|eink,e-ink,kindle,e-reader,epaper
+Behavior|Color E-Ink Mode|Device|color,eink,e-ink,kaleido
+Behavior|Hide Bookshelf Buttons|Device|eink,e-ink,library,bookshelf,previous,next,page,buttons
+Behavior|Always Show Status Bar|Device|status,bar,system,clock,battery,fullscreen
+Behavior|Keep Screen Awake|Device|screen,wake,lock,awake,sleep,display
+Behavior|Auto-hide Cursor|Device|cursor,mouse,pointer,hide,autohide,idle
+Behavior|Reverse Mouse Wheel|Device|mouse,wheel,scroll,reverse,invert,direction,page
+TTS|TTS Highlighting|Highlight|tts,highlight,style,speech,read,aloud
+TTS|Hide Text Ahead of Highlight|Highlight|tts,hide,text,ahead,reveal
+TTS|Voice Library|TTS|tts,voice,preview,default,language,gender,read aloud
+Custom|Custom Content CSS|Custom CSS|custom,css,content,style,book

@@ -57,6 +57,8 @@ pub enum Dialog {
     Import,
     Share(Box<crate::share::Sharing>),
     SyncInfo(Option<Box<crate::share::Naming>>),
+    /// Settings and actions to search in.
+    Palette(Box<crate::palette::Palette>),
     /// A text as a code to be photographed.
     Code(std::sync::Arc<gpui::RenderImage>),
 }
@@ -202,6 +204,7 @@ impl Readest {
             Dialog::Delete(books, device_only) => self.render_delete(books, *device_only, cx),
             Dialog::Transfers => self.render_transfers(cx),
             Dialog::About => self.render_about(cx),
+            Dialog::Palette(p) => self.render_palette(p, cx),
             Dialog::Sync => self.render_sync(cx),
             &Dialog::Listen(view) => return Some(self.render_listen(view, window, cx)),
             Dialog::Settings(tab) => self.render_settings(*tab, window, cx),

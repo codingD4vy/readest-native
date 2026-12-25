@@ -298,16 +298,22 @@ pub fn keys(keys: &'static str, t: &Theme) -> Div {
 }
 
 pub fn switch(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
+    switch_if(true, false, label, on, t)
+}
+
+/// One that can't be turned now is pale, and its knob hollow. A small one is as high as a line.
+pub fn switch_if(can: bool, small: bool, label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
     let t = *t;
+    let (wide, high, knob_size) = if small { (32., 20., 12.) } else { (48., 24., 20.) };
     div()
         .id(label)
         .role(Role::Switch)
         .aria_label(label)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .w(px(48.))
-        .h_6()
+        .w(px(wide))
+        .h(px(high))
         .flex_none()
-        .cursor_pointer()
+        .map(|el| if can { el.cursor_pointer() } else { el.opacity(0.3).cursor_default() })
         .child(
             canvas(
                 |_, _, _| (),
@@ -321,10 +327,11 @@ pub fn switch(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
                     let (at, strong) = if t.eink { (on as u8 as f32, on as u8 as f32) } else { (at, strong) };
                     let color = t.text.opacity(0.5 + 0.5 * strong);
                     window.paint_quad(fill(b, color.opacity(0.)).corner_radii(b.size.height / 2.).border_widths(px(1.)).border_color(color));
-                    let knob = Bounds::new(b.origin + point(px(4. + 20. * at), px(2.)), size(px(20.), px(20.)));
-                    // On ink the knob is hollow when it is off.
-                    let knob = fill(knob, if t.eink && !on { color.opacity(0.) } else { color }).corner_radii(px(10.));
-                    window.paint_quad(if t.eink && !on { knob.border_widths(px(1.)).border_color(color) } else { knob });
+                    let knob = Bounds::new(b.origin + point(px(4. + (wide - 8. - knob_size) * at), px((high - knob_size) / 2.)), size(px(knob_size), px(knob_size)));
+                    // On ink the knob is hollow when it is off, too.
+                    let hollow = !can || t.eink && !on;
+                    let knob = fill(knob, if hollow { color.opacity(0.) } else { color }).corner_radii(px(knob_size / 2.));
+                    window.paint_quad(if hollow { knob.border_widths(px(1.)).border_color(color) } else { knob });
                 },
             )
             .size_full(),
@@ -334,28 +341,99 @@ pub fn switch(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
 /// A list of settings on a card, a line between each two.
 pub fn card(rows: impl IntoIterator<Item = AnyElement>, t: &Theme) -> Div {
     let line = t.base200;
-    div().rounded(px(16.)).overflow_hidden().bg(t.base100).lined(t).pl(px(17.)).flex().flex_col().children(
+    div().rounded(px(16.)).overflow_hidden().bg(t.base100).border_1().border_color(if t.eink { t.text } else { t.base200 }).pl_4().flex().flex_col().children(
         rows.into_iter().enumerate().map(|(i, row)| {
-            div().min_h(px(56.)).pr(px(17.)).flex().items_center().when(i > 0, |d| d.border_t_1().border_color(line)).child(row)
+            div().min_h(px(56.)).pr_4().flex().items_center().when(i > 0, |d| d.border_t_1().border_color(line)).child(row)
         }),
     )
 }
 
+/// A card whose lines go from side to side, and whose rows have their own room.
+pub fn full_card(rows: impl IntoIterator<Item = AnyElement>, t: &Theme) -> Div {
+    let line = t.base200;
+    div().rounded(px(16.)).overflow_hidden().bg(t.base100).border_1().border_color(if t.eink { t.text } else { line }).flex().flex_col()
+        .children(rows.into_iter().enumerate().map(|(i, row)| div().when(i > 0, |d| d.border_t_1().border_color(line)).child(row)))
+}
+
+/// The last row of a card where it leads somewhere and says no more than where: as low as its words.
+pub fn low(row: AnyElement, t: &Theme) -> Div {
+    div().pr_4().border_t_1().border_color(t.base200).child(row)
+}
+
 /// A setting: what it is, and its control.
 pub fn row(label: impl Into<SharedString>, control: impl IntoElement) -> AnyElement {
-    div().w_full().flex().items_center().gap_4().child(div().flex_1().min_w_0().child(label.into())).child(control).into_any_element()
+    let label = label.into();
+    div().w_full().relative().flex().items_center().gap_4().children(glow(&label)).child(div().flex_1().min_w_0().child(label)).child(control).into_any_element()
 }
 
 /// One that says more of itself in a second line.
 pub fn noted(label: impl Into<SharedString>, note: &'static str, control: impl IntoElement, t: &Theme) -> AnyElement {
-    let words = div().flex_1().min_w_0().child(label.into()).when(!note.is_empty(), |el| {
+    let label = label.into();
+    let glow = glow(&label);
+    let words = div().flex_1().min_w_0().child(label).when(!note.is_empty(), |el| {
         el.child(div().truncate().text_size(px(em(11.2))).line_height(px(em(15.4))).text_color(t.faint(0.65)).child(note))
     });
-    div().w_full().flex().items_center().gap_4().child(words).child(control).into_any_element()
+    div().w_full().relative().flex().items_center().gap_4().children(glow).child(words).child(control).into_any_element()
 }
 
 pub fn heading(label: impl Into<SharedString>, t: &Theme) -> Div {
-    div().mt_6().mb_2().pl_4().text_size(px(em(11.2))).line_height(px(em(16.8))).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label.into())
+    let label = label.into();
+    div().relative().children(glow(&label)).mt_6().mb_2().pl_4().text_size(px(em(11.2))).line_height(px(em(16.8))).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label)
+}
+
+/// A setting that was searched for.
+struct Sought {
+    label: &'static str,
+    color: Hsla,
+    /// Where it is, and since when it is shown.
+    at: Option<Bounds<Pixels>>,
+    since: Option<Instant>,
+}
+
+thread_local! {
+    static SOUGHT: std::cell::RefCell<Option<Sought>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The page that opens goes to the setting of this name.
+pub fn seek(label: &'static str, color: Hsla) {
+    SOUGHT.set(Some(Sought { label, color, at: None, since: None }));
+}
+
+/// Behind the one that was searched for: it lights up twice.
+fn glow(label: &str) -> Option<gpui::Canvas<()>> {
+    let color = SOUGHT.with_borrow(|s| s.as_ref().filter(|s| s.label == label).map(|s| s.color))?;
+    Some({
+        canvas(|b, _, _| SOUGHT.with_borrow_mut(|s| if let Some(s) = s { s.at.get_or_insert(b); }), move |b, _, window, _| {
+            let Some(shown) = SOUGHT.with_borrow(|s| s.as_ref()?.since.map(|s| s.elapsed().as_secs_f32())) else { return window.request_animation_frame() };
+            if shown > 1. {
+                return SOUGHT.set(None);
+            }
+            // Up and down in half a second each time, both ways slow at first and at last.
+            let half = (shown * 4.) % 2.;
+            let part = crate::motion::curve((0.42, 0., 0.58, 1.), if half < 1. { half } else { 2. - half });
+            window.paint_quad(fill(b, color.opacity(0.15 * part)).corner_radii(px(8.)));
+            window.request_animation_frame();
+        })
+        .absolute()
+        .inset_0()
+    })
+}
+
+/// A title of this size with its letters a little closer, as Tailwind's `tracking-tight` has them. GPUI
+/// has no such spacing, so each letter is put where it belongs.
+pub fn tight(text: &'static str, size: f32) -> Div {
+    let closer = px(size * 0.025);
+    let letters = canvas(|_, _, _| (), move |b, _, window, _| {
+        let style = window.text_style();
+        let line = window.text_system().shape_line(text.into(), px(size), &[style.to_run(text.len())], None);
+        let foot = b.center().y + (line.ascent - line.descent) / 2.;
+        for run in &line.runs {
+            for (i, glyph) in run.glyphs.iter().enumerate() {
+                let _ = window.paint_glyph(point(b.origin.x + glyph.position.x - closer * i as f32, foot), run.font_id, glyph.id, px(size), style.color);
+            }
+        }
+    });
+    div().relative().flex_none().mr(-closer * text.len() as f32).text_size(px(size)).child(div().invisible().child(text)).child(letters.absolute().inset_0())
 }
 
 /// A box to type in.
@@ -527,6 +605,44 @@ struct Rolling {
     fade: Fade,
 }
 
+/// A row of tabs that may be longer than its room, with a button that goes on along it.
+pub fn strip(id: &'static str, tabs: impl IntoIterator<Item = impl IntoElement>, t: &Theme, window: &mut Window, cx: &mut App) -> Div {
+    let (more, roll) = (window.use_keyed_state((id, 0usize), cx, |_, _| false), window.use_keyed_state((id, 1usize), cx, |_, _| Roll::default()));
+    let handle = window.use_keyed_state((id, 2usize), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+    // What there is to go is known once it is laid out.
+    let (seen, at) = (more.clone(), handle.clone());
+    let looks = canvas(|_, _, _| (), move |_, _, window, cx| {
+        let on = at.max_offset().x + at.offset().x > px(1.);
+        if *seen.read(cx) != on {
+            seen.update(cx, |s, _| *s = on);
+            window.on_next_frame(|window, _| window.refresh());
+        }
+    });
+    fn glide(roll: Entity<Roll>, at: ScrollHandle, window: &Window) {
+        window.on_next_frame(move |window, cx| {
+            let (by, on) = roll.update(cx, |r, _| (r.step(), r.rolls()));
+            at.set_offset(point((at.offset().x - px(by)).clamp(-at.max_offset().x.max(px(0.)), px(0.)), px(0.)));
+            window.refresh();
+            if on {
+                glide(roll, at, window);
+            }
+        });
+    }
+    let row = div().id(id).flex_1().min_w_0().h_10().flex().items_center().gap_1().overflow_x_scroll().track_scroll(&handle).children(tabs);
+    div().flex_1().min_w_0().flex().items_center().child(row).child(looks.size_0()).when(*more.read(cx), |el| {
+        el.child(mute_button("MdChevronRight", 20., "Scroll tabs".into(), t).rounded_full().tooltip(tip("Scroll tabs", t)).on_click(move |_, window, cx| {
+            let was = roll.update(cx, |r, _| {
+                let was = r.rolls();
+                r.push(f32::from(handle.bounds().size.width) * 0.7);
+                was
+            });
+            if !was {
+                glide(roll.clone(), handle.clone(), window);
+            }
+        }))
+    })
+}
+
 /// Goes the wheel's way frame by frame, to its end.
 fn roll_on(rolling: Entity<Rolling>, scroll: Scroll, window: &Window) {
     window.on_next_frame(move |window, cx| {
@@ -559,6 +675,14 @@ pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, kind: Bar) -> impl I
                 held: None, roll: Roll::default(), last: None, used: None, waits: false, fade: Fade::new(150.),
             });
             let (at, most, shows) = scroll.place();
+            if kind == Bar::Pages
+                && let Some(there) = SOUGHT.with_borrow_mut(|s| s.as_mut().filter(|s| s.since.is_none()).and_then(|s| s.at.inspect(|_| s.since = Some(Instant::now()))))
+            {
+                // To the middle, as far as that goes.
+                let by = f32::from(there.center().y - bounds.center().y);
+                rolling.update(cx, |r, _| r.roll.push((at + by).clamp(0., most.max(0.)) - at));
+                roll_on(rolling.clone(), scroll.clone(), window);
+            }
             if most < 1. || shows < 1. {
                 return;
             }
@@ -754,7 +878,7 @@ impl Readest {
         &self, label: &'static str, value: f32, step: f32, range: (f32, f32), cx: &mut Context<Self>,
         set: impl Fn(&mut Self, f32, &mut Context<Self>) + Clone + 'static,
     ) -> Stateful<Div> {
-        self.stepped(label, div().min_w_6().mr_4().text_right(), value, step, range, cx, set)
+        self.stepped(label, div().min_w_6().mr_3().text_right(), value, step, range, cx, set)
     }
 
     pub fn stepped(
@@ -767,12 +891,13 @@ impl Readest {
         let turn = |name: &'static str, does: &'static str, by: f32, cx: &mut Context<Self>| {
             let (set, new) = (set.clone(), to(by));
             let on = if by > 0. { value < max } else { value > min };
-            round_in(t.text, name, 32., 16., does, t).when(!on, |b| b.opacity(0.5).cursor_default()).when(on, |b| {
-                b.on_click(cx.listener(move |this, _, _, cx| {
-                    set(this, new, cx);
-                    cx.notify();
-                }))
-            })
+            if !on {
+                return div().id(does).role(Role::Button).aria_label(does).size_8().flex_none().flex().items_center().justify_center().child(icon(name, 16., t.faint(0.2)));
+            }
+            round_in(t.text, name, 32., 16., does, t).on_click(cx.listener(move |this, _, _, cx| {
+                set(this, new, cx);
+                cx.notify();
+            }))
         };
         div()
             .id(label)

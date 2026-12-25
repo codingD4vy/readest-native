@@ -20,6 +20,8 @@ pub struct Field {
     focus: FocusHandle,
     text: String,
     hint: SharedString,
+    /// How much of the color of the text the hint has, where it has that color.
+    pale: Option<f32>,
     /// Shown as dots, and not copied.
     secret: bool,
     lines: bool,
@@ -51,7 +53,7 @@ impl Focusable for Field {
 impl Field {
     pub fn new(hint: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
-            focus: cx.focus_handle(), text: String::new(), hint: hint.into(), secret: false, lines: false, follows: true, ring: None, selected: 0..0,
+            focus: cx.focus_handle(), text: String::new(), hint: hint.into(), pale: None, secret: false, lines: false, follows: true, ring: None, selected: 0..0,
             reversed: false, marked: None, dragging: false, over: Point::default(), laid: Vec::new(), bounds: Bounds::default(),
             line_height: px(20.),
         }
@@ -78,6 +80,11 @@ impl Field {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn pale(mut self, part: f32) -> Self {
+        self.pale = Some(part);
+        self
     }
 
     pub fn set_hint(&mut self, hint: impl Into<SharedString>) {
@@ -320,7 +327,12 @@ impl Field {
         let line_height = window.line_height();
         let shown = self.shown();
         let empty = shown.is_empty();
-        let color: Hsla = if empty { style.color.opacity(0.5) } else { style.color };
+        let color: Hsla = match self.pale {
+            _ if !empty => style.color,
+            Some(part) => style.color.opacity(part),
+            // As Tailwind has it, light or dark.
+            None => crate::theme::hsla(0x9ca3af),
+        };
         let run = |len: usize, underline: bool| TextRun {
             len,
             font: style.font(),

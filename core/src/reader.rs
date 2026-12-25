@@ -88,6 +88,8 @@ pub enum Ask {
     Forward,
     /// A PDF larger than the window: moves over it.
     Scroll(f32, f32),
+    /// To so far from the strip's start.
+    ScrollTo(f32),
     /// A PDF's size, 1 where it fits the window. What was at the first of these points is then at the other.
     Zoom(f32, Option<[(f32, f32); 2]>),
     /// For what this voice is to be tried with.
@@ -269,6 +271,9 @@ pub struct Page<P> {
     pub zoom: f32,
     /// Where the window starts in the page area, when the book is a strip to scroll through.
     pub strip: Option<f32>,
+    /// That and how much the window shows of it; how far the strip is scrolled, and how long it is.
+    pub strip_seen: Option<(f32, f32)>,
+    pub scrolls: Option<(f32, f32)>,
     /// The end of the book is seen.
     pub end: bool,
     /// How much of a PDF's page is out of the window across and down, and how much of that above it.
@@ -579,7 +584,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             let superseded = queue.front().is_some_and(|next| {
                 matches!(
                     (&ask, next),
-                    (Ask::Style(_), Ask::Style(_)) | (Ask::Pull(..), Ask::Pull(..)) | (Ask::Stretch { done: false, .. }, Ask::Stretch { .. }) | (Ask::Fraction(_), Ask::Fraction(_)) | (Ask::Point(..), Ask::Point(..))
+                    (Ask::Style(_), Ask::Style(_)) | (Ask::Pull(..), Ask::Pull(..)) | (Ask::ScrollTo(_), Ask::ScrollTo(_)) | (Ask::Stretch { done: false, .. }, Ask::Stretch { .. }) | (Ask::Fraction(_), Ask::Fraction(_)) | (Ask::Point(..), Ask::Point(..))
                 )
             });
             if !superseded && let Err(e) = self.answer(ask) {
@@ -781,6 +786,10 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Tap(x, y) => self.tap(x, y),
             Ask::Point(..) => Ok(()),
             Ask::CloseNote => self.close_note(),
+            Ask::ScrollTo(to) => match self.scrolled()? {
+                Some((at, _)) => self.answer(if self.sideways() { Ask::Scroll(if self.rtl() { at - to } else { to - at }, 0.0) } else { Ask::Scroll(0.0, to - at) }),
+                None => Ok(()),
+            },
             Ask::ScrollNote(by) => self.scroll_note(by),
             Ask::NoteBack => self.note_back(),
             Ask::GoToNote => self.go_to_note(),
@@ -1276,6 +1285,43 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     fn height_of_page(&mut self, page: usize) -> Result<f32> {
         (0..self.tiles(page)?).map(|half| self.height_of((page, half))).sum()
+    }
+
+    /// How far the strip is scrolled, and how long it is: all of a PDF's, and of a book the chapters around this one
+    /// that are laid out, as in Readest.
+    fn scrolled(&mut self) -> Result<Option<(f32, f32)>> {
+        if !self.flows() {
+            return Ok(None);
+        }
+        let here = self.at.0;
+        let mut around = here..here + 1;
+        match &self.doc {
+            Doc::Pdf { pdf, .. } => around = 0..pdf.pages(),
+            Doc::Epub(_) if !self.by_chapter() => {
+                while around.start > 0 && self.sections.contains_key(&(around.start - 1)) {
+                    around.start -= 1;
+                }
+                while self.sections.contains_key(&around.end) {
+                    around.end += 1;
+                }
+            }
+            Doc::Epub(_) => {}
+        }
+        // Where margins are cut off, a page has to be drawn to know them: those not seen yet are taken to be as this one.
+        let trims = self.trims();
+        let usual = if trims { self.height_of_page(here)? } else { 0.0 };
+        let (mut at, mut of) = (self.over.1, 0.0);
+        for i in around {
+            if i == here {
+                at += of + (0..self.at.1).map(|k| self.height_of((i, k))).sum::<Result<f32>>()?;
+            }
+            of += match &self.doc {
+                Doc::Epub(_) => self.section(i)?.strip().0,
+                Doc::Pdf { .. } if trims && !self.crops.borrow().contains_key(&i) => usual,
+                Doc::Pdf { .. } => self.height_of_page(i)?,
+            };
+        }
+        Ok(Some((at, of)))
     }
 
     /// Whether the end of the book is seen.
@@ -2518,6 +2564,8 @@ impl<'a, P: Clone> Reader<'a, P> {
             jumps: self.jumps,
             zoom: self.zoom,
             strip: self.flows().then(|| self.window().0),
+            strip_seen: self.flows().then(|| self.window()),
+            scrolls: self.scrolled()?,
             end: self.at_end()?,
             beyond: (beyond.0.max(0.0), beyond.1.max(0.0)),
             above: if self.flows() { 0.0 } else { self.over.1 },
