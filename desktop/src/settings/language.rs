@@ -62,7 +62,7 @@ impl Readest {
                 web if web.starts_with("web:") => (s.dictionary_settings.web(web)?.0, "Web", false),
                 id => {
                     let it = s.custom_dictionaries.iter().find(|d| d.id == id && d.deleted_at.is_none())?;
-                    (it.name.clone(), match it.kind.as_str() { "stardict" => "StarDict", "mdict" => "MDict", "slob" => "Slob", "bgl" => "BGL", _ => "DICT" }, it.unsupported)
+                    (it.name.clone(), match it.kind.as_str() { "stardict" => "StarDict", "mdict" => "MDict", "slob" => "Slob", "bgl" => "BGL", _ => "DICT" }, it.unsupported || it.unavailable)
                 }
             };
             Some(Line { id: id.clone(), name, badge, own, dead })
@@ -201,8 +201,12 @@ impl Readest {
                         let count = made.len();
                         this.set(|s| {
                             for it in made {
-                                s.dictionary_settings.provider_order.insert(0, it.id.clone());
-                                s.dictionary_settings.provider_enabled.insert(it.id.clone(), true);
+                                // The same one again takes the place of the one there was.
+                                if !s.dictionary_settings.provider_order.contains(&it.id) {
+                                    s.dictionary_settings.provider_order.insert(0, it.id.clone());
+                                }
+                                s.dictionary_settings.provider_enabled.entry(it.id.clone()).or_insert(true);
+                                s.custom_dictionaries.retain(|d| d.id != it.id);
                                 s.custom_dictionaries.push(it);
                             }
                         });

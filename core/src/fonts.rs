@@ -48,6 +48,9 @@ pub struct CustomFont {
     pub bundle_dir: String,
     pub byte_size: u64,
     pub content_id: String,
+    /// Its file is still in the cloud: it comes when the reader wants it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }

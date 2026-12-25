@@ -5,13 +5,13 @@
 //!   settings.json
 //!   Books/HASH/    book.epub or .pdf, cover.png as the cloud has it, cover.jpg small, config.json
 
-use crate::{Result, cfi, dictionary::{Dictionaries, Imported}, epub, fonts::CustomFont, formats, pdf, proofread};
+use crate::{Result, cfi, dictionary::{Dictionaries, Imported}, epub, fonts::CustomFont, formats, pdf, proofread, shared};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use crate::replica::{Replicas, Row};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -397,6 +397,11 @@ pub struct CustomTexture {
     pub path: String,
     pub bundle_dir: String,
     pub byte_size: u64,
+    /// What it goes by on every device.
+    pub content_id: String,
+    /// Its file is still in the cloud.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -776,6 +781,8 @@ settings! {
     /// Of what syncs: the books.
     sync_books: bool = true,
     sync_stats: bool = true,
+    /// The rest of what may sync, by Readest's names, where the reader chose.
+    sync_categories: BTreeMap<String, bool> = BTreeMap::new(),
     metadata_series_collapsed: bool = false,
     metadata_others_collapsed: bool = false,
     metadata_description_collapsed: bool = false,
@@ -965,15 +972,21 @@ impl Library {
         }
     }
 
-    /// Takes in what the cloud has of the shelves and settings. True if any was new.
-    pub fn merge_rows(&mut self, rows: Vec<Row>) -> bool {
+    /// Changes what isn't news for the other devices.
+    pub(crate) fn set_quietly(&mut self, change: impl FnOnce(&mut Settings)) {
         let before = self.settings.clone();
-        self.settings.take_rows(rows);
-        let new = self.settings.replicas.rows != before.replicas.rows;
+        change(&mut self.settings);
         if self.settings != before {
             self.save(Save::Settings(self.settings.clone()));
         }
-        new
+    }
+
+    /// Takes in what the cloud has of the shelves and settings. True if any was new.
+    pub fn merge_rows(&mut self, rows: Vec<Row>) -> bool {
+        let before = self.settings.clone();
+        self.set_quietly(|s| s.take_rows(rows));
+        self.clear_files(&before);
+        self.settings.replicas.rows != before.replicas.rows
     }
 
     /// The settings in force while a book is open: its own, and for the rest everyone's.
@@ -1068,11 +1081,7 @@ impl Library {
         let bundle = id();
         let to = self.dir.join("Fonts").join(&bundle);
         let byte_size = fs::create_dir_all(&to).and_then(|()| fs::copy(path, to.join(&file))).map_err(|e| format!("Can't keep {file}: {e}"))?;
-        let content_id = {
-            let mut md5 = Md5::new();
-            md5.update(format!("{}|{byte_size}|{file}", hash(path).map_err(|e| e.to_string())?));
-            hex(md5)
-        };
+        let content_id = shared::content_id(path, &mut [file.clone()]).map_err(|e| e.to_string())?;
         let font = CustomFont { id: group_id(&name), name, path: format!("{bundle}/{file}"), family, bundle_dir: bundle, byte_size, content_id, ..Default::default() };
         // The same file again takes the place of the one there was.
         self.remove_fonts(|f| f.id == font.id);
@@ -1088,7 +1097,8 @@ impl Library {
         let bundle = id();
         let to = self.dir.join("Images").join(&bundle);
         let byte_size = fs::create_dir_all(&to).and_then(|()| fs::copy(path, to.join(&file))).map_err(|e| format!("Can't keep {file}: {e}"))?;
-        let texture = CustomTexture { id: group_id(&name), name, path: format!("{bundle}/{file}"), bundle_dir: bundle, byte_size, ..Default::default() };
+        let content_id = shared::content_id(path, &mut [file.clone()]).map_err(|e| e.to_string())?;
+        let texture = CustomTexture { id: group_id(&name), name, path: format!("{bundle}/{file}"), bundle_dir: bundle, byte_size, content_id, ..Default::default() };
         self.remove_texture(&texture.id);
         self.set(|s| s.custom_textures.push(texture.clone()));
         Ok(texture)
@@ -1115,7 +1125,7 @@ impl Library {
     }
 
     pub fn font_paths(&self) -> Vec<PathBuf> {
-        self.settings.custom_fonts.iter().map(|f| self.dir.join("Fonts").join(&f.path)).collect()
+        self.settings.custom_fonts.iter().filter(|f| !f.unavailable).map(|f| self.dir.join("Fonts").join(&f.path)).collect()
     }
 
     pub fn dir(&self) -> &Path {

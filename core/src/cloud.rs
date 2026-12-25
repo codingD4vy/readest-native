@@ -4,7 +4,8 @@
 use crate::{
     Result,
     library::{self, Book, Config, Note, now},
-    replica::{Row, SETTINGS, SHELF},
+    replica::Row,
+    shared::{Keys, Moving, SALTED},
 };
 use crate::speech::{Said, Trouble, Word};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -206,21 +207,8 @@ impl Cloud {
     }
 
     fn keep(&self, account: Option<Account>) {
-        if let Some(account) = &account {
-            // It holds the keys to the account: for this user's eyes only, from before they are in
-            // it. (On Windows its folder is.)
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                let part = self.path.with_extension("part");
-                let _ = fs::remove_file(&part);
-                let _ = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(part);
-            }
-            // Not kept, the sign-in lasts until the app ends.
-            let _ = library::store(&self.path, account);
-        } else {
-            let _ = fs::remove_file(&self.path);
-        }
+        // Not kept, the sign-in lasts until the app ends.
+        keep(&self.path, account.as_ref());
         *self.account.lock().unwrap() = account;
     }
 
@@ -547,9 +535,9 @@ impl Cloud {
         Ok(kept)
     }
 
-    /// The shelves and custom themes. There are a few dozen rows at most: all of them, every time.
-    pub fn replicas(&self) -> Answer<Vec<Row>> {
-        let cursors = [SHELF, SETTINGS].map(|kind| json!({ "kind": kind, "since": null }));
+    /// The rows of these kinds. There are a few dozen at most: all of them, every time.
+    pub fn replicas(&self, kinds: &[&str]) -> Answer<Vec<Row>> {
+        let cursors: Vec<_> = kinds.iter().map(|kind| json!({ "kind": kind, "since": null })).collect();
         let answer = self.call("POST", "sync/replicas", Some(&json!({ "cursors": cursors })))?;
         let kinds = answer["results"].as_array().into_iter().flatten();
         Ok(kinds.flat_map(|k| k["rows"].as_array().into_iter().flatten()).filter_map(|r| Row::deserialize(r).ok()).collect())
@@ -580,11 +568,13 @@ impl Cloud {
         format!("Readest/Books/{hash}/cover.png")
     }
 
-    fn upload(&self, name: &str, path: &Path, hash: &str, progress: &dyn Fn(u64, u64)) -> Answer<()> {
+    /// `of` says what it belongs to.
+    fn upload(&self, name: &str, path: &Path, mut of: Value, progress: &dyn Fn(u64, u64)) -> Answer<()> {
         let io = |e: std::io::Error| Error::Other(format!("Can't read {}: {e}", path.display()));
         let file = fs::File::open(path).map_err(io)?;
         let size = file.metadata().map_err(io)?.len();
-        let answer = self.call("POST", "storage/upload", Some(&json!({ "fileName": name, "fileSize": size, "bookHash": hash })))?;
+        (of["fileName"], of["fileSize"]) = (name.into(), size.into());
+        let answer = self.call("POST", "storage/upload", Some(&of))?;
         let url = answer["uploadUrl"].as_str().ok_or(Error::Other("Readest gave no place to upload to".into()))?;
         let mut body = Counted { inner: file, done: 0, size, progress };
         let answer = self.files.put(url).header("Content-Length", size.to_string()).send(ureq::SendBody::from_reader(&mut body))?;
@@ -638,16 +628,16 @@ impl Cloud {
     }
 
     pub fn upload_cover(&self, hash: &str, dir: &Path) -> Answer<()> {
-        self.upload(&Self::cover(hash), &dir.join("cover.png"), hash, &|_, _| {})
+        self.upload(&Self::cover(hash), &dir.join("cover.png"), json!({ "bookHash": hash }), &|_, _| {})
     }
 
     /// Puts a book's file and cover in the cloud, for the other devices.
     pub fn upload_book(&self, book: &Book, dir: &Path, progress: &dyn Fn(u64, u64)) -> Answer<()> {
         let cover = dir.join("cover.png");
         if cover.exists() {
-            self.upload(&Self::cover(&book.hash), &cover, &book.hash, &|_, _| {})?;
+            self.upload(&Self::cover(&book.hash), &cover, json!({ "bookHash": book.hash }), &|_, _| {})?;
         }
-        self.upload(&self.file(book), &dir.join(book.file_name()), &book.hash, progress)
+        self.upload(&self.file(book), &dir.join(book.file_name()), json!({ "bookHash": book.hash }), progress)
     }
 
     /// A file, or some of its bytes.
@@ -745,22 +735,77 @@ impl Cloud {
 
     /// Gets a book's file into `dir`.
     pub fn download_book(&self, book: &Book, dir: &Path, progress: &dyn Fn(u64, u64)) -> Answer<()> {
+        self.download(&self.file(book), &dir.join(book.file_name()), Some(&book.hash), progress)
+    }
+
+    /// Gets a file, whose hash is this if it is known.
+    fn download(&self, name: &str, to: &Path, hash: Option<&str>, progress: &dyn Fn(u64, u64)) -> Answer<()> {
         let account = self.account().ok_or(Error::SignedOut)?;
-        let key = format!("{}/{}", account.id, self.file(book));
-        let answer = self.call("GET", &format!("storage/download?fileKey={}", encode(&key)), None)?;
+        let answer = self.call("GET", &format!("storage/download?fileKey={}", encode(&format!("{}/{name}", account.id))), None)?;
         let url = answer["downloadUrl"].as_str().ok_or(Error::Other("Readest gave no place to download from".into()))?;
-        let io = |e: std::io::Error| Error::Other(format!("Can't save the book: {e}"));
+        let io = |e: std::io::Error| Error::Other(format!("Can't save the file: {e}"));
+        let dir = to.parent().unwrap_or(to);
         fs::create_dir_all(dir).map_err(io)?;
         let part = dir.join("book.part");
         let mut file = fs::File::create(&part).map_err(io)?;
         self.fetch(url, &mut file, progress)?;
         file.sync_all().map_err(io)?;
         drop(file);
-        if library::hash(&part).map_err(io)? != book.hash {
+        if let Some(hash) = hash && library::hash(&part).map_err(io)? != hash {
             let _ = fs::remove_file(&part);
-            return Err(Error::Other("The download was not the book it should be. Please try again.".into()));
+            return Err(Error::Other("The download was not the file it should be. Please try again.".into()));
         }
-        fs::rename(&part, dir.join(book.file_name())).map_err(io)
+        fs::rename(&part, to).map_err(io)
+    }
+
+    /// The files of a font, background or dictionary, `kind/id`, go up; returns the list of them for its row.
+    pub fn upload_files(&self, of: &str, files: &[Moving], progress: &dyn Fn(u64, u64)) -> Answer<Value> {
+        let (kind, id) = of.split_once('/').unwrap_or((of, ""));
+        let size = |f: &Moving| f.path.metadata().map_or(0, |m| m.len());
+        let (all, mut done, mut list) = (files.iter().map(size).sum(), 0, Vec::new());
+        for f in files {
+            self.upload(&format!("Readest/Replicas/{of}/{}", f.name), &f.path, json!({ "replicaKind": kind, "replicaId": id, "temp": false }), &|n, _| progress(done + n, all))?;
+            let hash = library::hash(&f.path).map_err(|e| Error::Other(e.to_string()))?;
+            list.push(json!({ "filename": f.name, "byteSize": size(f), "partialMd5": hash }));
+            done += size(f);
+        }
+        Ok(json!({ "files": list, "schemaVersion": 1 }))
+    }
+
+    /// And come down.
+    pub fn download_files(&self, of: &str, files: &[Moving], progress: &dyn Fn(u64, u64)) -> Answer<()> {
+        files.iter().try_for_each(|f| self.download(&format!("Readest/Replicas/{of}/{}", f.name), &f.path, f.hash.as_deref(), progress))
+    }
+
+    pub fn delete_replica(&self, of: &str, manifest: &Value) -> Answer<()> {
+        let names = manifest["files"].as_array().into_iter().flatten().filter_map(|f| f["filename"].as_str());
+        names.map(|n| format!("Readest/Replicas/{of}/{n}")).try_for_each(|n| self.delete(&n))
+    }
+
+    /// The account's salts for the reader's passphrase, the newest first.
+    pub fn salts(&self) -> Answer<Vec<(String, Vec<u8>)>> {
+        let answer = self.call("GET", "sync/replica-keys", None)?;
+        Ok(answer["rows"].as_array().into_iter().flatten().filter_map(salt).collect())
+    }
+
+    /// Makes one, for the first passphrase of the account.
+    pub fn new_salt(&self) -> Answer<(String, Vec<u8>)> {
+        let answer = self.call("POST", "sync/replica-keys", Some(&json!({ "alg": SALTED })))?;
+        salt(&answer["row"]).ok_or(Error::Other("Readest's answer made no sense".into()))
+    }
+
+    /// All that is encrypted in the cloud goes, and the salts with it.
+    pub fn forget_salts(&self) -> Answer<()> {
+        self.call("DELETE", "sync/replica-keys", None).map(drop)
+    }
+
+    /// What the reader's passphrase makes of the salts, kept as the sign-in is.
+    pub fn keys(&self) -> Option<Keys> {
+        library::load(&self.path.with_file_name("sync-keys.json")).unwrap_or_default()
+    }
+
+    pub fn keep_keys(&self, keys: Option<&Keys>) {
+        keep(&self.path.with_file_name("sync-keys.json"), keys);
     }
 
     /// The covers of a few books, each as it arrives. Without those that aren't there.
@@ -782,17 +827,40 @@ impl Cloud {
 
     /// Takes a book's file and cover out of the cloud.
     pub fn delete_files(&self, book: &Book) -> Answer<()> {
-        let account = self.account().ok_or(Error::SignedOut)?;
-        for name in [self.file(book), Self::cover(&book.hash)] {
-            let key = format!("{}/{name}", account.id);
-            match self.call("DELETE", &format!("storage/delete?fileKey={}", encode(&key)), None) {
-                // Not there: as asked.
-                Ok(_) | Err(Error::Other(_)) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
+        [self.file(book), Self::cover(&book.hash)].iter().try_for_each(|name| self.delete(name))
     }
+
+    fn delete(&self, name: &str) -> Answer<()> {
+        let account = self.account().ok_or(Error::SignedOut)?;
+        match self.call("DELETE", &format!("storage/delete?fileKey={}", encode(&format!("{}/{name}", account.id))), None) {
+            // Not there: as asked.
+            Ok(_) | Err(Error::Other(_)) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Stores what opens the reader's account: for this user's eyes only, from before it is in the file.
+/// (On Windows its folder is.) Or takes it away.
+fn keep(path: &Path, what: Option<&impl Serialize>) {
+    let Some(what) = what else {
+        let _ = fs::remove_file(path);
+        return;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let part = path.with_extension("part");
+        let _ = fs::remove_file(&part);
+        let _ = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(part);
+    }
+    let _ = library::store(path, what);
+}
+
+fn salt(row: &Value) -> Option<(String, Vec<u8>)> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    (row["alg"] == SALTED).then_some(())?;
+    Some((row["saltId"].as_str()?.to_owned(), STANDARD.decode(row["salt"].as_str()?).ok()?))
 }
 
 /// Counts what goes through it.

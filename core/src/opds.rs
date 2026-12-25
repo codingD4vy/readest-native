@@ -23,6 +23,18 @@ pub struct Catalog {
     pub password: Option<String>,
     pub custom_headers: Headers,
     pub allow_self_signed_cert: bool,
+    /// What it goes by on every device, when it was added, and what only Readest has.
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, Value>,
+}
+
+impl Catalog {
+    /// With what it goes by on every device, which comes from its address.
+    pub fn named(mut self) -> Self {
+        self.rest.insert("contentId".into(), crate::shared::catalog_id(&self.url).into());
+        self.rest.entry("addedAt").or_insert_with(|| crate::library::now().into());
+        self
+    }
 }
 
 /// Name, address, what it says of itself, and its picture, of those that Readest knows.

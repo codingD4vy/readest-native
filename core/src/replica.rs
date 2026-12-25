@@ -2,7 +2,7 @@
 //! changed, so that of two changes to one field the later wins, whichever arrives first
 //! (Readest's libs/crdt.ts). The shelves are such rows, and one more has the custom themes.
 
-use crate::library::{Settings, fields, now};
+use crate::{library::now, shared::{SECRET, SHARED}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -12,14 +12,6 @@ pub const SETTINGS: &str = "settings";
 /// The one row of settings.
 pub const SINGLETON: &str = "singleton";
 const THEMES: &str = "globalReadSettings.customThemes";
-const RULES: &str = "globalViewSettings.proofreadRules";
-/// What else that row has, by Readest's names: its SETTINGS_WHITELIST, as far as this app has it.
-// ponytail: not yet the dictionaries' order, which means little while the dictionaries themselves stay on
-// their device, nor sign-ins to other services, which Readest encrypts with a passphrase.
-const SHARED: [&str; 6] = [
-    RULES, "globalViewSettings.userStylesheet", "globalReadSettings.customHighlightColors", "globalReadSettings.userHighlightColors",
-    "globalReadSettings.defaultHighlightLabels", "globalReadSettings.customTtsHighlightColors",
-];
 /// The server refuses times further than a minute from its own.
 const LEAD: u64 = 60_000;
 
@@ -76,14 +68,26 @@ pub struct Row {
     pub replica_id: String,
     /// By name: the value `v`, when it was set `t`, and by which device `s`.
     pub fields_jsonb: Map<String, Value>,
+    /// The names and hashes of its files, once they are in the cloud.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_jsonb: Option<Value>,
     #[serde(default)]
     pub deleted_at_ts: Option<String>,
+    /// Any word, if it is here again after it was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reincarnation: Option<String>,
     pub updated_at_ts: String,
     #[serde(default = "one")]
     pub schema_version: u32,
     /// Changed here, and not sent yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsent: bool,
+    /// Its files are to go up again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files_changed: bool,
+    /// Which encrypted texts this device has read, by their fields.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub opened: BTreeMap<String, String>,
 }
 
 fn one() -> u32 {
@@ -99,6 +103,15 @@ impl Row {
         self.fields_jsonb.get(field)?.get("t")?.as_str()
     }
 
+    pub fn is_alive(&self) -> bool {
+        self.deleted_at_ts.as_ref().is_none_or(|at| self.reincarnation.is_some() && self.updated_at_ts >= *at)
+    }
+
+    /// It is here again: a later change alone doesn't undo that it was deleted.
+    pub(crate) fn revive(&mut self) {
+        (self.deleted_at_ts, self.reincarnation, self.files_changed) = (None, Some(crate::library::id()), true);
+    }
+
     fn is_sound(&self) -> bool {
         let dated = |(_, f): (&String, &Value)| f["t"].as_str().and_then(read_stamp).is_some() && f.get("v").is_some();
         read_stamp(&self.updated_at_ts).is_some() && (self.kind == SETTINGS || self.fields_jsonb.iter().all(dated))
@@ -108,10 +121,11 @@ impl Row {
     /// takes only what is of this minute. The fields keep their times, which decide who wins.
     pub fn to_push(&self, user: &str, clock: &mut Clock, device: &str) -> Value {
         let at = clock.next(device).max(self.updated_at_ts.clone());
+        let deleted = if self.is_alive() { self.deleted_at_ts.clone() } else { Some(at.clone()) };
         json!({
             "user_id": user, "kind": self.kind, "replica_id": self.replica_id, "fields_jsonb": self.fields_jsonb,
-            "manifest_jsonb": null, "reincarnation": null, "schema_version": self.schema_version,
-            "deleted_at_ts": self.deleted_at_ts.is_some().then_some(&at), "updated_at_ts": at,
+            "manifest_jsonb": self.manifest_jsonb, "reincarnation": self.reincarnation, "schema_version": self.schema_version,
+            "deleted_at_ts": deleted, "updated_at_ts": at,
         })
     }
 }
@@ -183,26 +197,37 @@ impl Replicas {
         let row = self.rows.entry(id.to_owned()).or_insert_with(|| Row {
             user_id: String::new(), kind: kind.into(), replica_id: id.into(), fields_jsonb: Map::new(),
             deleted_at_ts: None, updated_at_ts: at.to_owned(), schema_version: 1, unsent: true,
+            manifest_jsonb: None, reincarnation: None, files_changed: false, opened: BTreeMap::new(),
         });
         for (name, value) in fields {
             row.fields_jsonb.insert(name.into(), json!({ "v": value, "t": at, "s": device }));
         }
         if deleted {
-            row.deleted_at_ts = Some(at.to_owned());
+            (row.deleted_at_ts, row.reincarnation) = (Some(at.to_owned()), None);
         }
         (row.updated_at_ts, row.unsent) = (at.to_owned(), true);
+    }
+
+    /// The files of a row are in the cloud.
+    pub(crate) fn write_files(&mut self, id: &str, manifest: Value) {
+        let at = self.stamp();
+        if let Some(row) = self.rows.get_mut(id) {
+            (row.manifest_jsonb, row.files_changed, row.updated_at_ts, row.unsent) = (Some(manifest), false, at, true);
+        }
     }
 
     /// Takes in what the cloud has.
     pub fn merge(&mut self, cloud: Vec<Row>) {
         for mut theirs in cloud {
             if theirs.kind == SETTINGS {
-                // The rest is for things this app doesn't have, sign-ins to other services among them.
-                theirs.fields_jsonb.retain(|name, field| (name == THEMES || SHARED.contains(&&**name)) && field["t"].is_string());
+                // The rest is for things this app doesn't have.
+                theirs.fields_jsonb.retain(|name, field| (name == THEMES || SHARED.contains(&&**name) || SECRET.contains(&&**name)) && field["t"].is_string());
             }
-            if ![SHELF, SETTINGS].contains(&&*theirs.kind) || !theirs.is_sound() {
+            if !theirs.is_sound() {
                 continue;
             }
+            // What only this device knows of a row isn't the cloud's to say.
+            (theirs.unsent, theirs.files_changed, theirs.opened) = (false, false, BTreeMap::new());
             self.clock.observe(&theirs.updated_at_ts);
             // What another account left here is not this one's to mix with.
             let ours = self.rows.get_mut(&theirs.replica_id).filter(|r| r.user_id.is_empty() || r.user_id == theirs.user_id);
@@ -217,6 +242,13 @@ impl Replicas {
                 }
             }
             ours.user_id = theirs.user_id;
+            let later = theirs.updated_at_ts > ours.updated_at_ts;
+            if theirs.manifest_jsonb.is_some() && (later || ours.manifest_jsonb.is_none()) {
+                ours.manifest_jsonb = theirs.manifest_jsonb;
+            }
+            if later || ours.reincarnation.is_none() {
+                ours.reincarnation = theirs.reincarnation;
+            }
             ours.deleted_at_ts = ours.deleted_at_ts.take().max(theirs.deleted_at_ts);
             ours.updated_at_ts = ours.updated_at_ts.clone().max(theirs.updated_at_ts);
         }
@@ -253,52 +285,6 @@ impl Replicas {
     }
 }
 
-/// What this app calls a setting of that row.
-fn own(path: &str) -> &str {
-    path.rsplit('.').next().unwrap_or(path)
-}
-
-impl Settings {
-    /// Writes down for the other devices what was changed of it here. As in Readest, that is nothing
-    /// before the first sync: what is in the cloud comes first.
-    pub(crate) fn note_shared(&mut self, before: &Settings) {
-        if self.synced_at == 0 {
-            return;
-        }
-        let (was, is) = (fields(before), fields(self));
-        let new: Vec<_> = SHARED.into_iter().filter(|p| was.get(own(p)) != is.get(own(p))).map(|p| (p, is[own(p)].clone())).collect();
-        if !new.is_empty() {
-            self.replicas.write(SETTINGS, SINGLETON, new, false);
-        }
-    }
-
-    /// Takes in rows of the cloud, and puts what is new of the settings in its place.
-    pub(crate) fn take_rows(&mut self, rows: Vec<Row>) {
-        let stamp = |s: &Self, path: &str| s.replicas.rows.get(SINGLETON).and_then(|r| r.stamp(path)).map(str::to_owned);
-        let (before, ours) = (SHARED.map(|path| stamp(self, path)), self.proofread_rules.clone());
-        self.replicas.merge(rows);
-        for (path, before) in SHARED.into_iter().zip(&before) {
-            let Some(new) = self.replicas.rows.get(SINGLETON).filter(|_| stamp(self, path) != *before).and_then(|r| r.get(path)).cloned() else { continue };
-            let mut all = fields(self);
-            all.insert(own(path).into(), new);
-            // What it can't be is left as it is.
-            if let Ok(with) = serde_json::from_value::<Settings>(all.into()) {
-                *self = Settings { replicas: std::mem::take(&mut self.replicas), ..with };
-            }
-        }
-        if before[0].is_none() {
-            // Rules made here before they were shared are not lost for those that come.
-            let there = stamp(self, RULES).is_some();
-            let more: Vec<_> = ours.into_iter().filter(|r| r.deleted_at.is_none() && !(there && self.proofread_rules.iter().any(|t| t.id == r.id))).collect();
-            if !more.is_empty() {
-                self.proofread_rules.retain(|_| there);
-                self.proofread_rules.extend(more);
-                self.replicas.write(SETTINGS, SINGLETON, [(RULES, json!(self.proofread_rules))], false);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,29 +310,6 @@ mod tests {
         assert_eq!(a.themes().iter().map(|t| &*t.colors.light.bg).collect::<Vec<_>>(), ["#eeeeee", "#000000"]);
         a.set_theme(&theme("Paper", ""), false);
         assert_eq!(a.themes().len(), 1);
-    }
-
-    #[test]
-    fn settings_are_shared_and_older_rules_not_lost() {
-        let rule = |pattern: &str| crate::proofread::Rule { id: pattern.into(), scope: "library".into(), pattern: pattern.into(), ..Default::default() };
-        let patterns = |s: &Settings| s.proofread_rules.iter().map(|r| r.pattern.clone()).collect::<Vec<_>>();
-        let row = |s: &Settings| vec![s.replicas.rows[SINGLETON].clone()];
-        let set = |s: &mut Settings, change: &dyn Fn(&mut Settings)| { let before = s.clone(); change(s); s.note_shared(&before); };
-        let (mut a, mut b) = (Settings::default(), Settings::default());
-        set(&mut b, &|s| s.proofread_rules = vec![rule("early")]);
-        assert!(b.replicas.rows.is_empty(), "nothing goes before what is there was seen");
-        (a.synced_at, b.synced_at) = (1, 1);
-        set(&mut a, &|s| (s.proofread_rules, s.user_stylesheet) = (vec![rule("one")], "p {}".into()));
-        b.take_rows(row(&a));
-        assert_eq!((patterns(&b), &*b.user_stylesheet), (vec!["one".into(), "early".into()], "p {}"));
-        a.take_rows(row(&b));
-        assert_eq!(patterns(&a), ["one", "early"]);
-        set(&mut a, &|s| drop(s.proofread_rules.remove(0)));
-        b.take_rows(row(&a));
-        assert_eq!(patterns(&b), ["early"]);
-        let before = b.replicas.clone();
-        set(&mut b, &|s| s.theme_mode = "dark".into());
-        assert!(b.replicas == before, "what is this device's stays here");
     }
 
     #[test]

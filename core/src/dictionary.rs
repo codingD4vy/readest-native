@@ -95,6 +95,14 @@ pub struct Imported {
     pub deleted_at: Option<u64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unsupported: bool,
+    /// The same as its id, if other devices know it by that.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub content_id: String,
+    /// Its files are still in the cloud.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The address to look a word up at.
@@ -310,6 +318,10 @@ pub fn import(files: &[std::path::PathBuf], root: &Path) -> Result<(Vec<Imported
                 return Err(format!("{}: {e}", it.name));
             }
         }
+        let mut names: Vec<String> = own.iter().map(|f| name(f)).collect();
+        let main = if kind == "dict" { &own[1] } else { &own[0] };
+        it.id = crate::shared::content_id(main, &mut names).map_err(|e| e.to_string())?;
+        it.content_id = it.id.clone();
         used.extend(own);
         made.push(it);
     }

@@ -773,7 +773,7 @@ impl Readest {
                                 this.sync.ask(Do::SignOut);
                                 this.say("Logged out", false, cx);
                             }))
-                            .child(self.pick("Sync Settings", "", cx, |this, _, _| this.dialog = Some(Dialog::Sync)))
+                            .child(self.pick("Sync Settings", "", cx, |this, _, _| this.show_sync()))
                     }))
                 }
                 None => el.child(self.pick("Sign In", "PiUserCircle", cx, |this, window, cx| this.sign_in(window, cx))),

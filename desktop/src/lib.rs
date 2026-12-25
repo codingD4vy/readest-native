@@ -47,6 +47,7 @@ mod solo;
 mod stats;
 mod status;
 mod stream;
+mod syncing;
 mod tags;
 mod texture;
 mod theme;
@@ -68,7 +69,6 @@ use gpui::{
 use readest_core::{
     cloud::Account,
     library::{self, Library, Settings, Shared, lock},
-    replica::SINGLETON,
     sync::{Do, News, Sync},
 };
 use std::{
@@ -214,6 +214,10 @@ pub struct Readest {
     pub voices: voices::Shelf,
     pub dictionaries: lookup::Opened,
     pub naming: Option<settings::Naming>,
+    pub passphrase: Option<syncing::Passphrase>,
+    /// A font of the cloud that was chosen, and whether for serif.
+    pub font_wanted: Option<(String, bool)>,
+    pub locks: syncing::Locks,
     pub joining: Option<settings::Joining>,
     /// The reader's own instructions for the AI that explains words.
     pub prompt: Entity<field::Field>,
@@ -284,7 +288,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, joining: None, prompt, browser: None, form: None, ruling: None,
+            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, prompt, browser: None, form: None, ruling: None,
             learning: None,
             alone: book.is_some(),
             changed: false,
@@ -347,14 +351,14 @@ impl Readest {
         let mut library = lock(&self.library);
         // Whether the sidebar is there is each window's own affair.
         let side = self.settings.is_side_bar_visible;
-        let shared = |l: &Library| (l.settings().replicas.rows.get(SINGLETON).map(|r| r.updated_at_ts.clone()), hash.and_then(|h| l.book(h)).is_some_and(|b| b.unsynced));
-        let before = shared(&library);
+        let unsynced = |l: &Library| hash.and_then(|h| l.book(h)).is_some_and(|b| b.unsynced);
+        let before = unsynced(&library);
         library.set_in(hash, |s| {
             s.is_side_bar_visible = side;
             change(s);
         });
         self.settings = library.settings_in(hash);
-        if shared(&library) != before {
+        if unsynced(&library) != before || library.settings().replicas.rows.values().any(|r| r.unsent) {
             self.sync.ask(Do::Changed);
         }
         (self.shelf.stale, self.changed) = (true, true);
@@ -430,6 +434,17 @@ impl Readest {
                     self.open_book(&hash, window, cx);
                 } else {
                     self.say(format!("Book downloaded: {}", title(self, &hash)), false, cx);
+                }
+            }
+            News::Locked { .. } | News::Keys { .. } | News::WrongKeys(_) => self.told_locks(news, window, cx),
+            News::File(of) => {
+                // What was made without it is made again.
+                self.textures.clear();
+                self.faces = false;
+                self.reset();
+                if let Some(id) = of.strip_prefix("font/") {
+                    self.show_fonts(cx);
+                    self.font_came(id);
                 }
             }
             News::Failed(e) => {
@@ -644,6 +659,10 @@ impl Readest {
         }
         if self.form.is_some() {
             self.end_catalog();
+            return cx.notify();
+        }
+        if self.passphrase.is_some() {
+            self.end_passphrase();
             return cx.notify();
         }
         if let Some(dialog) = self.dialog.take() {

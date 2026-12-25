@@ -10,6 +10,7 @@ use gpui::{Anchor, AnyElement, Context, Div, Entity, FontWeight, PathPromptOptio
 use readest_core::{
     fonts::{self, CJK_SANS_SERIF, CJK_SERIF, MONOSPACE, SANS_SERIF, SERIF},
     library::{Settings, lock},
+    sync::Do,
 };
 
 /// The open list of fonts: what is searched for in it, and whether the system's are listed.
@@ -41,11 +42,11 @@ fn above(list: impl IntoElement) -> Div {
 }
 
 impl Readest {
-    /// The reader's own families, each once.
-    fn own_fonts(&self) -> Vec<String> {
+    /// The reader's own families, each once; those too whose files are still in the cloud?
+    fn own_fonts(&self, all: bool) -> Vec<String> {
         let mut own: Vec<String> = Vec::new();
         for f in &self.settings.custom_fonts {
-            if !own.contains(&f.family) {
+            if (all || !f.unavailable) && !own.contains(&f.family) {
                 own.push(f.family.clone());
             }
         }
@@ -88,7 +89,7 @@ impl Readest {
     fn font_button(&self, id: &'static str, shown: SharedString) -> Stateful<Div> {
         let t = self.theme;
         // One that isn't here is written in another of its kind.
-        let there = id == "Font Category" || fonts::has(&shown) || self.own_fonts().iter().any(|f| *f == *shown);
+        let there = id == "Font Category" || fonts::has(&shown) || self.own_fonts(false).iter().any(|f| *f == *shown);
         let face = if there { face(&shown) } else { (&fonts::generic()[match id { "Monospace Font" => 2, "Sans-Serif Font" => 1, _ => 0 }]).into() };
         div()
             .id(id)
@@ -140,7 +141,7 @@ impl Readest {
         let list = self.fonts.as_ref().filter(|_| open).map(|list| {
             // The reader's own come first, and of Readest's those there are.
             let offered: Vec<SharedString> =
-                self.own_fonts().into_iter().map(Into::into).chain(offered.iter().flat_map(|l| l.iter()).filter(|n| fonts::has(n)).map(|n| SharedString::from((*n).to_owned()))).collect();
+                self.own_fonts(false).into_iter().map(Into::into).chain(offered.iter().flat_map(|l| l.iter()).filter(|n| fonts::has(n)).map(|n| SharedString::from((*n).to_owned()))).collect();
             let system: Vec<SharedString> = fonts::of_system().iter().map(|n| n.clone().into()).collect();
             let term = list.search.read(cx).text().trim().to_lowercase();
             let few = (offered.len() as f32 * LINE).min(320.);
@@ -277,11 +278,20 @@ impl Readest {
         .detach();
     }
 
+    /// A font that was asked for is here.
+    pub fn font_came(&mut self, id: &str) {
+        let all = &self.settings.custom_fonts;
+        let is_it = |family: &String| all.iter().any(|f| f.content_id == id && f.family == *family) && !all.iter().any(|f| f.family == *family && f.unavailable);
+        if let Some((family, serif)) = self.font_wanted.take_if(|w| is_it(&w.0)) {
+            self.set(|s| if serif { s.serif_font = family } else { s.sans_serif_font = family });
+        }
+    }
+
     pub fn fonts_page(&self, deleting: bool, cx: &mut Context<Self>) -> Div {
         let (t, s) = (self.theme, &self.settings);
         let serif = s.default_font == "Serif";
         let now = if serif { &s.serif_font } else { &s.sans_serif_font };
-        let own = self.own_fonts();
+        let own = self.own_fonts(true);
         let delete = (!own.is_empty()).then(|| {
             ui::mute_button("MdDelete", 16., if deleting { "Cancel Delete".into() } else { "Delete Font".into() }, &t)
                 .w_auto()
@@ -307,10 +317,19 @@ impl Readest {
             .on_click(cx.listener(|this, _, _, cx| this.import_fonts(cx)));
         let cards = own.into_iter().map(|family| {
             let name = SharedString::from(family.clone());
+            let away: Vec<String> = s.custom_fonts.iter().filter(|f| f.family == family && f.unavailable).map(|f| format!("font/{}", f.content_id)).collect();
+            let sign = if away.is_empty() {
+                None
+            } else if away.iter().any(|f| self.sync.is_coming(f)) {
+                Some(ui::spinner(16., t.text, &t).into_any_element())
+            } else {
+                Some(icon("MdOutlineCloudDownload", 16., t.faint(0.6)).into_any_element())
+            };
             plain(name.clone())
                 .role(gpui::Role::Button)
                 .aria_label(name.clone())
                 .when(*now == family, |el| el.bg(t.primary.opacity(0.5)).border_color(t.primary.opacity(0.5)))
+                .children(sign)
                 .child(div().px_2().truncate().when(self.faces, |el| el.font_family(name.clone())).child(name))
                 .map(|el| if deleting {
                     el.child(div().absolute().top(px(-10.)).right(px(-10.)).child(ui::round("IoMdCloseCircleOutline", 24., 24., "Delete Font", &t).on_click(cx.listener(move |this, _, _, cx| {
@@ -322,7 +341,12 @@ impl Readest {
                 } else {
                     el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         let family = family.clone();
-                        this.set(|s| if serif { s.serif_font = family } else { s.sans_serif_font = family });
+                        // One in the cloud comes first, and is chosen once it is here.
+                        this.font_wanted = (!away.is_empty()).then(|| (family.clone(), serif));
+                        away.iter().for_each(|f| this.sync.ask(Do::Download(f.clone())));
+                        if away.is_empty() {
+                            this.set(|s| if serif { s.serif_font = family } else { s.sans_serif_font = family });
+                        }
                         cx.notify();
                     }))
                 })

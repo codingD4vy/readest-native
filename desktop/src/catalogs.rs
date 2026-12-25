@@ -174,6 +174,7 @@ impl Readest {
         if catalog.id.is_empty() {
             catalog.id = readest_core::library::id();
         }
+        let catalog = catalog.named();
         self.set(|s| match s.opds_catalogs.iter_mut().find(|c| c.id == catalog.id) {
             Some(c) => *c = catalog,
             None => s.opds_catalogs.insert(0, catalog),

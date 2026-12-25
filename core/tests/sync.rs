@@ -4,6 +4,7 @@ use readest_core::{
     bookshelves, replica::CustomTheme,
     library::{self, Library, Shared, lock},
     pdf::{By, Pdf},
+    opds::Catalog,
     proofread::Rule,
     reader::{self, Ask, Page, Tell},
     section::Image,
@@ -362,6 +363,70 @@ fn two_devices_keep_the_same_library() {
         assert_eq!(rules(d), [("everywhere".into(), false), ("there".into(), true)]);
     }
     drop(kept);
+
+    // Fonts, backgrounds, dictionaries and catalogs, with their files; and sign-ins by a passphrase.
+    let files = a.dir.join("own");
+    std::fs::create_dir_all(&files).unwrap();
+    let put = |name: &str, bytes: &[u8]| { let path = files.join(name); std::fs::write(&path, bytes).unwrap(); path };
+    let font = put("Own.woff2", &std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../core/fonts/Bitter.ttf")).unwrap());
+    let picture = files.join("Own.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9])).save(&picture).unwrap();
+    let words = [put("own.index", b"word\tA\tF\n"), put("own.dict", b"a word")];
+    let made = readest_core::dictionary::import(&words, &a.dir.join("Dictionaries")).unwrap().0.remove(0);
+    let word = made.id.clone();
+    {
+        let mut library = lock(&a.library);
+        library.add_font(&font).unwrap();
+        library.add_texture(&picture).unwrap();
+        library.set(|s| {
+            s.dictionary_settings.provider_order.insert(0, word.clone());
+            s.dictionary_settings.provider_enabled.insert(word.clone(), true);
+            s.custom_dictionaries.push(made);
+            s.opds_catalogs.push(Catalog { id: "own".into(), name: "Own".into(), url: "http://127.0.0.1:1/opds".into(), username: Some("someone".into()), password: Some("throwaway".into()), ..Default::default() });
+            s.sync_categories.insert("credentials".into(), true);
+        });
+    }
+    lock(&b.library).set(|s| { s.sync_categories.insert("credentials".into(), true); });
+    a.sync.ask(Do::Unlock("only for this test".into()));
+    a.until("the passphrase to be taken", |n| matches!(n, News::Keys { here: true, .. }).then_some(()));
+    a.synced();
+    let manifests = |d: &Device, n: usize| all_sent(d) && lock(&d.library).settings().replicas.rows.values().filter(|r| r.manifest_jsonb.is_some()).count() == n;
+    eventually("the files to go up", || manifests(&a, 3));
+    b.synced();
+    eventually("the files that come by themselves", || {
+        let library = lock(&b.library);
+        let s = library.settings();
+        s.custom_textures.iter().any(|t| !t.unavailable) && s.custom_dictionaries.iter().any(|d| !d.unavailable)
+    });
+    let family = {
+        let library = lock(&b.library);
+        let s = library.settings();
+        assert_eq!(std::fs::read(b.dir.join("Images").join(&s.custom_textures[0].path)).unwrap(), std::fs::read(&picture).unwrap());
+        assert_eq!((&*s.dictionary_settings.provider_order[0], &*s.custom_dictionaries[0].id), (&*word, &*word));
+        assert!(readest_core::dictionary::open(&word, &s.custom_dictionaries, &b.dir.join("Dictionaries")).is_ok());
+        assert!(s.custom_fonts[0].unavailable && s.opds_catalogs[0].name == "Own" && s.opds_catalogs[0].password.is_none());
+        format!("font/{}", s.custom_fonts[0].content_id)
+    };
+    b.sync.ask(Do::Download(family));
+    eventually("the font", || !lock(&b.library).settings().custom_fonts[0].unavailable);
+    b.sync.ask(Do::Unlock("not the one".into()));
+    b.until("the wrong passphrase to be refused", |n| matches!(n, News::WrongKeys(_)).then_some(()));
+    b.sync.ask(Do::Unlock("only for this test".into()));
+    eventually("the sign-in", || lock(&b.library).settings().opds_catalogs[0].password.as_deref() == Some("throwaway"));
+    // Deleted there, gone here; imported again, there again.
+    lock(&b.library).remove_fonts(|_| true);
+    lock(&b.library).set(|s| s.opds_catalogs.clear());
+    b.sync.ask(Do::Changed);
+    eventually("the deletions to be sent", || all_sent(&b));
+    a.synced();
+    assert!(lock(&a.library).settings().custom_fonts.is_empty() && lock(&a.library).settings().opds_catalogs.is_empty());
+    lock(&a.library).add_font(&font).unwrap();
+    a.sync.ask(Do::Changed);
+    eventually("the font to go up again", || all_sent(&a) && lock(&a.library).settings().replicas.rows.values().all(|r| !r.files_changed));
+    b.synced();
+    let family = format!("font/{}", lock(&b.library).settings().custom_fonts[0].content_id);
+    b.sync.ask(Do::Download(family));
+    eventually("the font once more", || !lock(&b.library).settings().custom_fonts[0].unavailable);
 
     // What was read on one is in the statistics of the other; deleted there, it is gone from the first.
     let totals = |d: &Device| {

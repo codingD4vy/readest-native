@@ -133,7 +133,7 @@ impl Readest {
         }
         let (t, all) = (self.theme, &self.settings.dictionary_settings);
         let own = self.settings.custom_dictionaries.clone();
-        let there = |id: &String| all.is_on(id) && !id.starts_with("web:") && (id.starts_with("builtin:") || own.iter().any(|d| d.id == *id && d.deleted_at.is_none() && !d.unsupported));
+        let there = |id: &String| all.is_on(id) && !id.starts_with("web:") && (id.starts_with("builtin:") || own.iter().any(|d| d.id == *id && d.deleted_at.is_none() && !d.unsupported && !d.unavailable));
         let known = |id: &String| !id.starts_with("builtin:") || [dictionary::WIKTIONARY, dictionary::WIKIPEDIA].contains(&&**id) || **id == *CONTEXT && self.account.is_some();
         let asked: Vec<String> = match only {
             Some(only) => vec![only.to_owned()],

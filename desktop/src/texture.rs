@@ -33,6 +33,12 @@ type Key = (String, Look);
 #[derive(Default)]
 pub struct Textures(RefCell<HashMap<Key, Option<Arc<RenderImage>>>>);
 
+impl Textures {
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+}
+
 impl Readest {
     /// What lies over this color here, to be the first thing in what has it.
     pub fn textured(&self, color: u32, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {

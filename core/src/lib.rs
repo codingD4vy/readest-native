@@ -28,6 +28,7 @@ pub mod replica;
 pub mod ruler;
 pub mod search;
 pub mod section;
+pub mod shared;
 pub mod sheet;
 pub mod shelf;
 pub mod speech;

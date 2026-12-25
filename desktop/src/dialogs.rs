@@ -24,8 +24,10 @@ pub enum Dialog {
     Delete(Vec<String>, bool),
     Transfers,
     About,
-    /// What syncs.
+    /// What syncs; the passphrase for sign-ins, and whether it is to be forgotten.
     Sync,
+    Passphrase,
+    ForgetPassphrase,
     /// The Read Aloud player.
     Listen(crate::aloud::View),
     Settings(Tab),
@@ -157,6 +159,8 @@ impl Readest {
             Dialog::About => self.render_about(cx),
             Dialog::Palette(p) => self.render_palette(p, cx),
             Dialog::Sync => self.render_sync(cx),
+            Dialog::Passphrase => self.render_passphrase(cx)?,
+            Dialog::ForgetPassphrase => self.render_forget_passphrase(cx),
             &Dialog::Listen(view) => return Some(self.render_listen(view, window, cx)),
             Dialog::Settings(tab) => self.render_settings(*tab, window, cx),
             Dialog::Bookshelves(m) => self.render_bookshelves(m, window, cx),
@@ -243,7 +247,7 @@ impl Readest {
     }
 
     /// Asks over the middle of the window before something is done.
-    fn asks(&self, title: &'static str, message: String, yes: (&'static str, [gpui::Hsla; 2]), cx: &mut Context<Self>, does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
+    pub fn asks(&self, title: &'static str, message: String, yes: (&'static str, [gpui::Hsla; 2]), cx: &mut Context<Self>, does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
         let t = self.theme;
         let no = ui::cancel(&t).on_click(cx.listener(|this, _, window, cx| {
             this.close_dialog(window, cx);
@@ -380,42 +384,6 @@ impl Readest {
             ))
 ;
         self.panel("Cloud File Transfers", 512., body, cx)
-    }
-
-    /// Readest's Manage Sync, with what can be turned off here.
-    fn render_sync(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let row = |name: &'static str, about: &'static str, on: bool, cx: &mut Context<Self>, set: fn(&mut readest_core::library::Settings)| div()
-            .min_h(px(56.))
-            .px_4()
-            .py_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .child(div().font_weight(FontWeight::MEDIUM).child(name))
-                    .child(div().text_xs().text_color(t.faint(0.6)).child(about)),
-            )
-            .child(ui::switch(name, on, &t).on_click(cx.listener(move |this, _, _, cx| {
-                this.set(set);
-                this.sync.ask(Do::Changed);
-                cx.notify();
-            })));
-        let list = || div().rounded(px(8.)).border_1().border_color(t.base300).bg(t.base100);
-        let body = div()
-            .px_6()
-            .pb_6()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Library & Media"))
-            .child(list().child(row("Books", "Imported book files and library metadata", self.settings.sync_books, cx, |s| s.sync_books = !s.sync_books)))
-            .child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("Account & Preferences"))
-            .child(list().child(row("Reading statistics", "Reading time and pages read, synced across your devices and KOReader.", self.settings.sync_stats, cx, |s| s.sync_stats = !s.sync_stats)));
-        self.panel("Manage Sync", 512., body, cx)
     }
 
     fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {

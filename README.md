@@ -47,10 +47,12 @@ They are Readest's.
 
 ## Sync
 
-Sign in from the menu at the top right: with a code in the browser (the way Readest's e-readers sign in, and the one for Google, Apple, GitHub and Discord accounts), or with an email and a password. Then the shelf, covers, groups, progress, highlights, notes and bookmarks are kept the same on all devices, by Readest's own rules: field by field, the last change wins, and of two places in a book the one further on.
+Sign in from the menu at the top right: with a code in the browser (the way Readest's e-readers sign in, and the one for Google, Apple, GitHub and Discord accounts), or with an email and a password. Then the shelf, covers, groups, progress, highlights, notes and bookmarks are kept the same on all devices, and so are settings, statistics, fonts, background images, dictionaries and catalogs, by Readest's own rules: field by field, the last change wins, and of two places in a book the one further on.
 
 - It is one more device of the account. Readest allows three on its free plan, and asks which to sign out when there are more. Its list calls this one "Unknown device".
 - Books added before signing in stay on this computer until **Upload** or **Upload All** is chosen.
+- **Sync Settings** has a switch for each kind. Fonts stay in the cloud until they are chosen, as in Readest.
+- Names and passwords for catalogs, KOReader and Readwise only sync once **Credentials** is turned on. They are encrypted with a sync passphrase before they leave the device. The passphrase isn't kept: the keys made from it are, in `sync-keys.json`, readable by its owner only.
 - The sign-in is kept in `account.json` in the library's folder, readable by its owner only. The password is not kept.
 
 `core/tests/sync.rs` syncs two devices through a Readest server, which `READEST_SERVER` names: a `server.json` with the addresses of one that is self-hosted. In the library's folder, that file points the app to it too.
@@ -65,8 +67,8 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## Not there yet
 
-- Android: voices of the phone itself, the share sheet, and a few dialogs that are still laid out for a desktop
-- Vocabulary, translating a whole book in place, the command palette and the search in Settings, the quote card, Word Lens, Chinese conversion
+- Android: a few dialogs that are still laid out for a desktop
+- Vocabulary, translating a whole book in place, the quote card, Word Lens, Chinese conversion
 - Watched folders, feeds, and books from the web
 - Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
 - Other languages for the app itself

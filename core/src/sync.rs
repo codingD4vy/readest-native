@@ -8,6 +8,7 @@ use crate::{
     library::{self, Book, Shared, lock, now},
     reader::Ask,
     replica::Row,
+    shared::Keys,
 };
 use std::{
     collections::HashSet,
@@ -50,6 +51,11 @@ pub enum Do {
     Remove(String),
     /// What was read on other devices, now.
     Stats,
+    /// The reader's passphrase for sign-ins: the first of the account, or the one another device has.
+    Unlock(String),
+    /// How it stands with that; and all that was encrypted by it goes.
+    Keys,
+    ForgetKeys,
     /// The statistics of these books go: from here and from the cloud. Or they become another's.
     Forget(Vec<crate::stats::Total>, Option<crate::stats::Total>),
     Quit,
@@ -75,18 +81,28 @@ pub enum News {
     Failed(String),
     /// There are other statistics of what was read.
     Stats,
+    /// The passphrase is needed for sign-ins.
+    Locked { first: bool },
+    /// How it stands with it.
+    Keys { there: bool, here: bool },
+    /// It isn't the one, or can't be tried.
+    WrongKeys(String),
+    /// The file of a font, a background or a dictionary is here.
+    File(String),
 }
 
 type Tell = Arc<dyn Fn(News) + Send + std::marker::Sync>;
 
-/// A book's hash, and whether its file goes up.
+/// A book's hash, and whether its file goes up. Or `font/` and an id, and so on.
 type File = (String, bool);
+/// Asks for that, unless it is on its way.
+type Move = Arc<dyn Fn(File) + Send + std::marker::Sync>;
 /// A book's hash, and when its cover was changed.
 type Cover = (String, Option<u64>);
 
 pub struct Sync {
     asks: mpsc::Sender<Do>,
-    files: mpsc::Sender<File>,
+    moves: Move,
     /// The files on their way, or waiting for it.
     moving: Arc<Mutex<HashSet<File>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -120,8 +136,14 @@ impl Sync {
         let cloud = Arc::new(Cloud::open(lock(&library).dir())?);
         let tell: Tell = Arc::new(tell);
         let (asks, inbox) = mpsc::channel();
-        let (files, file_asks) = mpsc::channel();
+        let (files, file_asks) = mpsc::channel::<File>();
         let moving = Arc::new(Mutex::new(HashSet::new()));
+        let moves: Move = {
+            let moving = moving.clone();
+            Arc::new(move |file: File| if moving.lock().unwrap().insert(file.clone()) {
+                let _ = files.send(file);
+            })
+        };
         let transfers = Transfers { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), asks: asks.clone(), moving: moving.clone() };
         let (transfers, file_asks) = (Arc::new(transfers), Arc::new(Mutex::new(file_asks)));
         // Two books at a time, as in Readest.
@@ -138,9 +160,10 @@ impl Sync {
             library, cloud: cloud.clone(), tell, asks: asks.clone(), open: Vec::new(),
             waiting: Arc::default(), pending: Arc::default(), changed: None, push_at: None,
             look_at: Instant::now(), failures: 0, refused: HashSet::new(), covers, covered,
+            moves: moves.clone(), moved: HashSet::new(), keys: cloud.keys(), asked_keys: false,
         };
         let thread = thread::Builder::new().name("sync".into()).spawn(move || worker.run(inbox)).map_err(|e| e.to_string())?;
-        Ok(Self { asks, files, moving, thread: Mutex::new(Some(thread)), cloud, queue })
+        Ok(Self { asks, moves, moving, thread: Mutex::new(Some(thread)), cloud, queue })
     }
 
     /// These books are in sight: their covers come first.
@@ -163,9 +186,12 @@ impl Sync {
                 return;
             }
         };
-        if self.moving.lock().unwrap().insert(file.clone()) {
-            let _ = self.files.send(file);
-        }
+        (self.moves)(file);
+    }
+
+    /// Whether this file is on its way here.
+    pub fn is_coming(&self, of: &str) -> bool {
+        self.moving.lock().unwrap().contains(&(of.to_owned(), false))
     }
 
     pub fn sender(&self) -> mpsc::Sender<Do> {
@@ -215,6 +241,12 @@ struct Worker {
     covers: mpsc::Sender<Vec<Cover>>,
     /// The covers asked for. Many books have none: each is asked for once, until it changes.
     covered: Arc<Mutex<HashSet<Cover>>>,
+    moves: Move,
+    /// The files of fonts and the like that went or came by themselves, or failed to: each is tried once.
+    moved: HashSet<File>,
+    /// What encrypts sign-ins, once the reader gave the passphrase; and whether it was asked for.
+    keys: Option<Keys>,
+    asked_keys: bool,
 }
 
 type Answer<T> = std::result::Result<T, Error>;
@@ -265,6 +297,7 @@ impl Worker {
             }
             Do::SignOut => {
                 self.cloud.sign_out();
+                self.keep_keys(None);
                 // The next account may be another one: nothing here is known to be in its cloud.
                 lock(&self.library).set(|s| (s.last_synced_at_books, s.synced_at) = (0, 0));
                 (self.tell)(News::Account(None));
@@ -273,6 +306,26 @@ impl Worker {
             Do::Stats => {
                 let _ = self.pull_stats(); // they are there, if not the newest
             }
+            Do::Unlock(passphrase) => match self.unlock(&passphrase) {
+                Ok(()) => {
+                    (self.tell)(News::Keys { there: true, here: true });
+                    self.look(true);
+                }
+                Err(e) => (self.tell)(News::WrongKeys(e.to_string())),
+            },
+            Do::Keys => match self.cloud.salts() {
+                Ok(salts) => (self.tell)(News::Keys { there: !salts.is_empty(), here: self.keys.is_some() }),
+                Err(e) => (self.tell)(News::WrongKeys(e.to_string())),
+            },
+            Do::ForgetKeys => match self.cloud.forget_salts() {
+                Ok(()) => {
+                    self.keep_keys(None);
+                    self.asked_keys = true;
+                    (self.tell)(News::Keys { there: false, here: false });
+                    self.look(true);
+                }
+                Err(e) => (self.tell)(News::WrongKeys(e.to_string())),
+            },
             Do::Forget(books, into) => {
                 if let Err(e) = self.forget(&books, into.as_ref()) {
                     let what = if into.is_some() { "merge" } else { "delete" };
@@ -466,7 +519,9 @@ impl Worker {
         self.push()?;
         self.pull_stats()?;
         shared?;
+        // Only now it is known what the cloud lacks.
         lock(&self.library).set(|s| s.synced_at = now());
+        self.share()?;
         Ok(count)
     }
 
@@ -552,12 +607,64 @@ impl Worker {
 
     /// Takes in the shelves and settings of the reader's other devices.
     fn get_shared(&mut self) -> Answer<()> {
-        let rows = match self.cloud.replicas() {
+        let kinds = {
+            let mut library = lock(&self.library);
+            library.name_imports();
+            crate::shared::kinds(library.settings())
+        };
+        if kinds.is_empty() {
+            return Ok(());
+        }
+        self.mind_secrets();
+        let rows = match self.cloud.replicas(&kinds) {
             // A server of the reader's own may be older than these.
             Err(Error::Other(e)) if e.contains("allowlist") => return Ok(()),
             rows => rows?,
         };
         self.merge_shared(rows);
+        self.mind_secrets();
+        if self.keys.is_none() && !self.asked_keys && lock(&self.library).settings().needs_keys() {
+            self.asked_keys = true;
+            (self.tell)(News::Locked { first: self.cloud.salts()?.is_empty() });
+        }
+        self.move_files();
+        Ok(())
+    }
+
+    /// The files of fonts, backgrounds and dictionaries follow their rows, up and down.
+    fn move_files(&mut self) {
+        let files = lock(&self.library).files_to_move();
+        for file in files {
+            if self.moved.insert(file.clone()) {
+                (self.moves)(file);
+            }
+        }
+    }
+
+    fn mind_secrets(&mut self) {
+        let mut library = lock(&self.library);
+        if let Some(keys) = &self.keys && library.settings().syncs("credentials") {
+            library.set_quietly(|s| s.mind_secrets(keys));
+        }
+    }
+
+    fn keep_keys(&mut self, keys: Option<Keys>) {
+        self.cloud.keep_keys(keys.as_ref());
+        self.keys = keys;
+    }
+
+    fn unlock(&mut self, passphrase: &str) -> Answer<()> {
+        let mut salts = self.cloud.salts()?;
+        if salts.is_empty() {
+            salts.push(self.cloud.new_salt()?);
+        }
+        let keys = Keys::of(passphrase, &salts);
+        // Any passphrase makes a key: only what is encrypted tells whether it is the one.
+        let sample = lock(&self.library).settings().sample();
+        if sample.is_some_and(|s| s["s"].as_str().is_some_and(|salt| keys.keys.contains_key(salt)) && keys.open(&s).is_none()) {
+            return Err(Error::Other("Incorrect passphrase. Please try again.".into()));
+        }
+        self.keep_keys(Some(keys));
         Ok(())
     }
 
@@ -571,6 +678,7 @@ impl Worker {
     /// Sends the shelves and settings changed here.
     fn share(&mut self) -> Answer<()> {
         let Some(user) = self.cloud.account().map(|a| a.id) else { return Ok(()) };
+        self.mind_secrets();
         let mut rows = Vec::new();
         lock(&self.library).set(|s| rows = s.replicas.unsent(&user));
         let name = |r: &Row| (r.replica_id.clone(), r.updated_at_ts.clone());
@@ -599,6 +707,14 @@ impl Worker {
         }
         lock(&self.library).set(|s| taken.iter().for_each(|row| s.replicas.sent(row)));
         self.merge_shared(kept);
+        for row in taken.iter().filter(|r| r.kind == crate::shared::FONT && !r.is_alive()) {
+            if let Some(files) = &row.manifest_jsonb {
+                self.cloud.delete_replica(&format!("{}/{}", row.kind, row.replica_id), files)?;
+            }
+        }
+        // Imported again, it goes up again.
+        self.moved.retain(|(of, up)| !(*up && taken.iter().any(|r| r.files_changed && of.ends_with(&r.replica_id))));
+        self.move_files();
         failed
     }
 
@@ -626,7 +742,11 @@ impl Worker {
         };
 
         let ask = here.is_none_or(|k| self.open[k].asked.is_none_or(|at| at.elapsed() > ASK_AGAIN));
-        let mut positions = if ask { self.cloud.positions(of)? } else { Vec::new() };
+        let (places, notes_too) = {
+            let library = lock(&self.library);
+            (library.settings().syncs("progress"), library.settings().syncs("note"))
+        };
+        let mut positions = if ask && places { self.cloud.positions(of)? } else { Vec::new() };
         positions.retain(|(hash, _)| {
             *hash == book.hash || lock(&self.library).book(hash).is_none_or(|b| b.deleted_at.is_none())
         });
@@ -665,7 +785,7 @@ impl Worker {
             }
         }
         let since = here.map_or(0, |k| self.open[k].since);
-        let (notes, latest) = if ask { self.cloud.notes(of, since)? } else { (Vec::new(), 0) };
+        let (notes, latest) = if ask && notes_too { self.cloud.notes(of, since)? } else { (Vec::new(), 0) };
         let news = open.config().merge_notes(notes);
         open.save().map_err(local)?;
         if let Some(open) = here.map(|k| &mut self.open[k]) {
@@ -692,7 +812,7 @@ impl Worker {
             if config.sync.view && config.location.is_some() && !(moves && is_open) {
                 config.updated_at = now().max(config.updated_at + 1);
             }
-            (config.notes_to_push(), (config.position_to_push() && !(moves && is_open)).then(|| config.clone()))
+            (if notes_too { config.notes_to_push() } else { Vec::new() }, (places && config.position_to_push() && !(moves && is_open)).then(|| config.clone()))
         };
         if !notes.is_empty() {
             let kept = self.cloud.push_notes(of, &notes)?;
@@ -718,7 +838,10 @@ impl Worker {
             }
         }
         open.save().map_err(local)?;
-        let left = open.config().needs_push();
+        let left = {
+            let config = open.config();
+            places && config.position_to_push() || notes_too && !config.notes_to_push().is_empty()
+        };
         lock(&self.library).update(&book.hash, |b| b.unsynced = left);
         if left {
             let _ = self.asks.send(Do::Changed);
@@ -745,7 +868,31 @@ impl Transfers {
         }
     }
 
+    /// The files of a font, a background or a dictionary.
+    fn transfer_files(&self, of: &str, up: bool) {
+        let Some((name, files)) = lock(&self.library).files_of(of) else { return };
+        let moved = if up {
+            self.cloud.upload_files(of, &files, &|_, _| {}).map(|list| lock(&self.library).files_went(of, list))
+        } else {
+            self.cloud.download_files(of, &files, &|_, _| {}).map(|()| {
+                if of.starts_with(crate::shared::FONT) {
+                    files.iter().for_each(|f| drop(crate::fonts::add(&f.path)));
+                }
+                lock(&self.library).files_came(of);
+            })
+        };
+        self.moving.lock().unwrap().remove(&(of.to_owned(), up));
+        match moved {
+            Ok(()) if up => drop(self.asks.send(Do::Changed)),
+            Ok(()) => (self.tell)(News::File(of.to_owned())),
+            Err(e) => (self.tell)(News::Failed(format!("{name}: {e}"))),
+        }
+    }
+
     fn transfer(&self, hash: &str, up: bool) {
+        if hash.contains('/') {
+            return self.transfer_files(hash, up);
+        }
         let (book, dir) = {
             let library = lock(&self.library);
             let Some(book) = library.book(hash) else { return };
