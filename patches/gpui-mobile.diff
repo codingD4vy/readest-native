@@ -478,6 +478,21 @@
          });
          send_touch(&window, 1, 200.);
          send_touch(&window, 0, 200.);
+--- gpui-mobile/src/fling_guard.rs
++++ gpui-mobile/src/fling_guard.rs
+@@ -28,9 +28,9 @@
+ //!
+ //! The recognizer's momentum is not visible from the platform, so the guard
+ //! estimates it: momentum can only follow the release of a contact that
+-//! panned, and no fling in either physics outlives [`MOMENTUM_WINDOW`]. What
+-//! the guard cannot restore is the catching contact's no-tap rule: a contact
+-//! that stops a fling and lifts without moving is an ordinary tap here.
++//! panned, and no fling in either physics outlives [`MOMENTUM_WINDOW`]. The
++//! recognizer keeps the catching contact's no-tap rule for the contact that
++//! follows a cancelled catch at once (`TouchGestureRecognizer::stopped`).
+ //!
+ //! Main thread only, like everything in GPUI.
+ 
 --- gpui-mobile/src/lib.rs
 +++ gpui-mobile/src/lib.rs
 @@ -84,6 +84,8 @@

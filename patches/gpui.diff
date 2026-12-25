@@ -174,7 +174,28 @@
                      text.clone(),
 --- gpui/src/gestures.rs
 +++ gpui/src/gestures.rs
-@@ -627,7 +627,7 @@
+@@ -531,6 +531,11 @@
+     state: TouchGestureState,
+     momentum: Option<Momentum>,
+     last_tap: Option<CompletedTap>,
++    /// When a contact that caught a fling was cancelled: the phones' `FlingGuard` begins and
++    /// cancels one just before the finger's own, which then only stops the fling, too.
++    stopped: Option<Instant>,
++    /// The contact that is down is that one.
++    stops: bool,
+ }
+ 
+ /// A semantic event recognized from raw touches, ready to dispatch through
+@@ -620,6 +625,8 @@
+             state: TouchGestureState::Idle,
+             momentum: None,
+             last_tap: None,
++            stopped: None,
++            stops: false,
+         }
+     }
+ 
+@@ -627,7 +634,7 @@
          &mut self,
          event: &TouchEvent,
      ) -> SmallVec<[RecognizedTouchGesture; 2]> {
@@ -183,7 +204,50 @@
      }
  
      fn handle_event_at(
-@@ -953,6 +953,13 @@
+@@ -638,6 +645,12 @@
+         let mut recognized = SmallVec::new();
+         match event.phase {
+             TouchPhase::Started => {
++                if matches!(self.state, TouchGestureState::Idle) {
++                    self.stops = self
++                        .stopped
++                        .take()
++                        .is_some_and(|at| now.duration_since(at) < Duration::from_millis(50));
++                }
+                 let caught_fling = if let Some(momentum) = self.momentum.take() {
+                     recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
+                         momentum.position,
+@@ -788,6 +801,7 @@
+                 other => self.state = other,
+             },
+             TouchPhase::Ended => match mem::replace(&mut self.state, TouchGestureState::Idle) {
++                TouchGestureState::Pending { touch, .. } if touch.id == event.id && self.stops => {}
+                 TouchGestureState::Pending { touch, .. } if touch.id == event.id => {
+                     let tap_count = match &self.last_tap {
+                         Some(tap)
+@@ -909,7 +923,11 @@
+                 }
+                 other => self.state = other,
+             },
+-            TouchPhase::Cancelled => match mem::replace(&mut self.state, TouchGestureState::Idle) {
++            TouchPhase::Cancelled => {
++                if matches!(&self.state, TouchGestureState::Caught(touch) if touch.id == event.id) {
++                    self.stopped = Some(now);
++                }
++                match mem::replace(&mut self.state, TouchGestureState::Idle) {
+                 TouchGestureState::Pending { touch, .. } if touch.id == event.id => {}
+                 TouchGestureState::Panning { touch, .. } | TouchGestureState::Caught(touch)
+                     if touch.id == event.id =>
+@@ -935,7 +953,7 @@
+                     }));
+                 }
+                 other => self.state = other,
+-            },
++            }}
+         }
+         recognized
+     }
+@@ -953,6 +971,13 @@
          Some((touch.id, deadline.saturating_duration_since(Instant::now())))
      }
  
@@ -197,7 +261,7 @@
      pub(crate) fn offer_long_press(&mut self, id: TouchId) -> Option<RecognizedTouchGesture> {
          let TouchGestureState::Pending {
              touch,
-@@ -1023,6 +1030,10 @@
+@@ -1023,6 +1048,10 @@
          };
      }
  
@@ -208,7 +272,7 @@
      pub(crate) fn has_momentum(&self) -> bool {
          self.momentum.is_some()
      }
-@@ -1030,8 +1041,8 @@
+@@ -1030,8 +1059,8 @@
      /// Advances post-fling momentum by one frame, returning the scroll step
      /// to dispatch, or `None` when no momentum is in progress. The final step
      /// carries [`TouchPhase::Ended`] to close the synthetic scroll stream.
@@ -219,7 +283,7 @@
      }
  
      fn tick_momentum_at(&mut self, now: Instant) -> Option<RecognizedTouchGesture> {
-@@ -1081,6 +1092,16 @@
+@@ -1081,6 +1110,16 @@
      }
  }
  
@@ -236,6 +300,38 @@
  /// Estimates the velocity a touch had at its newest sample.
  #[derive(Default)]
  struct VelocityTracker {
+@@ -1829,6 +1868,31 @@
+     }
+ 
+     #[test]
++    fn a_touch_right_after_a_cancelled_catch_never_taps() {
++        let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
++        let now = Instant::now();
++        let mut at = |id, phase, y, ms| {
++            recognizer.handle_event_at(&touch_event(TouchId(id), phase, 100., y), now + Duration::from_millis(ms))
++        };
++        let taps = |gestures: &[RecognizedTouchGesture]| {
++            gestures.iter().any(|g| matches!(g, RecognizedTouchGesture::Tap { .. }))
++        };
++        at(1, TouchPhase::Started, 300., 0);
++        for step in 1..=3 {
++            at(1, TouchPhase::Moved, 300. - step as f32 * 33., step * 16);
++        }
++        at(1, TouchPhase::Ended, 200., 64);
++        // As the guard has it: one that is cancelled, and then the finger.
++        at(2, TouchPhase::Started, 200., 200);
++        at(2, TouchPhase::Cancelled, 200., 200);
++        at(3, TouchPhase::Started, 200., 200);
++        assert!(!taps(&at(3, TouchPhase::Ended, 200., 260)));
++        // The next one is a tap again.
++        at(4, TouchPhase::Started, 200., 500);
++        assert!(taps(&at(4, TouchPhase::Ended, 200., 560)));
++    }
++
++    #[test]
+     fn catching_a_fling_takes_the_axis_from_the_new_touch() {
+         let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
+         let now = Instant::now();
 --- gpui/src/text_system/line_layout.rs
 +++ gpui/src/text_system/line_layout.rs
 @@ -448,7 +448,8 @@
