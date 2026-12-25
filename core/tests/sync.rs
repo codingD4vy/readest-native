@@ -4,6 +4,7 @@ use readest_core::{
     bookshelves, replica::CustomTheme,
     library::{self, Library, Shared, lock},
     pdf::{By, Pdf},
+    proofread::Rule,
     reader::{self, Ask, Page, Tell},
     section::Image,
     stats::{Read, Speed},
@@ -326,6 +327,41 @@ fn two_devices_keep_the_same_library() {
     eventually("the deletion to be sent", || all_sent(&b));
     a.synced();
     assert_eq!(shelves(&a).len(), 5);
+
+    // Words replaced in every book go with the settings, those of one book with its place; changes on both meet.
+    let rule = |scope: &str, pattern: &str| Rule { scope: scope.into(), pattern: pattern.into(), replacement: "x".into(), ..Default::default() };
+    let kept: Vec<_> = [&a, &b].map(|d| lock(&d.library).open_book(&hash).unwrap()).into();
+    let rules = |d: &Device| lock(&d.library).rules(&hash).into_iter().map(|r| (r.pattern, r.enabled)).collect::<Vec<_>>();
+    let id = |d: &Device, pattern: &str| lock(&d.library).rules(&hash).into_iter().find(|r| r.pattern == pattern).unwrap().id;
+    let send = |d: &Device| {
+        d.sync.ask(Do::Changed);
+        eventually("the rules to be sent", || all_sent(d) && !lock(&d.library).book(&hash).unwrap().unsynced);
+    };
+    let get = |d: &Device| {
+        d.synced();
+        d.sync.ask(Do::Opened(hash.clone(), mpsc::channel().0));
+        d.sync.ask(Do::Closed(hash.clone()));
+        d.synced();
+    };
+    lock(&a.library).add_rule(&hash, rule("library", "everywhere"));
+    lock(&a.library).add_rule(&hash, rule("book", "here"));
+    lock(&a.library).set(|s| s.custom_highlight_colors = [("red".to_owned(), "#ff0000".to_owned())].into());
+    send(&a);
+    get(&b);
+    assert_eq!(rules(&b), [("everywhere".into(), true), ("here".into(), true)]);
+    assert_eq!(lock(&b.library).settings().custom_highlight_colors["red"], "#ff0000");
+    let (everywhere, here) = (id(&b, "everywhere"), id(&b, "here"));
+    lock(&b.library).change_rule(&hash, &everywhere, |r| r.enabled = false);
+    lock(&b.library).change_rule(&hash, &here, |r| r.deleted_at = Some(library::now()));
+    lock(&a.library).add_rule(&hash, rule("book", "there"));
+    for d in [&b, &a] {
+        send(d);
+    }
+    for d in [&a, &b] {
+        get(d);
+        assert_eq!(rules(d), [("everywhere".into(), false), ("there".into(), true)]);
+    }
+    drop(kept);
 
     // What was read on one is in the statistics of the other; deleted there, it is gone from the first.
     let totals = |d: &Device| {

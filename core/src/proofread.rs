@@ -11,6 +11,7 @@ use blitz_html::HtmlDocument;
 use fancy_regex::Regex;
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::ops::Range;
 
 /// Readest's `ProofreadRule`.
@@ -22,7 +23,9 @@ pub struct Rule {
     pub scope: String,
     pub pattern: String,
     pub replacement: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cfi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub section_href: Option<String>,
     pub enabled: bool,
     pub is_regex: bool,
@@ -34,6 +37,7 @@ pub struct Rule {
     #[serde(rename = "onlyForTTS")]
     pub only_for_tts: bool,
     pub updated_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<u64>,
 }
 
@@ -56,6 +60,20 @@ fn is_unspaced(c: char) -> bool {
 }
 
 impl Rule {
+    /// One without an id has it from what it says, so that it is the same one on every device.
+    fn named(mut self) -> Self {
+        if self.id.is_empty() {
+            let flags = if self.is_regex { "r" } else { "" };
+            let key = if self.scope == "selection" {
+                ["selection", self.section_href.as_deref().unwrap_or(""), self.cfi.as_deref().unwrap_or(""), flags, &self.pattern].join(" ")
+            } else {
+                [self.scope.as_str(), flags, &self.pattern].join(" ")
+            };
+            self.id = format!("ph-{}", Md5::digest(key).iter().map(|b| format!("{b:02x}")).collect::<String>());
+        }
+        self
+    }
+
     /// Whether it can be used. A pattern of the reader's own may be none.
     pub fn is_valid(&self) -> bool {
         !self.pattern.trim().is_empty() && self.regex().is_some()
@@ -115,9 +133,29 @@ impl Rule {
     }
 }
 
+/// Rules in use, those of one place first and every book's last.
+fn in_turn(rules: &[Rule], for_tts: bool) -> impl Iterator<Item = &Rule> {
+    let of = move |scope| rules.iter().filter(move |r| r.scope == scope && r.enabled && r.only_for_tts == for_tts && !r.pattern.trim().is_empty());
+    ["selection", "book", "library"].into_iter().flat_map(of)
+}
+
+/// Two devices' rules of a book: of one that both have, what was changed later (utils/proofread.ts).
+pub(crate) fn merge(ours: &[Rule], theirs: Vec<Rule>) -> Vec<Rule> {
+    let mut all: Vec<Rule> = ours.iter().cloned().map(Rule::named).collect();
+    for theirs in theirs.into_iter().map(Rule::named) {
+        match all.iter_mut().find(|r| r.id == theirs.id) {
+            Some(r) => if theirs.updated_at > r.updated_at || theirs.deleted_at > r.deleted_at {
+                *r = Rule { cfi: theirs.cfi.or(r.cfi.take()), section_href: theirs.section_href.or(r.section_href.take()), deleted_at: theirs.deleted_at.or(r.deleted_at), ..theirs };
+            },
+            None => all.push(theirs),
+        }
+    }
+    all
+}
+
 /// Changes the texts of a chapter before it is laid out.
 pub fn apply(doc: &mut HtmlDocument, rules: &[Rule], section: usize) {
-    for rule in rules.iter().filter(|r| r.enabled && !r.only_for_tts && !r.pattern.trim().is_empty()) {
+    for rule in in_turn(rules, false) {
         let Some(regex) = rule.regex() else { continue };
         if rule.scope == "selection" {
             let Some(own) = rule.cfi.as_deref().filter(|c| cfi::section(c) == Some(section)) else { continue };
@@ -143,43 +181,52 @@ pub fn apply(doc: &mut HtmlDocument, rules: &[Rule], section: usize) {
 
 /// What is said for a text, by the rules that are only for that.
 pub fn said(rules: &[Rule], text: &str) -> String {
-    rules.iter().filter(|r| r.enabled && r.only_for_tts && !r.pattern.trim().is_empty()).fold(text.to_owned(), |text, r| r.regex().and_then(|x| r.change(&x, &text)).unwrap_or(text))
+    in_turn(rules, true).fold(text.to_owned(), |text, r| r.regex().and_then(|x| r.change(&x, &text)).unwrap_or(text))
 }
 
-const RULES: &str = "proofreadRules";
+pub(crate) const RULES: &str = "proofreadRules";
+
+/// A book's own rules, as its config has them. Every book's are the library's.
+pub(crate) fn own(rules: Value) -> Vec<Rule> {
+    let mut all: Vec<Rule> = serde_json::from_value(rules).unwrap_or_default();
+    all.retain(|r| r.scope != "library");
+    all
+}
 
 impl Library {
     /// The rules for a book that is open: every book's, and its own.
     pub fn rules(&self, hash: &str) -> Vec<Rule> {
-        let mut all: Vec<Rule> = self.settings().proofread_rules.iter().chain(&self.own_rules(hash)).filter(|r| r.deleted_at.is_none()).cloned().collect();
+        let own = self.own_rules(hash);
+        // Early versions of Readest kept a book's among everyone's, too.
+        let of_all = self.settings().proofread_rules.iter().filter(|r| own.iter().all(|o| o.id != r.id));
+        let mut all: Vec<Rule> = of_all.chain(&own).filter(|r| r.deleted_at.is_none()).cloned().collect();
         all.sort_by(|a, b| a.order.total_cmp(&b.order));
         all
     }
 
     fn own_rules(&self, hash: &str) -> Vec<Rule> {
-        self.of_book(hash, RULES).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+        self.of_book(hash, RULES).map(own).unwrap_or_default()
     }
 
-    /// Changes them. One that is deleted is still known, so that other devices delete it, too.
+    /// Changes them. One of a book's that is deleted is still known, so that other devices delete it, too.
     fn change_rules(&mut self, hash: &str, of_all: bool, change: impl FnOnce(&mut Vec<Rule>)) {
         if of_all {
-            self.set(|s| change(&mut s.proofread_rules));
+            self.set(|s| {
+                change(&mut s.proofread_rules);
+                s.proofread_rules.retain(|r| r.deleted_at.is_none());
+            });
         } else {
             let mut rules = self.own_rules(hash);
             change(&mut rules);
             self.set_of_book(hash, RULES, serde_json::to_value(rules).unwrap_or_default());
+            self.travels(hash);
         }
     }
 
     pub fn add_rule(&mut self, hash: &str, mut rule: Rule) {
         rule.updated_at = now();
         if rule.id.is_empty() {
-            rule.id = if rule.scope == "selection" {
-                crate::library::id()
-            } else {
-                let key = [rule.scope.as_str(), if rule.is_regex { "r" } else { "" }, &rule.pattern].join(" ");
-                format!("ph-{}", Md5::digest(key).iter().map(|b| format!("{b:02x}")).collect::<String>())
-            };
+            rule = if rule.scope == "selection" { Rule { id: crate::library::id(), ..rule } } else { rule.named() };
         }
         self.change_rules(hash, rule.scope == "library", |all| {
             let same = |r: &&mut Rule| r.deleted_at.is_none() && r.pattern == rule.pattern && r.is_regex == rule.is_regex && r.scope != "selection";
@@ -230,6 +277,13 @@ mod tests {
         assert!(!Rule { is_regex: true, ..rule("(", "") }.is_valid() && !rule(" ", "x").is_valid());
         let aloud = Rule { only_for_tts: true, ..rule("Mr", "Mister") };
         assert_eq!((said(&[aloud], "Mr X"), said(&[rule("Mr", "Mister")], "Mr X")), ("Mister X".into(), "Mr X".into()));
+    }
+
+    #[test]
+    fn rules_of_two_devices_are_merged() {
+        let at = |pattern: &str, updated_at, deleted_at| Rule { updated_at, deleted_at, ..rule(pattern, "x") };
+        let all = merge(&[at("a", 5, None), at("b", 1, None), at("c", 2, Some(2))], vec![at("a", 4, None), at("b", 3, Some(3)), at("c", 1, None), at("d", 1, None)]);
+        assert_eq!(all.iter().map(|r| (&*r.pattern, r.updated_at, r.deleted_at)).collect::<Vec<_>>(), [("a", 5, None), ("b", 3, Some(3)), ("c", 2, Some(2)), ("d", 1, None)]);
     }
 
     #[test]

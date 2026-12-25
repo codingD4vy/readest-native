@@ -5,10 +5,10 @@
 //!   settings.json
 //!   Books/HASH/    book.epub or .pdf, cover.png as the cloud has it, cover.jpg small, config.json
 
-use crate::{Result, cfi, dictionary::{Dictionaries, Imported}, epub, fonts::CustomFont, formats, pdf};
+use crate::{Result, cfi, dictionary::{Dictionaries, Imported}, epub, fonts::CustomFont, formats, pdf, proofread};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
-use crate::replica::Replicas;
+use crate::replica::{Replicas, Row};
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
@@ -271,6 +271,8 @@ pub struct Synced {
     pub configs: Vec<u64>,
     /// `changed_at` of each note.
     pub notes: HashMap<String, u64>,
+    /// Of the settings that go with the place, some are others here than there.
+    pub view: bool,
 }
 
 impl Synced {
@@ -290,7 +292,7 @@ impl Config {
     }
 
     pub fn position_to_push(&self) -> bool {
-        self.location.is_some() && self.updated_at != 0 && !self.sync.configs.contains(&self.updated_at)
+        self.location.is_some() && self.updated_at != 0 && (self.sync.view || !self.sync.configs.contains(&self.updated_at))
     }
 
     pub fn needs_push(&self) -> bool {
@@ -302,6 +304,41 @@ impl Config {
         self.location = theirs.location.clone();
         self.progress = theirs.progress.or(self.progress);
         self.updated_at = theirs.updated_at;
+    }
+
+    /// Takes in what goes with a book from device to device of its settings: words replaced, its pages
+    /// in print, and its own CSS (Readest's useProgressSync.ts). True if any was new.
+    pub fn merge_view(&mut self, theirs: &Config) -> bool {
+        let view = |c: &Config| c.rest.get(OWN).and_then(Value::as_object).cloned().unwrap_or_default();
+        let (before, theirs, later) = (view(self), view(theirs), theirs.updated_at > self.updated_at);
+        let mut own = before.clone();
+        let rules = |v: &Map<String, Value>| v.get(proofread::RULES).cloned().map(proofread::own).unwrap_or_default();
+        let (ours, others) = (rules(&before), rules(&theirs));
+        let all = proofread::merge(&ours, others.clone());
+        self.sync.view |= all.iter().any(|r| !others.contains(r));
+        if all != ours {
+            own.insert(proofread::RULES.into(), serde_json::to_value(all).unwrap_or_default());
+        }
+        let number = |v: &Map<String, Value>, key: &str| v.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+        let (pages, css) = ("referencePageCount", "userStylesheetsUpdatedAt");
+        if number(&theirs, pages) > 0.0 && (later || number(&own, pages) <= 0.0) {
+            own.insert(pages.into(), theirs[pages].clone());
+        }
+        self.sync.view |= number(&own, pages) != number(&theirs, pages) || number(&own, css) > number(&theirs, css);
+        if number(&theirs, css) > number(&own, css) {
+            for key in ["userStylesheet", "userUIStylesheet", css] {
+                // Without its own, it has everyone's.
+                match theirs.get(key) {
+                    Some(v) => drop(own.insert(key.into(), v.clone())),
+                    None => drop(own.remove(key)),
+                }
+            }
+        }
+        let new = own != before;
+        if new {
+            self.rest.insert(OWN.into(), own.into());
+        }
+        new
     }
 
     /// Takes in notes from the cloud: the latest change to each wins, and a tie goes to a deletion.
@@ -782,7 +819,7 @@ pub(crate) const VIEW_KEYS: [&[&str]; 2] = [VIEW, BOOK];
 
 const OWN: &str = "viewSettings";
 
-fn fields(settings: &Settings) -> Map<String, Value> {
+pub(crate) fn fields(settings: &Settings) -> Map<String, Value> {
     // By way of text, so that 0.6 is 0.6.
     let text = serde_json::to_string(&Settings { replicas: Replicas::default(), ..settings.clone() });
     text.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
@@ -923,8 +960,20 @@ impl Library {
         let before = self.settings.clone();
         change(&mut self.settings);
         if self.settings != before {
+            self.settings.note_shared(&before);
             self.save(Save::Settings(self.settings.clone()));
         }
+    }
+
+    /// Takes in what the cloud has of the shelves and settings. True if any was new.
+    pub fn merge_rows(&mut self, rows: Vec<Row>) -> bool {
+        let before = self.settings.clone();
+        self.settings.take_rows(rows);
+        let new = self.settings.replicas.rows != before.replicas.rows;
+        if self.settings != before {
+            self.save(Save::Settings(self.settings.clone()));
+        }
+        new
     }
 
     /// The settings in force while a book is open: its own, and for the rest everyone's.
@@ -965,6 +1014,14 @@ impl Library {
         self.save(Save::Config(open));
     }
 
+    /// Something of a book's settings that other devices take over was changed.
+    pub(crate) fn travels(&mut self, hash: &str) {
+        let Some(open) = self.open.get(hash).cloned() else { return };
+        open.config().sync.view = true;
+        self.save(Save::Config(open));
+        self.update(hash, |b| b.unsynced = true);
+    }
+
     /// Changes settings while a book is open: for all books, or for that one if the reader said so
     /// or if it is a thing of one book, as its zoom.
     pub fn set_in(&mut self, hash: Option<&str>, change: impl FnOnce(&mut Settings)) {
@@ -978,7 +1035,13 @@ impl Library {
         let (was, mut all) = (fields(&before), fields(&self.settings));
         let mut config = open.config();
         let mut own = config.rest.get(OWN).and_then(Value::as_object).cloned().unwrap_or_default();
+        let mut travels = false;
         for (key, value) in fields(&after).into_iter().filter(|(k, v)| was.get(k) != Some(v)) {
+            travels |= key == "referencePageCount";
+            if key == "userStylesheet" && !before.is_global {
+                own.insert("userStylesheetsUpdatedAt".into(), now().into());
+                travels = true;
+            }
             if !BOOK.contains(&key.as_str()) && (before.is_global || !VIEW.contains(&key.as_str())) {
                 all.insert(key.clone(), value.clone());
             }
@@ -991,6 +1054,9 @@ impl Library {
         self.save(Save::Config(open));
         if let Ok(settings) = serde_json::from_value::<Settings>(Value::Object(all)) {
             self.set(|s| *s = Settings { replicas: after.replicas, ..settings });
+        }
+        if travels && let Some(hash) = hash {
+            self.travels(hash);
         }
     }
 

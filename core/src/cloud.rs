@@ -526,6 +526,9 @@ impl Cloud {
         if let Some(place) = config.rest.get("rsvpPosition") {
             row["rsvpPosition"] = place.clone();
         }
+        if let Some(view) = config.rest.get("viewSettings").filter(|v| v.is_object()) {
+            row["viewSettings"] = view.clone();
+        }
         let answer = self.call("POST", "sync", Some(&json!({ "books": [], "configs": [row], "notes": [] })))?;
         Ok(answer["configs"].as_array().into_iter().flatten().filter_map(|r| position(parse(r)?)).collect())
     }

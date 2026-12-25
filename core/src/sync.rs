@@ -550,7 +550,7 @@ impl Worker {
         Ok(())
     }
 
-    /// Takes in the shelves and custom themes of the reader's other devices.
+    /// Takes in the shelves and settings of the reader's other devices.
     fn get_shared(&mut self) -> Answer<()> {
         let rows = match self.cloud.replicas() {
             // A server of the reader's own may be older than these.
@@ -562,18 +562,13 @@ impl Worker {
     }
 
     fn merge_shared(&self, rows: Vec<Row>) {
-        let mut changed = false;
-        lock(&self.library).set(|s| {
-            let before = s.replicas.rows.clone();
-            s.replicas.merge(rows);
-            changed = s.replicas.rows != before;
-        });
+        let changed = lock(&self.library).merge_rows(rows);
         if changed {
             (self.tell)(News::Shelf);
         }
     }
 
-    /// Sends the shelves and custom themes changed here.
+    /// Sends the shelves and settings changed here.
     fn share(&mut self) -> Answer<()> {
         let Some(user) = self.cloud.account().map(|a| a.id) else { return Ok(()) };
         let mut rows = Vec::new();
@@ -636,6 +631,11 @@ impl Worker {
             *hash == book.hash || lock(&self.library).book(hash).is_none_or(|b| b.deleted_at.is_none())
         });
         let (mut place, mut fraction) = (None, None);
+        // Of this very file, or else of another edition.
+        let view = positions.iter().find(|(hash, _)| *hash == book.hash).or(positions.first()).map(|p| p.1.clone());
+        if view.is_some_and(|theirs| open.config().merge_view(&theirs)) {
+            (self.tell)(News::Shelf);
+        }
         {
             let mut config = open.config();
             for (hash, theirs) in positions {
@@ -687,7 +687,11 @@ impl Worker {
         }
 
         let (notes, position) = {
-            let config = open.config();
+            let mut config = open.config();
+            // The cloud takes only what is later than what it has.
+            if config.sync.view && config.location.is_some() && !(moves && is_open) {
+                config.updated_at = now().max(config.updated_at + 1);
+            }
             (config.notes_to_push(), (config.position_to_push() && !(moves && is_open)).then(|| config.clone()))
         };
         if !notes.is_empty() {
@@ -710,6 +714,7 @@ impl Worker {
                 let _ = self.asks.send(Do::Changed);
             } else {
                 config.sync.saw(sent.updated_at);
+                config.sync.view &= config.rest.get("viewSettings") != sent.rest.get("viewSettings");
             }
         }
         open.save().map_err(local)?;

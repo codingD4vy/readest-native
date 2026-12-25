@@ -15,6 +15,7 @@ use readest_core::{
     proofread::Rule,
     reader::{Ask, Spot},
     section::Rect,
+    sync::Do,
 };
 
 /// A replacement for what is selected, being written.
@@ -117,12 +118,14 @@ impl Readest {
         let Some(hash) = self.reader.as_ref().map(|r| r.book.hash.clone()) else { return };
         lock(&self.library).add_rule(&hash, rule);
         self.rules_changed();
+        self.sync.ask(Do::Changed);
     }
 
     fn change_rule(&mut self, id: &str, change: impl Fn(&mut Rule)) {
         let Some(hash) = self.reader.as_ref().map(|r| r.book.hash.clone()) else { return };
         lock(&self.library).change_rule(&hash, id, change);
         self.rules_changed();
+        self.sync.ask(Do::Changed);
     }
 
     /// The page is laid out by the rules there are now.

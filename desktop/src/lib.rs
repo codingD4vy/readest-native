@@ -68,6 +68,7 @@ use gpui::{
 use readest_core::{
     cloud::Account,
     library::{self, Library, Settings, Shared, lock},
+    replica::SINGLETON,
     sync::{Do, News, Sync},
 };
 use std::{
@@ -346,11 +347,16 @@ impl Readest {
         let mut library = lock(&self.library);
         // Whether the sidebar is there is each window's own affair.
         let side = self.settings.is_side_bar_visible;
+        let shared = |l: &Library| (l.settings().replicas.rows.get(SINGLETON).map(|r| r.updated_at_ts.clone()), hash.and_then(|h| l.book(h)).is_some_and(|b| b.unsynced));
+        let before = shared(&library);
         library.set_in(hash, |s| {
             s.is_side_bar_visible = side;
             change(s);
         });
         self.settings = library.settings_in(hash);
+        if shared(&library) != before {
+            self.sync.ask(Do::Changed);
+        }
         (self.shelf.stale, self.changed) = (true, true);
     }
 
@@ -402,7 +408,7 @@ impl Readest {
                 if !self.alone {
                     self.shelf.changed(&self.library, cx);
                 }
-                self.reset();
+                self.rules_changed();
             }
             News::Cover(hash) => self.shelf.cover(&self.library, hash, cx),
             News::Synced(_) => self.reset(),
