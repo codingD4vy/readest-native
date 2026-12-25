@@ -20,6 +20,7 @@ fn main() {
     let (paper, ink) = if dark { ([0x22; 3], [0xe0; 3]) } else { ([255; 3], [0x17; 3]) };
     let style = PageStyle { width, height, scale, paper, ink, link: [0, 0x66, 0xcc], dark, settings };
 
+    let again = style.clone();
     let t = Instant::now();
     readest_core::fonts::warm();
     println!("fonts {:?}", t.elapsed());
@@ -59,6 +60,13 @@ fn main() {
     }
     if let Some(zoom) = value("zoom") {
         page = ask("zoomed", Ask::Zoom(zoom.parse().unwrap(), None)).unwrap();
+    }
+    if let Some(size) = value("then") {
+        for n in 0..3 {
+            let mut style = again.clone();
+            style.settings.default_font_size = size.parse::<f32>().unwrap() + n as f32;
+            page = ask("another size", Ask::Style(Box::new(style))).unwrap();
+        }
     }
     for _ in 0..value("turns").map_or(0, |n| n.parse().unwrap()) {
         page = ask("turned", Ask::Turn(1)).unwrap_or(page);

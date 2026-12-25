@@ -52,10 +52,21 @@ pub struct CustomFont {
     pub rest: Map<String, Value>,
 }
 
+/// What books are written in, and the signs all of it shares.
+const SCRIPTS: [&[u8; 4]; 30] = [
+    b"Zyyy", b"Zinh", b"Latn", b"Grek", b"Cyrl", b"Armn", b"Geor", b"Hebr", b"Arab", b"Syrc", b"Deva", b"Beng", b"Guru", b"Gujr", b"Orya", b"Taml",
+    b"Telu", b"Knda", b"Mlym", b"Sinh", b"Thai", b"Laoo", b"Tibt", b"Mymr", b"Khmr", b"Ethi", b"Hani", b"Hira", b"Kana", b"Hang",
+];
+
 /// The system's take tens of ms to list, so they are listed once. Ask for them as the app starts, on
 /// some thread, and the first book opens faster.
 static FONTS: LazyLock<(Mutex<FontContext>, Vec<String>)> = LazyLock::new(|| {
     let mut fonts = FontContext::default();
+    // What has the letters a font lacks is only remembered for text of no language, and is looked for again
+    // with every paragraph otherwise: a third of a millisecond each time. So it is asked for here.
+    for script in SCRIPTS {
+        let _ = fonts.collection.fallback_families(parley::fontique::Script::from_bytes(*script)).count();
+    }
     let mut names: Vec<_> = fonts.collection.family_names().filter(|n| !n.starts_with('.')).map(str::to_owned).collect();
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup();

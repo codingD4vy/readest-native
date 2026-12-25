@@ -20,6 +20,7 @@ use blitz_traits::{
     net::{NetHandler, NetProvider, Request},
     shell::{ColorScheme, Viewport},
 };
+use rayon::prelude::*;
 use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex}};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -71,6 +72,17 @@ struct Files {
     book: Arc<Book>,
     style: PageStyle,
     width: f32,
+    /// What a chapter asks for as it is read, unpacked together after it: some have thousands of small pictures.
+    asked: Mutex<Option<Vec<Asked>>>,
+}
+
+type Asked = (String, Vec<u8>, Box<dyn NetHandler>);
+
+impl Files {
+    fn unpack(&self) {
+        let asked = self.asked.lock().unwrap().take().unwrap_or_default();
+        asked.into_par_iter().for_each(|(url, bytes, handler)| handler.bytes(url, bytes.into()));
+    }
 }
 
 const ORIGIN: &str = "epub://book/";
@@ -104,7 +116,13 @@ impl NetProvider for Files {
                 };
                 handler.bytes(url, bytes.into());
             }
-            Ok(bytes) => handler.bytes(url, bytes.into()),
+            Ok(bytes) => {
+                if let Some(asked) = &mut *self.asked.lock().unwrap() {
+                    asked.push((url, bytes, handler));
+                } else {
+                    handler.bytes(url, bytes.into());
+                }
+            }
             Err(e) => handler.error(url, e),
         }
     }
@@ -288,6 +306,7 @@ impl Section {
         let item = &book.spine[index];
         let source = style::dress(source, &style::sheet(style, g), style, g.text_width);
         let size = |v: f32| (v * style.scale).round() as u32;
+        let files = Arc::new(Files { book: book.clone(), style: style.clone(), width: g.text_width, asked: Mutex::new(Some(Vec::new())) });
         let config = DocumentConfig {
             viewport: Some(Viewport::new(
                 size(g.tile),
@@ -296,7 +315,7 @@ impl Section {
                 if style.dark { ColorScheme::Dark } else { ColorScheme::Light },
             )),
             base_url: Some(format!("{ORIGIN}{}", item.path)),
-            net_provider: Some(Arc::new(Files { book: book.clone(), style: style.clone(), width: g.text_width })),
+            net_provider: Some(files.clone()),
             font_ctx: Some(fonts.clone()),
             style_threading: StyleThreading::Sequential,
             hyphenate: hyphenate(&source, book),
@@ -307,6 +326,7 @@ impl Section {
         } else {
             HtmlDocument::from_html(&source, config)
         };
+        files.unpack();
         doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(&style::frame(g)));
         embed_pictures(&mut doc, book);
         crate::proofread::apply(&mut doc, &style.settings.proofread_rules, index);

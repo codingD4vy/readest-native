@@ -8,7 +8,7 @@ description = "Opens, lays out, paints and annotates EPUBs and PDFs with no brow
 
 [dependencies]
 minijinja = { version = "2", default-features = false, features = ["builtins", "macros", "serde"] }
-blitz-dom = { path = "../vendor/blitz/packages/blitz-dom", default-features = false, features = ["floats", "svg", "woff", "system-fonts"] }
+blitz-dom = { path = "../vendor/blitz/packages/blitz-dom", default-features = false, features = ["floats", "svg", "woff", "system-fonts", "parallel-construct"] }
 blitz-html = { path = "../vendor/blitz/packages/blitz-html", default-features = false }
 blitz-paint = { path = "../vendor/blitz/packages/blitz-paint", default-features = false, features = ["svg"] }
 blitz-traits = { path = "../vendor/blitz/packages/blitz-traits", default-features = false }
@@ -31,6 +31,7 @@ memmap2 = "0.9"
 peniko = "0.6"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 percent-encoding = "2"
+rayon = "1"
 regex = "1"
 fancy-regex = "0.14"
 roxmltree = "0.21"

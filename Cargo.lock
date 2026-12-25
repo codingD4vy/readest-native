@@ -5528,6 +5528,7 @@ dependencies = [
  "peniko",
  "percent-encoding",
  "pulldown-cmark",
+ "rayon",
  "regex",
  "ripemd",
  "roxmltree 0.21.1",
