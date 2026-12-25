@@ -340,12 +340,12 @@ impl Readest {
         let (amber, green, slate) = (theme::hsla(0xf59e0b), theme::hsla(0x10b981), theme::hsla(0x64748b));
         let choice = |label: &'static str, status: Option<&'static str>, color: gpui::Hsla, cx: &mut Context<Self>| {
             let books = books.to_vec();
-            pill(label, color).on_click(cx.listener(move |this, _, window, cx| {
+            ui::presses(label, [1., 0.97], 200., ui::OUT, pill(label, color).on_click(cx.listener(move |this, _, window, cx| {
                 this.set_status(&books, status);
                 this.pick_mode(false);
                 this.close_dialog(window, cx);
                 cx.notify();
-            }))
+            })))
         };
         let count = if books.len() == 1 { "1 book".to_owned() } else { format!("{} books", books.len()) };
         let inside = ui::dialog_box(620., &t)
@@ -366,10 +366,10 @@ impl Readest {
                     .child(choice("Mark as Finished", Some("finished"), green, cx))
                     .child(choice("Mark as On hold", Some("abandoned"), slate, cx))
                     .child(choice("Clear Status", None, slate, cx))
-                    .child(pill("Cancel", t.text).bg(t.base300).on_click(cx.listener(|this, _, window, cx| {
+                    .child(ui::presses("Cancel", [1., 0.97], 200., ui::OUT, pill("Cancel", t.text).bg(t.base300).on_click(cx.listener(|this, _, window, cx| {
                         this.close_dialog(window, cx);
                         cx.notify();
-                    }))),
+                    })))),
             );
         self.low(inside, cx)
     }

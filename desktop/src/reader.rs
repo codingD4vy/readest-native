@@ -3,7 +3,7 @@
 use crate::{
     turn::Turning,
     aloud::Listening,
-    motion::{Fade, NOTCH, Roll},
+    motion::{Fade, NOTCH, Roll, TAILWIND},
     Menu, Readest,
     dialogs::Dialog,
     drags_window,
@@ -12,7 +12,7 @@ use crate::{
     sidebar::{Side, Tab},
     status,
     theme::{self, Theme, bytes},
-    ui::{self, Raised, icon, item, rule},
+    ui::{self, Fades, Raised, icon, item, rule},
 };
 use futures::{StreamExt, channel::mpsc as news};
 use gpui::{
@@ -58,6 +58,10 @@ struct Way {
 pub struct Auto {
     last: Instant,
     pub rests: bool,
+    /// Its bar is there until then, and as long as the pointer is over it.
+    until: Instant,
+    over: bool,
+    bar: Fade,
 }
 
 #[derive(Clone, Copy)]
@@ -816,6 +820,9 @@ impl Readest {
                 });
             })
         });
+        if let Some(auto) = &mut r.auto {
+            auto.until = Instant::now() + Duration::from_secs(2);
+        }
         let to = r.at(e.position);
         if let Some(from) = r.hand {
             // Let go of outside of the window.
@@ -1008,6 +1015,7 @@ impl Readest {
         }
         let shown = if t.eink { if bars { 1. } else { 0. } } else { shown };
         let card = self.render_card(shown, window, cx).filter(|_| !drawing);
+        let auto = self.render_auto(!bars, window, cx);
         let turn = self.render_turn(window, cx);
         let pulled = self.render_pulled(window);
         let handles = self.render_handles(window, cx);
@@ -1077,7 +1085,7 @@ impl Readest {
                 el.child(div().absolute().inset_0().top(under).opacity(shown).when(under > px(0.), |el| el.child(sky)).child(self.render_header(window, cx)).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
             })
             .children(self.render_back_to_voice(cx))
-            .when(shown == 0., |el| el.children(self.render_auto(cx)))
+            .children(auto)
             .children(card)
             .children(light);
         let edge = (s.is_side_bar_visible && !self.slim).then(|| {
@@ -1233,7 +1241,7 @@ impl Readest {
     pub fn toggle_auto(&mut self) {
         let strip = self.settings.scrolled;
         if let Some(r) = &mut self.reader {
-            r.auto = if r.auto.is_some() || !strip { None } else { Some(Auto { last: Instant::now(), rests: false }) };
+            r.auto = if r.auto.is_some() || !strip { None } else { Some(Auto { last: Instant::now(), rests: false, until: Instant::now() + Duration::from_millis(2500), over: false, bar: Fade::out(200.) }) };
         }
     }
 
@@ -1267,20 +1275,36 @@ impl Readest {
     }
 
     /// Slower, faster, rest and end, under the page.
-    fn render_auto(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// What Auto Scroll is held with. It leaves the text alone once the pointer rests.
+    fn render_auto(&mut self, alone: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let (t, speed) = (self.theme, self.settings.auto_scroll_speed);
-        let auto = self.reader.as_ref()?.auto.as_ref()?;
+        let auto = self.reader.as_mut()?.auto.as_mut()?;
+        let (part, moves) = auto.bar.show(alone && (auto.rests || auto.over || Instant::now() < auto.until));
+        if moves {
+            window.request_animation_frame();
+        }
+        if part == 0. {
+            return None;
+        }
+        let (part, rests) = (if t.eink { 1. } else { part }, auto.rests);
         let button = |name: &'static str, label: &'static str, can: bool, cx: &mut Context<Self>, does: fn(&mut Self)| {
-            ui::mute_button(name, 18., label.into(), &t).rounded_full().p(px(6.)).when(!can, |el| el.opacity(0.3)).on_click(cx.listener(move |this, _, _, cx| {
+            let button = ui::mute_button(name, 18., label.into(), &t).rounded_full().p(px(6.)).when(!can, |el| el.opacity(0.3)).on_click(cx.listener(move |this, _, _, cx| {
                 does(this);
                 cx.notify();
-            }))
+            }));
+            ui::presses(label, [1., if can { 0.9 } else { 1. }], 200., ui::OUT, button)
         };
         fn pace(this: &mut Readest, by: f32) {
             this.set(|s| s.auto_scroll_speed = (s.auto_scroll_speed + by).clamp(SLOWEST, FASTEST));
         }
         let line = || div().mx_1().h_4().w(px(1.)).bg(t.faint(0.1));
         let pill = div()
+            .id("auto")
+            .on_hover(cx.listener(|this, over: &bool, _, _| {
+                if let Some(auto) = this.reader.as_mut().and_then(|r| r.auto.as_mut()) {
+                    (auto.over, auto.until) = (*over, Instant::now() + Duration::from_secs(2));
+                }
+            }))
             .occlude()
             .flex()
             .items_center()
@@ -1296,14 +1320,14 @@ impl Readest {
             .child(div().min_w(px(56.)).flex().justify_center().font_weight(FontWeight::MEDIUM).child(format!("{speed:.0}%")))
             .child(button("FiPlus", "Faster", speed < FASTEST, cx, |this| pace(this, PACE)))
             .child(line())
-            .child(button(if auto.rests { "MdPlayArrow" } else { "MdOutlinePause" }, if auto.rests { "Play" } else { "Pause" }, true, cx, |this| {
+            .child(button(if rests { "MdPlayArrow" } else { "MdOutlinePause" }, if rests { "Play" } else { "Pause" }, true, cx, |this| {
                 if let Some(auto) = this.reader.as_mut().and_then(|r| r.auto.as_mut()) {
                     auto.rests = !auto.rests;
                 }
             }))
             .child(line())
             .child(button("MdClose", "Exit Auto Scroll", true, cx, Self::toggle_auto));
-        Some(div().absolute().left_0().right_0().bottom_6().flex().justify_center().child(pill))
+        Some(div().absolute().left_0().right_0().bottom(px(24. - 16. * (1. - part))).flex().justify_center().opacity(part).child(ui::zoomed(0.9 + 0.1 * part, pill)))
     }
 
     /// The outline of a battery, as full as it is.
@@ -1330,7 +1354,7 @@ impl Readest {
         let t = self.theme;
         let button = |name: &'static str, label: &'static str, ask: fn() -> Ask, cx: &mut Context<Self>| {
             div().id(label).role(gpui::Role::Button).aria_label(label).occlude().size(px(80.)).flex().items_center().justify_center().cursor_pointer()
-                .child(div().size_12().rounded_full().bg(t.base100.opacity(0.9)).raised(&t, Styled::shadow_lg).flex().items_center().justify_center().child(ui::icon(name, 24., t.text)))
+                .child(ui::presses("press", [1., 0.95], 150., TAILWIND, div().size_12().rounded_full().bg(t.base100.opacity(0.9)).raised(&t, Styled::shadow_lg).flex().items_center().justify_center().child(ui::icon(name, 24., t.text))))
                 .on_click(cx.listener(move |this, _, _, _| this.ask(ask())))
         };
         let side = || div().absolute().top_1_2().mt(px(-40.)).flex().items_center().gap_1();
@@ -1618,7 +1642,7 @@ impl Readest {
                 .child(rule(&t).bg(t.base300))
             })
             .child(div().flex().items_center().child(div().flex_1().min_w_0().child(if self.account.is_some() {
-                self.pick(self.synced(), "MdSync", cx, |this, _, _| {
+                self.pick_sync(cx, |this, _, _| {
                     this.sync.ask(Do::Book(this.reader.as_ref().map(|r| r.book.hash.clone()).unwrap_or_default()));
                     this.sync.ask(Do::Library);
                 })
@@ -1716,7 +1740,7 @@ impl Readest {
         let el = div().id("Go to Page").font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)]))).role(gpui::Role::Button).aria_label("Go to Page").relative().px_1().py(px(2.)).rounded_md().whitespace_nowrap().child(div().invisible().child(widest));
         match &r.number {
             Some(field) => el.bg(hover).lined(&t).child(over().px_1().child(field.clone())),
-            None => el.cursor_pointer().hover(move |s| s.bg(hover)).tooltip(ui::tip("Go to Page", &t)).child(over().justify_center().child(text)).on_click(cx.listener(|this, _, window, cx| this.type_number(window, cx))),
+            None => el.cursor_pointer().hover(move |s| s.bg(hover)).fades_in(t, 150.).tooltip(ui::tip("Go to Page", &t)).child(over().justify_center().child(text)).on_click(cx.listener(|this, _, window, cx| this.type_number(window, cx))),
         }
         .when(on, |el| el.cursor_text())
         .into_any_element()

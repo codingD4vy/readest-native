@@ -7,7 +7,7 @@ use crate::{
     dialogs::Dialog,
     field::{Field, Typed},
     theme::{self, Theme},
-    ui::{self, Raised, card, icon, row, switch},
+    ui::{self, Fades, Raised, card, icon, row, switch},
 };
 use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FontWeight, MouseButton, ScrollHandle, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
@@ -261,17 +261,18 @@ impl Readest {
         let across = f32::from(room.width) - 48.;
         let pane = if wide { ((across - 24.) / 2.).floor() } else { across };
         let body = div().flex_1().min_h_0().px_6().pb_6().pt_2().flex().map(|el| if wide { el.gap_6() } else { el.flex_col().gap_4() }).child(left).child(self.render_preview(m, now, pane, room.height.into(), window, cx));
-        div()
-            .absolute()
-            .inset_0()
+        let all = div()
+            .size_full()
             .occlude()
             .flex()
             .flex_col()
             .bg(t.base100)
+            .opacity(t.boxes)
             .child(self.render_shelf_tabs(m, &all, window, cx))
             .child(body)
-            .when_some(m.asked, |el, delete| el.child(self.render_ask(delete, now, cx)))
-            .into_any_element()
+            .when_some(m.asked, |el, delete| el.child(self.render_ask(delete, now, cx)));
+        // Behind it is the shade of any dialog, while it comes and goes.
+        div().absolute().inset_0().bg(if t.eink || t.boxes == 1. && t.large == 1. { gpui::transparent_black() } else { gpui::black().opacity(0.5) }).child(ui::zoomed(t.large, all)).into_any_element()
     }
 
     fn render_shelf_tabs(&self, m: &Manager, all: &[Shelf], window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -313,7 +314,7 @@ impl Readest {
                 .lined(&t)
                 .cursor_pointer()
                 .font_weight(FontWeight::SEMIBOLD)
-                .map(|el| if on { el.bg(t.base200) } else { el.hover(move |s| s.bg(t.base300.opacity(0.6))) })
+                .map(|el| if on { el.bg(t.base200) } else { el.hover(move |s| s.bg(t.base300.opacity(0.6))) }).fades(t)
                 .child(icon(sign, 20., if d.enabled { t.text } else { t.faint(0.5) }))
                 .when(on || !tight, |el| el.child(div().min_w_0().truncate().when(on && t.eink, |el| el.underline()).child(name.clone())))
                 .when(on, |el| {

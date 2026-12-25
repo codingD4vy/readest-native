@@ -158,7 +158,7 @@ impl Readest {
                 .child(ui::input(&form.email, &t))
                 .child(ui::input(&form.password, &t))
                 .children(error)
-                .child(ui::plate(if form.busy { "Signing in…" } else { "Sign In" }, t.primary, t.on_primary(), &t).on_click(cx.listener(|this, _, _, cx| {
+                .child(if form.busy { ui::busy_plate("Sign In", true, t.primary, t.on_primary(), &t).opacity(0.5) } else { ui::plate("Sign In", t.primary, t.on_primary(), &t) }.on_click(cx.listener(|this, _, _, cx| {
                     this.send_password(cx);
                     cx.notify();
                 })))

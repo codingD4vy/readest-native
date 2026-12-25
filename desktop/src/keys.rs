@@ -4,7 +4,7 @@ use crate::{
     Menu, Readest,
     dialogs::Dialog,
     settings::{Sub, Tab},
-    ui::{self, card, heading, icon},
+    ui::{self, Fades, card, heading, icon},
 };
 use readest_core::library::KeyBinding;
 use gpui::{AnyElement, Context, Div, FontWeight, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, NavigationDirection, Role, Window, div, prelude::*, px};
@@ -442,7 +442,7 @@ impl Readest {
         let chosen = &self.settings.custom_shortcuts;
         let any = !chosen.is_empty();
         let all = div().id("reset-all").role(Role::Button).h_8().px_2().flex().items_center().rounded_md().text_sm().font_weight(FontWeight::SEMIBOLD).child("Reset all")
-            .map(|el| if any { el.cursor_pointer().hover(move |s| s.bg(t.base300)).on_click(cx.listener(|this, _, _, cx| {
+            .map(|el| if any { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t).on_click(cx.listener(|this, _, _, cx| {
                 this.learning = None;
                 this.set(|s| s.custom_shortcuts.clear());
                 cx.notify();
@@ -499,7 +499,7 @@ impl Readest {
                     });
                     cx.notify();
                 }));
-            items.push(div().id(("key", i)).role(Role::Button).group(group.clone()).relative().h_7().flex().items_center().rounded_md().border_1().border_color(if t.eink { t.text } else { t.base300 }).pl_2().pr(px(if t.eink { 0. } else { 8. })).text_size(px(11.2)).cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6)))
+            items.push(div().id(("key", i)).role(Role::Button).group(group.clone()).relative().h_7().flex().items_center().rounded_md().border_1().border_color(if t.eink { t.text } else { t.base300 }).pl_2().pr(px(if t.eink { 0. } else { 8. })).text_size(px(11.2)).cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6))).fades_in(t, 150.)
                 .child(shown(key))
                 .when(listens.is_none(), |el| el.child(div().h_full().overflow_hidden().map(|el| if t.eink { el.w_6() } else { el.w_0().group_hover(group, |s| s.w_6()) }).child(remove)))
                 .on_click(cx.listener(move |this, _, _, cx| this.listen_for_key(id, Some(for_key.clone()), cx))).into_any_element());
@@ -507,7 +507,7 @@ impl Readest {
         if listens.is_some_and(|l| l.instead.is_none()) {
             items.push(listening());
         } else if keys.is_empty() {
-            items.push(div().id("set").role(Role::Button).h_8().px_2().flex().items_center().rounded_md().text_size(px(11.2)).cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6))).child("Set key").on_click(cx.listener(move |this, _, _, cx| this.listen_for_key(id, None, cx))).into_any_element());
+            items.push(div().id("set").role(Role::Button).h_8().px_2().flex().items_center().rounded_md().text_size(px(11.2)).cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6))).fades_in(t, 150.).child("Set key").on_click(cx.listener(move |this, _, _, cx| this.listen_for_key(id, None, cx))).into_any_element());
         }
         div().id(id).group("shortcut").w_full().flex().items_center().gap_4().child(div().flex_1().min_w_0().child(a.label)).child(div().max_w(gpui::relative(0.6)).flex().flex_wrap().justify_end().items_center().gap_1().children(items)).into_any_element()
     }

@@ -2,14 +2,14 @@
 //! (its stylesheet has a slide between books and the shelf that no browser ever plays).
 
 use crate::{dialogs::Dialog, reader::Reader, shelf::Was};
-use std::time::{Duration, Instant};
+use std::{cell::Cell, time::{Duration, Instant}};
 
 pub type Bezier = (f32, f32, f32, f32);
-const EASE_OUT: Bezier = (0., 0., 0.58, 1.);
+pub const EASE_OUT: Bezier = (0., 0., 0.58, 1.);
 /// CSS's `ease`.
 pub const EASE: Bezier = (0.25, 0.1, 0.25, 1.);
 /// Tailwind's own.
-const TAILWIND: Bezier = (0.4, 0., 0.2, 1.);
+pub const TAILWIND: Bezier = (0.4, 0., 0.2, 1.);
 
 /// CSS's `cubic-bezier`, at a part of the time.
 pub fn curve((x1, y1, x2, y2): Bezier, part: f32) -> f32 {
@@ -22,9 +22,37 @@ pub fn curve((x1, y1, x2, y2): Bezier, part: f32) -> f32 {
     at(y1, y2, (low + high) / 2.)
 }
 
+thread_local! {
+    /// The time by which things move, and when it was last told.
+    static CLOCK: Cell<Option<(Instant, Instant)>> = const { Cell::new(None) };
+}
+
+/// A new frame is drawn. One that was long in coming counts for no more than two: what begins with it
+/// is seen to begin, as in a browser, and not found to be over.
+pub fn tick() {
+    let now = Instant::now();
+    let (clock, last) = CLOCK.get().unwrap_or((now, now));
+    CLOCK.set(Some((clock + (now - last).min(Duration::from_millis(34)), now)));
+}
+
+/// A moment of that clock.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Moment(Instant);
+
+impl Moment {
+    pub fn now() -> Self {
+        Self(CLOCK.get().map_or_else(Instant::now, |c| c.0))
+    }
+
+    /// Seconds since then.
+    pub fn past(self) -> f32 {
+        Self::now().0.saturating_duration_since(self.0).as_secs_f32()
+    }
+}
+
 /// The part of a time that is over, after a delay; both in ms.
-pub fn part(since: Instant, delay: f32, lasts: f32) -> f32 {
-    ((since.elapsed().as_secs_f32() * 1000. - delay) / lasts).clamp(0., 1.)
+pub fn part(since: Moment, delay: f32, lasts: f32) -> f32 {
+    ((since.past() * 1000. - delay) / lasts).clamp(0., 1.)
 }
 
 /// On the way into a book, or out of the one that is kept here to be seen leaving: one fades over the other.
@@ -33,7 +61,7 @@ pub struct Pass {
     pub book: Option<Reader>,
     pub shelf: Option<Was>,
     /// From the first frame on, so that none of it is missed.
-    begun: Option<Instant>,
+    begun: Option<Moment>,
 }
 
 impl Pass {
@@ -47,7 +75,7 @@ impl Pass {
 
     /// How much of the new screen shows; none when it is all there.
     pub fn now(&mut self) -> Option<f32> {
-        let t = part(*self.begun.get_or_insert_with(Instant::now), 0., 300.);
+        let t = part(*self.begun.get_or_insert_with(Moment::now), 0., 300.);
         (t < 1.).then(|| curve(TAILWIND, t))
     }
 }
@@ -57,16 +85,21 @@ impl Pass {
 pub struct Glide {
     from: f32,
     to: f32,
-    since: Option<Instant>,
+    since: Option<Moment>,
     lasts: f32,
     curve: Bezier,
 }
 
 impl Glide {
+    /// One that is there.
+    pub fn at(to: f32) -> Self {
+        Self { to, ..Self::default() }
+    }
+
     /// Where it is, and whether it moves still.
     pub fn go(&mut self, to: f32, lasts: f32, curve: Bezier) -> (f32, bool) {
         if to != self.to {
-            *self = Self { from: self.now().0, to, since: Some(Instant::now()), lasts, curve };
+            *self = Self { from: self.now().0, to, since: Some(Moment::now()), lasts, curve };
         }
         self.now()
     }
@@ -83,7 +116,7 @@ impl Glide {
 pub struct Fade {
     from: f32,
     on: bool,
-    since: Option<Instant>,
+    since: Option<Moment>,
     lasts: f32,
     curve: Bezier,
 }
@@ -98,6 +131,11 @@ impl Fade {
         Self { on, curve: EASE, ..Self::new(lasts) }
     }
 
+    /// One that is there, and moves with Tailwind's `ease-out`.
+    pub fn out(lasts: f32) -> Self {
+        Self { curve: (0., 0., 0.2, 1.), ..Self::eased(lasts, true) }
+    }
+
     /// What unfolds in a menu, and the arrow beside it (daisyUI's own).
     pub fn folds(on: bool) -> [Self; 2] {
         [Self { curve: (0., 0., 0.2, 1.), ..Self::eased(200., on) }, Self::eased(200., on)]
@@ -110,7 +148,7 @@ impl Fade {
     /// How much it shows, and whether that changes still.
     pub fn show(&mut self, on: bool) -> (f32, bool) {
         if on != self.on {
-            (self.from, self.on, self.since) = (self.now().0, on, Some(Instant::now()));
+            (self.from, self.on, self.since) = (self.now().0, on, Some(Moment::now()));
         }
         self.now()
     }
@@ -122,7 +160,7 @@ impl Fade {
     /// With Tailwind's `ease-out` on the way in and its `ease-in` on the way out.
     pub fn slide(&mut self, on: bool) -> (f32, bool) {
         if on != self.on {
-            (self.from, self.on, self.since) = (self.now().0, on, Some(Instant::now()));
+            (self.from, self.on, self.since) = (self.now().0, on, Some(Moment::now()));
             self.curve = if on { (0., 0., 0.2, 1.) } else { (0.4, 0., 1., 1.) };
         }
         self.now()
@@ -149,7 +187,7 @@ pub struct Sheet {
     top: f32,
     held: Option<Held>,
     /// It goes by itself: from where, to where, for how many seconds, and since when.
-    slides: Option<(f32, f32, f32, Instant)>,
+    slides: Option<(f32, f32, f32, Moment)>,
 }
 
 #[derive(Clone, Copy)]
@@ -200,34 +238,35 @@ impl Sheet {
         let goes = speed > 0.5 || speed >= 0. && self.top >= lower;
         self.whole = !goes && !(h.part < 1. && self.top > upper && self.top < lower);
         let (to, lasts) = if goes { (1., 0.15 / speed.max(0.5)) } else { (self.rest(h.part), 0.3) };
-        self.slides = Some((self.top, to, lasts, Instant::now()));
+        self.slides = Some((self.top, to, lasts, Moment::now()));
         goes.then_some(Duration::from_secs_f32(lasts))
     }
 }
 
 /// Readest makes some of its dialogs as they open: those fade in whole, and are gone at once. Others
-/// are always there: their shade is at once as it stays, and the box fades in, and out again.
-/// The rest just appear.
-/// ponytail: those boxes also grow from 95 % meanwhile, which needs elements GPUI could scale.
+/// are always there: their shade is at once as it stays, and the box fades in, and out again,
+/// and grows from 95 % meanwhile. The rest just appear.
 fn kept(dialog: &Dialog) -> Option<bool> {
     match dialog {
-        Dialog::Settings(_) | Dialog::Details | Dialog::Listen(_) => Some(false),
-        Dialog::About | Dialog::Bookshelves(_) => Some(true),
+        Dialog::About | Dialog::Bookshelves(_) | Dialog::Stats | Dialog::Shortcuts | Dialog::Rules => Some(true),
+        Dialog::Keep(k) => Some(!k.is_pin()),
+        Dialog::Settings(_) | Dialog::Details | Dialog::Listen(_) | Dialog::Share(_) | Dialog::Catalogs | Dialog::Catalog | Dialog::Conflict | Dialog::Export(_) | Dialog::Import | Dialog::SyncInfo(_) | Dialog::Naming => Some(false),
         _ => None,
     }
 }
 
-/// How much a dialog that came then shows, and its box; none when it is all there.
-pub fn coming(dialog: &Dialog, since: Instant) -> Option<(f32, f32)> {
+/// How much a dialog that came then shows, and its box, and how large that is; none when it is all there.
+pub fn coming(dialog: &Dialog, since: Moment) -> Option<(f32, f32, f32)> {
     let kept = kept(dialog)?;
-    let t = if kept { part(since, 50., 200.) } else { part(since, 0., 100.) };
-    let k = curve(EASE_OUT, t);
-    (t < 1.).then_some(if kept { (1., k) } else { (k, 1.) })
+    let (whole, t) = (part(since, 0., if kept { 300. } else { 100. }), part(since, 50., 200.));
+    let k = curve(EASE_OUT, whole);
+    (whole < 1.).then(|| if kept { (1., curve(EASE_OUT, t), 0.95 + 0.05 * k) } else { (k, 1., 1.) })
 }
 
-/// How much the box of one that was closed then still shows; none when nothing of it does.
-pub fn going(dialog: &Dialog, since: Instant) -> Option<f32> {
-    (kept(dialog) == Some(true) && part(since, 0., 300.) < 1.).then(|| 1. - curve(EASE_OUT, part(since, 50., 200.)))
+/// The same of the box of one that was closed then; none when nothing of it shows any more.
+pub fn going(dialog: &Dialog, since: Moment) -> Option<(f32, f32)> {
+    let whole = part(since, 0., 300.);
+    (kept(dialog) == Some(true) && whole < 1.).then(|| (1. - curve(EASE_OUT, part(since, 50., 200.)), 1. - 0.05 * curve(EASE_OUT, whole)))
 }
 
 /// A mouse wheel's way, as Chromium goes it: 120 px in 0.2 s, and what comes meanwhile is joined on
@@ -236,14 +275,14 @@ pub struct Roll {
     way: f32,
     /// How much of the way was handed out.
     done: f32,
-    begun: Instant,
+    begun: Moment,
     lasts: f32,
     curve: Bezier,
 }
 
 impl Default for Roll {
     fn default() -> Self {
-        Self { way: 0., done: 0., begun: Instant::now(), lasts: 0., curve: TAILWIND }
+        Self { way: 0., done: 0., begun: Moment::now(), lasts: 0., curve: TAILWIND }
     }
 }
 
@@ -262,7 +301,7 @@ impl Roll {
     }
 
     pub fn push(&mut self, by: f32) {
-        self.push_at(by, self.begun.elapsed().as_secs_f32());
+        self.push_at(by, self.begun.past());
     }
 
     fn push_at(&mut self, by: f32, t: f32) {
@@ -274,17 +313,17 @@ impl Roll {
             lasts = lasts.min(way / speed * 2.5);
         }
         let slope = if way == 0. { 0. } else { (speed * lasts / way).clamp(-1000., 1000.) };
-        *self = Self { way, done: self.done - here, begun: Instant::now(), lasts, curve: (0.42, 0.42 * slope, 0.58, 1.) };
+        *self = Self { way, done: self.done - here, begun: Moment::now(), lasts, curve: (0.42, 0.42 * slope, 0.58, 1.) };
     }
 
     /// A turn of a strip, where those are animated: 0.3 s.
     pub fn turn(&mut self, by: f32) {
-        *self = Self { way: self.left() + by, done: 0., begun: Instant::now(), lasts: 0.3, curve: (0.25, 0.46, 0.45, 0.94) };
+        *self = Self { way: self.left() + by, done: 0., begun: Moment::now(), lasts: 0.3, curve: (0.25, 0.46, 0.45, 0.94) };
     }
 
     /// How far to go now.
     pub fn step(&mut self) -> f32 {
-        let at = self.at(self.begun.elapsed().as_secs_f32());
+        let at = self.at(self.begun.past());
         at - std::mem::replace(&mut self.done, at)
     }
 }
@@ -298,6 +337,20 @@ pub const BAR: Duration = Duration::from_millis(1300);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_frame_is_not_skipped() {
+        tick();
+        let since = Moment::now();
+        std::thread::sleep(Duration::from_millis(120));
+        // An idle app, then a slow first frame: the way has only begun.
+        tick();
+        assert!((0.034..0.035).contains(&since.past()), "{}", since.past());
+        std::thread::sleep(Duration::from_millis(5));
+        tick();
+        assert!(since.past() < 0.034 + 0.034);
+        CLOCK.set(None);
+    }
 
     #[test]
     fn a_wheel_rolls_as_in_chrome() {
@@ -325,12 +378,12 @@ mod tests {
         let mut fade = Fade::new(300.);
         assert_eq!(fade.show(false), (0., false));
         fade.show(true);
-        fade.since = Some(Instant::now() - Duration::from_millis(150));
+        fade.since = Some(Moment(Instant::now() - Duration::from_millis(150)));
         let (half, _) = fade.show(true);
         assert!((half - 0.775).abs() < 0.05, "{half}");
         let (now, moves) = fade.show(false);
         assert!(moves && (now - half).abs() < 0.05, "{now}");
-        fade.since = Some(Instant::now() - Duration::from_millis(400));
+        fade.since = Some(Moment(Instant::now() - Duration::from_millis(400)));
         assert_eq!(fade.show(false), (0., false));
     }
 }

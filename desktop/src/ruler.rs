@@ -1,10 +1,10 @@
 //! The reading ruler: a band over the lines that are read, or a line under them, with the rest of
 //! the page dimmed. Turning the page moves it on first, as long as there are lines left.
 
-use crate::{Pull, Readest, motion::{Bezier, curve}, theme};
+use crate::{Pull, Readest, motion::{Bezier, Moment, curve}, theme};
 use gpui::{AnyElement, Context, CursorStyle, Hsla, MouseButton, Window, div, prelude::*, px};
 use readest_core::{library::Settings, ruler::{self, Column, FIXED_LINE}, section::Rect};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const WAY: Duration = Duration::from_millis(600);
 /// How it gets from one place to the next.
@@ -16,7 +16,7 @@ pub struct Ruler {
     /// The lines it is on.
     block: (f32, f32),
     /// Where it comes from, and since when.
-    from: Option<(Rect, Instant)>,
+    from: Option<(Rect, Moment)>,
     is: Rect,
     /// The page it was put on: how far through the book, and how it was laid out.
     page: Option<(f64, Vec<Column>)>,
@@ -44,7 +44,7 @@ impl Ruler {
     /// Where it is now, on its way.
     fn now(&self) -> (Rect, bool) {
         let Some((from, since)) = self.from else { return (self.is, false) };
-        let part = since.elapsed().as_secs_f32() / WAY.as_secs_f32();
+        let part = since.past() / WAY.as_secs_f32();
         if part >= 1. {
             return (self.is, false);
         }
@@ -54,7 +54,7 @@ impl Ruler {
     }
 
     fn go(&mut self, to: Rect, glides: bool) {
-        self.from = (glides && self.page.is_some()).then(|| (self.now().0, Instant::now()));
+        self.from = (glides && self.page.is_some()).then(|| (self.now().0, Moment::now()));
         self.is = to;
     }
 

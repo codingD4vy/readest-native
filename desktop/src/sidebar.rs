@@ -9,7 +9,7 @@ use crate::{
     notes::Notes,
     reader::Reader,
     theme,
-    ui::{self, Raised, Scroll, icon},
+    ui::{self, Fades, Raised, Scroll, icon},
 };
 use gpui::{Anchor, AnyElement, Context, Entity, Focusable, FontWeight, ListAlignment, ListState, SharedString, Window, div, list, prelude::*, px};
 use readest_core::{
@@ -367,7 +367,7 @@ impl Readest {
                 .rounded_lg()
                 .cursor_pointer()
                 .when(on, |el| el.bg(t.base300.opacity(0.85)))
-                .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5))))
+                .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5)))).fades_in(t, 200.)
                 .child(icon(name, ui::big(20.), t.text))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if on && slim {
@@ -425,7 +425,7 @@ impl Readest {
                 let more = r.contents.get(i + 1).is_some_and(|c| c.depth > entry.depth).then(|| {
                     let open = r.side.unfolded.contains(&i);
                     div().id("fold").role(gpui::Role::Button).aria_label(if open { "Collapse" } else { "Expand" }).flex_none().p_3().m(px(-12.)).cursor_pointer()
-                        .child(icon("Triangle", 8., t.text).when(open, |el| el.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.25)))))
+                        .child(ui::turns(("fold", i), icon("Triangle", 8., t.text), if open { 0.25 } else { 0. }, &t))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             if let Some(r) = &mut this.reader {
@@ -519,7 +519,7 @@ impl Readest {
                     .rounded_sm()
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.base300))
-                    .child(icon("Triangle", 10., t.text).with_transformation(gpui::Transformation::rotate(gpui::percentage(if open { 0.25 } else { 0. }))))
+                    .child(ui::turns("fold", icon("Triangle", 10., t.text), if open { 0.25 } else { 0. }, &t))
                     .child(div().flex_1().min_w_0().truncate().child(title.clone()))
                     .child(div().text_xs().text_color(t.faint(0.6)).child(count.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| {

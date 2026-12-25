@@ -9,7 +9,7 @@ use crate::{
     reader::picture,
     settings::{Sub, Tab},
     theme,
-    ui::{self, Raised, icon},
+    ui::{self, Fades, Raised, icon},
 };
 use gpui::{AnyElement, Context, CursorStyle, Div, Entity, FontWeight, MouseButton, RenderImage, Role, SharedString, Task, Window, div, img, prelude::*, px};
 use readest_core::{
@@ -268,7 +268,7 @@ impl Readest {
         let Some(field) = &n.field else { return div().flex_1() };
         // A finger needs more than a pointer.
         let tall = if self.slim { 44. } else { 32. };
-        let small = |label: &'static str| div().id(label).role(Role::Button).aria_label(label).h(px(tall)).px_2().flex().items_center().gap_1().rounded_lg().text_xs().cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.7))).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+        let small = |label: &'static str| div().id(label).role(Role::Button).aria_label(label).h(px(tall)).px_2().flex().items_center().gap_1().rounded_lg().text_xs().cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.7))).fades(t).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         let mut excerpts: Vec<_> = r.notes.iter().filter(|n| n.kind == "excerpt" && n.text.as_ref().is_some_and(|t| !t.is_empty())).cloned().collect();
         excerpts.sort_by_key(|n| n.created_at);
         let lines: Vec<AnyElement> = excerpts.into_iter().map(|e| {
@@ -277,7 +277,7 @@ impl Readest {
             div().mb_2().rounded_lg().border_1().border_color(if t.eink { t.text } else { t.base300 }).bg(t.base100)
                 .child(
                     div().id(SharedString::from(e.id.clone())).role(Role::Button).px_3().py_2().flex().items_center().gap_2().cursor_pointer().font_weight(FontWeight::MEDIUM).child(div().flex_1().min_w_0().truncate().child(text.replace('\n', " ")))
-                        .child(icon("PiCaretDown", 16., t.text).when(open, |el| el.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5)))))
+                        .child(ui::turns(SharedString::from(format!("fold {}", e.id)), icon("PiCaretDown", 16., t.text), if open { 0.5 } else { 0. }, &t))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(r) = &mut this.reader && !r.notebook.unfolded.remove(&id) {
                                 r.notebook.unfolded.insert(id.clone());

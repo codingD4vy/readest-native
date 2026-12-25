@@ -3,7 +3,7 @@
 
 use crate::{
     Readest,
-    motion::{Bezier, Glide, curve, part},
+    motion::{Bezier, Glide, Moment, curve, part},
     shelf::COVER,
     stream::{Look, On, cover_in},
     ui::{Raised, icon, slim},
@@ -40,7 +40,7 @@ pub struct Carry {
     /// Where in it the pointer has it.
     hold: Point<Pixels>,
     aim: Option<Aim>,
-    since: Instant,
+    since: Moment,
     seen: Cell<Instant>,
     glides: RefCell<HashMap<String, Glide>>,
 }
@@ -57,7 +57,7 @@ enum To {
 struct Aim {
     id: String,
     to: To,
-    since: Instant,
+    since: Moment,
 }
 
 impl Aim {
@@ -72,7 +72,7 @@ impl Aim {
 pub struct Places {
     now: HashMap<String, Bounds<Pixels>>,
     was: HashMap<String, Point<Pixels>>,
-    since: Option<Instant>,
+    since: Option<Moment>,
 }
 
 fn key(shelf: &str, id: &str) -> String {
@@ -94,10 +94,10 @@ impl Readest {
             let now = Instant::now();
             let carry = Carry {
                 on: shelf.clone(), id: item_id(&item, &by), by: by.clone(), item: item.clone(), from: window.mouse_position(), hold,
-                aim: None, since: now, seen: Cell::new(now), glides: Default::default(),
+                aim: None, since: Moment::now(), seen: Cell::new(now), glides: Default::default(),
             };
             let _ = this.update(cx, |this, _| this.shelf.carry = Some(carry));
-            cx.new(|_| Lifted { app, item, look, since: now, shrinks: Glide::default() })
+            cx.new(|_| Lifted { app, item, look, since: Moment::now(), shrinks: Glide::default() })
         })
     }
 
@@ -205,7 +205,7 @@ impl Readest {
             })
         };
         if next.as_ref().map(|n| (&n.0, n.1)) != carry.aim.as_ref().map(|a| (&a.id, a.to)) {
-            carry.aim = next.map(|(id, to)| Aim { id, to, since: Instant::now() });
+            carry.aim = next.map(|(id, to)| Aim { id, to, since: Moment::now() });
         }
     }
 
@@ -235,7 +235,7 @@ impl Readest {
             let mut places = self.shelf.places.borrow_mut();
             let mut was: HashMap<_, _> = places.now.iter().map(|(k, b)| (k.clone(), b.origin)).collect();
             was.insert(key(&carry.on, &carry.id), window.mouse_position() - carry.hold);
-            (places.was, places.since) = (was, Some(Instant::now()));
+            (places.was, places.since) = (was, Some(Moment::now()));
         }
         let (Some(aim), Some(at)) = (&carry.aim, self.shelf.sections.iter().position(|s| s.shelf.id == carry.on)) else { return };
         let (sections, open) = (self.shelf.sections.clone(), self.shelf.opened());
@@ -324,7 +324,7 @@ struct Lifted {
     app: WeakEntity<Readest>,
     item: Item,
     look: Look,
-    since: Instant,
+    since: Moment,
     shrinks: Glide,
 }
 

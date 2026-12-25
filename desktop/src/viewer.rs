@@ -1,6 +1,6 @@
 //! A picture or a table of the book by itself, to look at closely: Readest's ImageViewer and TableViewer.
 
-use crate::{Menu, Readest, ui::{self, icon}};
+use crate::{Menu, Readest, ui::{self, Fades, icon}};
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role, ScrollDelta, ScrollEvent, SharedString, Stateful, Task, Window,
     div, hsla, img, prelude::*, px,
@@ -251,7 +251,7 @@ impl Readest {
         let (back, front) = if t.eink { (t.base100, t.text) } else { (shade(0.5), gpui::white()) };
         let circle = |name: &'static str, across: f32, size: f32, tip: &'static str| {
             div().id(tip).role(Role::Button).aria_label(tip).tooltip(ui::tip(tip, &t)).size(px(across)).rounded_full().flex().items_center().justify_center().bg(back).cursor_pointer()
-                .map(|el| if t.eink { el.border_1().border_color(t.text) } else { el.hover(|s| s.bg(shade(0.7))) }).child(icon(name, size, front))
+                .map(|el| if t.eink { el.border_1().border_color(t.text) } else { el.hover(|s| s.bg(shade(0.7))) }).fades_in(t, 150.).child(icon(name, size, front))
         };
         let act = |el: Stateful<Div>, cx: &mut Context<Self>, does: fn(&mut Self, &Window, &mut Context<Self>)| {
             el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

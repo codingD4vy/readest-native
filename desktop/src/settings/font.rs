@@ -4,7 +4,7 @@ use super::Sub;
 use crate::{
     Menu, Readest,
     field::{Field, Typed},
-    ui::{self, Raised, card, heading, icon, row},
+    ui::{self, Fades, Raised, card, heading, icon, row},
 };
 use gpui::{Anchor, AnyElement, Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Stateful, Subscription, anchored, deferred, div, prelude::*, px, uniform_list};
 use readest_core::{
@@ -103,7 +103,7 @@ impl Readest {
             .bg(t.base200)
             .lined(&t)
             .cursor_pointer()
-            .hover(move |s| s.bg(t.base300))
+            .hover(move |s| s.bg(t.base300)).fades(t)
             .child(div().truncate().when(self.faces, |el| el.font_family(face)).child(shown))
             .child(icon("FiChevronUp", ui::big(16.), t.text))
     }
@@ -300,7 +300,7 @@ impl Readest {
             .role(gpui::Role::Button)
             .aria_label("Import Font")
             .cursor_pointer()
-            .hover(move |s| s.bg(t.base300.opacity(0.4)).border_color(t.base300))
+            .hover(move |s| s.bg(t.base300.opacity(0.4)).border_color(t.base300)).fades_in(t, 150.)
             .font_weight(FontWeight::MEDIUM)
             .child(div().size_5().rounded_full().bg(t.base200).flex().items_center().justify_center().child(icon("MdAdd", 14., t.faint(0.6))))
             .child("Import Font")

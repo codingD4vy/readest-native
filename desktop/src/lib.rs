@@ -199,8 +199,8 @@ pub struct Readest {
     /// Between the shelf and a book.
     pass: Option<motion::Pass>,
     /// Since when the dialog is there, and the one that is going.
-    came: Option<(std::mem::Discriminant<Dialog>, std::time::Instant)>,
-    going: Option<(Dialog, std::time::Instant)>,
+    came: Option<(std::mem::Discriminant<Dialog>, motion::Moment)>,
+    going: Option<(Dialog, motion::Moment)>,
     toast: Option<Toast>,
     /// The PIN is asked for before anything else.
     lock: Option<keep::Pin>,
@@ -621,7 +621,7 @@ impl Readest {
                 Dialog::Stats => self.end_stats(),
                 _ => {}
             }
-            self.going = Some((dialog, std::time::Instant::now()));
+            self.going = Some((dialog, motion::Moment::now()));
         }
         (self.menu, self.theme_editor, self.sub, self.label) = (None, None, None, None);
         self.focus.focus(window, cx);
@@ -678,12 +678,13 @@ impl Readest {
         let own = cfg!(windows) || matches!(window.window_decorations(), Decorations::Client { .. });
         let t = &self.theme;
         let button = |name: &'static str, label: &'static str, area: WindowControlArea, press: fn(&mut Window, &mut App)| {
-            ui::round(name, 24., 16., label, t)
+            let button = ui::round(name, 24., 16., label, t)
                 .bg(t.base200.opacity(0.35))
                 .occlude()
                 .window_control_area(area)
                 // Windows does it itself, for its snap menu.
-                .when(!cfg!(windows), |b| b.on_click(move |_, window, cx| press(window, cx)))
+                .when(!cfg!(windows), |b| b.on_click(move |_, window, cx| press(window, cx)));
+            if t.eink { button.into_any_element() } else { ui::presses(label, [1.05, 1.05], 200., motion::TAILWIND, button).into_any_element() }
         };
         let whole = window.is_maximized() || window.is_fullscreen();
         own.then(|| {
@@ -743,6 +744,7 @@ impl Readest {
             }))
             .child(ui::icon(if failed { "ToastError" } else { "ToastInfo" }, 20., front))
             .child(words.child(message));
+        let card = ui::zoomed(if t.eink { 1. } else { 0.95 + 0.05 * shown }, card);
         let place = div().absolute().left_0().right_0().flex();
         Some(match failed {
             true => place.top(px(60.)).map(|el| if slim { el.justify_center() } else { el.pr_4().justify_end() }).child(card),
@@ -830,11 +832,11 @@ impl Readest {
     /// The dialog, as far as it has come, or as the last one goes.
     fn render_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let still = self.theme.eink;
-        let (all, boxed) = match &self.dialog {
+        let (all, boxed, large) = match &self.dialog {
             Some(dialog) => {
                 self.going = None;
                 let kind = std::mem::discriminant(dialog);
-                let since = self.came.filter(|c| c.0 == kind).get_or_insert_with(|| (kind, std::time::Instant::now())).1;
+                let since = self.came.filter(|c| c.0 == kind).get_or_insert_with(|| (kind, motion::Moment::now())).1;
                 self.came = Some((kind, since));
                 match motion::coming(dialog, since).filter(|_| !still) {
                     Some(shows) => shows,
@@ -846,7 +848,7 @@ impl Readest {
                 let (dialog, since) = self.going.take().filter(|_| !still)?;
                 let shows = motion::going(&dialog, since)?;
                 self.going = Some((dialog, since));
-                (1., shows)
+                (1., shows.0, shows.1)
             }
         };
         window.request_animation_frame();
@@ -854,9 +856,9 @@ impl Readest {
             self.dialog = Some(dialog);
             since
         });
-        self.theme.boxes = boxed;
+        (self.theme.boxes, self.theme.large) = (boxed, large);
         let el = self.render_dialog(window, cx);
-        self.theme.boxes = 1.;
+        (self.theme.boxes, self.theme.large) = (1., 1.);
         if let Some(since) = goes {
             self.going = self.dialog.take().map(|d| (d, since));
         }
@@ -866,6 +868,7 @@ impl Readest {
 
 impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        motion::tick();
         if std::mem::take(&mut self.changed) && cx.windows().len() > 1 {
             cx.defer(|cx| windows::each(cx, |this, _, cx| {
                 this.reset();

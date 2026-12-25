@@ -6,7 +6,7 @@ use crate::{
     field::{Field, Typed},
     integrations::apart,
     theme,
-    ui::{self, Raised, icon},
+    ui::{self, Fades, Raised, icon},
 };
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, MouseButton, PathPromptOptions, RenderImage, SharedString, Subscription, Window, div, img, prelude::*, px, relative};
 use readest_core::{
@@ -581,7 +581,7 @@ impl Readest {
         let t = self.theme;
         let square = |name: &'static str, label: SharedString, on: bool| {
             div().id(label.clone()).role(gpui::Role::Button).aria_label(label.clone()).tooltip(ui::tip(label, &t)).size_8().flex_none().flex().items_center().justify_center().rounded_md().cursor_pointer()
-                .map(|el| if on { el.bg(if t.eink { t.text } else { t.base300 }) } else { el.hover(move |s| s.bg(t.base200)) }).child(icon(name, 16., if on && t.eink { t.base100 } else { t.text }))
+                .map(|el| if on { el.bg(if t.eink { t.text } else { t.base300 }) } else { el.hover(move |s| s.bg(t.base200)) }).fades_in(t, 150.).child(icon(name, 16., if on && t.eink { t.base100 } else { t.text }))
         };
         let field = |(key, label, _): Shown, cx: &mut Context<Self>| {
             let locked = e.locked.contains(key);
@@ -616,7 +616,7 @@ impl Readest {
         };
         let tool = |name: &'static str, label: &'static str, on: bool, off: bool| {
             div().id(label).role(gpui::Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).w(px((across - 4.) / 2.)).h_9().flex().items_center().justify_center().rounded_md().lined(&t).bg(if on { t.base300 } else { t.base200 })
-                .map(|el| if off { el.opacity(0.5).cursor_default() } else { el.cursor_pointer().hover(move |s| s.bg(t.base300)) }).child(icon(name, 16., t.text))
+                .map(|el| if off { el.opacity(0.5).cursor_default() } else { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades_in(t, 150.) }).child(icon(name, 16., t.text))
         };
         let cover = div().w(px(across)).flex_none().flex().flex_col().justify_between().gap_2()
             .child(div().id("cover-face").when(!locked, |el| el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.choose_cover(cx)))).child(face))
@@ -640,7 +640,7 @@ impl Readest {
             );
         let all = shown().count() + 1;
         let bare = |name: &'static str, label: &'static str, off: bool| {
-            div().id(label).role(gpui::Role::Button).aria_label(label).h_10().px_3().flex().items_center().gap(px(6.)).rounded_md().child(icon(name, 16., t.text)).child(label).map(|el| if off { el.opacity(0.5).cursor_default() } else { el.cursor_pointer().hover(move |s| s.bg(t.base200)) })
+            div().id(label).role(gpui::Role::Button).aria_label(label).h_10().px_3().flex().items_center().gap(px(6.)).rounded_md().child(icon(name, 16., t.text)).child(label).map(|el| if off { el.opacity(0.5).cursor_default() } else { el.cursor_pointer().hover(move |s| s.bg(t.base200)).fades_in(t, 150.) })
         };
         let (none, every, asks) = (e.locked.is_empty(), e.locked.len() == all, e.asks);
         let wrong = !e.errors.is_empty();
@@ -651,8 +651,8 @@ impl Readest {
             .child(boxed(&[DESCRIPTION], cx))
             .child(
                 div().mt_2().flex().flex_wrap().items_center().gap_2()
-                    .child(div().id("Auto-Retrieve Metadata").role(gpui::Role::Button).aria_label("Auto-Retrieve Metadata").h_10().px_4().flex().items_center().gap_2().rounded_md().lined(&t).bg(t.base200).child(icon("MdOutlineSearch", 16., t.text)).child("Auto-Retrieve")
-                        .map(|el| if asks { el.opacity(0.5) } else { el.cursor_pointer().hover(move |s| s.bg(t.base300)).on_click(cx.listener(|this, _, _, cx| this.find_details(cx))) }))
+                    .child(div().id("Auto-Retrieve Metadata").role(gpui::Role::Button).aria_label("Auto-Retrieve Metadata").h_10().px_4().flex().items_center().gap_2().rounded_md().lined(&t).bg(t.base200).child(if asks { ui::spinner(16., t.text, &t).into_any_element() } else { icon("MdOutlineSearch", 16., t.text).into_any_element() }).child("Auto-Retrieve")
+                        .map(|el| if asks { el.opacity(0.5) } else { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades_in(t, 150.).on_click(cx.listener(|this, _, _, cx| this.find_details(cx))) }))
                     .child(
                         div().flex().items_center().gap_1().border_l_1().border_color(t.base300).pl_2()
                             .child(bare("MdLockOpen", "Unlock All", none).on_click(cx.listener(|this, _, _, cx| {
@@ -708,7 +708,7 @@ impl Readest {
             }
             cx.notify();
         };
-        let row = |id: SharedString| div().id(id).role(gpui::Role::Button).w_full().p_3().rounded_md().bg(t.base200).lined(&t).cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.75)));
+        let row = |id: SharedString| div().id(id).role(gpui::Role::Button).w_full().p_3().rounded_md().bg(t.base200).lined(&t).cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.75))).fades_in(t, 150.);
         let all = found.iter().enumerate().map(|(i, (s, picture))| {
             let get = |key: &str| edits::text_of(key, &s.metadata);
             let about = [edits::all_of(s.metadata.get("language")).first().cloned().unwrap_or_default(), get("publisher"), get("published")].into_iter().filter(|v| !v.is_empty()).collect::<Vec<_>>().join(" • ");

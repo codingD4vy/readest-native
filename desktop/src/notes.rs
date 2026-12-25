@@ -8,7 +8,7 @@ use crate::{
     motion::Fade,
     sidebar::{Side, Tab},
     theme::{self, COLORS},
-    ui::{self, Scroll, big, icon},
+    ui::{self, Fades, Scroll, big, icon},
 };
 use gpui::{
     Anchor, AnyElement, Bounds, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, HighlightStyle, Hsla, ListAlignment, ListOffset, ListState, SharedString,
@@ -281,7 +281,7 @@ impl Readest {
             cx.notify();
         }));
         let find = || {
-            let clear = div().id("Clear").role(gpui::Role::Button).aria_label("Clear").size_8().flex_none().flex().items_center().justify_center().rounded_r_lg().cursor_pointer().hover(move |s| s.bg(t.base300)).child(icon("FaTimes", big(12.), t.faint(0.5)));
+            let clear = div().id("Clear").role(gpui::Role::Button).aria_label("Clear").size_8().flex_none().flex().items_center().justify_center().rounded_r_lg().cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t).child(icon("FaTimes", big(12.), t.faint(0.5)));
             div().h_8().min_w_0().flex_1().flex().items_center().rounded_lg().bg(t.base100).when(t.eink, |el| el.border_1().border_color(t.text)).child(div().pl_3().child(icon("FaSearch", big(14.), t.faint(0.5))))
                 .child(div().flex_1().min_w_0().px_2().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::LIGHT).child(notes.find.clone()))
                 .child(clear.on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))))
@@ -344,7 +344,7 @@ impl Readest {
         let dots = |cx: &mut Context<Self>| colors.iter().map(|c| {
             let (color, out) = (theme::highlight(c), notes.without.contains(c));
             let dot = div().size(px(14.)).rounded_full().border_2().border_color(color).map(|el| if out { el.opacity(0.5) } else { el.bg(color) });
-            change(div().id(SharedString::from(c.clone())).role(gpui::Role::Button).aria_label(c.clone()).size_6().flex().items_center().justify_center().rounded_full().hover(move |s| s.bg(t.base300)).child(dot), cx, toggle(c.clone())).into_any_element()
+            change(div().id(SharedString::from(c.clone())).role(gpui::Role::Button).aria_label(c.clone()).size_6().flex().items_center().justify_center().rounded_full().hover(move |s| s.bg(t.base300)).fades_in(t, 150.).child(dot), cx, toggle(c.clone())).into_any_element()
         }).collect::<Vec<_>>();
         let active = notes.noted || !notes.without.is_empty();
         let reset = chip("Reset").when(!active, |el| el.opacity(0.2));
@@ -366,7 +366,7 @@ impl Readest {
         let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
         let act = |name: &'static str, label: &'static str, color: Hsla, on: bool| {
             div().id(label).role(gpui::Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).size_8().flex_none().flex().items_center().justify_center().rounded_full()
-                .when(on, |el| el.cursor_pointer().hover(move |s| s.bg(t.base300))).child(icon(name, big(16.), color))
+                .when(on, |el| el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t)).child(icon(name, big(16.), color))
         };
         let said: Vec<String> = notes.iter().map(|n| [n.text.as_deref().unwrap_or_default(), &n.note].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n")).filter(|s| !s.is_empty()).collect();
         let (text, some) = (said.join("\n\n---\n\n"), !said.is_empty());
@@ -385,7 +385,7 @@ impl Readest {
             div().id(SharedString::from(c.clone())).role(gpui::Role::Button).aria_label(c.clone()).size_6().flex().items_center().justify_center().rounded_full()
                 .child(div().size(px(14.)).rounded_full().bg(theme::highlight(&c)))
                 .when(colored, |el| {
-                    el.cursor_pointer().hover(move |s| s.bg(t.base300)).on_click(cx.listener(move |this, _, _, cx| {
+                    el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t).on_click(cx.listener(move |this, _, _, cx| {
                         this.ask(Ask::Recolor(ids.clone(), color.clone()));
                         end(this);
                         cx.notify();
@@ -525,7 +525,7 @@ impl Readest {
         });
         let (go, over, held, this) = (id.clone(), id.clone(), id, cx.entity().downgrade());
         card.cursor_pointer()
-            .hover(move |s| s.bg(t.base300.opacity(if current { 1. } else { 0.55 })))
+            .hover(move |s| s.bg(t.base300.opacity(if current { 1. } else { 0.55 }))).fades_in(t, 300.)
             .child(div().flex().items_start().gap_2().child(lead).child(said))
             .children(foot)
             .child(ui::held(move |e, _, cx| {

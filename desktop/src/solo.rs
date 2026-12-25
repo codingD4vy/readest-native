@@ -6,9 +6,9 @@ use crate::{
     dialogs::Dialog,
     field::{Field, Typed},
     keys,
-    motion::{Fade, curve, part},
+    motion::{Fade, Moment, curve, part},
     theme,
-    ui::{self, Raised, icon},
+    ui::{self, Fades, Raised, icon},
 };
 use gpui::{
     Anchor, AnyElement, Bounds, ClickEvent, Context, Div, Entity, FontWeight, HighlightStyle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, Role, ScrollDelta, ScrollEvent, ScrollSource,
@@ -43,8 +43,8 @@ pub struct Paragraph {
     at: usize,
     of: usize,
     /// When this mode came, and this paragraph.
-    since: Instant,
-    came: Instant,
+    since: Moment,
+    came: Moment,
     /// How it is to look: the window's width, the letters' size.
     look: (f32, f32),
     /// How far down it was moved, where it is higher than the window.
@@ -89,7 +89,7 @@ fn gray(alpha: f32) -> Hsla {
 }
 
 fn round(name: &'static str, across: f32, size: f32, label: &'static str, t: &theme::Theme) -> Stateful<Div> {
-    ui::button(name, size, label, t).rounded_full().size(px(across)).p_0().hover(|s| s.bg(gray(0.2)))
+    ui::button(name, size, label, t).rounded_full().size(px(across)).p_0().hover(|s| s.bg(gray(0.2))).fades_in(t, 150.)
 }
 
 impl Solo {
@@ -125,7 +125,7 @@ impl Readest {
         let now = Instant::now();
         (r.selection, r.chosen, r.auto) = (None, None, None);
         r.solo = Some(Solo::Paragraph(Paragraph {
-            parts: Vec::new(), height: 0., at: 0, of: 0, since: now, came: now, look: (0., size), past: 0., wheel: None, bar: Fade::new(300.), until: now + Duration::from_millis(2500), near: false, sizes: false,
+            parts: Vec::new(), height: 0., at: 0, of: 0, since: Moment::now(), came: Moment::now(), look: (0., size), past: 0., wheel: None, bar: Fade::new(300.), until: now + Duration::from_millis(2500), near: false, sizes: false,
             away: false, waits: None,
         }));
         self.wait_for_bar(cx);
@@ -189,7 +189,7 @@ impl Readest {
         match (tell, &mut r.solo) {
             (Tell::Alone { parts, height, at, of }, Some(Solo::Paragraph(p))) => {
                 if (p.at, p.of) != (at, of) || p.parts.is_empty() {
-                    (p.came, p.past) = (Instant::now(), 0.);
+                    (p.came, p.past) = (Moment::now(), 0.);
                 }
                 (p.parts, p.height, p.at, p.of) = (parts, height, at, of);
             }
@@ -456,7 +456,7 @@ impl Readest {
         let look = (room, SCALES[scale]);
         let asks = p.look != look;
         p.look = look;
-        let eased = |since: Instant| if t.eink { 1. } else { curve((0.22, 1., 0.36, 1.), part(since, 0., 300.)) };
+        let eased = |since: Moment| if t.eink { 1. } else { curve((0.22, 1., 0.36, 1.), part(since, 0., 300.)) };
         let whole = if t.eink { 1. } else { curve((0., 0., 0.58, 1.), part(p.since, 0., 300.)) };
         let come = eased(p.came);
         let shows = p.near || p.sizes || p.until > Instant::now();
@@ -612,7 +612,7 @@ impl Readest {
         let count = w.count.filter(|_| heard.is_none());
         let once = w.at_once(&s, heard.is_some());
 
-        let pill = |id: &'static str| div().id(id).role(Role::Button).flex().items_center().gap(px(6.)).px_3().py(px(6.)).rounded_full().border_1().border_color(gray(0.2)).bg(gray(0.1)).text_sm().cursor_pointer().hover(|s| s.bg(gray(0.2)));
+        let pill = |id: &'static str| div().id(id).role(Role::Button).flex().items_center().gap(px(6.)).px_3().py(px(6.)).rounded_full().border_1().border_color(gray(0.2)).bg(gray(0.1)).text_sm().cursor_pointer().hover(|s| s.bg(gray(0.2))).fades_in(t, 150.);
         let list = |t: &theme::Theme| div().occlude().rounded(px(16.)).border_1().border_color(gray(0.2)).bg(t.base100).raised(t, Styled::shadow_2xl).text_sm();
         let menu = |name: &'static str| cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
             this.menu = Some(Menu::Choice(name.into()));
@@ -683,7 +683,7 @@ impl Readest {
         let context = div().mx_4().flex_none().overflow_hidden().rounded_xl().border_1().border_color(gray(0.2)).bg(gray(0.1)).child(
             div().id("context").role(Role::Button).aria_label(if s.no_context { "Show context" } else { "Hide context" }).flex().items_center().gap_2().px_4().py_3().text_xs().font_weight(FontWeight::SEMIBOLD)
                 .opacity(0.6).hover(|s| s.opacity(1.)).cursor_pointer().child(icon("Context", 16., t.text)).child(div().flex_1().child("CONTEXT"))
-                .child(ui::icon("IoChevronDown", 14., t.text).with_transformation(gpui::Transformation::rotate(gpui::percentage(if s.no_context { 0. } else { 0.5 }))))
+                .child(ui::turns("fold", ui::icon("IoChevronDown", 14., t.text), if s.no_context { 0. } else { 0.5 }, &t))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set(|s| s.flashing.no_context = !s.flashing.no_context);
                     cx.notify();
@@ -750,7 +750,7 @@ impl Readest {
         };
         let skip = |name: &'static str, tip: &'static str, back: bool| {
             let number = div().text_xs().font_weight(FontWeight::SEMIBOLD).opacity(0.8).child("15");
-            let el = div().id(tip).role(Role::Button).aria_label(tip).tooltip(ui::tip(tip, &t)).flex().flex_none().items_center().gap(px(2.)).rounded_full().p(px(6.)).cursor_pointer().hover(|s| s.bg(gray(0.2)));
+            let el = div().id(tip).role(Role::Button).aria_label(tip).tooltip(ui::tip(tip, &t)).flex().flex_none().items_center().gap(px(2.)).rounded_full().p(px(6.)).cursor_pointer().hover(|s| s.bg(gray(0.2))).fades_in(t, 150.);
             if back { el.child(number).child(icon(name, 24., t.text)) } else { el.child(icon(name, 24., t.text)).child(number) }
         };
         let voice = if heard.is_some() { round("IoVolumeHigh", 32., 20., "Pause audio", &t).bg(accent.opacity(0.18)) } else { round("IoVolumeMediumOutline", 32., 20., "Play audio", &t) };
@@ -994,7 +994,7 @@ impl Readest {
         let t = self.theme;
         let selected = self.reader.as_ref().and_then(|r| r.selection.as_ref()).map(|s| s.text.trim().to_owned()).filter(|s| !s.is_empty());
         let choice = |name: &'static str, title: &'static str, about: String, from: FlashFrom, cx: &mut Context<Self>| {
-            div().id(title).role(Role::Button).aria_label(title).flex().items_center().gap_4().rounded_xl().bg(gray(0.1)).px_4().py_4().cursor_pointer().hover(|s| s.bg(gray(0.2)))
+            div().id(title).role(Role::Button).aria_label(title).flex().items_center().gap_4().rounded_xl().bg(gray(0.1)).px_4().py_4().cursor_pointer().hover(|s| s.bg(gray(0.2))).fades_in(t, 150.)
                 .child(div().flex_none().size_10().rounded_full().bg(t.primary.opacity(0.125)).flex().items_center().justify_center().child(icon(name, 24., t.primary)))
                 .child(div().min_w_0().child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(title)).child(div().when(from == FlashFrom::Selection, |el| el.max_w(px(250.)).truncate()).text_sm().text_color(t.faint(0.6)).child(about)))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1018,7 +1018,7 @@ impl Readest {
                     }),
             )
             .child(
-                div().id("Cancel").role(Role::Button).mt_6().w_full().rounded_xl().border_1().border_color(gray(0.3)).px_4().py_3().flex().justify_center().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(|s| s.bg(gray(0.1))).child("Cancel")
+                div().id("Cancel").role(Role::Button).mt_6().w_full().rounded_xl().border_1().border_color(gray(0.3)).px_4().py_3().flex().justify_center().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(|s| s.bg(gray(0.1))).fades_in(t, 150.).child("Cancel")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_dialog(window, cx);
                         cx.notify();

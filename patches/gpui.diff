@@ -1,3 +1,142 @@
+--- gpui/src/elements/div.rs
++++ gpui/src/elements/div.rs
+@@ -23,7 +23,7 @@
+     KeyboardButton, KeyboardClickEvent, LayoutId, LongPressEvent, ModifiersChangedEvent,
+     MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+     MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
+-    Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
++    Hsla, Point, Render, Rgba, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
+     TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
+ };
+ use gpui_util::{ResultExt, collections::FxHashMap};
+@@ -38,7 +38,7 @@
+     mem,
+     rc::Rc,
+     sync::Arc,
+-    time::Duration,
++    time::{Duration, Instant},
+ };
+ 
+ use super::ImageCacheProvider;
+@@ -52,6 +52,39 @@
+ const DEFAULT_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
+ const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
+ 
++/// What a CSS transition of colors moves: what is behind, the letters, the line around, and how much shows.
++#[derive(Clone, Copy, PartialEq)]
++struct Colors {
++    back: Hsla,
++    text: Hsla,
++    line: Hsla,
++    opacity: f32,
++}
++
++struct ColorFade {
++    from: Colors,
++    to: Colors,
++    since: Instant,
++}
++
++impl ColorFade {
++    /// As it is now, and whether that goes on.
++    fn now(&self, (lasts, curve): (Duration, fn(f32) -> f32)) -> (Colors, bool) {
++        let part = self.since.elapsed().as_secs_f32() / lasts.as_secs_f32();
++        if part >= 1. {
++            return (self.to, false);
++        }
++        let (k, a, b) = (curve(part), &self.from, &self.to);
++        let mix = |a: Hsla, b: Hsla| {
++            let (a, b) = (Rgba::from(a), Rgba::from(b));
++            let alpha = a.a + (b.a - a.a) * k;
++            let side = |x: f32, y: f32| if alpha > 0. { (x * a.a + (y * b.a - x * a.a) * k) / alpha } else { 0. };
++            Hsla::from(Rgba { r: side(a.r, b.r), g: side(a.g, b.g), b: side(a.b, b.b), a: alpha })
++        };
++        (Colors { back: mix(a.back, b.back), text: mix(a.text, b.text), line: mix(a.line, b.line), opacity: a.opacity + (b.opacity - a.opacity) * k }, true)
++    }
++}
++
+ /// The styling information for a given group.
+ pub struct GroupStyle {
+     /// The identifier for this group.
+@@ -871,6 +904,12 @@
+         self
+     }
+ 
++    /// Lets this element's colors go over into those it is to have, hovered or not, as a CSS transition does.
++    fn fade_colors(mut self, lasts: Duration, curve: fn(f32) -> f32) -> Self {
++        self.interactivity().color_fade = Some((lasts, curve));
++        self
++    }
++
+     /// Apply the given style to this element when the mouse hovers over a group member
+     fn group_hover(
+         mut self,
+@@ -2220,6 +2259,8 @@
+ /// interactivity in the `Div` element.
+ #[derive(Default)]
+ pub struct Interactivity {
++    /// Its colors go over into those it is to have, in this time and by this curve.
++    pub(crate) color_fade: Option<(Duration, fn(f32) -> f32)>,
+     /// The element ID of the element. In id is required to support a stateful subset of the interactivity such as on_click.
+     pub element_id: Option<ElementId>,
+     /// Whether the element was clicked. This will only be present after layout.
+@@ -3631,6 +3672,7 @@
+         }
+ 
+         if let Some(element_state) = element_state {
++            {
+             let clicked_state = element_state
+                 .clicked_state
+                 .get_or_insert_with(Default::default)
+@@ -3646,11 +3688,40 @@
+             {
+                 style.refine(active_style)
+             }
++            }
++            if let Some(how) = self.color_fade {
++                Self::fade_colors_of(&mut style, &mut element_state.color_fade, how, hitbox.is_some(), window);
++            }
+         }
+ 
+         style
+     }
+ 
++    /// Whether it is hovered is only known for sure as it is painted; until then it is as it was.
++    fn fade_colors_of(style: &mut Style, state: &mut Option<ColorFade>, how: (Duration, fn(f32) -> f32), paints: bool, window: &mut Window) {
++        let clear = crate::transparent_black();
++        let to = Colors {
++            back: style.background.as_ref().and_then(|b| b.color()).and_then(|b| b.as_solid()).unwrap_or(clear),
++            text: style.text.color.unwrap_or_else(|| window.text_style().color),
++            line: style.border_color.unwrap_or(clear),
++            opacity: style.opacity.unwrap_or(1.),
++        };
++        let fade = state.get_or_insert_with(|| ColorFade { from: to, to, since: Instant::now() - how.0 });
++        if paints && fade.to != to {
++            *fade = ColorFade { from: fade.now(how).0, to, since: Instant::now() };
++        }
++        let (now, goes) = fade.now(how);
++        if goes {
++            style.background = Some(now.back.into());
++            style.text.color = Some(now.text);
++            style.border_color = Some(now.line);
++            style.opacity = Some(now.opacity);
++            if paints {
++                window.request_animation_frame();
++            }
++        }
++    }
++
+     pub(crate) fn write_a11y_info(&self, node: &mut accesskit::Node) {
+         if let Some(id) = &self.aria.author_id {
+             node.set_author_id(id.to_string());
+@@ -3746,6 +3817,7 @@
+     pub(crate) pending_keyboard_down: Option<Rc<RefCell<Option<u64>>>>,
+     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
+     ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
++    color_fade: Option<ColorFade>,
+     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
+     /// The bounds of the element's hitbox in the latest prepaint, used to check whether a pending
+     /// or visible tooltip is still hovered after the element has moved.
 --- gpui/src/elements/img.rs
 +++ gpui/src/elements/img.rs
 @@ -358,7 +358,10 @@
@@ -105,7 +244,68 @@
      removed: Range<usize>,
 --- gpui/src/window.rs
 +++ gpui/src/window.rs
-@@ -5377,7 +5377,8 @@
+@@ -1565,6 +1565,7 @@
+     mouse_hit_test: HitTest,
+     modifiers: Modifiers,
+     capslock: Capslock,
++    layout_zoom: f32,
+     scale_factor: f32,
+     pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
+     appearance: WindowAppearance,
+@@ -1925,6 +1926,10 @@
+     window_bounds_ctor(Bounds::new(final_origin, base_size))
+ }
+ 
++fn zoomed(bounds: Bounds<Pixels>, by: f32) -> Bounds<Pixels> {
++    Bounds::new(bounds.origin * by, bounds.size.map(|side| side * by))
++}
++
+ impl Window {
+     pub(crate) fn new(
+         handle: AnyWindowHandle,
+@@ -2770,6 +2775,7 @@
+             modifiers,
+             capslock,
+             scale_factor,
++            layout_zoom: 1.,
+             bounds_observers: SingleSubscriberSet::new(),
+             appearance,
+             appearance_observers: SingleSubscriberSet::new(),
+@@ -4986,6 +4992,33 @@
+         }
+     }
+ 
++    /// The prepaint of what `with_zoom` paints around a point: moves it so that the point stays, and has
++    /// the pointer find it where it is seen.
++    pub fn with_layout_zoom<R>(&mut self, zoom: f32, around: Point<Pixels>, f: impl FnOnce(&mut Self) -> R) -> R {
++        self.invalidator.debug_assert_prepaint();
++        let bounds = zoomed(self.content_mask().bounds, 1. / zoom);
++        let was = self.layout_zoom;
++        self.layout_zoom *= zoom;
++        self.content_mask_stack.push(ContentMask { bounds });
++        let result = self.with_element_offset(around * (1. / zoom - 1.), f);
++        self.content_mask_stack.pop();
++        self.layout_zoom = was;
++        result
++    }
++
++    /// Paints everything as if a px were so many of them.
++    pub fn with_zoom<R>(&mut self, zoom: f32, f: impl FnOnce(&mut Self) -> R) -> R {
++        self.invalidator.debug_assert_paint();
++        let bounds = zoomed(self.content_mask().bounds, 1. / zoom);
++        let was = self.scale_factor;
++        self.scale_factor *= zoom;
++        self.content_mask_stack.push(ContentMask { bounds });
++        let result = f(self);
++        self.content_mask_stack.pop();
++        self.scale_factor = was;
++        result
++    }
++
+     /// Updates the global element offset relative to the current offset. This is used to implement
+     /// scrolling. This method should only be called during the prepaint phase of element drawing.
+     pub fn with_element_offset<R>(
+@@ -5377,7 +5410,8 @@
              if shape_bounds.is_empty() {
                  continue;
              }
@@ -115,7 +315,7 @@
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
                  blur_radius,
-@@ -5426,7 +5427,7 @@
+@@ -5426,7 +5460,7 @@
              };
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
@@ -124,7 +324,21 @@
                  bounds: element_bounds,
                  content_mask,
                  corner_radii: element_corner_radii,
-@@ -6867,7 +6868,13 @@
+@@ -6287,10 +6321,11 @@
+         let content_mask = self.content_mask();
+         let id = self.next_hitbox_id;
+         self.next_hitbox_id = self.next_hitbox_id.next();
++        let zoom = self.layout_zoom;
+         let hitbox = Hitbox {
+             id,
+-            bounds,
+-            content_mask,
++            bounds: zoomed(bounds, zoom),
++            content_mask: ContentMask { bounds: zoomed(content_mask.bounds, zoom) },
+             behavior,
+         };
+         self.next_frame.hitboxes.push(hitbox.clone());
+@@ -6867,7 +6902,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -138,7 +352,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +6882,7 @@
+@@ -6875,6 +6916,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -146,7 +360,7 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +6923,12 @@
+@@ -6915,6 +6957,12 @@
          }
      }
  

@@ -7,7 +7,7 @@ use crate::{
     settings::Tab as Page,
     sidebar::Tab,
     theme::{self, THEMES, Theme},
-    ui::{self, Raised, big, icon},
+    ui::{self, Fades, Raised, big, icon},
 };
 use gpui::{
     AnyElement, Bounds, Context, Div, FontWeight, HitboxBehavior, MouseButton, MouseDownEvent, Pixels, Role, SharedString, Stateful, Window, canvas, div,
@@ -198,7 +198,7 @@ impl Readest {
         let letters = Track { label: "Font Size", now: s.default_font_size, from: 8., to: 30., step: 1., high: 44., ends: [words("A", 12.), words("A", 16.)], bubble: div().child(s.default_font_size.to_string()).into_any_element() };
         let margin = Track { label: "Page Margin", now: (s.margin_top_px / 88. + s.gap_percent / 10.) * 50., from: 0., to: 100., step: 10., high: 44., ends: small(), bubble: picture("TbBoxMargin") };
         let lines = Track { label: "Line Spacing", now: s.line_height * 10., from: 8., to: 24., step: 1., high: 44., ends: small(), bubble: picture("RxLineHeight") };
-        let more = div().id("More Settings").role(Role::Button).aria_label("More Settings").mt(px(-16.)).self_end().h_8().px_2().flex().items_center().gap(px(6.)).rounded_lg().cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.7)))
+        let more = div().id("More Settings").role(Role::Button).aria_label("More Settings").mt(px(-16.)).self_end().h_8().px_2().flex().items_center().gap(px(6.)).rounded_lg().cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.7))).fades(t)
             .text_size(px(14.)).line_height(px(21.)).text_color(t.faint(0.7)).child(icon("PiGear", 16., t.faint(0.7))).child("More Settings").on_click(cx.listener(|this, _, _, cx| {
                 if let Some(r) = &mut this.reader {
                     r.bars = false;

@@ -19,6 +19,8 @@ pub struct Theme {
     pub negative: bool,
     /// How much of a dialog's box shows, while it comes or goes.
     pub boxes: f32,
+    /// And how large it is meanwhile.
+    pub large: f32,
     pub paper: u32,
     pub ink: u32,
     pub link: u32,
@@ -96,6 +98,7 @@ impl Theme {
             eink: false,
             negative: false,
             boxes: 1.,
+            large: 1.,
             paper,
             ink,
             link,

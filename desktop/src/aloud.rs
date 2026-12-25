@@ -5,7 +5,7 @@ use crate::{
     dialogs::Dialog,
     motion::{Fade, Roll},
     theme::{self, Theme},
-    ui::{self, Raised, Scroll, icon},
+    ui::{self, Fades, Raised, Scroll, icon},
 };
 use gpui::{
     AnyElement, Bounds, Context, Div, Entity, FontWeight, ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Role,
@@ -161,7 +161,7 @@ const TIMES: [(Timer, &str); 15] = [
 fn glyph(name: &'static str, icon_size: f32, pad: f32, label: &'static str, t: &Theme) -> Stateful<Div> {
     let over = t.text.opacity(0.08);
     div().id(label).role(Role::Button).aria_label(label).tooltip(ui::tip(label, t)).flex_none().p(px(pad)).rounded_full().cursor_pointer()
-        .when(!t.eink, |el| el.hover(move |s| s.bg(over))).child(icon(name, icon_size, t.text))
+        .when(!t.eink, |el| el.hover(move |s| s.bg(over)).fades(t)).child(icon(name, icon_size, t.text))
 }
 
 /// Turns around a button while it waits for the voice.
@@ -531,7 +531,7 @@ impl Readest {
             .on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Repeat)));
         let (label, name) = if heard.playing { ("Pause", "MdOutlinePause") } else { ("Play", "MdPlayArrow") };
         let play = div().id("play").role(Role::Button).aria_label(label).relative().mx_2().size(px(56.)).flex().items_center().justify_center().rounded_full()
-            .bg(t.text).cursor_pointer().when(!t.eink, |el| el.hover(|s| s.opacity(0.9))).child(icon(name, 32., t.base100))
+            .bg(t.text).cursor_pointer().when(!t.eink, |el| el.hover(|s| s.opacity(0.9)).fades(t)).child(icon(name, 32., t.base100))
             .when(waiting, |el| el.child(ring(50., &Theme { text: t.base100, ..t })))
             .on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Toggle)));
         let fixed = r.fixed;

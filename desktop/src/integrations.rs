@@ -4,7 +4,7 @@
 use crate::{
     Readest,
     dialogs::Dialog,
-    ui,
+    ui::{self, Fades},
 };
 use futures::channel::oneshot;
 use gpui::{AnyElement, Context, FontWeight, SharedString, Task, div, prelude::*, px};
@@ -205,7 +205,7 @@ impl Readest {
         let side = |id: &'static str, name: SharedString, says: SharedString, main: bool| {
             let (back, front) = if main { (t.primary, t.on_primary()) } else { (t.base100, t.text) };
             div().id(id).role(gpui::Role::Button).aria_label(name.clone()).w_full().px_4().py(px(14.)).flex().flex_col().gap_1().rounded_xl().border_1().border_color(if main { t.primary } else { t.base200 }).bg(back).text_color(front).cursor_pointer()
-                .hover(move |s| if main { s.opacity(0.9) } else { s.bg(t.base200.opacity(0.6)) })
+                .hover(move |s| if main { s.opacity(0.9) } else { s.bg(t.base200.opacity(0.6)) }).fades_in(t, 150.)
                 .child(div().text_size(px(11.2)).line_height(px(16.8)).font_weight(FontWeight::MEDIUM).opacity(if main { 0.75 } else { 0.55 }).child(name))
                 .child(div().line_clamp(2).text_sm().font_weight(FontWeight::MEDIUM).child(says))
         };

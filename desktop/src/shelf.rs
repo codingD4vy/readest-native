@@ -10,7 +10,7 @@ use crate::{
     motion::{EASE, Fade, Glide},
     theme::{self, Theme},
     stream::{Look, On, cover_in, edge, spine},
-    ui::{self, Raised, Scroll, icon, item, rule},
+    ui::{self, Fades, Raised, Scroll, icon, item, rule},
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
@@ -695,7 +695,7 @@ impl Readest {
                 .when(by_hand, |el| el.opacity(0.5))
                 .map(|el| match held {
                     Some(_) => el.bg(t.base300).shadow_sm(),
-                    None if self.shelf.sorting.is_none() => el.hover(move |s| s.bg(t.base300)),
+                    None if self.shelf.sorting.is_none() => el.hover(move |s| s.bg(t.base300)).fades_in(t, 200.),
                     None => el,
                 })
                 .child(handle)
@@ -762,7 +762,7 @@ impl Readest {
                     let name = account.name.as_deref().and_then(|n| n.split(' ').next()).unwrap_or(&account.email);
                     let label = SharedString::from(format!("Logged in as {name}"));
                     el.child(self.fold("account", label, "PiUserCircleCheck", 10., cx)).children(self.unfolds("account", |el| {
-                        el.child(self.pick(self.synced(), "MdSync", cx, |this, _, _| this.sync.ask(Do::Library)))
+                        el.child(self.pick_sync(cx, |this, _, _| this.sync.ask(Do::Library)))
                             .child(self.pick("Account", "", cx, |_, _, cx| cx.open_url("https://web.readest.com/user")))
                             .child(self.pick("Sign Out", "", cx, |this, _, cx| {
                                 this.sync.ask(Do::SignOut);
@@ -1013,16 +1013,17 @@ impl Readest {
     }
 
     /// Makes something of the shelf a book or group to press: to open, to pick, or for its menu.
-    fn pressed(&self, el: Stateful<Div>, item: &Item, on: On, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// A tile gives way a little.
+    fn pressed(&self, name: SharedString, el: Stateful<Div>, item: &Item, on: On, gives: f32, cx: &mut Context<Self>) -> AnyElement {
         if on.inert {
-            return el;
+            return el.into_any_element();
         }
         let (shelf, by) = (on.shelf.to_owned(), on.by.to_owned());
         let (all, open) = match item {
             Item::Book(b) => (vec![b.hash.clone()], None),
             Item::Group { name, books, .. } => (hashes(books), Some(name.clone())),
         };
-        let (left, right, held) = (all.clone(), all.clone(), all);
+        let (left, right, held, rests) = (all.clone(), all.clone(), all.clone(), all);
         let group = open.is_some();
         let this = cx.entity().downgrade();
         // A finger that rests on it picks it.
@@ -1032,7 +1033,7 @@ impl Readest {
                 cx.notify();
             }).is_ok()
         });
-        self.carried(el.cursor_pointer(), item, on, cx)
+        let el = self.carried(el.cursor_pointer(), item, on, cx)
             .child(held)
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if this.shelf.picked.is_some() || e.modifiers().secondary(cx) {
@@ -1060,7 +1061,18 @@ impl Readest {
                     this.menu = Some(if group { Menu::OnGroup(right.clone(), e.position) } else { Menu::OnBook(right[0].clone(), e.position) });
                     cx.notify();
                 }),
-            ))
+            ));
+        let (this, picks) = (cx.entity().downgrade(), !on.by_hand);
+        ui::presses(SharedString::from(format!("press {name}")), [1., if self.theme.eink { 1. } else { gives }], 200., EASE, el)
+            .after(0.1)
+            // So does a pointer, where that isn't how it is carried.
+            .when(!readest_core::phone(), |el| el.held(move |_, cx| {
+                let _ = this.update(cx, |this, cx| if picks {
+                    this.pick_books(&rests);
+                    cx.notify();
+                });
+            }))
+            .into_any_element()
     }
 
     pub fn render_tile(&self, item: &Item, cell: f32, on: On, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1070,8 +1082,9 @@ impl Readest {
             Item::Book(b) => (b.hash.clone(), b.title.clone()),
             Item::Group { name, label, .. } => (format!("group {name}"), label.clone()),
         };
+        let name = SharedString::from(format!("{} {id}", on.shelf));
         let tile = div()
-            .id(SharedString::from(format!("{} {id}", on.shelf)))
+            .id(name.clone())
             .role(gpui::Role::Button)
             .aria_label(label.clone())
             .group("tile")
@@ -1090,7 +1103,7 @@ impl Readest {
                 _ => None,
             }));
         if look.only {
-            return self.pressed(tile.tooltip(ui::tip(label, &t)), item, on, cx);
+            return self.pressed(name, tile.tooltip(ui::tip(label, &t)), item, on, 0.95, cx);
         }
         let two = slim && matches!(item, Item::Book(_));
         let tile = tile
@@ -1099,7 +1112,7 @@ impl Readest {
                 Item::Book(b) => (!slim || self.says_progress(b, look)).then(|| self.render_status(b, look, false, cx).into_any_element()),
                 Item::Group { .. } => Some(div().h(px(ui::big(15.))).into_any_element()),
             });
-        self.pressed(tile, item, on, cx)
+        self.pressed(name, tile, item, on, 0.95, cx)
     }
 
     /// The mark of select mode in a cover's corner.
@@ -1347,14 +1360,15 @@ impl Readest {
                 (format!("group {name}"), row)
             }
         };
+        let name = SharedString::from(format!("{} {id}", on.shelf));
         let line = div()
-            .id(SharedString::from(format!("{} {id}", on.shelf)))
+            .id(name.clone())
             .group("tile")
             .w_full()
             .px(px(edge()))
             .when(!on.inert && !self.slim, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5))))
             .child(div().py_2().border_b_1().border_color(t.base300).child(inside));
-        self.pressed(line, item, on, cx)
+        self.pressed(name, line, item, on, 1., cx)
     }
 
     fn book_menu(&self, hash: &str, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {

@@ -4,7 +4,7 @@ use crate::{
     Menu, Readest,
     field::Typed,
     theme::{self, Theme},
-    ui::{self, Raised, icon},
+    ui::{self, Fades, Raised, icon},
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{Anchor, AnyElement, ClickEvent, Context, Div, Focusable, FontWeight, HighlightStyle, MouseButton, SharedString, Stateful, StyledText, Task, Window, div, img, prelude::*, px, relative};
@@ -470,7 +470,7 @@ impl Readest {
             .py_1()
             .bg(t.base100)
             .raised(&t, Styled::shadow_lg)
-            .child(div().absolute().top_0().bottom_0().left_0().w(relative(progress)).bg(t.base200))
+            .child(ui::grows("found", progress, 300., div().absolute().top_0().bottom_0().left_0().bg(t.base200), &t))
             .child(plain("IoIosList", 20., list, cx))
             .child(
                 div()
@@ -680,7 +680,7 @@ impl Readest {
                         })),
                 )
                 .child(
-                    div().id(("forget", i)).role(gpui::Role::Button).aria_label("Remove from history").tooltip(ui::tip("Remove from history", &t)).size_11().flex_none().flex().items_center().justify_center().rounded_full().cursor_pointer().hover(move |s| s.bg(t.base200)).child(icon("MdClose", 16., t.text))
+                    div().id(("forget", i)).role(gpui::Role::Button).aria_label("Remove from history").tooltip(ui::tip("Remove from history", &t)).size_11().flex_none().flex().items_center().justify_center().rounded_full().cursor_pointer().hover(move |s| s.bg(t.base200)).fades(t).child(icon("MdClose", 16., t.text))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let kept = this.recent(of).into_iter().filter(|r| *r != gone).collect();
                             lock(&this.library).set_recent(of, kept);
@@ -792,7 +792,7 @@ impl Readest {
                     .child(div().mt(px(2.)).truncate().text_xs().line_height(px(16.)).text_color(t.faint(0.55)).child(g.book.author.clone())),
             )
             .child(div().flex_none().px_2().py(px(2.)).rounded_full().bg(t.base200).text_xs().text_color(t.faint(0.6)).child(format!("{}{}", g.count, if g.more { "+" } else { "" })))
-            .child(icon("FaChevronDown", 10., t.faint(0.4)).with_transformation(gpui::Transformation::rotate(gpui::percentage(if open { 0.5 } else { 0. }))))
+            .child(ui::turns("fold", icon("FaChevronDown", 10., t.faint(0.4)), if open { 0.5 } else { 0. }, &t))
             .on_click(cx.listener({
                 let hash = hash.clone();
                 move |this, _, _, cx| {

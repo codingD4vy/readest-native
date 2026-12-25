@@ -6,7 +6,7 @@ use crate::{
     field::{Field, Typed},
     integrations::apart,
     theme,
-    ui::{self, card, icon},
+    ui::{self, Fades, card, icon},
 };
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Role, SharedString, Subscription, div, prelude::*, px};
 use readest_core::{
@@ -196,15 +196,19 @@ impl Readest {
         let t = self.theme;
         let busy = self.joining.as_ref().is_some_and(|f| f.busy);
         div().flex().justify_end().child({
-            let label = if busy { "Connecting…" } else { "Connect" };
-            if busy || !ready { ui::plate(label, t.faint(0.1), t.faint(0.2), &t).cursor_default() } else { ui::plate(label, t.primary, t.on_primary(), &t) }
+            let label = "Connect";
+            match (busy, ready) {
+                (true, _) => ui::busy_plate(label, false, t.faint(0.1), t.faint(0.2), &t).cursor_default(),
+                (_, false) => ui::plate(label, t.faint(0.1), t.faint(0.2), &t).cursor_default(),
+                _ => ui::plate(label, t.primary, t.on_primary(), &t),
+            }
         }.h_10().px_5().on_click(cx.listener(|this, _, _, cx| this.connect(cx))))
     }
 
     fn disconnects(&self, cx: &mut Context<Self>, does: fn(&mut Self)) -> Div {
         let red = theme::hsla(0xef4444);
         div().flex().justify_end().child(
-            div().id("disconnect").role(Role::Button).aria_label("Disconnect").h_10().px_4().flex().items_center().rounded_lg().text_sm().font_weight(FontWeight::MEDIUM).text_color(red).cursor_pointer().hover(move |s| s.bg(red.opacity(0.1))).child("Disconnect")
+            div().id("disconnect").role(Role::Button).aria_label("Disconnect").h_10().px_4().flex().items_center().rounded_lg().text_sm().font_weight(FontWeight::MEDIUM).text_color(red).cursor_pointer().hover(move |s| s.bg(red.opacity(0.1))).fades_in(self.theme, 150.).child("Disconnect")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     does(this);
                     if let Some(to) = this.sub {
@@ -285,7 +289,7 @@ impl Readest {
     fn advanced(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let turned = self.unfolded.get("Advanced").map_or(0., |f| f[1].show_now());
-        div().id("Advanced").role(Role::Button).aria_label("Advanced").py(px(3.5)).flex().items_center().gap_1().text_sm().line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.7)).cursor_pointer().hover(move |s| s.text_color(t.text))
+        div().id("Advanced").role(Role::Button).aria_label("Advanced").py(px(3.5)).flex().items_center().gap_1().text_sm().line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.7)).cursor_pointer().hover(move |s| s.text_color(t.text)).fades_in(t, 150.)
             .child(icon("MdExpandMore", 16., t.faint(0.7)).with_transformation(gpui::Transformation::rotate(gpui::percentage(turned / 2.)))).child("Advanced")
             .on_click(cx.listener(|this, _, _, cx| {
                 let on = !this.is_unfolded("Advanced");

@@ -16,7 +16,7 @@ use crate::{
     Menu, Readest,
     dialogs::Dialog,
     phone,
-    ui::{self, Raised, heading, icon, noted, row},
+    ui::{self, Fades, Raised, heading, icon, noted, row},
 };
 use gpui::{Anchor, AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, uniform_list};
 use readest_core::library::Settings;
@@ -232,7 +232,7 @@ impl Readest {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().hover(move |s| s.text_color(t.primary)).child(name(from)).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().hover(move |s| s.text_color(t.primary)).fades_in(t, 150.).child(name(from)).on_click(cx.listener(|this, _, _, cx| {
                 this.sub = None;
                 cx.notify();
             })))
@@ -267,7 +267,7 @@ impl Readest {
             .rounded_lg()
             .map(|el| if boxed { el.h_10().border_1().border_color(if t.eink { t.text } else { t.base200 }) } else { el.bg(t.base200).lined(&t) })
             .cursor_pointer()
-            .hover(move |s| if boxed { s.border_color(t.base300) } else { s.bg(t.base300) })
+            .hover(move |s| if boxed { s.border_color(t.base300) } else { s.bg(t.base300) }).fades(t)
             .child(div().flex_1().min_w_0().truncate().child(shown))
             .child(icon("FiChevronDown", 16., t.text))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -329,7 +329,7 @@ impl Readest {
                 .border_color(gpui::transparent_black())
                 .child(icon(name, ui::big(20.), t.text))
                 .when(on, |el| el.bg(t.base300).when(!self.slim, |el| el.child(label)))
-                .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.6))))
+                .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.6)))).fades(t)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     (this.tab, this.theme_editor, this.sub) = (to, None, None);
                     this.dialog = Some(Dialog::Settings(to));
@@ -463,7 +463,7 @@ impl Readest {
             .hover({
                 let over = t.base300;
                 move |s| s.bg(over)
-            })
+            }).fades_in(t, 150.)
             .cursor_pointer()
             .text_xs()
             .font_weight(FontWeight::MEDIUM)

@@ -1,9 +1,9 @@
 //! Readest's controls, at its sizes.
 
-use crate::{Readest, field::Field, motion::{BAR, Fade, NOTCH, Roll}, theme::Theme};
+use crate::{Readest, field::Field, motion::{BAR, Bezier, Fade, Glide, Moment, NOTCH, Roll, TAILWIND, curve}, theme::Theme};
 use gpui::{
     Anchor, AnyElement, AnyView, App, AvailableSpace, Bounds, BoxShadow, ContentMask, Context, DispatchPhase, Div, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId, FontWeight, HitboxBehavior, Hsla, ListState, LongPressEvent,
-    Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
+    Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
     Stateful, Svg, Toggled, TouchDragEvent, TouchPhase, Window, anchored, canvas, deferred, div, fill, hsla, point, prelude::*, px, size, svg,
 };
 use std::{cell::Cell, time::{Duration, Instant}};
@@ -110,6 +110,7 @@ pub fn mute_button(name: &'static str, icon_size: f32, label: SharedString, t: &
         .rounded_lg()
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
+        .fades(t)
         .child(icon(name, big(icon_size), t.text))
 }
 
@@ -133,12 +134,22 @@ fn round_in(color: Hsla, name: &'static str, across: f32, icon_size: f32, label:
         .cursor_pointer()
         .bg(t.base200)
         .hover(move |s| s.bg(hover))
+        .fades(t)
         .child(icon(name, icon_size, color))
 }
 
 /// A button with words on it.
 pub fn plate(label: impl Into<SharedString>, back: Hsla, front: Hsla, t: &Theme) -> Stateful<Div> {
     let label = label.into();
+    bare_plate(label.clone(), back, front, t).child(label)
+}
+
+/// One that is at work: it says so with a spinner, and maybe with words.
+pub fn busy_plate(label: &'static str, words: bool, back: Hsla, front: Hsla, t: &Theme) -> Stateful<Div> {
+    bare_plate(label.into(), back, front, t).child(spinner(20., front, t)).when(words, |el| el.child(label))
+}
+
+fn bare_plate(label: SharedString, back: Hsla, front: Hsla, t: &Theme) -> Stateful<Div> {
     // A color says nothing on ink.
     let (back, front) = if !t.eink || back == t.base200 { (back, front) } else { (t.text, t.base100) };
     div()
@@ -160,7 +171,7 @@ pub fn plate(label: impl Into<SharedString>, back: Hsla, front: Hsla, t: &Theme)
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
         .hover(|s| s.opacity(0.88))
-        .child(label)
+        .fades(t)
 }
 
 /// A button below a question, in its two colors.
@@ -232,13 +243,100 @@ pub fn ticked(label: impl Into<SharedString>, on: bool, dot: Option<Div>, t: &Th
         .child(label)
 }
 
+/// How far something that goes on and on is: a part of its time, in seconds. On ink it stands still.
+pub fn round_and_round(lasts: f64, window: &mut Window, t: &Theme) -> f32 {
+    if t.eink {
+        return 0.;
+    }
+    window.request_animation_frame();
+    (std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64() / lasts).fract() as f32
+}
+
 /// A picture that turns about itself, once in a second.
 pub fn turning(name: &'static str, size: f32, color: Hsla, window: &mut Window, t: &Theme) -> AnyElement {
-    let part = if t.eink { 0. } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.subsec_millis() as f32 / 1000.) };
-    if !t.eink {
-        window.request_animation_frame();
-    }
+    let part = round_and_round(1., window, t);
     icon(name, size, color).with_transformation(gpui::Transformation::rotate(gpui::percentage(part))).into_any_element()
+}
+
+/// The menu's line that syncs, and tells when that was. Its arrows go round, their own way, while it does.
+#[derive(IntoElement)]
+pub struct SyncIcon(pub Theme);
+
+impl RenderOnce for SyncIcon {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let part = round_and_round(1., window, &self.0);
+        icon("MdSync", big(16.), self.0.text).with_transformation(gpui::Transformation::rotate(gpui::percentage((1. - part).rem_euclid(1.))))
+    }
+}
+
+/// daisyUI's `loading-spinner`: an arc that grows and shrinks as it goes round.
+#[derive(IntoElement)]
+pub struct Spinner {
+    across: f32,
+    color: Hsla,
+    t: Theme,
+}
+
+pub fn spinner(across: f32, color: Hsla, t: &Theme) -> Spinner {
+    Spinner { across, color, t: *t }
+}
+
+impl RenderOnce for Spinner {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self { across, color, t } = self;
+        let (round, part) = (round_and_round(2., window, &t), round_and_round(1.5, window, &t));
+        // Of a circle 24 wide, with a line 3 wide around a radius of 9.5.
+        let whole = std::f32::consts::TAU * 9.5;
+        let (from, long) = match (t.eink, part) {
+            (true, _) => (0., 42.),
+            (_, p) if p < 0.475 => (16. * p / 0.475, 42. * p / 0.475),
+            (_, p) => (16. + 43. * (p - 0.475) / 0.525, 42.),
+        };
+        let to = (from + long).min(whole).max(from + 0.01);
+        canvas(|_, _, _| (), move |b, _, window, _| {
+            let by = across / 24.;
+            let at = |s: f32| {
+                let a = (s / whole + round) * std::f32::consts::TAU;
+                b.center() + point(px(9.5 * by * a.cos()), px(9.5 * by * a.sin()))
+            };
+            let mut line = gpui::PathBuilder::stroke(px(3. * by)).with_style(gpui::PathStyle::Stroke(gpui::StrokeOptions {
+                line_width: px(3. * by).into(), line_cap: gpui::LineCap::Round, line_join: gpui::LineJoin::Round, ..Default::default()
+            }));
+            line.move_to(at(from));
+            for i in 1..=24 {
+                line.line_to(at(from + (to - from) * i as f32 / 24.));
+            }
+            if let Ok(line) = line.build() {
+                window.paint_path(line, color);
+            }
+        })
+        .size(px(across))
+        .flex_none()
+    }
+}
+
+/// The part of a bar that is full. It goes there in a moment.
+#[derive(IntoElement)]
+pub struct Grows {
+    id: ElementId,
+    part: f32,
+    lasts: f32,
+    bar: Div,
+}
+
+pub fn grows(id: impl Into<ElementId>, part: f32, lasts: f32, bar: Div, t: &Theme) -> Grows {
+    Grows { id: id.into(), part, lasts: if t.eink { 0. } else { lasts }, bar }
+}
+
+impl RenderOnce for Grows {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let glide = window.use_keyed_state(self.id, cx, |_, _| Glide::at(self.part));
+        let (part, moves) = glide.update(cx, |g, _| g.go(self.part, self.lasts, TAILWIND));
+        if moves {
+            window.request_animation_frame();
+        }
+        self.bar.w(gpui::relative(part))
+    }
 }
 
 /// Words to press.
@@ -271,6 +369,10 @@ pub fn rule(t: &Theme) -> Div {
 
 /// A line of a menu, with an icon or a check mark (or room for one), 40 high; 44 in a narrow window.
 pub fn item(label: impl Into<SharedString>, name: &'static str, t: &Theme) -> Stateful<Div> {
+    item_with(label, (!name.is_empty()).then(|| icon(name, big(16.), t.text)), t)
+}
+
+pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>, t: &Theme) -> Stateful<Div> {
     let (label, hover) = (label.into(), t.base300);
     div()
         .id(label.clone())
@@ -284,7 +386,7 @@ pub fn item(label: impl Into<SharedString>, name: &'static str, t: &Theme) -> St
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .map(|el| if slim() { el.text_size(px(16.)).line_height(px(24.)) } else { el.text_size(px(14.)).line_height(px(20.)) })
-        .child(div().size(px(big(16.))).flex_none().children((!name.is_empty()).then(|| icon(name, big(16.), t.text))))
+        .child(div().size(px(big(16.))).flex_none().children(icon))
         .child(div().mx_2().flex_1().min_w_0().child(label))
 }
 
@@ -453,7 +555,7 @@ pub fn input(field: &Entity<Field>, t: &Theme) -> Div {
 }
 
 /// Calls back with where the pointer is from a press in here until it lets go, wherever it goes; and whether that was all.
-pub fn follow(id: &'static str, hitbox: Hitbox, window: &mut Window, cx: &mut App, on: impl Fn(Point<Pixels>, bool, &mut Window, &mut App) + 'static) {
+pub fn follow(id: &'static str, hitbox: Hitbox, window: &mut Window, cx: &mut App, on: impl Fn(gpui::Point<Pixels>, bool, &mut Window, &mut App) + 'static) {
     let held = window.use_keyed_state(id, cx, |_, _| false);
     let on = std::rc::Rc::new(on);
     let (pressed, down, area) = (held.clone(), on.clone(), hitbox.clone());
@@ -554,7 +656,7 @@ pub fn drop_by(gap: f32, anchor: Anchor, menu: impl IntoElement) -> impl IntoEle
 }
 
 /// A menu at a point: where the mouse was pressed.
-pub fn menu_at(p: Point<Pixels>, menu: impl IntoElement) -> impl IntoElement {
+pub fn menu_at(p: gpui::Point<Pixels>, menu: impl IntoElement) -> impl IntoElement {
     deferred(anchored().position(p).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2)
 }
 
@@ -833,11 +935,23 @@ impl Readest {
         &self, label: impl Into<SharedString>, icon: &'static str, cx: &mut Context<Self>,
         does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        item(label, icon, &self.theme).on_click(cx.listener(move |this, _, window, cx| {
+        self.picks(item(label, icon, &self.theme), cx, does)
+    }
+
+    fn picks(&self, line: Stateful<Div>, cx: &mut Context<Self>, does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
+        line.on_click(cx.listener(move |this, _, window, cx| {
             this.menu = None;
             does(this, window, cx);
             cx.notify();
         }))
+    }
+
+    /// The line that syncs, and tells when that was.
+    pub fn pick_sync(&self, cx: &mut Context<Self>, does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
+        match self.syncing {
+            true => self.picks(item_with(self.synced(), Some(SyncIcon(self.theme)), &self.theme), cx, does),
+            false => self.pick(self.synced(), "MdSync", cx, does),
+        }
     }
 
     /// A line that opens more lines below it.
@@ -976,7 +1090,8 @@ impl Readest {
             .items_center()
             .justify_center()
             .p_4()
-            .child(
+            .child(zoomed(
+                t.large,
                 dialog_box(width, &t)
                     .child(
                         div()
@@ -993,7 +1108,7 @@ impl Readest {
                             }))),
                     )
                     .child(body),
-            )
+            ))
             .into_any_element()
     }
 }
@@ -1024,6 +1139,192 @@ pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
         .line_height(px(em(21.)))
         .raised(&t, Styled::shadow_2xl)
 }
+
+/// Something that is painted so many times as large as it is laid out, around its middle.
+struct Zoomed {
+    child: AnyElement,
+    by: f32,
+    /// What it is told of the pointer.
+    press: Option<Entity<Press>>,
+}
+
+/// Of so many sizes only that letters are drawn anew for few of them.
+pub fn zoomed(by: f32, child: impl IntoElement) -> AnyElement {
+    let (child, by) = (child.into_any_element(), (by * 200.).round() / 200.);
+    if by == 1. { child } else { Zoomed { child, by, press: None }.into_any_element() }
+}
+
+/// What gives way when it is pressed, and maybe grows when the pointer is over it.
+#[derive(IntoElement)]
+pub struct Presses {
+    id: ElementId,
+    child: AnyElement,
+    /// How large it gets by the pointer over it, and by the press.
+    to: [f32; 2],
+    /// How long the button is down before that counts as a press, in seconds, and how long the way takes in ms.
+    delay: f32,
+    lasts: f32,
+    curve: Bezier,
+    /// What half a second of it does.
+    held: Option<Held>,
+}
+
+type Held = Box<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(Default)]
+struct Press {
+    over: bool,
+    down: Option<(gpui::Point<Pixels>, Moment)>,
+    /// It was held, or moved away, so letting go isn't a click any more.
+    spent: bool,
+    size: Glide,
+}
+
+pub fn presses(id: impl Into<ElementId>, to: [f32; 2], lasts: f32, curve: Bezier, child: impl IntoElement) -> Presses {
+    Presses { id: id.into(), child: child.into_any_element(), to, delay: 0., lasts, curve, held: None }
+}
+
+impl Presses {
+    pub fn after(mut self, delay: f32) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    pub fn held(mut self, does: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.held = Some(Box::new(does));
+        self
+    }
+}
+
+impl RenderOnce for Presses {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let press = window.use_keyed_state(self.id, cx, |_, _| Press { size: Glide::at(1.), ..Default::default() });
+        let waits = self.held.is_some();
+        let long = press.update(cx, |p, _| {
+            let long = self.held.is_some() && p.down.is_some_and(|(_, since)| since.past() >= 0.5);
+            if long {
+                (p.down, p.spent) = (None, true);
+            }
+            long
+        });
+        if let Some(does) = self.held.filter(|_| long) {
+            window.on_next_frame(move |window, cx| does(window, cx));
+        }
+        let (by, moves) = press.update(cx, |p, _| {
+            let held = p.down.map(|(_, since)| since.past() >= self.delay);
+            let to = if held == Some(true) { self.to[1] } else if p.over { self.to[0] } else { 1. };
+            let (by, moves) = p.size.go(to, self.lasts, self.curve);
+            (by, moves || held == Some(false) || waits && p.down.is_some())
+        });
+        if moves {
+            window.request_animation_frame();
+        }
+        Zoomed { child: self.child, by: (by * 200.).round() / 200., press: Some(press) }
+    }
+}
+
+impl Element for Zoomed {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<gpui::Hitbox>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Option<gpui::Hitbox> {
+        window.with_layout_zoom(self.by, at.center(), |window| self.child.prepaint(window, cx));
+        self.press.is_some().then(|| window.insert_hitbox(at, gpui::HitboxBehavior::Normal))
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), hit: &mut Option<gpui::Hitbox>, window: &mut Window, cx: &mut App) {
+        window.with_zoom(self.by, |window| self.child.paint(window, cx));
+        let (Some(press), Some(hit)) = (self.press.clone(), hit.take()) else { return };
+        window.on_mouse_event({
+            let (press, hit) = (press.clone(), hit.clone());
+            move |e: &gpui::MouseDownEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture && e.button == MouseButton::Left && hit.is_hovered(window) {
+                    press.update(cx, |p, _| (p.down, p.spent) = (Some((e.position, Moment::now())), false));
+                    window.refresh();
+                }
+            }
+        });
+        window.on_mouse_event({
+            let press = press.clone();
+            move |e: &gpui::MouseMoveEvent, phase, window, cx| {
+                let over = hit.is_hovered(window);
+                let changed = phase == gpui::DispatchPhase::Capture && press.update(cx, |p, _| {
+                    let gone = p.down.is_some_and(|(at, _)| (e.position - at).magnitude() > 10.);
+                    if gone {
+                        (p.down, p.spent) = (None, true);
+                    }
+                    std::mem::replace(&mut p.over, over) != over || gone
+                });
+                if changed {
+                    window.refresh();
+                }
+            }
+        });
+        window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, window, cx| match phase {
+            gpui::DispatchPhase::Capture => if press.update(cx, |p, _| p.down.take().is_some()) {
+                window.refresh();
+            },
+            // This is heard before what is in it hears it.
+            gpui::DispatchPhase::Bubble => if press.update(cx, |p, _| std::mem::take(&mut p.spent)) && !cx.has_active_drag() {
+                cx.stop_propagation();
+            },
+        });
+    }
+}
+
+/// An icon that goes round to where it is to be: `to` in parts of a turn.
+#[derive(IntoElement)]
+pub struct Turns {
+    id: ElementId,
+    picture: Svg,
+    to: f32,
+    still: bool,
+}
+
+pub fn turns(id: impl Into<ElementId>, picture: Svg, to: f32, t: &Theme) -> Turns {
+    Turns { id: id.into(), picture, to, still: t.eink }
+}
+
+impl RenderOnce for Turns {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let glide = window.use_keyed_state(self.id, cx, |_, _| Glide::at(self.to));
+        let (at, moves) = glide.update(cx, |g, _| g.go(self.to, if self.still { 0. } else { 150. }, TAILWIND));
+        if moves {
+            window.request_animation_frame();
+        }
+        self.picture.with_transformation(gpui::Transformation::rotate(gpui::percentage(at.rem_euclid(1.))))
+    }
+}
+
+/// daisyUI's and Tailwind's `ease-out`.
+pub const OUT: Bezier = (0., 0., 0.2, 1.);
+
+/// What is hovered or chosen goes over into its colors.
+pub trait Fades: InteractiveElement {
+    /// As daisyUI has it for its buttons.
+    fn fades(self, t: impl std::borrow::Borrow<Theme>) -> Self {
+        if t.borrow().eink { self } else { self.fade_colors(Duration::from_millis(200), |part| curve(OUT, part)) }
+    }
+
+    /// As Tailwind has it for what isn't one, in so many ms.
+    fn fades_in(self, t: impl std::borrow::Borrow<Theme>, ms: f32) -> Self {
+        if t.borrow().eink { self } else { self.fade_colors(Duration::from_millis(ms as u64), |part| curve(TAILWIND, part)) }
+    }
+}
+
+impl<T: InteractiveElement> Fades for T {}
 
 /// Lines of which only the upper part shows while they come or go. What is below them moves along.
 pub struct Unfold {

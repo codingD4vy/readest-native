@@ -8,7 +8,7 @@ use crate::{
     windows::{Common, each},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{AnyElement, Context, Div, Font, FontWeight, Hsla, KeyDownEvent, PathPromptOptions, Stateful, Window, div, prelude::*, px, relative};
+use gpui::{AnyElement, Context, Div, Font, FontWeight, Hsla, KeyDownEvent, PathPromptOptions, Stateful, Window, div, prelude::*, px};
 use readest_core::{
     keep::{self, Leftover},
     library::lock,
@@ -65,6 +65,12 @@ pub struct Pin {
     error: Option<&'static str>,
     /// It shakes, for having been wrong.
     shaken: Option<Instant>,
+}
+
+impl Keep {
+    pub fn is_pin(&self) -> bool {
+        matches!(self, Self::Pin(_))
+    }
 }
 
 impl Pin {
@@ -359,7 +365,7 @@ impl Readest {
                     .child(div().font_weight(FontWeight::MEDIUM).child(title))
                     .child(div().text_color(t.faint(0.7)).child(format!("{:.0}%", part * 100.))),
             )
-            .child(div().h_2().w_full().rounded_full().overflow_hidden().bg(t.base200).child(div().h_full().w(relative(part)).rounded_full().bg(t.primary)))
+            .child(div().h_2().w_full().rounded_full().overflow_hidden().bg(t.base200).child(ui::grows(title, part, 300., div().h_full().rounded_full().bg(t.primary), &t)))
             .when(!what.is_empty(), |el| el.child(div().truncate().text_xs().text_color(t.faint(0.6)).child(what.clone())))
             .child(div().text_xs().text_color(t.faint(0.6)).child(format!("{at} of {of} {of_what}")))
     }

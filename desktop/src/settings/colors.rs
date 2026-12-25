@@ -7,7 +7,7 @@ use crate::{
     field::{Field, Typed},
     texture::{self, GIVEN, Look},
     theme::{self, COLORS, THEMES, Theme},
-    ui::{self, Raised, card, heading, icon, row},
+    ui::{self, Fades, Raised, card, heading, icon, row},
 };
 use gpui::{Context, Div, FontWeight, PathPromptOptions, SharedString, Stateful, canvas, div, prelude::*, px};
 use readest_core::library::{UserColor, lock};
@@ -36,7 +36,7 @@ pub fn segment(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
         .text_size(px(ui::em(11.9)))
         .font_weight(FontWeight::MEDIUM)
         .when(on, |el| if t.eink { el.bg(t.text).text_color(t.base100) } else { el.bg(t.base300).raised(t, Styled::shadow_xs) })
-        .when(!on, |el| el.text_color(t.faint(0.6)).hover(move |s| s.text_color(text)))
+        .when(!on, |el| el.text_color(t.faint(0.6)).hover(move |s| s.text_color(text))).fades_in(t, 150.)
 }
 
 /// The last of the cards: it adds one.

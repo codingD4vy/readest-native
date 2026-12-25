@@ -3,7 +3,7 @@
 
 use crate::{
     Readest,
-    motion::{Bezier, curve, part},
+    motion::{Bezier, Moment, curve, part},
     reader::{Reader, Said, Shot},
     theme,
 };
@@ -43,10 +43,10 @@ pub struct Turning {
 
 enum Goes {
     /// By itself, on or back; from the first frame on, so that none of it is missed.
-    Alone(bool, Option<Instant>),
+    Alone(bool, Option<Moment>),
     Held,
     /// Let go of there, to there, in so many ms; and how much faster than that a throw made it, 0 to 1.
-    Settles(f32, f32, Instant, f32, f32),
+    Settles(f32, f32, Moment, f32, f32),
 }
 
 impl Turning {
@@ -300,7 +300,7 @@ impl Readest {
         if let Some((flip, _)) = &mut turn.flip {
             flip.let_go(to != 0., swipe.rests() / 1000.);
         }
-        turn.goes = Goes::Settles(from, to, Instant::now(), lasts, thrown);
+        turn.goes = Goes::Settles(from, to, Moment::now(), lasts, thrown);
         if to != 0. {
             let _ = r.asks.send(Ask::Turn(to as isize));
         }
@@ -325,7 +325,7 @@ impl Readest {
         };
         let (mut moving, way) = match &mut turn.goes {
             Goes::Alone(on, begun) => {
-                let t = part(*begun.get_or_insert_with(Instant::now), 0., lasts);
+                let t = part(*begun.get_or_insert_with(Moment::now), 0., lasts);
                 (t < 1., ease(t) * if *on { 1. } else { -1. })
             }
             Goes::Held => (true, held.map_or(0., |h| h.0)),
@@ -369,7 +369,7 @@ impl Readest {
             Goes::Alone(..) => (true, &to),
             Goes::Held => (false, &from),
             // The page gone to is told of in a moment.
-            Goes::Settles(_, end, since, ..) => (end == 0. || !Arc::ptr_eq(&shown, &from) || since.elapsed().as_secs() > 1, if end == 0. { &from } else { &to }),
+            Goes::Settles(_, end, since, ..) => (end == 0. || !Arc::ptr_eq(&shown, &from) || since.past() > 1., if end == 0. { &from } else { &to }),
         };
         if !moving && there {
             turn.end(window, cx);

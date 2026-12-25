@@ -4,7 +4,7 @@ use crate::{
     Readest,
     field::Field,
     settings::{Options, Sub},
-    ui::{self, icon},
+    ui::{self, Fades, icon},
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Role, Window, div, prelude::*, px};
@@ -158,7 +158,7 @@ impl Readest {
             };
             let play = div().id("play").role(Role::Button).aria_label(if tried.is_some() { "Stop Preview".into() } else { format!("Preview {name}") }).tooltip(ui::tip(if tried.is_some() { "Stop Preview" } else { "Preview" }, &t))
                 .size_10().flex_none().rounded_full().flex().items_center().justify_center().cursor_pointer()
-                .map(|el| if tried.is_some() { el.bg(t.text) } else { el.bg(t.base200).hover(move |s| s.bg(t.base300)) })
+                .map(|el| if tried.is_some() { el.bg(t.text) } else { el.bg(t.base200).hover(move |s| s.bg(t.base300)) }).fades_in(t, 150.)
                 .child(sign)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();

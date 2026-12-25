@@ -4,7 +4,7 @@ use crate::{
     Menu, Readest,
     dialogs::{Dialog, language},
     lock, theme,
-    ui::{self, Raised, heading, icon, row},
+    ui::{self, Fades, Raised, heading, icon, row},
 };
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, PathBuilder, Role, SharedString, Stateful, Window, canvas, div, point, prelude::*, px, relative};
 use jiff::civil::Date;
@@ -259,9 +259,8 @@ impl Readest {
             return self.sheet_dialog(1., t.base100, div().relative().flex_1().min_h_0().flex().flex_col().child(head).child(body).children(asked), cx);
         }
         let inside = div().id(SharedString::from(id)).px_6().child(body);
-        self.shade(cx).flex().items_center().justify_center().child(
-            ui::dialog_box(560., &t).relative().h(px(high)).child(bar).child(ui::scrolls(div().flex_1(), inside)).children(asked),
-        ).into_any_element()
+        let inside = ui::dialog_box(560., &t).relative().h(px(high)).child(bar).child(ui::scrolls(div().flex_1(), inside)).children(asked);
+        self.shade(cx).flex().items_center().justify_center().child(ui::zoomed(t.large, inside)).into_any_element()
     }
 
     fn stats_trail(&self, from: &'static str, title: SharedString, about: SharedString, right: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
@@ -271,7 +270,7 @@ impl Readest {
                 div().mb(px(6.)).w_full().flex().items_center().justify_between().gap_2()
                     .child(
                         div().min_w_0().flex_1().flex().items_center().gap_2().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD)
-                            .child(div().id("back").role(Role::Button).aria_label(from).flex_none().cursor_pointer().hover(move |s| s.text_color(t.primary)).child(from).on_click(cx.listener(|this, _, _, cx| {
+                            .child(div().id("back").role(Role::Button).aria_label(from).flex_none().cursor_pointer().hover(move |s| s.text_color(t.primary)).fades_in(t, 150.).child(from).on_click(cx.listener(|this, _, _, cx| {
                                 this.stats_back(cx);
                             })))
                             .child(icon("MdChevronRight", 20., t.faint(0.4)))
@@ -302,7 +301,7 @@ impl Readest {
         div().w_full().flex().rounded_lg().p(px(2.)).bg(t.base200).lined(&t).children([(Range::Week, "Week"), (Range::Month, "Month"), (Range::Year, "Year")].map(|(range, label)| {
             let on = range == now;
             let el = div().id(label).role(Role::RadioButton).aria_label(label).flex_1().flex().justify_center().rounded_md().px_3().py_1().text_sm().font_weight(FontWeight::MEDIUM).child(label)
-                .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) });
+                .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) }).fades_in(t, 150.);
             self.on_stats(el, cx, move |s| if !on { set(s, range) })
         }))
     }
@@ -328,7 +327,7 @@ impl Readest {
             .child(heading("Activity", &t))
             .child(card([div().w_full().py_4().child(self.stats_map(s, &f.days, cx)).into_any_element(), leads("MdCalendarMonth", "Reading Calendar", Page::Calendar, cx)], &t))
             .when(!f.tongues.is_empty(), |el| {
-                let details = div().id("Details").role(Role::Button).aria_label("Details").cursor_pointer().flex().items_center().text_size(px(11.2)).text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)).child("Details").child(icon("MdChevronRight", 16., t.faint(0.7)))
+                let details = div().id("Details").role(Role::Button).aria_label("Details").cursor_pointer().flex().items_center().text_size(px(11.2)).text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)).fades_in(t, 150.).child("Details").child(icon("MdChevronRight", 16., t.faint(0.7)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(s) = &mut this.stats {
                             s.tongue = 0;
@@ -431,7 +430,7 @@ impl Readest {
                 let seconds = days.get(&d).copied().unwrap_or(0);
                 let on = s.marked == Some(d);
                 let el = div().id(("day", d.day_of_year() as usize)).absolute().left(px(x as f32 * step)).top(px(y as f32 * step)).size(px(cell)).rounded(px(2.)).bg(shade(seconds)).when(d > now, |el| el.opacity(0.4))
-                    .when(on, |el| el.border_1().border_color(t.text)).when(!on, |el| el.hover(move |s| s.border_1().border_color(t.faint(0.4))))
+                    .when(on, |el| el.border_1().border_color(t.text)).when(!on, |el| el.hover(move |s| s.border_1().border_color(t.faint(0.4)))).fades_in(t, 150.)
                     .tooltip(ui::tip(format!("{} · {}", d.strftime("%a, %b %-d"), time(seconds)), &t));
                 self.on_stats(el, cx, move |s| s.marked = if on { None } else { Some(d) })
             }).collect::<Vec<_>>();
@@ -644,7 +643,7 @@ impl Readest {
             }).collect::<Vec<_>>();
             let more = read.len().saturating_sub(3);
             div().id(("date", day.day() as usize)).role(Role::Button).aria_label(day.strftime("%A, %B %-d, %Y").to_string()).w(px(cell)).flex_none().min_h_20().p_1().flex().flex_col().gap_1().rounded(px(4.)).border_1().text_xs()
-                .border_color(if on { t.text } else { t.base200 }).when(on, |el| el.bg(t.base200)).when(!on, |el| el.hover(move |s| s.bg(t.base200)))
+                .border_color(if on { t.text } else { t.base200 }).when(on, |el| el.bg(t.base200)).when(!on, |el| el.hover(move |s| s.bg(t.base200)).fades_in(t, 150.))
                 .child(div().flex().justify_center().when(day == now, |el| el.font_weight(FontWeight::BOLD).underline()).child(day.day().to_string()))
                 .child(div().relative().w_full().h(px(wide * 1.5)).children(covers).when(more > 0, |el| el.child(div().absolute().bottom_0().right_0().rounded(px(2.)).border_1().border_color(t.base200).bg(t.base100).px(px(2.)).text_size(px(10.)).line_height(px(13.)).child(format!("+{more}")))))
                 .map(|el| if day > now { el.opacity(0.4) } else { el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| go(this, day, cx))) })
@@ -659,7 +658,7 @@ impl Readest {
                     div().flex().items_center()
                         .child(turn("MdChevronLeft", "Previous Month", Some(Range::Month.from(s.month, -1)), cx))
                         .child(turn("MdChevronRight", "Next Month", (!current).then(|| Range::Month.from(s.month, 1)), cx))
-                        .child(div().id("Today").role(Role::Button).aria_label("Today").h_11().px_3().flex().items_center().rounded_lg().text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.faint(0.1))).child("Today").on_click(cx.listener(move |this, _, _, cx| go(this, now, cx)))),
+                        .child(div().id("Today").role(Role::Button).aria_label("Today").h_11().px_3().flex().items_center().rounded_lg().text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.faint(0.1))).fades(t).child("Today").on_click(cx.listener(move |this, _, _, cx| go(this, now, cx)))),
                 ),
             )
             .child(
@@ -702,7 +701,7 @@ impl Readest {
     fn stats_books(&self, s: &Showing, f: &Figures, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let selecting = s.selecting;
-        let flat = |id: &'static str| div().id(id).role(Role::Button).aria_label(id).h_8().px_3().flex().items_center().gap_2().rounded_lg().text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.faint(0.1)));
+        let flat = |id: &'static str| div().id(id).role(Role::Button).aria_label(id).h_8().px_3().flex().items_center().gap_2().rounded_lg().text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.faint(0.1))).fades(t);
         let select = self.on_stats(if selecting { flat("Cancel").child("Cancel") } else { flat("Select").child(icon("MdChecklist", 16., t.text)).child("Select") }, cx, |s| {
             s.selecting = !s.selecting;
             s.checked.clear();
@@ -878,7 +877,7 @@ impl Readest {
                 })
                 .child(
                     div().flex().child(
-                        div().id("More Statistics").role(Role::Button).aria_label("More Statistics").ml(px(-12.)).mt_2().h_8().px_3().flex().items_center().gap_1().rounded_lg().text_sm().cursor_pointer().hover(move |s| s.bg(t.faint(0.1))).child("More Statistics").child(icon("MdChevronRight", 20., t.text))
+                        div().id("More Statistics").role(Role::Button).aria_label("More Statistics").ml(px(-12.)).mt_2().h_8().px_3().flex().items_center().gap_1().rounded_lg().text_sm().cursor_pointer().hover(move |s| s.bg(t.faint(0.1))).fades_in(t, 150.).child("More Statistics").child(icon("MdChevronRight", 20., t.text))
                             .on_click(cx.listener(move |this, _, _, cx| this.open_stats(Some(to.clone()), cx))),
                     ),
                 )

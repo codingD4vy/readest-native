@@ -3,7 +3,7 @@
 use crate::{
     Readest,
     field::{Field, Typed},
-    motion::{Fade, part},
+    motion::{Fade, Moment, part},
     reader::Shot,
     theme::{self, COLORS, Theme},
     ui::{self, Raised, icon},
@@ -17,7 +17,7 @@ use readest_core::{
     section::Rect,
     turn::Sheet,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 const WIDE: f32 = 300.;
 const HIGH: f32 = 44.;
@@ -82,7 +82,7 @@ pub struct Pulled {
     /// The arrow turns over once it is far enough.
     over: Fade,
     /// Let go of, and on its way back.
-    since: Option<Instant>,
+    since: Option<Moment>,
 }
 
 impl Pulled {
@@ -103,7 +103,7 @@ impl Pulled {
 
     /// Whether that was far enough.
     pub fn let_go(&mut self) -> bool {
-        self.since = Some(Instant::now());
+        self.since = Some(Moment::now());
         self.enough()
     }
 }

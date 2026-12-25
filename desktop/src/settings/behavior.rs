@@ -4,7 +4,7 @@ use super::options;
 use crate::{
     Readest,
     page::{TOOLS, Tool},
-    ui::{self, Raised, card, heading},
+    ui::{self, Fades, Raised, card, heading},
 };
 use gpui::{AnyElement, Context, Div, Role, Window, div, prelude::*, px};
 use readest_core::phone;
@@ -140,7 +140,7 @@ impl Readest {
         // Tools this app hasn't got stay where they are, for the apps that have.
         let shown: Vec<(usize, &String)> = items.iter().enumerate().filter(|(_, i)| *i == "separator" || known(i).is_some()).collect();
         let hidden: Vec<&Tool> = TOOLS.iter().filter(|t| !items.iter().any(|i| i == t.id)).collect();
-        let small = |label: &'static str, on: bool| div().id(label).role(Role::Button).h_6().px(px(9.)).flex().items_center().rounded_lg().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).child(label).map(|el| if on { el.cursor_pointer().hover(move |s| s.bg(t.base300)) } else { el.text_color(t.faint(0.2)) });
+        let small = |label: &'static str, on: bool| div().id(label).role(Role::Button).h_6().px(px(9.)).flex().items_center().rounded_lg().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).child(label).map(|el| if on { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t) } else { el.text_color(t.faint(0.2)) });
         let all = small("Add all", !hidden.is_empty()).when(!hidden.is_empty(), |el| el.on_click(cx.listener(|this, _, _, cx| {
             this.set(|s| {
                 let others: Vec<String> = s.annotation_toolbar_items.drain(..).filter(|i| i != "separator" && !TOOLS.iter().any(|t| t.id == *i)).collect();

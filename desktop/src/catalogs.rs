@@ -6,7 +6,7 @@ use crate::{
     field::{Field, Typed},
     integrations::apart,
     theme,
-    ui::{self, Raised, icon},
+    ui::{self, Fades, Raised, icon},
 };
 use futures::StreamExt;
 use gpui::{Anchor, AnyElement, Context, Div, Entity, FontWeight, ObjectFit, RenderImage, Role, ScrollHandle, SharedString, Stateful, Task, Window, div, img, prelude::*, px};
@@ -97,7 +97,7 @@ impl Readest {
         let t = self.theme;
         let own = &self.settings.opds_catalogs;
         let small = |label: &'static str| div().text_size(px(12.8)).line_height(px(19.2)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label);
-        let add = div().id("add-catalog").role(Role::Button).aria_label("Add Catalog").h_8().px_3().flex().items_center().gap(px(6.)).rounded_lg().border_1().border_color(if t.eink { t.text } else { t.base200 }).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6)).border_color(t.base300))
+        let add = div().id("add-catalog").role(Role::Button).aria_label("Add Catalog").h_8().px_3().flex().items_center().gap(px(6.)).rounded_lg().border_1().border_color(if t.eink { t.text } else { t.base200 }).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6)).border_color(t.base300)).fades_in(t, 150.)
             .child(icon("IoAdd", 16., t.text)).child("Add Catalog").on_click(cx.listener(|this, _, _, cx| this.edit_catalog(None, cx)));
         let grid = || div().grid().grid_cols(if self.slim { 1 } else { 2 }).gap_3();
         let card = || div().min_w_0().flex().flex_col().rounded(px(16.)).bg(t.base100).border_1().border_color(if t.eink { t.text } else { t.base200 });
@@ -108,7 +108,7 @@ impl Readest {
         let cards: Vec<AnyElement> = own.iter().enumerate().map(|(i, c)| {
             let menu = self.menu == Some(crate::Menu::Choice(c.id.clone().into()));
             let (id, edited, removed, opened) = (c.id.clone(), c.id.clone(), c.id.clone(), c.clone());
-            card().id(("catalog", i)).p_4().gap(px(10.)).cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.6)))
+            card().id(("catalog", i)).p_4().gap(px(10.)).cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.6))).fades_in(t, 150.)
                 .child(
                     div().flex().items_center().gap_2().child(name(c)).child(
                         div().relative().occlude().mr(px(-6.))
@@ -130,7 +130,7 @@ impl Readest {
         }).collect();
         let known: Vec<AnyElement> = POPULAR.iter().filter(|p| !own.iter().any(|c| c.url.trim().eq_ignore_ascii_case(p.1))).map(|p| {
             let c = Catalog { name: p.0.into(), url: p.1.into(), description: Some(p.2.into()), icon: Some(p.3.into()), ..Default::default() };
-            let act = |label: &'static str| div().id(SharedString::from(format!("{label} {}", p.0))).role(Role::Button).aria_label(format!("{label} {}", p.0)).px_2().py_1().flex().items_center().gap_1().rounded_md().text_xs().line_height(px(16.)).font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200));
+            let act = |label: &'static str| div().id(SharedString::from(format!("{label} {}", p.0))).role(Role::Button).aria_label(format!("{label} {}", p.0)).px_2().py_1().flex().items_center().gap_1().rounded_md().text_xs().line_height(px(16.)).font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200)).fades_in(t, 150.);
             let (added, opened) = (c.clone(), c.clone());
             card().p_4().gap(px(10.))
                 .child(name(&c).flex_none())
@@ -280,7 +280,7 @@ impl Readest {
                         this.end_catalog();
                         cx.notify();
                     })))
-                    .child(ui::plate(if form.busy { "Validating..." } else if form.id.is_some() { "Save" } else { "Add Catalog" }, t.primary, t.on_primary(), &t).when(form.busy, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| this.save_catalog(cx)))),
+                    .child(if form.busy { ui::busy_plate("Validating...", true, t.primary, t.on_primary(), &t).opacity(0.6) } else { ui::plate(if form.id.is_some() { "Save" } else { "Add Catalog" }, t.primary, t.on_primary(), &t) }.on_click(cx.listener(|this, _, _, cx| this.save_catalog(cx)))),
             );
         let title = if form.id.is_some() { "Edit OPDS Catalog" } else { "Add OPDS Catalog" };
         Some(self.panel(title, 640., ui::tall(560.).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("catalog-form").child(body)).pages()), cx))
@@ -461,7 +461,7 @@ impl Readest {
         let room = f32::from(Self::room(window).width);
         let book = b.book();
         let body = match stop.page.as_deref() {
-            None => self.middle(div().child(ui::turning("PiSpinner", 32., t.faint(0.7), window, &t)).child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("Loading..."))),
+            None => self.middle(div().child(ui::spinner(28., t.text, &t)).child(div().mt_4().font_weight(FontWeight::SEMIBOLD).child("Loading..."))),
             Some(Err(e)) => {
                 let address = stop.address.clone();
                 self.middle(
@@ -631,7 +631,7 @@ impl Readest {
                         .children(links.iter().enumerate().map(|(i, l)| {
                             let (on, to) = (l.is_on(), l.href.clone());
                             div().id(("facet", k * 1000 + i)).role(Role::Button).mb_1().px_3().py(px(6.)).rounded(px(2.)).flex().justify_between().text_sm().cursor_pointer()
-                                .map(|el| if on { el.bg(t.primary).text_color(t.base100).font_weight(FontWeight::MEDIUM) } else { el.hover(move |s| s.bg(t.base200)) })
+                                .map(|el| if on { el.bg(t.primary).text_color(t.base100).font_weight(FontWeight::MEDIUM) } else { el.hover(move |s| s.bg(t.base200)) }).fades_in(t, 150.)
                                 .child(div().truncate().child(title(&l.title))).children(l.count.map(|n| div().ml_2().text_xs().opacity(0.7).child(n.to_string())))
                                 .on_click(cx.listener(move |this, _, _, cx| this.visit(to.clone(), cx)))
                         }))

@@ -421,11 +421,10 @@ impl Readest {
     fn render_card_of(&self, id: &str, card: &Card, open: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let Card::Found(s) = card else {
-            let part = if t.eink { 1. } else { (std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() % 2000) as f32 / 1000. };
-            if !t.eink {
-                window.request_animation_frame();
-            }
-            return div().h_12().rounded(px(4.)).bg(t.base200.opacity(0.5 * (0.5 + 0.5 * (part - 1.).abs()))).into_any_element();
+            // There, half gone and there again, each way as Tailwind's `pulse` has it.
+            let part = ui::round_and_round(2., window, &t) * 2.;
+            let gone = crate::motion::curve((0.4, 0., 0.6, 1.), part.fract());
+            return div().h_12().rounded(px(4.)).bg(t.base200.opacity(0.5 * if part < 1. { 1. - gone / 2. } else { 0.5 + gone / 2. })).into_any_element();
         };
         let high = if open { s.height } else { s.fold.min(160.) };
         let id = id.to_owned();
