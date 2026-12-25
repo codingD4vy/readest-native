@@ -26,6 +26,9 @@ taffy = { path = "vendor/taffy" }
 parley = { path = "vendor/parley" }
 gpui = { path = "vendor/gpui" }
 
+[patch."https://github.com/itsbalamurali/gpui-mobile"]
+gpui-mobile = { path = "vendor/gpui-mobile" }
+
 # Unoptimized layout and painting take seconds a page.
 [profile.dev.package."*"]
 opt-level = 2

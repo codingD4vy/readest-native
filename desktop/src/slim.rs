@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, Bounds, Context, Div, FontWeight, HitboxBehavior, MouseButton, MouseDownEvent, Pixels, Role, SharedString, Stateful, Window, canvas, div,
     fill, prelude::*, px, size,
 };
-use readest_core::reader::Ask;
+use readest_core::{phone, reader::Ask};
 
 /// What the bar's buttons bring up.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,7 +61,7 @@ impl Readest {
                 continue;
             }
             let (inside, high) = match tray {
-                Tray::Color => (self.color_tray(window, cx), 140.),
+                Tray::Color => (self.color_tray(window, cx), if phone() { 216. } else { 140. }),
                 Tray::Progress => (self.progress_tray(cx), 199.),
                 Tray::Font => (self.font_tray(cx), 216.),
             };
@@ -136,7 +136,15 @@ impl Readest {
             this.next_theme_mode();
             cx.notify();
         }));
+        let light = phone().then(|| {
+            let level = self.lit();
+            let sun = |size| icon("PiSun", size, t.text).into_any_element();
+            // As evenly as the eye sees it.
+            let light = Track { label: "Screen Brightness", now: level.sqrt() * 100., from: 0., to: 100., step: 1., high: 44., ends: [sun(16.), sun(24.)], bubble: div().child(format!("{:.0}", level * 100.)).into_any_element() };
+            self.track(light, cx, |this, to, done, _| this.light_up((to * to / 100.).round() / 100., done)).mb_8()
+        });
         div().w_full()
+            .children(light)
             .child(div().p_2().text_sm().line_height(px(20.)).font_weight(FontWeight::MEDIUM).child("Color"))
             .child(div().id("theme-colors").w_full().overflow_x_scroll().p_2().flex().gap_3().children(colors).child(next))
     }
@@ -276,6 +284,7 @@ impl Readest {
     /// The sheet was let go of: it goes back where it rests, or away and what it is of with it.
     pub fn drop_sheet(&mut self, y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let Some(soon) = self.sheet.release(f32::from(y)) else { return };
+        crate::device::ask("buzz", "light");
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(soon).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -298,7 +307,7 @@ impl Readest {
     pub fn over_sheet(&self, part: f32, back: gpui::Hsla, inside: impl IntoElement, cx: &mut Context<Self>) -> Stateful<Div> {
         let (all, top) = (self.tall, self.sheet.top(part));
         // Clear of the system's bar where it reaches that far up.
-        let clear = f32::from(self.inset.top) * (1. - (top * all / 44.).min(1.));
+        let clear = f32::from(self.over_top()) * (1. - (top * all / 44.).min(1.));
         div().id("sheet").absolute().left_0().right_0().top(px(top * all)).bottom_0().occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .pt(px(clear)).pb(self.inset.bottom).rounded_t(px(16.)).overflow_hidden().bg(back).text_color(self.theme.text)

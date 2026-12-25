@@ -1,0 +1,252 @@
+package com.readest.native_app;
+
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.provider.OpenableColumns;
+import android.provider.Settings;
+import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import dev.gpui.mobile.GpuiInputActivity;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * What the app wants of the phone, and what the phone has for the app. Rust asks for things with
+ * {@link #ask}, and hears of others through {@link #tell}. The bars, the brightness and the keys
+ * are handled as in Readest's NativeBridgePlugin.kt and MainActivity.kt.
+ */
+public class ReadestActivity extends GpuiInputActivity {
+    private static ReadestActivity now;
+    private static volatile boolean takesVolumeKeys;
+    private int tookKey;
+
+    private static native void tell(String what, String value);
+
+    @Override protected void onCreate(Bundle state) {
+        now = this;
+        // Those of earlier times are in the library by now.
+        empty(new File(getCacheDir(), "taken"));
+        super.onCreate(state);
+        Window window = getWindow();
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 29) window.setNavigationBarContrastEnforced(false);
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
+        window.getDecorView().setOnApplyWindowInsetsListener((view, insets) -> {
+            around(insets);
+            return view.onApplyWindowInsets(insets);
+        });
+        // One that is made anew was already given what the intent had.
+        if (state == null) taken(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        taken(intent);
+    }
+
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        // The native side runs once in a process; the next activity gets a new one. What is read is saved as it is read.
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
+    /** From the shelf Back leaves the app, which stays as it is. */
+    @Override public void onBackPressed() {
+        moveTaskToBack(true);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        // The system may have another brightness by now; the app says again what it wants.
+        light(-1);
+        tell("back", "");
+    }
+
+    /** The native side lets the volume keys through. One whose press is taken is taken when it's let go of, too. */
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        int key = event.getKeyCode();
+        if (event.getAction() == KeyEvent.ACTION_UP && key == tookKey) {
+            tookKey = 0;
+            return true;
+        }
+        if (event.getAction() == KeyEvent.ACTION_DOWN && takesVolumeKeys && (key == KeyEvent.KEYCODE_VOLUME_UP || key == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            tookKey = key;
+            tell("volume", key == KeyEvent.KEYCODE_VOLUME_UP ? "up" : "down");
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    /** What lies over the window: the cutout, the status bar's height, the buttons of the navigation bar, the keyboard. */
+    @SuppressWarnings("deprecation")
+    private void around(WindowInsets insets) {
+        float dp = getResources().getDisplayMetrics().density;
+        int[] cutout = new int[4];
+        int[] buttons = new int[4];
+        int keyboard = 0;
+        if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+            android.view.DisplayCutout c = insets.getDisplayCutout();
+            cutout = new int[] {c.getSafeInsetLeft(), c.getSafeInsetTop(), c.getSafeInsetRight(), c.getSafeInsetBottom()};
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            // With gestures the bar has nothing to tap on.
+            Insets b = Insets.min(insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()), insets.getInsetsIgnoringVisibility(WindowInsets.Type.tappableElement()));
+            buttons = new int[] {b.left, b.top, b.right, b.bottom};
+        } else {
+            keyboard = Math.max(0, insets.getSystemWindowInsetBottom() - insets.getStableInsetBottom());
+        }
+        if (Build.VERSION.SDK_INT < 30 && Build.VERSION.SDK_INT != 29 || Build.VERSION.SDK_INT == 29 && Settings.Secure.getInt(getContentResolver(), "navigation_mode", 0) != 2) {
+            buttons = new int[] {insets.getStableInsetLeft(), 0, insets.getStableInsetRight(), insets.getStableInsetBottom()};
+        }
+        int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        float status = id > 0 ? getResources().getDimensionPixelSize(id) : 0;
+        tell("around", String.format(Locale.ROOT, "%f %f %f %f %f %f %f %f %f", cutout[0] / dp, cutout[1] / dp, cutout[2] / dp, cutout[3] / dp,
+                status / dp, buttons[0] / dp, buttons[2] / dp, buttons[3] / dp, keyboard / dp));
+    }
+
+    /** Files that another app opens with this one or sends to it. */
+    @SuppressWarnings("deprecation")
+    private void taken(Intent intent) {
+        if (intent == null) return;
+        List<Uri> uris = new ArrayList<>();
+        String action = String.valueOf(intent.getAction());
+        if (action.equals(Intent.ACTION_VIEW) && intent.getData() != null) {
+            uris.add(intent.getData());
+        } else if (action.equals(Intent.ACTION_SEND)) {
+            uris.add(intent.getParcelableExtra(Intent.EXTRA_STREAM));
+        } else if (action.equals(Intent.ACTION_SEND_MULTIPLE)) {
+            List<Uri> all = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (all != null) uris.addAll(all);
+        }
+        uris.removeIf(uri -> uri == null);
+        if (uris.isEmpty()) return;
+        new Thread(() -> {
+            StringBuilder paths = new StringBuilder();
+            for (Uri uri : uris) {
+                try {
+                    paths.append(copied(uri)).append('\n');
+                } catch (Exception e) {
+                    tell("failed", String.valueOf(e.getMessage()));
+                }
+            }
+            if (paths.length() > 0) tell(action.equals(Intent.ACTION_VIEW) ? "open" : "add", paths.toString().trim());
+        }).start();
+    }
+
+    private static void empty(File folder) {
+        File[] all = folder.listFiles();
+        if (all != null) for (File f : all) empty(f);
+        folder.delete();
+    }
+
+    /** A copy of what another app offers, under its own name, in a folder that is emptied when the app starts. */
+    private String copied(Uri uri) throws Exception {
+        String name = null;
+        if ("content".equals(uri.getScheme())) {
+            try (Cursor c = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst()) name = c.getString(0);
+            }
+        }
+        if (name == null) name = uri.getLastPathSegment();
+        // The name is another app's: only a name, never a path.
+        name = new File(name == null ? "book" : name).getName().replace('\n', ' ');
+        if (name.isEmpty() || name.equals(".") || name.equals("..")) name = "book";
+        File folder = new File(getCacheDir(), "taken/" + System.nanoTime());
+        if (!folder.mkdirs()) throw new Exception("No room for " + name);
+        File to = new File(folder, name);
+        try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(to)) {
+            byte[] part = new byte[1 << 16];
+            for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
+        }
+        return to.getPath();
+    }
+
+    /** As much of the screen's light as wanted, from 0 to 1, or what the system has. */
+    private void light(float level) {
+        WindowManager.LayoutParams p = getWindow().getAttributes();
+        p.screenBrightness = level;
+        getWindow().setAttributes(p);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void bars(boolean status, boolean buttons, boolean dark) {
+        Window window = getWindow();
+        if (Build.VERSION.SDK_INT < 30) {
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | (status ? 0 : View.SYSTEM_UI_FLAG_FULLSCREEN) | (buttons ? 0 : View.SYSTEM_UI_FLAG_HIDE_NAVIGATION)
+                    | (dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | (buttons && Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0)));
+            return;
+        }
+        WindowInsetsController c = window.getInsetsController();
+        if (c == null) return;
+        c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        c.setSystemBarsAppearance(dark ? 0 : light, light);
+        int shown = (status ? WindowInsets.Type.statusBars() : 0) | (buttons ? WindowInsets.Type.navigationBars() : 0);
+        c.show(shown);
+        c.hide(WindowInsets.Type.systemBars() & ~shown);
+    }
+
+    private void keep(boolean awake) {
+        if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    /** Called by Rust, on its own thread. Answers with an empty string where there is nothing to say. */
+    public static String ask(String what, String value) {
+        ReadestActivity it = now;
+        if (it == null) return "";
+        try {
+            switch (what) {
+                case "bars": it.runOnUiThread(() -> it.bars(value.charAt(0) == '1', value.charAt(1) == '1', value.charAt(2) == '1')); break;
+                case "awake": it.runOnUiThread(() -> it.keep(value.equals("1"))); break;
+                case "volume": takesVolumeKeys = value.equals("1"); break;
+                case "light": it.runOnUiThread(() -> it.light(Float.parseFloat(value))); break;
+                case "lit": {
+                    float own = it.getWindow().getAttributes().screenBrightness;
+                    return String.valueOf(own >= 0 ? own : Settings.System.getInt(it.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS) / 255f);
+                }
+                case "turn":
+                    it.setRequestedOrientation(value.equals("portrait") ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT : value.equals("landscape") ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_USER);
+                    break;
+                case "battery": return String.valueOf(((BatteryManager) it.getSystemService(BATTERY_SERVICE)).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
+                // As the plugin that Readest has for it does.
+                case "buzz": {
+                    boolean light = value.equals("light");
+                    ((Vibrator) it.getSystemService(VIBRATOR_SERVICE)).vibrate(VibrationEffect.createWaveform(new long[] {0, light ? 50 : 43}, new int[] {0, light ? 30 : 50}, -1));
+                    break;
+                }
+                // And as a web page does when a finger rests on text.
+                case "held": it.runOnUiThread(() -> it.getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)); break;
+            }
+        } catch (Exception e) {
+            android.util.Log.w("readest", what + ": " + e);
+            return "!" + e.getMessage();
+        }
+        return "";
+    }
+}

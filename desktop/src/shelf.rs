@@ -238,6 +238,9 @@ impl Readest {
 
     /// Picks these, or lets go of them if all are picked.
     fn pick_books(&mut self, hashes: &[String]) {
+        if self.shelf.picked.is_none() {
+            crate::device::ask("buzz", "medium");
+        }
         let picked = self.shelf.picked.get_or_insert_default();
         if hashes.iter().all(|h| picked.contains(h)) {
             picked.retain(|h| !hashes.contains(h));

@@ -2547,7 +2547,6 @@ dependencies = [
 [[package]]
 name = "gpui-mobile"
 version = "0.1.0"
-source = "git+https://github.com/itsbalamurali/gpui-mobile?rev=a6d4262#a6d4262a4d2b5cb75faf609b9e325e4df08f78c4"
 dependencies = [
  "accesskit_android",
  "android-activity",
@@ -5556,6 +5555,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "jiff",
+ "jni 0.22.5",
  "qrcodegen",
  "raw-window-handle",
  "readest-core",

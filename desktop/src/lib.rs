@@ -12,6 +12,7 @@ mod bookshelves;
 mod catalogs;
 mod color;
 mod details;
+mod device;
 mod dialogs;
 mod drawing;
 mod field;
@@ -216,6 +217,11 @@ pub struct Readest {
     pub focus: FocusHandle,
 }
 
+thread_local! {
+    /// A book is open where the phone has one window.
+    static READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Readest {
     /// A window for this book, or for the shelf, with files to open.
     pub fn new(book: Option<String>, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -292,6 +298,7 @@ impl Readest {
             going: None,
         };
         this.measure(window);
+        Self::hear_phone(window, cx);
         let last = || this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty() && cx.windows().len() < 2);
         match book.or_else(last) {
             Some(hash) => this.open_book(&hash, window, cx),
@@ -309,12 +316,14 @@ impl Readest {
 
     /// Which of Readest's layouts the window has room for.
     fn measure(&mut self, window: &Window) {
+        READS.set(self.reader.is_some());
         let room = Self::room(window);
-        (self.tall, self.room) = (f32::from(window.viewport_size().height), room);
+        (self.tall, self.room) = (f32::from(window.viewport_size().height - device::around().keyboard), room);
         ui::fit(f32::from(room.width));
         self.slim = ui::slim();
         self.phone = self.slim || phone() && room.width <= room.height;
         self.inset = if phone() { Self::frame(window) } else { Edges::default() };
+        self.settle_phone();
     }
 
     /// Changes settings. Those of a book that is open change for it alone if the reader wants that.
@@ -628,9 +637,14 @@ impl Readest {
 
     /// What of the window is this app's own frame: its shadow, on Linux.
     fn frame(window: &Window) -> Edges<Pixels> {
-        // On a phone, what the system's own bars and the camera cover.
+        // On a phone, what the system's bars and the camera cover.
         if phone() {
-            return window.insets().safe_area;
+            let (around, read) = (device::around(), READS.get());
+            let (cutout, buttons) = (around.cutout, around.buttons);
+            // A page is as large with the system's bars as without them.
+            return if read { cutout } else {
+                Edges { top: cutout.top.max(around.status), right: cutout.right.max(buttons.right), bottom: cutout.bottom.max(buttons.bottom), left: cutout.left.max(buttons.left) }
+            };
         }
         let side = |tiled: bool| px(if tiled { 0. } else { SHADOW });
         match window.window_decorations() {
@@ -644,7 +658,7 @@ impl Readest {
     /// The window without its frame.
     pub fn room(window: &Window) -> Size<Pixels> {
         let (all, frame) = (window.viewport_size(), Self::frame(window));
-        size(all.width - frame.left - frame.right, all.height - frame.top - frame.bottom)
+        size(all.width - frame.left - frame.right, all.height - frame.top - frame.bottom - device::around().keyboard)
     }
 
     /// The buttons a window has at its top right, where the system draws none.
@@ -945,18 +959,12 @@ impl Render for Readest {
                 )
             });
         let app = app.child(ui::fingers_move());
-        #[cfg(target_os = "android")]
-        {
-            use gpui_mobile::{StatusBarContentStyle::{Dark, Light}, SystemChromeStyle};
-            let status_bar_style = if t.dark { Light } else { Dark };
-            gpui_mobile::set_system_chrome_with_navigation_bar_style(&SystemChromeStyle { status_bar_style, ..Default::default() }, status_bar_style);
-        }
         div()
             .size_full()
             .when(phone(), |el| el.bg(if self.reader.is_some() { t.base100 } else { t.base200 }))
             .pt(frame.top)
             .pr(frame.right)
-            .pb(frame.bottom)
+            .pb(frame.bottom + device::around().keyboard)
             .pl(frame.left)
             .when(framed, |el| {
                 let edges = canvas(

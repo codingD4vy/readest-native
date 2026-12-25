@@ -28,10 +28,9 @@ pub fn battery() -> Option<u32> {
     (known && percent <= 100).then_some(percent.into())
 }
 
-/// ponytail: Android tells of its battery and its screen in Java, which is yet to come.
 #[cfg(target_os = "android")]
 pub fn battery() -> Option<u32> {
-    None
+    crate::device::ask("battery", "").parse().ok().filter(|p| *p <= 100)
 }
 
 /// The screen stays on while there is one of these.
@@ -54,6 +53,7 @@ impl Awake {
 
     #[cfg(target_os = "android")]
     pub fn new() -> Result<Self, String> {
+        crate::device::want("awake", "1");
         Ok(Self {})
     }
 
@@ -61,6 +61,13 @@ impl Awake {
     pub fn new() -> Result<Self, String> {
         execution_state(0x8000_0003); // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
         Ok(Self {})
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Drop for Awake {
+    fn drop(&mut self) {
+        crate::device::want("awake", "0");
     }
 }
 

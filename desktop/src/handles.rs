@@ -119,6 +119,7 @@ impl Readest {
                 r.touched = true;
                 r.stretch = Some(Stretch { id: None, end: true, grip: (0., 0.), at, rests: Some(at), went: false });
                 r.ask(Ask::Hold(at.0, at.1));
+                crate::device::ask("held", "");
             }
             TouchPhase::Moved => {
                 let Some(s) = &mut r.stretch else { return false };

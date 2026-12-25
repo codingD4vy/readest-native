@@ -14,7 +14,7 @@ readest-native = { path = "../desktop" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 gpui = { version = "=0.3.0", default-features = false }
-gpui-mobile = { git = "https://github.com/itsbalamurali/gpui-mobile", rev = "a6d4262", default-features = false, features = ["clipboard"] }
+gpui-mobile = { git = "https://github.com/itsbalamurali/gpui-mobile", rev = "a6d4262", default-features = false, features = ["clipboard", "url_launcher"] }
 android-activity = { version = "0.6.1", features = ["native-activity"] }
 android_logger = "0.15"
 log = "0.4"

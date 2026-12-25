@@ -1,0 +1,244 @@
+//! The phone this runs on, as Android's activity (`ReadestActivity.java`) has it: what covers the window, its light,
+//! its keys, and what other apps send. On desktops there is nothing of it.
+
+use crate::{Readest, motion::Fade, ui::{Raised, icon}};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use gpui::{AnyElement, Context, Edges, Pixels, Window, div, prelude::*, px};
+use readest_core::phone;
+use std::{collections::BTreeMap, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
+
+/// What lies over the window, in its pixels.
+#[derive(Clone, Copy, Default)]
+pub struct Around {
+    /// The camera.
+    pub cutout: Edges<Pixels>,
+    /// How high the status bar is, whether it shows or not.
+    pub status: Pixels,
+    /// The navigation bar's buttons, where the system has any.
+    pub buttons: Edges<Pixels>,
+    pub keyboard: Pixels,
+}
+
+type Word = (String, String);
+
+static AROUND: Mutex<Around> = Mutex::new(Around { cutout: Edges { top: px(0.), right: px(0.), bottom: px(0.), left: px(0.) }, status: px(0.), buttons: Edges { top: px(0.), right: px(0.), bottom: px(0.), left: px(0.) }, keyboard: px(0.) });
+/// What the phone says waits here until there is a window to hear it.
+static WORDS: LazyLock<(UnboundedSender<Word>, Mutex<Option<UnboundedReceiver<Word>>>)> = LazyLock::new(|| {
+    let (to, from) = unbounded();
+    (to, Mutex::new(Some(from)))
+});
+/// What the phone was asked for last, so that it is asked only for what changes.
+static WANTED: Mutex<BTreeMap<&'static str, String>> = Mutex::new(BTreeMap::new());
+
+pub fn around() -> Around {
+    *AROUND.lock().unwrap()
+}
+
+/// From the activity: what happened, and to what.
+#[cfg(target_os = "android")]
+fn told(what: String, value: String) {
+    if what == "around" {
+        let n: Vec<_> = value.split(' ').filter_map(|n| n.parse().ok().map(px)).collect();
+        let &[left, top, right, bottom, status, first, last, under, keyboard] = &n[..] else { return };
+        *AROUND.lock().unwrap() = Around { cutout: Edges { top, right, bottom, left }, status, buttons: Edges { left: first, right: last, bottom: under, top: px(0.) }, keyboard };
+    }
+    let _ = WORDS.0.unbounded_send((what, value));
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+extern "C" fn Java_com_readest_native_1app_ReadestActivity_tell(_: *mut std::ffi::c_void, _: *mut std::ffi::c_void, what: jni::sys::jobject, value: jni::sys::jobject) {
+    use gpui_mobile::android::jni::{get_string, with_env};
+    let _ = with_env(|env| {
+        // SAFETY: both are the strings Java calls this with, which live as long as the call.
+        let [what, value] = [what, value].map(|s| unsafe { jni::objects::JObject::from_raw(env, s) });
+        told(get_string(env, &what), get_string(env, &value));
+        Ok(())
+    });
+}
+
+/// Asks the activity for something, and for its answer; one that starts with `!` says what went wrong.
+#[cfg(target_os = "android")]
+pub fn ask(what: &str, value: &str) -> String {
+    use gpui_mobile::android::jni::{find_app_class, get_string, with_env};
+    let answer = with_env(|env| {
+        let class = find_app_class(env, "com.readest.native_app.ReadestActivity")?;
+        let say = |e: jni::errors::Error| e.to_string();
+        let (what, value) = (env.new_string(what).map_err(say)?, env.new_string(value).map_err(say)?);
+        let answer = env.call_static_method(&class, jni::jni_str!("ask"), jni::jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"), &[(&what).into(), (&value).into()]).and_then(|v| v.l());
+        let answer = answer.map_err(|e| {
+            env.exception_clear();
+            e.to_string()
+        })?;
+        Ok(get_string(env, &answer))
+    });
+    answer.unwrap_or_else(|e| format!("!{e}"))
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn ask(_: &str, _: &str) -> String {
+    String::new()
+}
+
+/// Asks for it unless that is what was asked for last.
+pub fn want(what: &'static str, value: impl Into<String>) {
+    let value = value.into();
+    let mut wanted = WANTED.lock().unwrap();
+    if phone() && wanted.get(what) != Some(&value) {
+        ask(what, &value);
+        wanted.insert(what, value);
+    }
+}
+
+/// The light of the screen that a finger sets.
+pub struct Light {
+    /// Set in the book, where the system's own light is wanted otherwise: until the book is left.
+    pub now: Option<f32>,
+    /// It shows, and since when no finger sets it.
+    shows: Option<Option<Instant>>,
+    fade: Fade,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Self { now: None, shows: None, fade: Fade::new(200.) }
+    }
+}
+
+impl Readest {
+    /// The system's status bar shows: over the shelf, and with the reader's own bars.
+    pub fn has_status(&self) -> bool {
+        self.settings.always_show_status_bar || self.reader.as_ref().is_none_or(|r| r.bars)
+    }
+
+    /// How much of the window's top the system has.
+    pub fn over_top(&self) -> Pixels {
+        let around = around();
+        if self.has_status() { around.cutout.top.max(around.status) } else { around.cutout.top }
+    }
+
+    /// How far the status bar reaches into the part of the window that the app has.
+    pub fn under_status(&self) -> Pixels {
+        if phone() { self.over_top() - self.inset.top } else { px(0.) }
+    }
+
+    /// Has the phone be as the settings and what is open want it.
+    pub fn settle_phone(&mut self) {
+        if !phone() {
+            return;
+        }
+        let s = &self.settings;
+        let digit = |on: bool| if on { '1' } else { '0' };
+        let buttons = self.reader.as_ref().is_none_or(|r| r.bars) && around().buttons != Edges::default();
+        want("bars", String::from_iter([self.has_status(), buttons, self.theme.dark].map(digit)));
+        want("turn", if self.reader.is_some() { &s.screen_orientation } else { "auto" });
+        // The keys are the volume's while the voice is heard, and while there is more than the page.
+        let plain = self.dialog.is_none() && self.menu.is_none() && self.reader.as_ref().is_some_and(|r| !r.bars && r.listening.heard.as_ref().is_none_or(|h| !h.playing));
+        want("volume", digit(plain && s.volume_keys_to_flip).to_string());
+        let own = (!s.auto_screen_brightness && s.screen_brightness >= 0.).then_some(s.screen_brightness / 100.);
+        let light = self.reader.as_ref().and_then(|r| r.light.now.or(own));
+        want("light", light.unwrap_or(-1.).to_string());
+    }
+
+    /// Listens to the phone, from the first window on.
+    pub fn hear_phone(window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut words) = WORDS.1.lock().unwrap().take() else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some((what, value)) = futures::StreamExt::next(&mut words).await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let files = || value.lines().map(Into::into).collect();
+                    match &*what {
+                        "open" => this.add_all(files(), true, window, cx),
+                        "add" => this.add_all(files(), false, window, cx),
+                        "failed" => this.say(value, true, cx),
+                        "volume" => this.turn(if value == "up" { -1 } else { 1 }),
+                        // The system may have changed what this app wanted while another was in front.
+                        "back" => {
+                            WANTED.lock().unwrap().clear();
+                            this.reader.iter_mut().for_each(|r| r.light = Light::default());
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The screen's light as it is now, from 0 to 1.
+    pub fn lit(&self) -> f32 {
+        let own = Some(self.settings.screen_brightness / 100.).filter(|v| !self.settings.auto_screen_brightness && *v >= 0.);
+        self.reader.as_ref().and_then(|r| r.light.now).or(own).or_else(|| ask("lit", "").parse().ok()).unwrap_or(0.5).clamp(0., 1.)
+    }
+
+    /// Sets that, and keeps it if it isn't the system's to say.
+    pub fn light_up(&mut self, to: f32, done: bool) {
+        let keeps = done && !self.settings.auto_screen_brightness;
+        if let Some(r) = &mut self.reader {
+            r.light.now = (!keeps).then_some(to);
+        }
+        if keeps {
+            self.set(|s| s.screen_brightness = (to * 100.).round());
+        }
+    }
+
+    /// A finger that slides up or down along the left edge of the page.
+    pub fn slides_light(&self, x: f32) -> bool {
+        phone() && self.settings.swipe_brightness_gesture && x <= f32::from(self.room.width) * 0.1
+    }
+
+    /// It went that far down since it began at this light.
+    pub fn slide_light(&mut self, from: f32, far: f32, done: bool) {
+        let to = slid(from, far, self.tall);
+        self.light_up(to, done);
+        if let Some(r) = &mut self.reader {
+            r.light.shows = Some(done.then(Instant::now));
+        }
+    }
+
+    /// How much light there is, while a finger sets it and a while after.
+    pub fn render_light(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.reader.as_ref()?.light.shows?;
+        let (t, level) = (self.theme, self.lit());
+        let light = &mut self.reader.as_mut()?.light;
+        let since = light.shows?;
+        let here = since.is_none_or(|s| s.elapsed() < HIDES);
+        let (shown, moves) = light.fade.show(here);
+        if t.eink && !here || !here && !moves {
+            light.shows = None;
+            return None;
+        }
+        if moves {
+            window.request_animation_frame();
+        } else if let Some(since) = since {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HIDES.saturating_sub(since.elapsed())).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        let tens = |v: f32| if t.eink { (v / 10.).round() * 10. } else { v };
+        let bar = div().relative().h(px(160.)).w(px(6.)).overflow_hidden().rounded_full().bg(t.faint(0.2))
+            .child(div().absolute().bottom_0().left_0().w_full().rounded_full().bg(t.text).h(gpui::relative(tens(level.sqrt() * 100.) / 100.)));
+        let card = div().flex().flex_col().items_center().gap_2().rounded_full().px_2().py_3().bg(t.base100.opacity(0.9)).raised(&t, Styled::shadow_md)
+            .child(div().text_xs().line_height(px(16.)).child(format!("{:.0}", tens((level * 100.).round()))))
+            .child(bar)
+            .child(icon("PiSun", 16., t.text));
+        Some(div().absolute().top_0().bottom_0().left(px(12.)).flex().items_center().opacity(if t.eink { 1. } else { shown }).child(card).into_any_element())
+    }
+}
+
+/// How long it is there after the finger.
+const HIDES: Duration = Duration::from_millis(600);
+
+/// The light after a finger went this far down from another: as evenly as the eye sees it, all of it in a window's height.
+fn slid(from: f32, far: f32, high: f32) -> f32 {
+    (from.clamp(0., 1.).sqrt() - far / high.max(1.)).clamp(0., 1.).powi(2)
+}
+
+#[test]
+fn light_follows_a_finger() {
+    assert_eq!(slid(0.25, -250., 1000.), 0.5625);
+    assert_eq!((slid(0.25, 600., 1000.), slid(0.25, -600., 1000.), slid(-1., 0., 0.)), (0., 1., 0.));
+}

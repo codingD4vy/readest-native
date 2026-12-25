@@ -82,6 +82,8 @@ pub struct Swipe {
     lately: VecDeque<(Instant, f32)>,
     /// How far on another turn had the pages when this finger took them over.
     caught: Option<f32>,
+    /// It began at the edge, with this much light: it sets that.
+    light: Option<f32>,
 }
 
 impl Swipe {
@@ -126,6 +128,7 @@ impl Readest {
     pub fn swiped(&mut self, e: &ScrollEvent, (x, y): (f32, f32), at: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
         let (follows, disabled) = (self.turns_pages(), self.settings.disable_swipe);
         let push = self.settings.page_turn_style == "push";
+        let light = (e.touch_phase == TouchPhase::Started && y != 0. && self.slides_light(at.0)).then(|| self.lit());
         let Some(r) = &mut self.reader else { return };
         match e.touch_phase {
             TouchPhase::Started => {
@@ -133,7 +136,7 @@ impl Readest {
                 if r.selection.is_some() || r.chosen.is_some() || r.over.is_some() || !upright && disabled {
                     return;
                 }
-                let mut swipe = Swipe { from: at, since: Instant::now(), upright, ruler: upright && self.settings.reading_ruler_enabled && r.ruler.has(at.1), far: 0., before: x + y, lately: VecDeque::new(), caught: None };
+                let mut swipe = Swipe { from: at, since: Instant::now(), upright, ruler: upright && self.settings.reading_ruler_enabled && r.ruler.has(at.1), far: 0., before: x + y, lately: VecDeque::new(), caught: None, light };
                 swipe.went(x + y);
                 if !upright {
                     r.hide_bars();
@@ -166,6 +169,13 @@ impl Readest {
             TouchPhase::Moved => {
                 let Some(swipe) = &mut r.swipe else { return };
                 swipe.went(if swipe.upright { y } else { x });
+                if let Some(from) = swipe.light {
+                    let far = swipe.far;
+                    if far.abs() >= 18. || r.light.now.is_some() {
+                        self.slide_light(from, far, false);
+                    }
+                    return cx.notify();
+                }
                 if swipe.ruler {
                     let (from, to) = (swipe.from.1, swipe.from.1 + swipe.far);
                     // Its middle goes where the finger is.
@@ -189,7 +199,11 @@ impl Readest {
                 window.prevent_default();
                 let Some(swipe) = r.swipe.take() else { return };
                 let on_purpose = e.touch_phase == TouchPhase::Ended;
-                if swipe.ruler {
+                if let Some(from) = swipe.light {
+                    if swipe.far.abs() >= 18. {
+                        self.slide_light(from, swipe.far, true);
+                    }
+                } else if swipe.ruler {
                     self.ruler_dragged();
                 } else if let Some(pulled) = &mut r.pulled {
                     if pulled.let_go() && on_purpose {

@@ -49,11 +49,39 @@ impl Readest {
         let quick = s.enable_annotation_quick_actions;
         let mut actions = options([("", "None")]);
         actions.extend(QUICK.map(|q| (q.0.into(), q.1.into())));
+        // What only phones have.
+        let mut device = vec![
+            self.toggle("E-Ink Mode", s.is_eink, cx, |s, on| s.is_eink = on),
+            self.toggle_if(s.is_eink, "Color E-Ink Mode", s.is_color_eink, cx, |s, on| s.is_color_eink = on),
+            self.toggle_noted(s.is_eink, "Hide Bookshelf Buttons", "Previous and Next in the library", s.hide_bookshelf_page_buttons, cx, |s, on| s.hide_bookshelf_page_buttons = on),
+        ];
+        if phone() {
+            let ways = [("auto", "MdOutlineScreenRotation", "Auto"), ("portrait", "IoPhonePortraitOutline", "Portrait"), ("landscape", "IoPhoneLandscapeOutline", "Landscape")].map(|(way, name, label)| {
+                ui::round(name, 32., ui::em(14.), label, t).bg(if s.screen_orientation == way { t.base300 } else { t.base100 }).on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|s| s.screen_orientation = way.into());
+                    cx.notify();
+                }))
+            });
+            device.extend([
+                ui::row("Orientation", div().flex().gap_4().children(ways)),
+                self.toggle("Always Show Status Bar", s.always_show_status_bar, cx, |s, on| s.always_show_status_bar = on),
+                self.toggle("System Screen Brightness", s.auto_screen_brightness, cx, |s, on| s.auto_screen_brightness = on),
+                self.toggle_noted(true, "Swipe for Brightness", "Slide along the left edge", s.swipe_brightness_gesture, cx, |s, on| s.swipe_brightness_gesture = on),
+            ]);
+        }
+        device.push(self.toggle("Keep Screen Awake", s.screen_wake_lock, cx, |s, on| s.screen_wake_lock = on));
+        if !phone() {
+            device.push(self.toggle("Auto-hide Cursor", s.autohide_cursor, cx, |s, on| s.autohide_cursor = on));
+        }
+        device.push(self.toggle("Reverse Mouse Wheel", s.reverse_wheel_paging, cx, |s, on| s.reverse_wheel_paging = on));
+        // ponytail: other keys than these come with a page turner's own settings.
+        let keys = phone().then(|| div().child(heading("Page Turner", t)).child(card([self.toggle("Use Volume Keys", s.volume_keys_to_flip, cx, |s, on| s.volume_keys_to_flip = on)], t)));
         div()
             .child(heading("Scroll", t).mt_3())
             .child(card(scroll, t))
             .child(heading("Pagination", t))
             .child(card(pages, t))
+            .children(keys)
             .child(heading("Shortcuts", t))
             .child(card([self.leads("Keyboard Shortcuts", "Customize keyboard and mouse controls", cx, super::Sub::Shortcuts)], t))
             .child(heading("Annotation Tools", t))
@@ -74,14 +102,7 @@ impl Readest {
                 self.choice_if(s.animated && !s.is_eink, "Animation Style", &s.page_turn_style, options(crate::turn::STYLES), cx, |s, v| s.page_turn_style = v),
             ], t))
             .child(heading("Device", t))
-            .child(card([
-                self.toggle("E-Ink Mode", s.is_eink, cx, |s, on| s.is_eink = on),
-                self.toggle_if(s.is_eink, "Color E-Ink Mode", s.is_color_eink, cx, |s, on| s.is_color_eink = on),
-                self.toggle_noted(s.is_eink, "Hide Bookshelf Buttons", "Previous and Next in the library", s.hide_bookshelf_page_buttons, cx, |s, on| s.hide_bookshelf_page_buttons = on),
-                self.toggle("Keep Screen Awake", s.screen_wake_lock, cx, |s, on| s.screen_wake_lock = on),
-                self.toggle("Auto-hide Cursor", s.autohide_cursor, cx, |s, on| s.autohide_cursor = on),
-                self.toggle("Reverse Mouse Wheel", s.reverse_wheel_paging, cx, |s, on| s.reverse_wheel_paging = on),
-            ], t))
+            .child(card(device, t))
     }
 
     /// The tools as the reader wants them: those in the toolbar, and the others.

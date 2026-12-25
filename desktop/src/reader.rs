@@ -130,6 +130,8 @@ pub struct Reader {
     /// A finger slides over the page; and pulled it down for a bookmark.
     pub swipe: Option<crate::turn::Swipe>,
     pub pulled: Option<crate::page::Pulled>,
+    /// The screen's light, which a finger can set along the page's edge.
+    pub light: crate::device::Light,
     /// An end of what is selected, or of a highlight, is pulled along; maybe over a corner of the page. And whether a finger selected.
     pub stretch: Option<crate::handles::Stretch>,
     pub pinch: Option<crate::handles::Pinch>,
@@ -233,7 +235,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pulled: None, stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
+            bars: false, hint: None, did: None, quick: false, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -353,7 +355,7 @@ impl Readest {
     pub fn page_style(&self, window: &Window) -> PageStyle {
         let room = Self::room(window);
         let t = Theme::of(&self.settings, true, window);
-        let mut settings = Settings { replicas: Default::default(), flashing: Default::default(), paragraph_font_scale: 1., synced_at: 0, last_synced_at_books: 0, ..self.settings.clone() };
+        let mut settings = Settings { replicas: Default::default(), flashing: Default::default(), paragraph_font_scale: 1., synced_at: 0, last_synced_at_books: 0, screen_brightness: -1., ..self.settings.clone() };
         if let Some(r) = &self.reader {
             settings.proofread_rules = r.rules.clone();
         }
@@ -909,6 +911,11 @@ impl Readest {
         if touch && on_note.is_none() && (r.swipe.is_some() || e.touch_phase == TouchPhase::Started && y != 0. && self.settings.reading_ruler_enabled && r.ruler.has(at.1)) {
             return self.swiped(e, (x, y), at, window, cx);
         }
+        // At the edge it sets the screen's light.
+        if touch && on_note.is_none() && e.touch_phase == TouchPhase::Started && y != 0. && self.slides_light(at.0) {
+            return self.swiped(e, (x, y), at, window, cx);
+        }
+        let Some(r) = &mut self.reader else { return };
         // Pages that are to be seen whole come one at a time.
         let whole = r.fixed && r.style.settings.whole_pages() && r.page.as_ref().is_some_and(|p| p.zoom <= 1.);
         if on_note == Some(true) || r.style.settings.scrolled && !command && !whole {
@@ -984,6 +991,8 @@ impl Readest {
         let turn = self.render_turn(window, cx);
         let pulled = self.render_pulled(window);
         let handles = self.render_handles(window, cx);
+        let light = self.render_light(window, cx);
+        let under = self.under_status();
         let shot = self.reader.as_ref().and_then(|r| r.page.clone());
         let layers = turn.unwrap_or_else(|| {
             let mut layers: Vec<AnyElement> = self.textured(t.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
@@ -1043,11 +1052,13 @@ impl Readest {
             .when(!drawing, |el| el.children(self.render_way_back(cx)).children(self.render_results_bar(cx).or_else(|| self.render_notes_steps(cx))))
             .children(self.render_dock(cx))
             .when(shown > 0., |el| {
-                el.child(div().absolute().inset_0().opacity(shown).child(self.render_header(window, cx)).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
+                let sky = div().absolute().top(-under).left_0().right_0().h(under).bg(t.base100);
+                el.child(div().absolute().inset_0().top(under).opacity(shown).when(under > px(0.), |el| el.child(sky)).child(self.render_header(window, cx)).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
             })
             .children(self.render_back_to_voice(cx))
             .when(shown == 0., |el| el.children(self.render_auto(cx)))
-            .children(card);
+            .children(card)
+            .children(light);
         let edge = (s.is_side_bar_visible && !self.slim).then(|| {
             let x = Self::panel_width(&s.side_bar_width, window);
             div().id("Resize Sidebar").role(gpui::Role::Slider).aria_label("Resize Sidebar").occlude().absolute().top_0().h_full().left(px(x - 2.)).w(px(10.)).cursor(CursorStyle::ResizeLeftRight)
@@ -1057,8 +1068,10 @@ impl Readest {
                 }))
                 .child(ui::finger())
         });
-        let side = s.is_side_bar_visible.then(|| self.render_side(window, cx).into_any_element());
-        let notebook = self.render_notebook(window, cx);
+        // Beside the page, they begin under the system's bar.
+        let below = |el: AnyElement| if under > px(0.) && !self.slim { div().h_full().pt(under).bg(t.base200).child(el).into_any_element() } else { el };
+        let side = s.is_side_bar_visible.then(|| below(self.render_side(window, cx).into_any_element()));
+        let notebook = self.render_notebook(window, cx).map(below);
         let (fixed, over) = if s.is_notebook_pinned && !self.slim { (notebook, None) } else { (None, notebook) };
         div().size_full().relative().flex().bg(t.base100).map(|el| {
             if beside > 0. {
@@ -1141,10 +1154,12 @@ impl Readest {
         let (from, to) = if r.fixed { (24., 24.) } else { Geometry::new(&r.style).beside };
         let size = if s.header_footer_font_size > 0. { s.header_footer_font_size } else { 12. };
         let color = self.around_color();
+        // It keeps clear of what the system's bar says, where no camera is.
+        let clear = if self.has_status() { (crate::device::around().status / 2. - self.inset.top).max(px(0.)) } else { px(0.) };
         let line = |top: bool, height: f32| {
             let line = div().absolute().left(px(from)).right(px(to)).h(px(height)).flex().items_center().text_size(px(size)).line_height(px(size * 1.5)).text_color(color);
             let line = line.font_weight(if t.eink { FontWeight::NORMAL } else { FontWeight::LIGHT });
-            if top { line.top_0() } else { line.bottom_0() }
+            if top { line.top(clear) } else { line.bottom_0() }
         };
         // Paper under each part: where it is over text, or where the reader wants it.
         let floats = s.scrolled && !s.footer_band();

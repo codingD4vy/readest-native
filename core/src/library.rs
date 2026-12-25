@@ -590,6 +590,14 @@ settings! {
     hide_bookshelf_page_buttons: bool = true,
     // Device
     screen_wake_lock: bool = false,
+    /// `auto`, `portrait` or `landscape`, for books.
+    screen_orientation: String = "auto".into(),
+    always_show_status_bar: bool = false,
+    /// In percent, or -1 where none was chosen; and the system's own is wanted.
+    screen_brightness: f32 = -1.0,
+    auto_screen_brightness: bool = true,
+    swipe_brightness_gesture: bool = true,
+    volume_keys_to_flip: bool = false,
     autohide_cursor: bool = true,
     reverse_wheel_paging: bool = false,
     // Read Aloud
@@ -704,7 +712,7 @@ const VIEW: &[&str] = &[
     "headerFooterFontSize", "headerFooterTextColor", "headerFooterBackground", "headerFooterBgOpacity", "overrideColor", "invertImgColorInDark", "transparentImageBackground", "backgroundTextureId", "backgroundOpacity", "backgroundSize",
     "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "disableSwipe", "disablePullDownToBookmark", "fullscreenClickArea",
     "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
-    "showInstantDrawButton", "copyWithCitation", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
+    "showInstantDrawButton", "copyWithCitation", "screenOrientation", "volumeKeysToFlip", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
     "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
     "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
     "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC", "noteExportConfig",
