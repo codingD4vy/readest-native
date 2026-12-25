@@ -301,6 +301,8 @@ pub struct Tile<P> {
     pub paper: Option<[u8; 3]>,
     /// In the page area, CSS px. Outside of it when larger.
     pub rect: Rect,
+    /// How many times its own size it is shown, while fingers zoom it.
+    pub ratio: f32,
 }
 
 /// Where a picture has a background of its own, of a PDF's page or a box in a chapter. What is
@@ -326,7 +328,7 @@ impl<P> Tile<P> {
     /// Whether what is marked in this place (of the page area) goes over the picture.
     pub fn covers(&self, r: &Rect) -> bool {
         let c = &self.covered;
-        let at = |v: f32| (v / c.step).round().max(0.0) as usize;
+        let at = |v: f32| (v / c.step / self.ratio).round().max(0.0) as usize;
         let (x, y) = (r.x - self.rect.x, r.y - self.rect.y);
         let row = |y: usize| c.spots.chunks(c.columns.max(1)).nth(y).unwrap_or_default();
         let spots = (at(y)..=at(y + r.height)).flat_map(|y| row(y).iter().take(at(x + r.width) + 1).skip(at(x)));
@@ -2529,7 +2531,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         for (&at, place) in screen.iter().zip(&places) {
             for (key, rect) in self.parts(at, place, 0.0) {
                 let (image, covered, paper) = self.painted(key, &rect, place)?;
-                tiles.push(Tile { image, covered, paper, rect });
+                tiles.push(Tile { image, covered, paper, rect, ratio: 1.0 });
             }
         }
         let beyond = if self.fixed() { (self.beyond(false)?, self.beyond(true)?) } else { (0.0, 0.0) };

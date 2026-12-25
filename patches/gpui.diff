@@ -514,54 +514,61 @@
                  bounds: element_bounds,
                  content_mask,
                  corner_radii: element_corner_radii,
-@@ -5938,6 +5975,20 @@
+@@ -5938,6 +5975,24 @@
              frame_index,
          };
          let frame_size = data.size(frame_index);
-+        // Its own size, but for the last digit.
-+        let own = |shown: Pixels, pixels: DevicePixels| {
-+            (f32::from(shown) * self.scale_factor() - pixels.0 as f32).abs() < 0.1
-+        };
 +        if frame_size.width.0.max(frame_size.height.0) > 512
 +            && data.frame_count() == 1
 +            && corner_radii == Corners::default()
 +            && bounds == image_bounds
-+            && own(image_bounds.size.width, frame_size.width)
-+            && own(image_bounds.size.height, frame_size.height)
 +        {
-+            let origin = self.snap_bounds(image_bounds).origin;
-+            return self.paint_image_in_parts(origin, data, grayscale);
++            let mut at = self.snap_bounds(image_bounds);
++            let scale = self.scale_factor();
++            // Its own size, but for the last digit.
++            for (shown, asked, own) in [
++                (&mut at.size.width, image_bounds.size.width, frame_size.width),
++                (&mut at.size.height, image_bounds.size.height, frame_size.height),
++            ] {
++                if (f32::from(asked) * scale - own.0 as f32).abs() < 0.1 {
++                    *shown = ScaledPixels(own.0 as f32);
++                }
++            }
++            return self.paint_image_in_parts(at, data, grayscale);
 +        }
          let tile_bytes = (frame_size.width.0.max(0) as usize)
              .saturating_mul(frame_size.height.0.max(0) as usize)
              .saturating_mul(4);
-@@ -6028,6 +6079,72 @@
+@@ -6028,6 +6083,86 @@
          Ok(())
      }
  
-+    /// A large picture at its own size goes to the GPU part by part, as each scrolls into view: all of it in
-+    /// one frame, and a texture made for it, takes longer than a frame has. Parts share textures.
++    /// A large picture goes to the GPU part by part, as each scrolls into view: all of it in one frame, and a
++    /// texture made for it, takes longer than a frame has. Parts share textures, and each has the pixels around
++    /// it, too, which its edges are mixed with where it is shown larger or smaller.
 +    fn paint_image_in_parts(
 +        &mut self,
-+        origin: Point<ScaledPixels>,
++        at: Bounds<ScaledPixels>,
 +        data: Arc<RenderImage>,
 +        grayscale: bool,
 +    ) -> Result<()> {
-+        const WIDE: usize = 512;
-+        const HIGH: usize = 128;
++        const WIDE: usize = 510;
++        const HIGH: usize = 126;
 +        let own = data.size(0);
 +        let (width, height) = (own.width.0 as usize, own.height.0 as usize);
 +        let bytes = data.as_bytes(0).expect("it has a frame");
++        let across = |x: usize| at.origin.x + ScaledPixels((x as f32 * at.size.width.0 / width as f32).round());
++        let down = |y: usize| at.origin.y + ScaledPixels((y as f32 * at.size.height.0 / height as f32).round());
 +        let content_mask = self.snapped_content_mask();
 +        let opacity = self.element_opacity();
 +        let columns = width.div_ceil(WIDE);
 +        for (row, y) in (0..height).step_by(HIGH).enumerate() {
 +            for (column, x) in (0..width).step_by(WIDE).enumerate() {
 +                let (wide, high) = (WIDE.min(width - x), HIGH.min(height - y));
-+                let bounds = Bounds {
-+                    origin: origin + point(ScaledPixels(x as f32), ScaledPixels(y as f32)),
-+                    size: size(ScaledPixels(wide as f32), ScaledPixels(high as f32)),
-+                };
++                let bounds = Bounds::from_corners(
++                    point(across(x), down(y)),
++                    point(across(x + wide), down(y + high)),
++                );
 +                if bounds.intersect(&content_mask.bounds).is_empty() {
 +                    continue;
 +                }
@@ -573,12 +580,16 @@
 +                let tile = self
 +                    .sprite_atlas
 +                    .get_or_insert_with(AtlasKey::from(params), &mut || {
-+                        let mut part = Vec::with_capacity(wide * high * 4);
-+                        for line in y..y + high {
-+                            part.extend_from_slice(&bytes[(line * width + x) * 4..][..wide * 4]);
++                        let mut part = Vec::with_capacity((wide + 2) * (high + 2) * 4);
++                        for line in 0..high + 2 {
++                            let line = (y + line).saturating_sub(1).min(height - 1) * width;
++                            let pixel = |x: usize| &bytes[(line + x) * 4..][..4];
++                            part.extend_from_slice(pixel(x.saturating_sub(1)));
++                            part.extend_from_slice(&bytes[(line + x) * 4..][..wide * 4]);
++                            part.extend_from_slice(pixel((x + wide).min(width - 1)));
 +                        }
 +                        Ok(Some((
-+                            size(DevicePixels(wide as i32), DevicePixels(high as i32)),
++                            size(DevicePixels(wide as i32 + 2), DevicePixels(high as i32 + 2)),
 +                            Cow::Owned(part),
 +                        )))
 +                    })?
@@ -588,8 +599,15 @@
 +                    &data,
 +                    params.frame_index,
 +                    tile.texture_id,
-+                    wide * high * 4,
++                    (wide + 2) * (high + 2) * 4,
 +                );
++                let tile = AtlasTile {
++                    bounds: Bounds {
++                        origin: tile.bounds.origin + point(DevicePixels(1), DevicePixels(1)),
++                        size: size(DevicePixels(wide as i32), DevicePixels(high as i32)),
++                    },
++                    ..tile
++                };
 +                self.next_frame.scene.insert_primitive(PolychromeSprite {
 +                    order: 0,
 +                    pad: 0,
@@ -608,7 +626,7 @@
      /// Paint a surface into the scene for the next frame at the current z-index.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -6287,10 +6404,11 @@
+@@ -6287,10 +6422,11 @@
          let content_mask = self.content_mask();
          let id = self.next_hitbox_id;
          self.next_hitbox_id = self.next_hitbox_id.next();
@@ -622,7 +640,7 @@
              behavior,
          };
          self.next_frame.hitboxes.push(hitbox.clone());
-@@ -6867,7 +6985,13 @@
+@@ -6867,7 +7003,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -636,7 +654,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +6999,7 @@
+@@ -6875,6 +7017,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -644,7 +662,7 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +7040,24 @@
+@@ -6915,6 +7058,24 @@
          }
      }
  
@@ -669,7 +687,7 @@
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
-@@ -6940,7 +7083,7 @@
+@@ -6940,7 +7101,7 @@
  
      fn schedule_touch_momentum_tick(&mut self) {
          self.on_next_frame(|window, cx| {

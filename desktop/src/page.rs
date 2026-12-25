@@ -197,6 +197,12 @@ fn negative(image: &RenderImage) -> Arc<RenderImage> {
 }
 
 impl Marks {
+    /// Where all of it is.
+    fn rects(&mut self) -> impl Iterator<Item = &mut Rect> {
+        let lists = [&mut self.selection, &mut self.found, &mut self.reached, &mut self.spoken.0];
+        lists.into_iter().flatten().chain(self.highlights.iter_mut().flat_map(|h| &mut h.rects)).chain(self.ahead.iter_mut().map(|a| &mut a.0))
+    }
+
     /// Those on a tile that go over its picture, or those that go under it.
     fn paint(&self, tile: &Tile<Arc<RenderImage>>, over: bool, origin: Point<Pixels>, window: &mut Window) {
         let within_it = |r: &&Rect| tile.rect.contains(r.x + r.width / 2., r.y + r.height / 2.);
@@ -296,7 +302,7 @@ pub fn whole(tile: &Tile<Arc<RenderImage>>, origin: Point<Pixels>, window: &Wind
     if pixels.width.0 == 1 {
         return quad(&tile.rect, origin);
     }
-    let own = |v: gpui::DevicePixels| px(i32::from(v) as f32 / window.scale_factor());
+    let own = |v: gpui::DevicePixels| px(i32::from(v) as f32 / window.scale_factor() * tile.ratio);
     Bounds::new(quad(&tile.rect, origin).origin, size(own(pixels.width), own(pixels.height)))
 }
 
@@ -383,7 +389,7 @@ impl Readest {
     pub fn render_page(&self, page: Option<Arc<Shot>>, moves: bool) -> impl IntoElement + use<> {
         let r = self.reader.as_ref().expect("an open book");
         let (area, fixed) = (r.area.clone(), r.fixed);
-        let marks = self.marks(page.as_deref());
+        let mut marks = self.marks(page.as_deref());
         let lines = r.drawing.as_ref().map(|d| d.over(&self.settings, r.style.width).0).unwrap_or_default();
         let below = px(readest_core::style::Geometry::band_below(&r.style.settings));
         let pinch = r.pinch.as_ref().filter(|p| p.meant && !moves).map(|p| p.clone());
@@ -397,19 +403,15 @@ impl Readest {
             // A strip goes under the line above it, and the one below if that has its own room.
             let top = px(page.strip.unwrap_or(0.));
             let seen = Bounds::new(origin + point(px(0.), top), size(bounds.size.width, bounds.size.height - top - if page.strip.is_some() { below } else { px(0.) }));
+            // As it was, with all that is marked on it, but as large as it is to be.
+            let (mut tiles, mut ink) = (page.tiles.clone(), page.ink.clone());
             if let Some(pinch) = &pinch {
-                // As it was, but as large as it is to be; what is marked on it comes back with the new one.
-                return within(seen, window, |window| {
-                    for tile in &page.tiles {
-                        let place = pinch.place(whole(tile, origin, window), origin);
-                        window.paint_quad(fill(place, tile.paper.map_or(gpui::white(), |[r, g, b]| theme::hsla(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)))));
-                        let _ = window.paint_image(place, place, Corners::default(), tile.image.clone(), 0, false);
-                    }
-                });
+                tiles.iter_mut().for_each(|t| (t.ratio, _) = (pinch.ratio, pinch.place(&mut t.rect)));
+                ink.iter_mut().map(|i| &mut i.1).chain(marks.rects()).for_each(|r| pinch.place(r));
             }
             within(seen, window, |window| {
-                let last = page.tiles.len().saturating_sub(1);
-                for (i, tile) in page.tiles.iter().enumerate() {
+                let last = tiles.len().saturating_sub(1);
+                for (i, tile) in tiles.iter().enumerate() {
                     if let Some(paper) = tile.paper {
                         let left = if i == 0 { 0. } else { tile.rect.x };
                         let right = if i == last { f32::from(bounds.size.width) } else { tile.rect.x + tile.rect.width };
@@ -424,7 +426,7 @@ impl Readest {
                 if let Some((r, color)) = &tint {
                     window.paint_quad(fill(quad(r, origin), *color).corner_radii(px(16.)));
                 }
-                for tile in &page.tiles {
+                for tile in &tiles {
                     let whole = whole(tile, origin, window);
                     marks.paint(tile, false, origin, window);
                     // The last tile of a chapter's strip ends before its picture does.
@@ -432,7 +434,7 @@ impl Readest {
                     within(part, window, |window| drop(window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false)));
                     marks.paint(tile, true, origin, window);
                 }
-                for (ink, rect) in &page.ink {
+                for (ink, rect) in &ink {
                     let place = quad(rect, origin);
                     let _ = window.paint_image(place, place, Corners::default(), ink.clone(), 0, false);
                 }

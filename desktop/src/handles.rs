@@ -3,10 +3,10 @@
 
 use crate::{Readest, reader::Reader, theme, ui};
 use gpui::{
-    AnyElement, Bounds, Context, Corners, CursorStyle, DispatchPhase, Hsla, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, TouchPhase, Window,
+    AnyElement, Bounds, Context, Corners, CursorStyle, DispatchPhase, Hsla, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, TouchPhase, Window,
     canvas, div, fill, point, prelude::*, px, size,
 };
-use readest_core::{phone, reader::Ask, style::Geometry};
+use readest_core::{phone, reader::Ask, section::Rect, style::Geometry};
 use std::time::{Duration, Instant};
 
 /// How long a corner is held for the page to turn, in ms.
@@ -45,10 +45,10 @@ pub struct Pinch {
 }
 
 impl Pinch {
-    /// Where that brings a part of the page, in the page area.
-    pub fn place(&self, b: Bounds<Pixels>, origin: Point<Pixels>) -> Bounds<Pixels> {
-        let (from, to) = [self.from, self.to].map(|(x, y)| origin + point(px(x), px(y))).into();
-        Bounds::new(to + point((b.origin.x - from.x) * self.ratio, (b.origin.y - from.y) * self.ratio), b.size.map(|v| v * self.ratio))
+    /// Where that brings a part of the page.
+    pub fn place(&self, r: &mut Rect) {
+        let by = self.ratio;
+        *r = Rect { x: self.to.0 + (r.x - self.from.0) * by, y: self.to.1 + (r.y - self.from.1) * by, width: r.width * by, height: r.height * by };
     }
 }
 

@@ -228,7 +228,7 @@ impl<P: Clone> Reader<'_, P> {
                 over.pictures.insert(i, ((self.picture)(image), covered));
             }
             let (image, covered) = over.pictures[&i].clone();
-            tiles.push(Tile { image, covered, paper: None, rect });
+            tiles.push(Tile { image, covered, paper: None, rect, ratio: 1.0 });
         }
         Some(Popup {
             frame: over.frame,
