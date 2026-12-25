@@ -539,7 +539,7 @@ impl Readest {
         };
         all.progress = Some(0.);
         let books: Vec<Arc<Book>> = {
-            let hashes = self.shown_books();
+            let hashes = self.shelf.shown_books();
             let library = lock(&self.library);
             hashes.iter().filter_map(|h| library.book(h).cloned().map(Arc::new)).collect()
         };

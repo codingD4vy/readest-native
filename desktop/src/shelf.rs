@@ -6,6 +6,7 @@ use crate::{
     drags_window,
     field::{Field, Typed},
     find::AllBooks,
+    motion::Fade,
     theme::{self, Theme},
     stream::{Look, On, cover_in, edge, spine},
     ui::{self, Raised, Scroll, icon, item, rule},
@@ -29,7 +30,15 @@ use std::{
 /// A cover's height by its width.
 pub const COVER: f32 = 41. / 28.;
 
+/// What the shelf showed, for as long as it is seen to go.
+pub struct Was {
+    open: Option<Open>,
+    sections: Arc<Vec<Section>>,
+    scroll: ScrollHandle,
+}
+
 /// The folder, series or author that is open.
+#[derive(Clone)]
 struct Open {
     shelf: String,
     by: String,
@@ -50,6 +59,8 @@ pub struct Shelf {
     pub picked: Option<HashSet<String>>,
     pub covers: HashMap<String, PathBuf>,
     count: usize,
+    /// How many books are on the shelves that show, in groups as well.
+    shown: usize,
     pub scroll: ScrollHandle,
     /// How far along the shelves in one row are.
     along: HashMap<String, ScrollHandle>,
@@ -71,7 +82,7 @@ impl Shelf {
         cx.subscribe_in(&search, window, |this, _, typed: &Typed, window, cx| this.typed_for_books(typed, window, cx))
         .detach();
         Self {
-            search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: HashMap::new(), count: 0,
+            search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: HashMap::new(), count: 0, shown: 0,
             scroll: ScrollHandle::new(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
         }
     }
@@ -117,6 +128,17 @@ impl Shelf {
         self.covers.insert(hash, path);
     }
 
+    pub fn shown_books(&self) -> Vec<String> {
+        let of = |i: &Item| match i {
+            Item::Book(b) => vec![b.hash.clone()],
+            Item::Group { books, .. } => hashes(books),
+        };
+        let mut all: Vec<_> = self.items().flat_map(of).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
     pub fn first_book(&self) -> Option<String> {
         self.items().find_map(|i| match i {
             Item::Book(b) => Some(b.hash.clone()),
@@ -130,6 +152,18 @@ impl Shelf {
         self.open = Some(Open { shelf: String::new(), by: by.to_owned(), name: name.to_owned(), from: vec![px(0.)] });
         self.stale = true;
         self.scroll.set_offset(Point::default());
+    }
+
+    pub fn was(&self) -> Was {
+        let scroll = ScrollHandle::new();
+        scroll.set_offset(self.scroll.offset());
+        Was { open: self.open.clone(), sections: self.sections.clone(), scroll }
+    }
+
+    pub fn trade(&mut self, was: &mut Was) {
+        std::mem::swap(&mut self.open, &mut was.open);
+        std::mem::swap(&mut self.sections, &mut was.sections);
+        std::mem::swap(&mut self.scroll, &mut was.scroll);
     }
 
     /// The folder new books go in: the one that is open.
@@ -176,6 +210,7 @@ impl Shelf {
             self.leave();
         });
         self.stale = false;
+        self.shown = self.shown_books().len();
         for s in self.sections.iter() {
             self.along.entry(s.shelf.id.clone()).or_default();
         }
@@ -203,11 +238,25 @@ impl Readest {
         }
         match key {
             "escape" => drop(self.shelf_back()),
-            "backspace" => self.shelf.leave(),
+            "backspace" => self.up_to(None),
             "pageup" | "pagedown" => self.turn_shelf(key == "pagedown", window),
             "home" => self.shelf.scroll.set_offset(Point::default()),
             "end" => self.shelf.scroll.scroll_to_bottom(),
             _ => {}
+        }
+    }
+
+    /// Out of the group that is open, or as many folders up as it takes to be in only so many.
+    /// Readest fades between folders, but not when it leaves a group of another kind.
+    fn up_to(&mut self, folders: Option<usize>) {
+        let was = self.shelf.was();
+        let deep = |shelf: &Shelf| shelf.open.as_ref().map_or(0, |o| 1 + o.name.matches('/').count());
+        self.shelf.leave();
+        while folders.is_some_and(|n| deep(&self.shelf) > n) {
+            self.shelf.leave();
+        }
+        if was.open.as_ref().is_some_and(|o| o.by == "group") {
+            self.pass = Some(crate::motion::Pass::from(was));
         }
     }
 
@@ -216,7 +265,7 @@ impl Readest {
         if self.shelf.picked.is_some() {
             self.pick_mode(false);
         } else if self.shelf.open.is_some() {
-            self.shelf.leave();
+            self.up_to(None);
         } else {
             return false;
         }
@@ -312,7 +361,7 @@ impl Readest {
         let t = self.theme;
         let shelf = &self.shelf;
         let typed = !shelf.search.read(cx).text().is_empty();
-        let (count, picking) = (shelf.count, shelf.picked.is_some());
+        let (count, picking) = (shelf.shown, shelf.picked.is_some());
         let all = shelf.all.on;
         // `isPhone`, which is narrower than where its layout begins.
         let (slim, small, least) = (self.slim, ui::wide() <= 480., ui::wide() < 360.);
@@ -372,7 +421,7 @@ impl Readest {
                         cx.notify();
                     })),
             ));
-        let all = shelf.picked.as_ref().is_some_and(|p| !p.is_empty() && p.len() == self.shown_books().len());
+        let all = shelf.picked.as_ref().is_some_and(|p| !p.is_empty() && p.len() == self.shelf.shown);
         drags_window(div().id("header"))
             .h(px(if slim { 52. } else { 44. }))
             .flex_none()
@@ -391,7 +440,7 @@ impl Readest {
                     .map(|el| if slim { el.w(px(72.)).text_size(px(16.)) } else { el.w_20() })
                     .text_center()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let books = if all { HashSet::new() } else { this.shown_books().into_iter().collect() };
+                        let books = if all { HashSet::new() } else { this.shelf.shown_books().into_iter().collect() };
                         this.shelf.picked = Some(books);
                         cx.notify();
                     }))
@@ -432,7 +481,8 @@ impl Readest {
             .when(open, |b| b.bg(t.base300.opacity(0.5)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = Some(menu.clone());
-                this.unfolded.clear();
+                let s = &this.settings;
+                this.unfolded = [("Group by...", s.library_group_by_expanded), ("Sort by...", s.library_sort_by_expanded)].map(|(key, on)| (key, Fade::folds(on))).into();
                 cx.notify();
             }))
     }
@@ -469,26 +519,24 @@ impl Readest {
             sorts
         };
         ui::menu(&t)
-            .min_w(px(215.))
-            .child(self.pick("Bookshelves", "", cx, |this, _, cx| this.open_bookshelves(cx)))
+            .child(self.pick("Bookshelves", "", cx, |this, _, cx| this.open_bookshelves(cx)).min_h(px(44.)))
             .child(rule(&t))
             .child(mode("List", "list", cx))
             .child(mode("Grid", "grid", cx))
             .child(rule(&t))
-            .child(div().px_1().py(low).pl(px(28.)).text_xs().text_color(t.tint(theme::hsla(0x9ca3af), 1.)).child("Columns"))
+            .child(div().h_8().flex().items_center().pl(px(28.)).text_xs().text_color(t.tint(theme::hsla(0x9ca3af), 1.)).child("Columns"))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .when(list, |el| el.opacity(0.4))
-                    .child(item("Auto", ui::check(s.library_auto_columns), &t).py_2().mr_4().when(!list, |el| {
+                    .child(item("Auto", ui::check(s.library_auto_columns), &t).py_2().when(!list, |el| {
                         el.on_click(cx.listener(|this, _, _, cx| {
                             this.set(|s| s.library_auto_columns = !s.library_auto_columns);
                             cx.notify();
                         }))
                     }))
-                    .child(div().flex_1())
-                    .child(self.stepper("Columns", columns as f32, 1., match ui::wide() {
+                    .child(self.stepped("Columns", div().w_10().text_center().when(s.library_auto_columns, |el| el.opacity(0.5)), columns as f32, 1., match ui::wide() {
                         w if w < 640. => (1., 4.),
                         w if w < 1024. => (2., 6.),
                         _ => (3., 12.),
@@ -496,16 +544,14 @@ impl Readest {
                         if !list {
                             this.set(|s| (s.library_auto_columns, s.library_columns) = (false, columns as usize));
                         }
-                    })),
+                    }).pr_1()),
             )
             .child(rule(&t))
-            .child(self.fold("Group by...", "", 4., cx))
-            .when(self.unfolded.contains("Group by..."), |el| {
-                el.children(bookshelves::GROUP_LABELS.map(|(by, label)| group(label, by, cx)))
-            })
+            .child(self.fold("Group by...", "Group by...", "", 4., cx))
+            .children(self.unfolds("Group by...", |el| el.children(bookshelves::GROUP_LABELS.map(|(by, label)| group(label, by, cx)))))
             .child(rule(&t))
-            .child(self.fold("Sort by...", "", 4., cx))
-            .when(self.unfolded.contains("Sort by..."), |el| {
+            .child(self.fold("Sort by...", "Sort by...", "", 4., cx))
+            .children(self.unfolds("Sort by...", |el| {
                 el.children(sorts.into_iter().map(|(by, label, up)| {
                     let on = s.library_sort_by == by;
                     let up = if on { s.library_sort_ascending } else { up };
@@ -519,7 +565,7 @@ impl Readest {
                             cx.notify();
                         }))
                 }))
-            })
+            }))
     }
 
     fn app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -534,17 +580,7 @@ impl Readest {
                 Some(account) => {
                     let name = account.name.as_deref().and_then(|n| n.split(' ').next()).unwrap_or(&account.email);
                     let label = SharedString::from(format!("Logged in as {name}"));
-                    el.child(
-                        item(label, "PiUserCircleCheck", &t)
-                            .child(icon("FaChevronDown", 10., t.text))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if !this.unfolded.remove("account") {
-                                    this.unfolded.insert("account");
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .when(self.unfolded.contains("account"), |el| {
+                    el.child(self.fold("account", label, "PiUserCircleCheck", 10., cx)).children(self.unfolds("account", |el| {
                         el.child(self.pick(self.synced(), "MdSync", cx, |this, _, _| this.sync.ask(Do::Library)))
                             .child(self.pick("Account", "", cx, |_, _, cx| cx.open_url("https://web.readest.com/user")))
                             .child(self.pick("Sign Out", "", cx, |this, _, cx| {
@@ -552,7 +588,7 @@ impl Readest {
                                 this.say("Logged out", false, cx);
                             }))
                             .child(self.pick("Sync Settings", "", cx, |this, _, _| this.dialog = Some(Dialog::Sync)))
-                    })
+                    }))
                 }
                 None => el.child(self.pick("Sign In", "PiUserCircle", cx, |this, window, cx| this.sign_in(window, cx))),
             })
@@ -576,8 +612,8 @@ impl Readest {
             .child(self.pick("Reading Statistics", "PiChartBar", cx, |this, _, cx| this.open_stats(None, cx)))
             .child(self.pick("Settings", "PiGear", cx, |this, _, cx| this.open_settings(cx)))
             .child(rule(&t))
-            .child(self.fold("Advanced Settings", "", 10., cx))
-            .when(self.unfolded.contains("Advanced Settings"), |el| self.advanced_items(el, cx))
+            .child(self.fold("Advanced Settings", "Advanced Settings", "", 10., cx))
+            .children(self.unfolds("Advanced Settings", |el| self.advanced_items(el, cx)))
             .child(rule(&t))
             .child(self.pick("About Readest", "", cx, |this, _, _| this.dialog = Some(Dialog::About)))
     }
@@ -645,9 +681,34 @@ impl Readest {
             })
     }
 
-    fn render_group_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Where a folder is, or what another kind of group is.
+    fn render_group_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let (by, name) = self.shelf.open.as_ref().map(|o| (&*o.by, &*o.name)).unwrap_or_default();
+        if by == "group" {
+            let folders: Vec<_> = ["All"].into_iter().chain(name.split('/')).map(|n| SharedString::from(n.to_owned())).collect();
+            let last = folders.len() - 1;
+            return div()
+                .flex_none()
+                .px_4()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_y_1()
+                .text_size(px(16.))
+                .line_height(px(24.))
+                .children(folders.into_iter().enumerate().flat_map(|(i, name)| {
+                    let crumb = div().id(i).max_w_full().truncate().rounded_sm().px_2().py_1().child(name.clone());
+                    let crumb = if i == last { crumb } else {
+                        crumb.role(gpui::Role::Button).aria_label(name).text_color(t.faint(0.85)).cursor_pointer().hover(move |s| s.bg(t.base300)).on_click(cx.listener(move |this, _, _, cx| {
+                            this.up_to(Some(i));
+                            cx.notify();
+                        }))
+                    };
+                    [(i > 0).then(|| icon("MdChevronRight", ui::big(18.), t.quiet).into_any_element()), Some(crumb.into_any_element())].into_iter().flatten()
+                }))
+                .into_any_element();
+        }
         let kind = match by {
             "series" => "Series:",
             "author" => "Author:",
@@ -658,7 +719,6 @@ impl Readest {
         };
         let name = match bookshelves::field_of("status").and_then(|f| f.choices.iter().find(|c| by == "status" && c.0 == name)) {
             Some((_, label)) => label.to_string(),
-            None if by == "group" => name.replace('/', " / "),
             None => name.to_owned(),
         };
         div()
@@ -669,11 +729,12 @@ impl Readest {
             .items_center()
             .gap_2()
             .child(ui::button("MdArrowBack", 20., "Back to library", &t).ml(px(-6.)).on_click(cx.listener(|this, _, _, cx| {
-                this.shelf.leave();
+                this.up_to(None);
                 cx.notify();
             })))
             .child(div().text_color(t.quiet).child(kind))
             .child(div().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(name))
+            .into_any_element()
     }
 
     pub fn columns(&self, width: f32) -> usize {
@@ -701,17 +762,6 @@ impl Readest {
         let all = f32::from(Self::room(window).width);
         let pinned = self.can_pin && self.settings.library_book_details_pinned && self.reader.is_none();
         if pinned { all - self.settings.library_book_details_width.min(all - crate::details::SHELF).max(crate::details::LEAST) } else { all }
-    }
-
-    pub fn shown_books(&self) -> Vec<String> {
-        let of = |i: &Item| match i {
-            Item::Book(b) => vec![b.hash.clone()],
-            Item::Group { books, .. } => hashes(books),
-        };
-        let mut all: Vec<_> = self.shelf.items().flat_map(of).collect();
-        all.sort();
-        all.dedup();
-        all
     }
 
     pub fn render_add_tile(&self, cell: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -769,12 +819,13 @@ impl Readest {
                 if this.shelf.picked.is_some() || e.modifiers().secondary(cx) {
                     this.pick_books(&left);
                 } else if let Some(name) = &open {
-                    let at = this.shelf.scroll.offset().y;
+                    let (at, was) = (this.shelf.scroll.offset().y, this.shelf.was());
                     let open = this.shelf.open.get_or_insert_with(|| Open { shelf: shelf.clone(), by: by.clone(), name: String::new(), from: Vec::new() });
                     open.name = name.clone();
                     open.from.push(at);
                     this.shelf.stale = true;
                     this.shelf.scroll.set_offset(Point::default());
+                    this.pass = Some(crate::motion::Pass::from(was));
                 } else if this.can_pin && this.settings.library_book_details_pinned && e.click_count() < 2 {
                     // Beside the shelf, one press shows the book there, and a second opens it.
                     this.show_details(&left[0], cx);

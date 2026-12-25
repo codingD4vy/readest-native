@@ -1,7 +1,7 @@
 //! How things come, go and scroll, with the times and curves measured in Readest as it runs
 //! (its stylesheet has a slide between books and the shelf that no browser ever plays).
 
-use crate::{dialogs::Dialog, reader::Reader};
+use crate::{dialogs::Dialog, reader::Reader, shelf::Was};
 use std::time::{Duration, Instant};
 
 pub type Bezier = (f32, f32, f32, f32);
@@ -28,15 +28,21 @@ pub fn part(since: Instant, delay: f32, lasts: f32) -> f32 {
 }
 
 /// On the way into a book, or out of the one that is kept here to be seen leaving: one fades over the other.
+/// So do the shelf's groups.
 pub struct Pass {
     pub book: Option<Reader>,
+    pub shelf: Option<Was>,
     /// From the first frame on, so that none of it is missed.
     begun: Option<Instant>,
 }
 
 impl Pass {
     pub fn new(book: Option<Reader>) -> Self {
-        Self { book, begun: None }
+        Self { book, shelf: None, begun: None }
+    }
+
+    pub fn from(shelf: Was) -> Self {
+        Self { shelf: Some(shelf), ..Self::new(None) }
     }
 
     /// How much of the new screen shows; none when it is all there.
@@ -63,6 +69,15 @@ impl Fade {
     /// One that is there already, or not, and moves with CSS's `ease`.
     pub fn eased(lasts: f32, on: bool) -> Self {
         Self { on, curve: EASE, ..Self::new(lasts) }
+    }
+
+    /// What unfolds in a menu, and the arrow beside it (daisyUI's own).
+    pub fn folds(on: bool) -> [Self; 2] {
+        [Self { curve: (0., 0., 0.2, 1.), ..Self::eased(200., on) }, Self::eased(200., on)]
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on
     }
 
     /// How much it shows, and whether that changes still.

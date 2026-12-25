@@ -587,6 +587,9 @@ settings! {
     /// `updated`, `created`, `title`, `author`, `series`, `format`.
     library_sort_by: String = "updated".into(),
     library_sort_ascending: bool = false,
+    /// Whether these parts of the shelf's menu are unfolded.
+    library_group_by_expanded: bool = false,
+    library_sort_by_expanded: bool = false,
     hide_bookshelf_page_buttons: bool = true,
     // Device
     screen_wake_lock: bool = false,

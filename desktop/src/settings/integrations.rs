@@ -288,8 +288,8 @@ impl Readest {
             return div().child(page).child(about).child(
                 div().flex().flex_col().gap_4()
                     .child(self.labeled("Access Token", &form.fields[0], false))
-                    .child(div().flex().child(self.fold("Advanced", "", 4., cx).gap_2()))
-                    .when(self.unfolded.contains("Advanced"), |el| {
+                    .child(div().flex().child(self.fold("Advanced", "Advanced", "", 4., cx).gap_2()))
+                    .when(self.is_unfolded("Advanced"), |el| {
                         el.child(self.labeled("Custom URL", &form.fields[1], false))
                             .child(self.tips(&["Leave blank to use the official Readwise API. Set a custom URL only to target a self-hosted, Readwise-compatible service."]))
                     })

@@ -303,10 +303,8 @@ impl Readest {
     }
 
     fn folded(&self, name: &'static str, cx: &mut Context<Self>, items: impl FnOnce(&mut Context<Self>) -> Vec<AnyElement>) -> Vec<AnyElement> {
-        let mut out = vec![self.fold(name, "", 8., cx).into_any_element()];
-        if self.unfolded.contains(name) {
-            out.extend(items(cx).into_iter().map(|i| div().pl_1().child(i).into_any_element()));
-        }
+        let mut out = vec![self.fold(name, name, "", 8., cx).into_any_element()];
+        out.extend(self.unfolds(name, |el| el.children(items(cx).into_iter().map(|i| div().pl_1().child(i)))).map(IntoElement::into_any_element));
         out
     }
 

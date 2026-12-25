@@ -2,7 +2,7 @@
 
 use crate::{Readest, field::Field, motion::{BAR, Fade, NOTCH, Roll}, theme::Theme};
 use gpui::{
-    Anchor, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, Div, ElementId, Entity, FontWeight, HitboxBehavior, Hsla, ListState, LongPressEvent,
+    Anchor, AnyElement, AnyView, App, AvailableSpace, Bounds, BoxShadow, ContentMask, Context, DispatchPhase, Div, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId, FontWeight, HitboxBehavior, Hsla, ListState, LongPressEvent,
     Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
     Stateful, Svg, Toggled, TouchDragEvent, TouchPhase, Window, anchored, canvas, deferred, div, fill, hsla, point, prelude::*, px, size, svg,
 };
@@ -115,6 +115,10 @@ pub fn mute_button(name: &'static str, icon_size: f32, label: SharedString, t: &
 
 /// A round one: a window's or dialog's, or a stepper's.
 pub fn round(name: &'static str, across: f32, icon_size: f32, label: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    round_in(t.faint(0.85), name, across, icon_size, label, t)
+}
+
+fn round_in(color: Hsla, name: &'static str, across: f32, icon_size: f32, label: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
     let (label, hover) = (label.into(), t.base300);
     div()
         .id(label.clone())
@@ -129,7 +133,7 @@ pub fn round(name: &'static str, across: f32, icon_size: f32, label: impl Into<S
         .cursor_pointer()
         .bg(t.base200)
         .hover(move |s| s.bg(hover))
-        .child(icon(name, icon_size, t.faint(0.85)))
+        .child(icon(name, icon_size, color))
 }
 
 /// A button with words on it.
@@ -713,23 +717,48 @@ impl Readest {
     }
 
     /// A line that opens more lines below it.
-    pub fn fold(&self, label: &'static str, icon: &'static str, py: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        let turn = if self.unfolded.contains(label) { 0.5 } else { 0. };
+    pub fn fold(&self, key: &'static str, label: impl Into<SharedString>, icon: &'static str, py: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let turned = self.unfolded.get(key).map_or(0., |f| f[1].show_now());
+        // It goes round and down a bit.
+        let arrow = gpui::Transformation::rotate(gpui::percentage(turned / 2.)).with_translation(point(px(0.), px(turned * 2. - 1.)));
         item(label, icon, &self.theme)
             .py(px(py))
-            .pr_3()
-            .child(self::icon("FaChevronDown", 10., self.theme.text).with_transformation(gpui::Transformation::rotate(gpui::percentage(turn))))
+            .pr(px(10.))
+            .child(self::icon("MenuArrow", 10., self.theme.text).with_transformation(arrow))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.unfolded.remove(label) {
-                    this.unfolded.insert(label);
+                let on = !this.is_unfolded(key);
+                for fade in this.unfolded.entry(key).or_insert_with(|| Fade::folds(false)) {
+                    fade.show(on);
+                }
+                match key {
+                    "Group by..." => this.set(|s| s.library_group_by_expanded = on),
+                    "Sort by..." => this.set(|s| s.library_sort_by_expanded = on),
+                    _ => {}
                 }
                 cx.notify();
             }))
     }
 
+    pub fn is_unfolded(&self, key: &str) -> bool {
+        self.unfolded.get(key).is_some_and(|f| f[0].is_on())
+    }
+
+    /// The lines that `fold` opens, as far as they are open.
+    pub fn unfolds(&self, key: &str, lines: impl FnOnce(Div) -> Div) -> Option<Unfold> {
+        let part = self.unfolded.get(key)?[0].show_now();
+        (part > 0.).then(|| Unfold { lines: lines(div().w_full().flex().flex_col()).into_any_element(), part })
+    }
+
     /// A number with − and +.
     pub fn stepper(
-        &self, label: &'static str, value: f32, step: f32, (min, max): (f32, f32), cx: &mut Context<Self>,
+        &self, label: &'static str, value: f32, step: f32, range: (f32, f32), cx: &mut Context<Self>,
+        set: impl Fn(&mut Self, f32, &mut Context<Self>) + Clone + 'static,
+    ) -> Stateful<Div> {
+        self.stepped(label, div().min_w_6().mr_4().text_right(), value, step, range, cx, set)
+    }
+
+    pub fn stepped(
+        &self, label: &'static str, number: Div, value: f32, step: f32, (min, max): (f32, f32), cx: &mut Context<Self>,
         set: impl Fn(&mut Self, f32, &mut Context<Self>) + Clone + 'static,
     ) -> Stateful<Div> {
         let t = &self.theme;
@@ -738,7 +767,7 @@ impl Readest {
         let turn = |name: &'static str, does: &'static str, by: f32, cx: &mut Context<Self>| {
             let (set, new) = (set.clone(), to(by));
             let on = new != value;
-            round(name, 32., 16., does, t).when(!on, |b| b.opacity(0.5).cursor_default()).when(on, |b| {
+            round_in(t.text, name, 32., 16., does, t).when(!on, |b| b.opacity(0.5).cursor_default()).when(on, |b| {
                 b.on_click(cx.listener(move |this, _, _, cx| {
                     set(this, new, cx);
                     cx.notify();
@@ -750,7 +779,7 @@ impl Readest {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().min_w_6().mr_4().text_right().child(((value * places).round() / places).to_string()))
+            .child(number.child(((value * places).round() / places).to_string()))
             .child(turn("FiMinus", "Decrease", -step, cx))
             .child(turn("FiPlus", "Increase", step, cx))
     }
@@ -869,4 +898,43 @@ pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
         .text_size(px(em(14.)))
         .line_height(px(em(21.)))
         .raised(&t, Styled::shadow_2xl)
+}
+
+/// Lines of which only the upper part shows while they come or go. What is below them moves along.
+pub struct Unfold {
+    lines: AnyElement,
+    part: f32,
+}
+
+impl Element for Unfold {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let whole = self.lines.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
+        let mut style = gpui::Style { flex_shrink: 0., ..Default::default() };
+        style.min_size.width = whole.width.into();
+        style.size.height = (whole.height * self.part).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let room = size(AvailableSpace::Definite(at.size.width), AvailableSpace::MaxContent);
+        window.with_content_mask(Some(ContentMask { bounds: at }), |window| self.lines.prepaint_as_root(at.origin, room, window, cx));
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        window.with_content_mask(Some(ContentMask { bounds: at }), |window| self.lines.paint(window, cx));
+        if self.part < 1. {
+            window.request_animation_frame();
+        }
+    }
 }

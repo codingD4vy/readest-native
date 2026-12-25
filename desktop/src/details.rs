@@ -208,7 +208,9 @@ impl Readest {
             (self.dialog, self.details) = (None, None);
         }
         self.set(|s| s.library_group_by = by.to_owned());
+        let was = self.shelf.was();
         self.shelf.show_group(by, name, cx);
+        self.pass = Some(crate::motion::Pass::from(was));
         cx.notify();
     }
 

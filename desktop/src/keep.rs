@@ -83,7 +83,7 @@ impl Pin {
 
 impl Readest {
     /// The lines of the menu.
-    pub fn advanced_items(&self, el: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn advanced_items(&self, el: Div, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let line = |label: &'static str, cx: &mut Context<Self>, make: fn() -> Keep| {
             self.pick(label, "", cx, move |this, _, cx| {

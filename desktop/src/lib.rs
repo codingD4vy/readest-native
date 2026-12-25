@@ -67,7 +67,7 @@ use readest_core::{
 };
 use std::{
     rc::Rc,
-    collections::HashSet,
+    collections::HashMap,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -157,7 +157,7 @@ pub struct Readest {
     pub shelf: shelf::Shelf,
     pub reader: Option<reader::Reader>,
     pub menu: Option<Menu>,
-    pub unfolded: HashSet<&'static str>,
+    pub unfolded: HashMap<&'static str, [motion::Fade; 2]>,
     pub dialog: Option<Dialog>,
     /// The book whose details are shown, in a dialog or beside the shelf, and whether there is room for them there.
     pub details: Option<details::Details>,
@@ -279,7 +279,7 @@ impl Readest {
             shelf,
             account: sync.cloud.account(),
             library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, reader: None, menu: None,
-            unfolded: HashSet::new(), dialog: None, details: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
+            unfolded: HashMap::new(), dialog: None, details: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).lines()),
             theme_editor: None,
             stats: None,
@@ -808,13 +808,20 @@ impl Readest {
             return render(self);
         };
         let new = render(self);
-        let before = std::mem::replace(&mut self.reader, pass.book.take());
+        // What was, is there again for as long as that takes to draw.
+        let mut trade = |this: &mut Self| {
+            std::mem::swap(&mut this.reader, &mut pass.book);
+            if let Some(was) = &mut pass.shelf {
+                this.shelf.trade(was);
+            }
+        };
+        trade(self);
         let old = render(self);
-        pass.book = std::mem::replace(&mut self.reader, before);
+        trade(self);
         self.pass = Some(pass);
         window.request_animation_frame();
         let place = |screen| div().absolute().inset_0().child(screen);
-        div().size_full().relative().child(place(old)).child(place(new).opacity(shows).occlude()).into_any_element()
+        div().size_full().relative().child(place(old).id("was")).child(place(new).opacity(shows).occlude()).into_any_element()
     }
 
     /// The dialog, as far as it has come, or as the last one goes.
