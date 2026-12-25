@@ -458,6 +458,52 @@ pub fn preview<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, o
     (section(&shelves[at], definitions.swap_remove(at), found, settings, "", pace), count, matching)
 }
 
+/// How far a series is read, and the book to go on with.
+pub struct SeriesProgress {
+    pub finished: usize,
+    pub total: usize,
+    pub next: Option<Arc<Book>>,
+    pub started: bool,
+}
+
+/// Counts one release of a series, that which was read last: one language, and each number once
+/// (Readest's `seriesProgress`).
+// ponytail: comics go by their number alone; Readest also tells volumes from the chapters in them
+pub fn series_progress(books: &[Arc<Book>]) -> SeriesProgress {
+    let status = |b: &Book| bookshelves::status(b).0.to_owned();
+    let is_finished = |b: &Book| status(b) == "finished";
+    let number = |b: &Book| place_in_series(b).unwrap_or(f64::INFINITY);
+    let mut series = books.to_vec();
+    series.sort_by(|a, b| number(a).total_cmp(&number(b)));
+    // An upload moves the time of a finished book; the one of its status stays.
+    let read = |b: &Book| if is_finished(b) { b.reading_status_updated_at.unwrap_or(0) } else { b.updated_at };
+    let last = series.iter().filter(|b| status(b) == "reading" || is_finished(b)).max_by_key(|b| read(b)).cloned();
+    let Some(from) = last.clone().or_else(|| series.first().cloned()) else { return SeriesProgress { finished: 0, total: 0, next: None, started: false } };
+    let tongue = |b: &Book| text(b, "language").split(['-', '_']).next().unwrap_or_default().to_lowercase();
+    let same = |b: &Book| [b.format == from.format, text(b, "language") == text(&from, "language"), text(b, "translator") == text(&from, "translator"), text(b, "publisher") == text(&from, "publisher")];
+    let rank = |b: &Book| if b.hash == from.hash { usize::MAX } else { same(b).into_iter().filter(|s| *s).count() + if is_finished(b) { 10 } else { 0 } };
+    let mut release: Vec<Arc<Book>> = Vec::new();
+    for book in series {
+        if book.hash != from.hash && !tongue(&book).is_empty() && !tongue(&from).is_empty() && tongue(&book) != tongue(&from) {
+            continue;
+        }
+        match release.last_mut() {
+            Some(before) if number(&book).is_finite() && number(before) == number(&book) => {
+                if rank(&book) > rank(before) {
+                    *before = book;
+                }
+            }
+            _ => release.push(book),
+        }
+    }
+    let is_last = |b: &Book| last.as_ref().is_some_and(|l| l.hash == b.hash);
+    let is_open = |b: &&Arc<Book>| ["unread", "reading"].contains(&&*status(b)) && (number(b).is_finite() || is_last(b));
+    let at = release.iter().position(|b| is_last(b)).unwrap_or(0);
+    // Those skipped on the way come once nothing is left ahead.
+    let next = release[at..].iter().find(is_open).or_else(|| release.iter().find(is_open)).cloned();
+    SeriesProgress { finished: release.iter().filter(|b| is_finished(b)).count(), total: release.len(), next, started: last.is_some() }
+}
+
 /// The folders there are, and those they are in, by name.
 pub fn folders<'a>(books: impl Iterator<Item = &'a Book>) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
@@ -535,6 +581,22 @@ mod tests {
         s.library_group_by = "author".into();
         assert_eq!(show(&s, "", ""), ["Bo Acker", "Ann Bell", "Carroll, Lewis", "Neil Gaiman", "Terry Pratchett", "Émile Zola"]);
         assert_eq!(folders(books.iter()), ["Fiction", "Fiction/French"]);
+    }
+
+    #[test]
+    fn a_series_goes_on_where_it_was_left() {
+        let part = |title: &str, n: f64, status: &str, at: u64, lang: &str| Arc::new(Book {
+            metadata: Some(json!({"series": "Saga", "seriesIndex": n, "language": lang})), reading_status: (!status.is_empty()).then(|| status.into()),
+            reading_status_updated_at: (status == "finished").then_some(at), progress: status.is_empty().then_some((3., 10.)), ..book(title, "", "", at)
+        });
+        let told = |books: &[Arc<Book>]| { let p = series_progress(books); (p.finished, p.total, p.next.map(|b| b.title.clone()).unwrap_or_default(), p.started) };
+        assert_eq!(told(&[part("Two", 2., "unread", 9, "en"), part("One", 1., "unread", 1, "en")]), (0, 2, "One".into(), false));
+        let mut books = vec![part("One", 1., "unread", 1, "en"), part("Two", 2., "finished", 5, "en"), part("Three", 3., "unread", 9, "en"), part("Deux", 2., "unread", 3, "fr")];
+        assert_eq!(told(&books), (1, 3, "Three".into(), true));
+        books[2] = part("Three", 3., "finished", 9, "en");
+        assert_eq!(told(&books), (2, 3, "One".into(), true));
+        books.push(part("Four", 4., "", 12, "en"));
+        assert_eq!(told(&books), (2, 4, "Four".into(), true));
     }
 
     #[test]

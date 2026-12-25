@@ -896,6 +896,17 @@ impl Readest {
             Some((_, label)) => label.to_string(),
             None => name.to_owned(),
         };
+        let books: Vec<_> = self.shelf.items().filter_map(|i| if let Item::Book(b) = i { Some(b.clone()) } else { None }).collect();
+        let series = (by == "series").then(|| shelf::series_progress(&books));
+        let next = series.as_ref().and_then(|s| {
+            let book = s.next.clone()?;
+            let number = book.series().and_then(|s| s.1);
+            Some((book.hash.clone(), match number {
+                None => "Continue".into(),
+                Some(n) if s.started => format!("Continue #{n}"),
+                Some(n) => format!("Start #{n}"),
+            }))
+        });
         div()
             .flex_none()
             .px(px(edge()))
@@ -903,12 +914,43 @@ impl Readest {
             .flex()
             .items_center()
             .gap_2()
-            .child(ui::button("MdArrowBack", 20., "Back to library", &t).ml(px(-6.)).on_click(cx.listener(|this, _, _, cx| {
+            .child(ui::button("MdArrowBack", 20., "Back to library", &t).w(px(38.)).ml(px(-12.3)).on_click(cx.listener(|this, _, _, cx| {
                 this.up_to(None);
                 cx.notify();
             })))
-            .child(div().text_color(t.quiet).child(kind))
-            .child(div().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(name))
+            .map(|el| match series {
+                Some(s) => el
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().line_clamp(2).text_ellipsis().text_size(px(16.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(name))
+                            .child(div().text_xs().line_height(px(16.)).text_color(t.quiet).child(format!("{} of {} finished", s.finished, s.total))),
+                    )
+                    .children(next.map(|(hash, label)| {
+                        div()
+                            .id("continue")
+                            .role(gpui::Role::Button)
+                            .aria_label(label.clone())
+                            .h_11()
+                            .px_4()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .rounded(px(8.))
+                            .bg(t.text)
+                            .text_color(t.base100)
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_book(&hash, window, cx)))
+                    })),
+                None => el
+                    .child(div().text_size(px(14.)).text_color(t.quiet).child(kind))
+                    .child(div().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(name)),
+            })
             .into_any_element()
     }
 
