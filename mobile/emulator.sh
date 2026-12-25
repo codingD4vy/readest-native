@@ -47,5 +47,5 @@ timeout 300 "${phone[@]}" wait-for-device || stop "The phone didn't start: see $
 until [ "$("${phone[@]}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 1; done
 # Each build has a key of its own so far, which Android takes for another app's.
 "${phone[@]}" install -r "$apk" || { "${phone[@]}" uninstall $app; "${phone[@]}" install "$apk"; }
-"${phone[@]}" shell am start -n $app/dev.gpui.mobile.GpuiInputActivity
+"${phone[@]}" shell am start -n $app/.ReadestActivity
 echo "It is running. What it says: $adb -e logcat -s readest"

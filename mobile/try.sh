@@ -5,8 +5,9 @@ cd "$(dirname "$0")/.."; out=target/seen; mkdir -p $out; app=com.readest.native_
 see() { adb exec-out screencap -p > "$out/$1.png"; convert "$out/$1.png" -resize 360x -quality 55 "$out/$1.jpg" && echo "SEEN $1 $(base64 -w0 "$out/$1.jpg") END"; }
 adb install -r target/readest-native-x86_64.apk
 adb shell settings put global hide_error_dialogs 1 # the slow machine makes the home screen look stuck
+adb shell settings put secure immersive_mode_confirmations confirmed # no word on what full screen is
 adb logcat -c
-adb shell am start -W -n $app/dev.gpui.mobile.GpuiInputActivity | tee $out/start.txt
+adb shell am start -W -n $app/.ReadestActivity | tee $out/start.txt
 sleep 15; see 1-shelf
 pid=$(adb shell pidof $app | tr -d '\r')
 read -r wide high < <(adb shell wm size | sed 's/.*: //; s/x/ /' | tr -d '\r')
