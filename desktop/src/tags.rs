@@ -1,7 +1,7 @@
 //! Tags of the books that are picked: Readest's TaggingModal. Nothing changes before Confirm, and only on these books.
 
-use crate::{Readest, dialogs::Dialog, field::{Field, Typed}, theme, ui::{self, icon}};
-use gpui::{AnyElement, Context, Entity, Focusable, SharedString, Subscription, Window, div, prelude::*, px, relative};
+use crate::{Readest, dialogs::Dialog, field::{Field, Typed}, theme, groups::{act, acts, cell, cells, names}, ui};
+use gpui::{AnyElement, Context, Entity, Focusable, Subscription, Window, div, prelude::*, px};
 use readest_core::{library::{Book, lock, now}, sync::Do};
 
 /// Whether all of the books have a tag, or some.
@@ -105,52 +105,38 @@ impl Readest {
         let t = self.theme;
         let blue = theme::hsla(0x3b82f6);
         let (some, changed) = (g.tags.iter().any(|x| x.2 != On::None), g.tags.iter().any(|x| x.1 != x.2));
-        let act = |name: &'static str, label: &'static str, on: bool| {
-            let color = if on { blue } else { theme::hsla(0x9ca3af) };
-            div().id(label).role(gpui::Role::Button).aria_label(label).flex_1().p_2().flex().items_center().gap_2().text_size(px(16.)).text_color(color).when(on, |el| el.cursor_pointer().hover(|s| s.opacity(0.7))).child(icon(name, 16., color)).child(label)
-        };
-        let body = div().id("tags").px_6().pb_6()
-            .child(
-                div().flex().gap_2()
-                    .child(act("MdLabelOff", "Remove All Tags", some).when(some, |el| el.on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(Dialog::Tags(t)) = &mut this.dialog {
-                            t.tags.iter_mut().for_each(|x| x.2 = On::None);
-                        }
-                        cx.notify();
-                    }))))
-                    .child(act("MdNewLabel", "Create New Tag", true).on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(Dialog::Tags(t)) = &mut this.dialog {
-                            t.naming = true;
-                            t.name.update(cx, |f, cx| f.set("", cx));
-                            t.name.focus_handle(cx).focus(window, cx);
-                        }
-                        cx.notify();
-                    }))),
-            )
-            .when(g.naming, |el| {
-                let named = !g.name.read(cx).text().trim().is_empty();
-                el.child(div().mt_4().flex().items_center().gap_2().child(div().flex_1().min_w_0().px_2().child(g.name.clone())).child(ui::link("Save", blue).when(!named, |el| el.opacity(0.2)).on_click(cx.listener(|this, _, _, cx| this.new_tag(cx)))))
-            })
-            .when(g.tags.is_empty() && !g.naming, |el| el.child(div().mt_4().text_center().text_color(t.quiet).child("No tags yet")))
-            .child(div().mt_4().flex().flex_wrap().children(g.tags.iter().enumerate().map(|(i, (tag, _, on))| {
-                div().id(SharedString::from(tag.clone())).role(gpui::Role::CheckBox).aria_label(tag.clone()).w(relative(0.5)).p_2().flex().items_center().gap_2().rounded_md().cursor_pointer().hover(move |s| s.bg(t.base300))
-                    .child(icon("MdLabelOutline", 16., t.text)).child(div().flex_1().min_w_0().truncate().child(tag.clone()))
-                    .children(match on { On::All => Some("MdCheck"), On::Some => Some("MdRemove"), On::None => None }.map(|n| icon(n, 16., blue)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(Dialog::Tags(t)) = &mut this.dialog {
-                            t.tags[i].2 = if t.tags[i].2 == On::All { On::None } else { On::All };
-                        }
-                        cx.notify();
-                    }))
-            })))
-            .child(
-                div().mt_6().p_2().flex().justify_end().gap_8()
-                    .child(ui::link("Cancel", t.text).on_click(cx.listener(|this, _, window, cx| {
-                        this.close_dialog(window, cx);
-                        cx.notify();
-                    })))
-                    .child(ui::link("Confirm", blue).map(|el| if changed { el.on_click(cx.listener(|this, _, window, cx| this.put_tags(window, cx))) } else { el.opacity(0.5) })),
-            );
-        self.panel("Tag Books", 440., ui::scrolls(div(), body), cx)
+        let can = acts([
+            act("MdLabelOff", "Remove All Tags", some).when(some, |el| el.on_click(cx.listener(|this, _, _, cx| {
+                if let Some(Dialog::Tags(t)) = &mut this.dialog {
+                    t.tags.iter_mut().for_each(|x| x.2 = On::None);
+                }
+                cx.notify();
+            }))),
+            act("MdNewLabel", "Create New Tag", true).on_click(cx.listener(|this, _, window, cx| {
+                if let Some(Dialog::Tags(t)) = &mut this.dialog {
+                    t.naming = true;
+                    t.name.update(cx, |f, cx| f.set("", cx));
+                    t.name.focus_handle(cx).focus(window, cx);
+                }
+                cx.notify();
+            })),
+        ]);
+        let naming = g.naming.then(|| {
+            let named = !g.name.read(cx).text().trim().is_empty();
+            names(&g.name, ui::link("Save", blue).when(!named, |el| el.opacity(0.2)).on_click(cx.listener(|this, _, _, cx| this.new_tag(cx))))
+        });
+        let shown: Vec<AnyElement> = g.tags.iter().enumerate().map(|(i, (tag, _, on))| {
+            let mark = match on { On::All => Some("MdCheck"), On::Some => Some("MdRemove"), On::None => None };
+            cell(tag.clone(), "MdLabelOutline", tag.clone(), mark, &t).role(gpui::Role::CheckBox).aria_label(tag.clone()).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Dialog::Tags(t)) = &mut this.dialog {
+                    t.tags[i].2 = if t.tags[i].2 == On::All { On::None } else { On::All };
+                }
+                cx.notify();
+            })).into_any_element()
+        }).collect();
+        let sure = div().id("Confirm").role(gpui::Role::Button).aria_label("Confirm").text_color(blue).child("Confirm")
+            .map(|el| if changed { el.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.put_tags(window, cx))) } else { el.opacity(0.5) });
+        let none = (g.tags.is_empty() && !g.naming).then(|| div().mt_4().text_center().text_size(px(14.)).line_height(px(20.)).text_color(t.quiet).child("No tags yet"));
+        self.plain_box("Tag Books", div().child(can).children(naming).children(none).child(cells(shown)), sure, cx)
     }
 }

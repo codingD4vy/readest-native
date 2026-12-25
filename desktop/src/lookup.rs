@@ -342,6 +342,8 @@ impl Readest {
     pub fn render_over(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let r = self.reader.as_ref()?;
         match r.over.as_ref()? {
+            // In a narrow window it is a sheet (`render_popup_sheet`).
+            Over::Words(_) if self.slim => None,
             Over::Words(l) => self.render_lookup(l, (r.style.width, r.style.height), window, cx),
             Over::Translation(t) => self.render_translation(t, (r.style.width, r.style.height), cx),
             Over::Proof(p) => self.render_proof(p, (r.style.width, r.style.height), cx),
@@ -353,7 +355,7 @@ impl Readest {
         let fit = (WORDS.0.min(page.0 - 2. * ROOM), WORDS.1.min(page.1 - 2. * ROOM));
         let (left, top, up, middle) = beside(&l.at, fit, page)?;
         let is = l.place.unwrap_or(Rect { x: left, y: top, width: fit.0, height: fit.1 });
-        let (title, body) = self.lookup_parts(l, Some(is), window, cx);
+        let (title, body) = self.lookup_parts(l, Some(is), true, window, cx);
         let grip = div().id("grip").absolute().bottom_0().right_0().size_5().cursor(gpui::CursorStyle::ResizeUpLeftDownRight).on_mouse_down(MouseButton::Left, pulls(true, is, cx)).child(lines_of_grip(t.faint(0.4))).child(ui::finger());
         let hidden = is.y < 0. || l.place.is_some() || (if up { l.at[0].y - 12. < is.y + is.height - 1. } else { l.at[l.at.len() - 1].y + l.at[l.at.len() - 1].height + 12. > is.y + 1. });
         let area = l.is.clone();
@@ -365,22 +367,28 @@ impl Readest {
 
     /// In the panel beside the page.
     pub fn render_lookup_docked(&self, l: &Lookup, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let (title, body) = self.lookup_parts(l, None, window, cx);
+        let (title, body) = self.lookup_parts(l, None, false, window, cx);
         div().size_full().pt_2().flex().flex_col().child(title).child(div().flex_1().min_h_0().child(body))
     }
 
+    /// On a sheet, close to its handle.
+    pub fn render_lookup_sheet(&self, l: &Lookup, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (title, body) = self.lookup_parts(l, None, true, window, cx);
+        div().mt(px(-8.)).flex_1().min_h_0().flex().flex_col().child(title).child(div().flex_1().min_h_0().child(body))
+    }
+
     /// The word with its buttons, and what was found. A popup is moved by the first.
-    fn lookup_parts(&self, l: &Lookup, is: Option<Rect>, window: &mut Window, cx: &mut Context<Self>) -> (gpui::Stateful<Div>, AnyElement) {
+    fn lookup_parts(&self, l: &Lookup, is: Option<Rect>, manages: bool, window: &mut Window, cx: &mut Context<Self>) -> (gpui::Stateful<Div>, AnyElement) {
         let t = self.theme;
         let small = |name: &'static str, icon_size: f32, label: &'static str| ui::button(name, icon_size, label, &t).size_6().rounded_md();
         let slot = || div().size_8().flex().items_center().justify_center();
-        let title = div().id("title").h_8().flex_none().px_2().flex().items_center().justify_between()
+        let title = div().id("title").h_8().flex_none().map(|el| if self.slim { el.px(px(22.)).text_size(px(16.)) } else { el.px_2() }).flex().items_center().justify_between()
             .when_some(is, |el, is| el.relative().cursor(gpui::CursorStyle::OpenHand).child(ui::finger()).on_mouse_down(MouseButton::Left, pulls(false, is, cx)))
-            .child(slot().when(l.words.len() > 1, |el| el.child(ui::button("MdArrowBack", 20., "Back", &t).on_click(cx.listener(|this, _, window, cx| this.next_word(None, window, cx))))))
+            .child(slot().when(l.words.len() > 1, |el| el.child(ui::button("MdArrowBack", ui::exact(20.), "Back", &t).on_click(cx.listener(|this, _, window, cx| this.next_word(None, window, cx))))))
             .child(div().min_w_0().flex_1().flex().items_center().justify_center().gap_1()
-                .child(small("MdVolumeUp", 18., "Speak").when(l.speaks.is_none(), |el| el.opacity(0.6)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| this.say_word(cx))))
+                .child(small("MdVolumeUp", ui::exact(18.), "Speak").when(l.speaks.is_none(), |el| el.opacity(0.6)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| this.say_word(cx))))
                 .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(l.words.last().cloned().unwrap_or_default().replace('\n', " "))))
-            .child(slot().when(is.is_some(), |el| el.child(small("MdSettings", 16., "Manage Dictionaries").opacity(0.6).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| {
+            .child(slot().when(manages, |el| el.child(small("MdSettings", ui::exact(16.), "Manage Dictionaries").opacity(0.6).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(r) = &mut this.reader {
                     r.close_popups();
                 }

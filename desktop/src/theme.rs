@@ -47,6 +47,11 @@ pub fn hsla(color: u32) -> Hsla {
     Rgba::into(rgb(color))
 }
 
+/// What is behind selected text in a field, which is white then: Chromium's own, as it lets a bit of the field through.
+pub fn selected() -> Hsla {
+    if cfg!(windows) { hsla(0x0078d7) } else { hsla(0x0040c5).opacity(0.8) }
+}
+
 /// A color as it is written.
 pub fn written(color: Hsla) -> u32 {
     let c = gpui::Rgba::from(color);

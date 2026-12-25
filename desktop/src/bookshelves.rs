@@ -7,10 +7,10 @@ use crate::{
     dialogs::Dialog,
     field::{Field, Typed},
     theme::{self, Theme},
-    ui::{self, Fades, Raised, card, icon, row, switch},
+    ui::{self, Fades, Raised, card, icon, row},
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, FontWeight, MouseButton, ScrollHandle, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, Focusable, FontWeight, MouseButton, ScrollHandle, SharedString, Stateful, Subscription, Window, div, prelude::*, px, relative,
 };
 use readest_core::{
     bookshelves::{self, Definition, FIELDS, Filters, GROUP_LABELS, Node, OPERATOR_LABELS, Rule, SORT_LABELS, Shelf, Sort},
@@ -257,10 +257,18 @@ impl Readest {
             .overflow_y_scroll()
             .track_scroll(&m.settings)
             .child(div().pr_4().pb_2().flex().flex_col().gap_4().child(self.render_shelf_settings(now, &all, window, cx)));
-        let left = div().relative().flex_1().min_w_0().min_h_0().child(left).child(ui::scroll_bar("shelf-settings-bar", ui::Scroll::Area(m.settings.clone()), ui::Bar::Pages));
+        // Its bar has the space beside it.
+        let left = div().relative().flex_1().min_w_0().min_h_0().when(wide, |el| el.mr(px(-16.))).child(left).child(ui::scroll_bar("shelf-settings-bar", ui::Scroll::Area(m.settings.clone()), ui::Bar::Pages));
         let across = f32::from(room.width) - 48.;
         let pane = if wide { ((across - 24.) / 2.).floor() } else { across };
-        let body = div().flex_1().min_h_0().px_6().pb_6().pt_2().flex().map(|el| if wide { el.gap_6() } else { el.flex_col().gap_4() }).child(left).child(self.render_preview(m, now, pane, room.height.into(), window, cx));
+        let left = if wide { left } else { left.w(px(across + 16.)) };
+        let body = div().flex_1().min_h_0().px_6().pb_2().pt_2().flex().map(|el| if wide { el.gap_6() } else { el.flex_col().gap_4() }).child(left).child(self.render_preview(m, now, pane, room.height.into(), window, cx));
+        let asked = m.asked.map(|delete| self.render_ask(delete, now, cx));
+        if self.slim {
+            let title = now.definition.title().to_owned();
+            let inside = div().relative().flex_1().min_h_0().flex().flex_col().child(self.sheet_head(title, 1., cx)).child(self.render_shelf_tabs(m, &all, window, cx)).child(body).children(asked);
+            return self.sheet_dialog(1., t.base100, inside, cx);
+        }
         let all = div()
             .size_full()
             .occlude()
@@ -270,13 +278,13 @@ impl Readest {
             .opacity(t.boxes)
             .child(self.render_shelf_tabs(m, &all, window, cx))
             .child(body)
-            .when_some(m.asked, |el, delete| el.child(self.render_ask(delete, now, cx)));
+            .children(asked);
         // Behind it is the shade of any dialog, while it comes and goes.
         div().absolute().inset_0().bg(if t.eink || t.boxes == 1. && t.large == 1. { gpui::transparent_black() } else { gpui::black().opacity(0.5) }).child(ui::zoomed(t.large, all)).into_any_element()
     }
 
-    fn render_shelf_tabs(&self, m: &Manager, all: &[Shelf], window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
+    fn render_shelf_tabs(&self, m: &Manager, all: &[Shelf], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (t, slim) = (self.theme, self.slim);
         // Only the one picked says its name when there is no room for all.
         let names: usize = all.iter().map(|s| s.definition.title().chars().count()).sum();
         let tight = names as f32 * 8. + all.len() as f32 * 62. + 320. > f32::from(Self::room(window).width);
@@ -305,20 +313,20 @@ impl Readest {
                 .aria_selected(on)
                 .h_11()
                 .max_w(px(256.))
-                .px_3()
+                .map(|el| if slim { el.w(px(if on { 88. } else { 44. })) } else { el.px_3() })
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap_2()
+                .when(!slim, |el| el.gap_2())
                 .rounded_lg()
                 .lined(&t)
                 .cursor_pointer()
                 .font_weight(FontWeight::SEMIBOLD)
                 .map(|el| if on { el.bg(t.base200) } else { el.hover(move |s| s.bg(t.base300.opacity(0.6))) }).fades(t)
-                .child(icon(sign, 20., if d.enabled { t.text } else { t.faint(0.5) }))
-                .when(on || !tight, |el| el.child(div().min_w_0().truncate().when(on && t.eink, |el| el.underline()).child(name.clone())))
+                .child(div().when(slim, |el| el.w_11()).flex().flex_none().justify_center().child(icon(sign, 20., if d.enabled { t.text } else { t.faint(0.5) })))
+                .when(!slim && (on || !tight), |el| el.child(div().min_w_0().truncate().when(on && t.eink, |el| el.underline()).child(name.clone())))
                 .when(on, |el| {
-                    el.child(ui::button("MdEdit", 16., "Rename bookshelf", &t).on_click(cx.listener(move |this, _, window, cx| {
+                    el.child(ui::button("MdEdit", ui::exact(16.), "Rename bookshelf", &t).size_11().on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.name_shelf(&to_name, named.clone(), window, cx);
                     })))
@@ -341,22 +349,29 @@ impl Readest {
                 }))
                 .into_any_element()
         }).collect();
-        let add = ui::button("MdAdd", 20., "Add bookshelf", &t).size_11().rounded_full().border_1().border_color(if t.eink { t.text } else { t.base200 }).on_click(cx.listener(|this, _, _, cx| {
+        let add = ui::button("MdAdd", ui::exact(20.), "Add bookshelf", &t).size_11().rounded_full().border_1().border_color(if t.eink { t.text } else { t.base200 }).on_click(cx.listener(|this, _, _, cx| {
             let mut id = String::new();
             this.set(|s| id = bookshelves::add(s));
             this.sync.ask(Do::Changed);
             this.pick_shelf(id, cx);
+            if let Some(m) = this.manager() {
+                m.saved = true;
+            }
         }));
         let wrong = m.drafts.iter().find_map(|(id, d)| Some(format!("{}: {}", all.iter().find(|s| s.definition.id == *id)?.definition.title(), d.problem()?)));
         let state = match wrong {
             Some(wrong) => div().text_color(if t.eink { t.text } else { theme::hsla(0xef4444) }).child(wrong),
             None => div().text_color(t.faint(0.65)).child(if m.saved { "Saved" } else { "" }),
         };
+        if slim {
+            return div().flex_none().px_6().py_2().flex().flex_wrap().justify_center().items_center().gap_2().children(tabs).child(add).child(state.w_full().min_h_5().text_size(px(14.)).line_height(px(20.)).text_right()).into_any_element();
+        }
         crate::drags_window(div().id("shelf-tabs"))
             .flex_none()
             .min_h(px(60.))
-            .px_6()
-            .py_2()
+            .px_3()
+            .pt_3()
+            .pb_1()
             .flex()
             .items_center()
             .gap_2()
@@ -367,25 +382,26 @@ impl Readest {
                 this.close_dialog(window, cx);
                 cx.notify();
             })))
+            .into_any_element()
     }
 
     /// Something of the shelf that is on or off.
     fn on_shelf(&self, label: &'static str, on: bool, able: bool, cx: &mut Context<Self>, set: fn(&mut Definition, bool)) -> AnyElement {
-        let control = switch(label, on, &self.theme);
-        if !able {
-            return div().w_full().opacity(0.4).child(row(label, control.cursor_default())).into_any_element();
-        }
-        row(label, control.on_click(cx.listener(move |this, _, _, cx| this.edit_shelf(cx, |d| set(d, !on)))))
+        self.on_shelf_noted(label, String::new(), on, able, cx, set)
+    }
+
+    fn on_shelf_noted(&self, label: &'static str, note: String, on: bool, able: bool, cx: &mut Context<Self>, set: fn(&mut Definition, bool)) -> AnyElement {
+        let control = ui::switch_if(able, false, label, on, &self.theme)
+            .map(|el| if able { el.on_click(cx.listener(move |this, _, _, cx| this.edit_shelf(cx, |d| set(d, !on)))) } else { el.cursor_default() });
+        let line = ui::noted(label, note, control, &self.theme);
+        if able { line } else { div().w_full().opacity(0.5).child(line).into_any_element() }
     }
 
     fn pick_on_shelf(
         &self, label: &'static str, now: &str, options: Vec<(SharedString, SharedString)>, able: bool, cx: &mut Context<Self>, set: fn(&mut Definition, String),
     ) -> AnyElement {
-        if !able {
-            let shown = options.iter().find(|o| o.0 == now).map(|o| o.1.clone()).unwrap_or_default();
-            return div().w_full().opacity(0.4).child(row(label, div().h_8().px_3().flex().items_center().child(shown))).into_any_element();
-        }
-        row(label, self.select(label, now, options, false, cx, move |this, value, cx| this.edit_shelf(cx, |d| set(d, value))))
+        let line = row(label, div().max_w(relative(0.6)).child(self.value(able, label, now, options, cx, move |this, value, cx| this.edit_shelf(cx, |d| set(d, value)))));
+        if able { line } else { div().w_full().opacity(0.5).child(line).into_any_element() }
     }
 
     fn render_shelf_settings(&self, now: &Shelf, all: &[Shelf], window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -439,18 +455,13 @@ impl Readest {
             None => "Matching books belong to the first enabled exclusive shelf".to_owned(),
         };
         let sharing = boxed(vec![
-            div()
-                .w_full()
-                .py_2()
-                .child(self.on_shelf("Exclusive", d.exclusive, d.exclusive || alone.problem().is_none(), cx, |d, on| {
-                    (d.exclusive, d.include_exclusive_books) = (on, d.include_exclusive_books && !on);
-                }))
-                .child(div().text_xs().text_color(t.faint(0.65)).child(about))
-                .into_any_element(),
+            self.on_shelf_noted("Exclusive", about, d.exclusive, d.exclusive || alone.problem().is_none(), cx, |d, on| {
+                (d.exclusive, d.include_exclusive_books) = (on, d.include_exclusive_books && !on);
+            }),
             self.on_shelf("Include books from exclusive shelves", d.include_exclusive_books, !d.exclusive, cx, |d, on| d.include_exclusive_books = on),
         ]);
         let ask = |label: &'static str, delete: bool, color: gpui::Hsla, cx: &mut Context<Self>| {
-            ui::link(label, color).h_11().flex().items_center().on_click(cx.listener(move |this, _, _, cx| {
+            ui::link(label, color).h_11().text_size(px(14.)).flex().items_center().on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(m) = this.manager() {
                     m.asked = Some(delete);
                 }
@@ -598,15 +609,21 @@ impl Readest {
     fn render_preview(&self, m: &Manager, now: &Shelf, across: f32, high: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let (books, matching) = m.shown.as_ref().map_or((0, 0), |s| (s.1, s.2));
+        let aside = if self.slim { 8. } else { 4. };
         let body = match m.shown.as_ref().filter(|s| !s.0.items.is_empty()) {
-            // Half the size it has in the library.
             Some((section, ..)) => {
-                let columns = self.columns(across * 2.);
-                let cell = ((across - 18.) / columns as f32).floor();
+                let wide = (across - 2. - 2. * aside) * 2.;
+                let columns = self.columns(wide);
+                let cell = ((wide - 16.) / columns as f32).floor();
                 let one = std::slice::from_ref(section);
-                self.render_stream("preview", one, &self.rows(one, (cell, columns), false, window), &m.preview, (high, cell), true, cx).into_any_element()
+                self.render_stream("preview", one, &self.rows(one, (cell, columns), false, window), &m.preview, (high * 2., cell), true, cx).into_any_element()
             }
-            None => div().px_4().py_8().text_color(t.faint(0.6)).child(format!("No books in {}", now.definition.title())).into_any_element(),
+            None => {
+                let title = now.definition.title().to_owned();
+                div().size_full().px(px(crate::stream::edge())).text_size(px(14.)).line_height(px(20.))
+                    .child(div().h(px(if self.slim { 32. } else { 40. })).pt(px(if self.slim { 8. } else { 16. })).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+                    .child(div().py_8().text_color(t.faint(0.6)).child(format!("No books in {title}"))).into_any_element()
+            }
         };
         div()
             .flex_1()
@@ -619,11 +636,11 @@ impl Readest {
             .border_1()
             .border_color(if t.eink { t.text } else { t.base200 })
             .child(
-                div().flex_none().px_4().pt_4().child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child("Live preview")).child(
-                    div().mt_1().text_color(t.faint(0.7)).child(format!("{books} displayed · {matching} matching · {} excluded", matching - books.min(matching))),
+                div().flex_none().px_4().pt_4().child(div().text_size(px(ui::em(14.))).line_height(px(ui::em(21.))).font_weight(FontWeight::SEMIBOLD).child("Live preview")).child(
+                    div().mt_1().text_size(px(14.)).line_height(px(20.)).text_color(t.faint(0.7)).child(format!("{books} displayed · {matching} matching · {} excluded", matching - books.min(matching))),
                 ),
             )
-            .child(div().relative().flex_1().min_h_0().child(body).child(ui::scroll_bar("preview-bar", ui::Scroll::Area(m.preview.clone()), ui::Bar::Pages)))
+            .child(div().relative().flex_1().min_h_0().px(px(aside)).child(ui::Halved(body)).child(ui::scroll_bar("preview-bar", ui::Scroll::Area(m.preview.clone()), ui::Bar::Pages)))
     }
 
     fn render_ask(&self, delete: bool, now: &Shelf, cx: &mut Context<Self>) -> impl IntoElement + use<> {

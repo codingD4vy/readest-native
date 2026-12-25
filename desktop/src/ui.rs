@@ -469,8 +469,8 @@ pub fn row(label: impl Into<SharedString>, control: impl IntoElement) -> AnyElem
 }
 
 /// One that says more of itself in a second line.
-pub fn noted(label: impl Into<SharedString>, note: &'static str, control: impl IntoElement, t: &Theme) -> AnyElement {
-    let label = label.into();
+pub fn noted(label: impl Into<SharedString>, note: impl Into<SharedString>, control: impl IntoElement, t: &Theme) -> AnyElement {
+    let (label, note) = (label.into(), note.into());
     let glow = glow(&label);
     let words = div().flex_1().min_w_0().child(label).when(!note.is_empty(), |el| {
         el.child(div().truncate().text_size(px(em(11.2))).line_height(px(em(15.4))).text_color(t.faint(0.65)).child(note))
@@ -1078,12 +1078,17 @@ impl Readest {
 
     /// A dialog's box in the middle of the window, with its title and a button to close it.
     pub fn panel(&self, title: impl Into<SharedString>, width: f32, body: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
+        self.panel_of(1., title, width, body, cx)
+    }
+
+    /// One that has only this part of a narrow window's height.
+    pub fn panel_of(&self, part: f32, title: impl Into<SharedString>, width: f32, body: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let title = title.into();
         if self.slim {
             let id = SharedString::from(format!("sheet of {title}"));
             let body = scrolls(div().my_2().flex_1().min_h_0(), div().id(id).size_full().child(body));
-            return self.sheet_dialog(1., t.base100, div().flex_1().min_h_0().flex().flex_col().child(self.sheet_head(title, 1., cx)).child(body), cx);
+            return self.sheet_dialog(part, t.base100, div().flex_1().min_h_0().flex().flex_col().child(self.sheet_head(title, part, cx)).child(body), cx);
         }
         self.shade(cx)
             .flex()
@@ -1284,6 +1289,29 @@ impl Element for Zoomed {
     }
 }
 
+/// Something that fades in as it comes, as Readest's dialogs do.
+#[derive(IntoElement)]
+pub struct Appears {
+    id: ElementId,
+    what: Div,
+    still: bool,
+}
+
+pub fn appears(id: impl Into<ElementId>, what: Div, t: &Theme) -> Appears {
+    Appears { id: id.into(), what, still: t.eink }
+}
+
+impl RenderOnce for Appears {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let since = *window.use_keyed_state(self.id, cx, |_, _| Moment::now()).read(cx);
+        let part = if self.still { 1. } else { crate::motion::part(since, 0., 100.) };
+        if part < 1. {
+            window.request_animation_frame();
+        }
+        self.what.opacity(curve(crate::motion::EASE_OUT, part))
+    }
+}
+
 /// An icon that goes round to where it is to be: `to` in parts of a turn.
 #[derive(IntoElement)]
 pub struct Turns {
@@ -1305,6 +1333,37 @@ impl RenderOnce for Turns {
             window.request_animation_frame();
         }
         self.picture.with_transformation(gpui::Transformation::rotate(gpui::percentage(at.rem_euclid(1.))))
+    }
+}
+
+/// Something that fills its place at half its size, as with CSS's `zoom`.
+pub struct Halved(pub AnyElement);
+
+impl Element for Halved {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let mut style = gpui::Style::default();
+        style.size = size(gpui::relative(1.).into(), gpui::relative(1.).into());
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        // It is told its place, and not moved there.
+        window.with_layout_zoom(0.5, gpui::Point::default(), |window| self.0.prepaint_as_root(at.origin * 2., at.size.map(|side| (side * 2.).into()), window, cx));
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        window.with_zoom(0.5, |window| self.0.paint(window, cx));
     }
 }
 

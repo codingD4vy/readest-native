@@ -3,15 +3,13 @@
 use crate::{
     Readest,
     account::SignIn,
-    field::{Field, Typed},
     settings::Tab,
     theme,
     ui::{self, icon},
 };
-use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px, relative};
+use gpui::{AnyElement, Context, Div, FontWeight, Window, div, prelude::*, px, relative};
 use readest_core::{
     library::{Book, lock},
-    shelf,
     sync::Do,
 };
 
@@ -19,7 +17,7 @@ pub enum Dialog {
     SignIn(SignIn),
     /// Those of `Readest::details`.
     Details,
-    Groups(Groups),
+    Groups(crate::groups::Groups),
     Tags(Box<crate::tags::Tagging>),
     Status(Vec<String>),
     /// These books, and whether only from this device.
@@ -61,15 +59,6 @@ pub enum Dialog {
     Palette(Box<crate::palette::Palette>),
     /// A text as a code to be photographed.
     Code(std::sync::Arc<gpui::RenderImage>),
-}
-
-pub struct Groups {
-    books: Vec<String>,
-    /// The one picked, and those there are.
-    group: Option<String>,
-    all: Vec<String>,
-    name: Entity<Field>,
-    naming: bool,
 }
 
 /// The text of a description that may have HTML in it.
@@ -137,44 +126,6 @@ pub fn language(code: &str) -> String {
 }
 
 impl Readest {
-    pub fn group_books(&mut self, books: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let library = lock(&self.library);
-        let all = shelf::folders(library.books());
-        let group = books.first().and_then(|h| library.book(h)?.group_name.clone()).filter(|g| !g.is_empty());
-        drop(library);
-        let name = cx.new(|cx| Field::new("Group name", cx));
-        cx.subscribe_in(&name, window, |this, _, typed: &Typed, window, cx| {
-            match typed {
-                Typed::Enter => this.name_group(cx),
-                Typed::Escape => this.close_dialog(window, cx),
-                _ => {}
-            }
-            cx.notify();
-        })
-        .detach();
-        self.dialog = Some(Dialog::Groups(Groups { books, naming: all.is_empty(), group, all, name }));
-        if let Some(Dialog::Groups(g)) = &self.dialog
-            && g.naming
-        {
-            g.name.focus_handle(cx).focus(window, cx);
-        }
-    }
-
-    /// Adds the group typed, and picks it.
-    fn name_group(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Groups(g)) = &mut self.dialog else { return };
-        // A name with slashes is a group in a group.
-        let name = g.name.read(cx).text().split('/').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/");
-        if name.is_empty() {
-            return;
-        }
-        if !g.all.contains(&name) {
-            g.all.insert(0, name.clone());
-        }
-        (g.group, g.naming) = (Some(name), false);
-        g.name.update(cx, |f, cx| f.set("", cx));
-    }
-
     fn delete_books(&mut self, books: &[String], device_only: bool, cx: &mut Context<Self>) {
         for hash in books {
             let mut library = lock(&self.library);
@@ -237,99 +188,6 @@ impl Readest {
         })
     }
 
-    fn render_groups(&self, g: &Groups, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let blue = theme::hsla(0x3b82f6);
-        let grouped = {
-            let library = lock(&self.library);
-            g.books.iter().filter_map(|h| library.book(h)).any(|b| b.group_name.as_ref().is_some_and(|n| !n.is_empty()))
-        };
-        let act = |name: &'static str, label: &'static str, on: bool| {
-            let color = if on { blue } else { theme::hsla(0x9ca3af) };
-            div().id(label).flex_1().p_2().flex().items_center().gap_2().text_size(px(16.)).text_color(color).when(on, |el| el.cursor_pointer().hover(|s| s.opacity(0.7))).child(icon(name, 20., color)).child(label)
-        };
-        let picked = g.group.is_some();
-        let body = div()
-            .id("groups")
-            .p_6()
-            .pt_0()
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(act("HiOutlineFolderMinus", "Remove From Group", grouped).when(grouped, |el| {
-                        el.on_click(cx.listener(|this, _, window, cx| this.put_in_group(None, window, cx)))
-                    }))
-                    .child(act("HiOutlineFolderPlus", "Create New Group", true).on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(Dialog::Groups(g)) = &mut this.dialog {
-                            g.naming = true;
-                            g.name.focus_handle(cx).focus(window, cx);
-                        }
-                        cx.notify();
-                    }))),
-            )
-            .when(g.naming, |el| {
-                el.child(div().mt_4().flex().items_center().gap_2().child(ui::input(&g.name, &t).flex_1()).child(ui::link("Save", blue).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.name_group(cx);
-                        cx.notify();
-                    }),
-                )))
-            })
-            .child(div().mt_4().flex().flex_wrap().children(g.all.iter().map(|name| {
-                let (on, name, hover) = (g.group.as_ref() == Some(name), name.clone(), t.base300);
-                div()
-                    .id(SharedString::from(name.clone()))
-                    .w(relative(0.5))
-                    .p_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .child(icon("HiOutlineFolder", 20., t.text))
-                    .child(div().flex_1().min_w_0().truncate().child(name.replace('/', " / ")))
-                    .when(on, |el| el.child(icon("MdCheck", 20., blue)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(Dialog::Groups(g)) = &mut this.dialog {
-                            g.group = (!on).then(|| name.clone());
-                        }
-                        cx.notify();
-                    }))
-            })))
-            .child(
-                div()
-                    .mt_6()
-                    .p_2()
-                    .flex()
-                    .justify_end()
-                    .gap_8()
-                    .child(ui::link("Cancel", t.text).on_click(cx.listener(|this, _, window, cx| {
-                        this.close_dialog(window, cx);
-                        cx.notify();
-                    })))
-                    .child(ui::link("Confirm", blue).when(!picked, |el| el.opacity(0.5)).when(picked, |el| {
-                        el.on_click(cx.listener(|this, _, window, cx| {
-                            let group = if let Some(Dialog::Groups(g)) = &this.dialog { g.group.clone() } else { None };
-                            this.put_in_group(group, window, cx);
-                        }))
-                    })),
-            );
-        self.panel("Group Books", 440., ui::scrolls(div(), body), cx)
-    }
-
-    fn put_in_group(&mut self, group: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Dialog::Groups(g)) = &self.dialog {
-            lock(&self.library).set_group(&g.books, group.as_deref());
-            self.sync.ask(Do::Changed);
-        }
-        self.shelf.stale = true;
-        self.pick_mode(false);
-        self.close_dialog(window, cx);
-        cx.notify();
-    }
-
     /// A box at the bottom of the window. Pressing beside it closes it.
     fn low(&self, inside: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
         self.shade(cx).bg(gpui::transparent_black()).flex().items_end().justify_center().p_4().child(inside).into_any_element()
@@ -337,10 +195,12 @@ impl Readest {
 
     fn render_set_status(&self, books: &[String], cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let (amber, green, slate) = (theme::hsla(0xf59e0b), theme::hsla(0x10b981), theme::hsla(0x64748b));
-        let choice = |label: &'static str, status: Option<&'static str>, color: gpui::Hsla, cx: &mut Context<Self>| {
+        // What is behind the words, and they themselves.
+        let (amber, green, slate) = ([0xf59e0b, if t.dark { 0xfbbf24 } else { 0xd97706 }], [0x00a96e; 2], [0x64748b, if t.dark { 0xcbd5e1 } else { 0x475569 }]);
+        let (amber, green, slate) = (amber.map(theme::hsla), green.map(theme::hsla), slate.map(theme::hsla));
+        let choice = |label: &'static str, status: Option<&'static str>, color: [gpui::Hsla; 2], cx: &mut Context<Self>| {
             let books = books.to_vec();
-            ui::presses(label, [1., 0.97], 200., ui::OUT, pill(label, color).on_click(cx.listener(move |this, _, window, cx| {
+            ui::presses(label, [1., 0.97], 200., ui::OUT, pill(label, color, &t).on_click(cx.listener(move |this, _, window, cx| {
                 this.set_status(&books, status);
                 this.pick_mode(false);
                 this.close_dialog(window, cx);
@@ -355,7 +215,15 @@ impl Readest {
             .border_color(t.faint(0.1))
             .p_4()
             .gap_3()
-            .child(div().text_center().font_weight(FontWeight::MEDIUM).child(format!("Set status for {count}")))
+            .child(
+                div().relative().flex().items_center().justify_center().text_center().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(format!("Set status for {count}")).when(self.slim, |el| {
+                    let out = div().id("Cancel").role(gpui::Role::Button).aria_label("Cancel").absolute().right_0().p(px(6.)).rounded_full().cursor_pointer().text_color(t.faint(0.7));
+                    el.child(out.child(icon("PiX", 20., t.faint(0.7))).on_click(cx.listener(|this, _, window, cx| {
+                        this.close_dialog(window, cx);
+                        cx.notify();
+                    })))
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -365,11 +233,11 @@ impl Readest {
                     .child(choice("Mark as Unread", Some("unread"), amber, cx))
                     .child(choice("Mark as Finished", Some("finished"), green, cx))
                     .child(choice("Mark as On hold", Some("abandoned"), slate, cx))
-                    .child(choice("Clear Status", None, slate, cx))
-                    .child(ui::presses("Cancel", [1., 0.97], 200., ui::OUT, pill("Cancel", t.text).bg(t.base300).on_click(cx.listener(|this, _, window, cx| {
+                    .child(choice("Clear Status", None, [t.base300, t.text], cx))
+                    .when(!self.slim, |el| el.child(ui::presses("Cancel", [1., 0.97], 200., ui::OUT, pill("Cancel", [t.base300, t.text], &t).on_click(cx.listener(|this, _, window, cx| {
                         this.close_dialog(window, cx);
                         cx.notify();
-                    })))),
+                    }))))),
             );
         self.low(inside, cx)
     }
@@ -569,7 +437,8 @@ impl Readest {
     }
 }
 
-fn pill(label: &'static str, color: gpui::Hsla) -> gpui::Stateful<Div> {
+fn pill(label: &'static str, [back, front]: [gpui::Hsla; 2], t: &theme::Theme) -> gpui::Stateful<Div> {
+    let plain = back == t.base300;
     div()
         .id(label)
         .role(gpui::Role::Button)
@@ -578,13 +447,15 @@ fn pill(label: &'static str, color: gpui::Hsla) -> gpui::Stateful<Div> {
         .py_2()
         .rounded_full()
         .border_1()
-        .border_color(color.opacity(0.2))
-        .bg(color.opacity(0.15))
-        .text_color(color)
+        .map(|el| match (t.eink, plain) {
+            (true, _) => el.border_color(t.text).bg(t.base100).text_color(t.text),
+            (_, true) => el.border_color(t.faint(0.1)).bg(back).text_color(front).shadow_xs(),
+            _ => el.border_color(back.opacity(0.2)).bg(back.opacity(0.15)).text_color(front).shadow_xs(),
+        })
+        .text_size(px(14.))
+        .line_height(px(20.))
         .font_weight(FontWeight::MEDIUM)
-        .shadow_xs()
         .cursor_pointer()
-        .hover(|s| s.opacity(0.8))
         .child(label)
 }
 

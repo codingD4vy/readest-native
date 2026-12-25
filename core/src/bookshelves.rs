@@ -471,12 +471,14 @@ impl Filters {
     }
 }
 
+type Orders = HashMap<String, (Vec<String>, u64)>;
+
 /// A shelf as it stands: its definition, and the order its books were put in by hand.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shelf {
     pub definition: Definition,
     /// By what is shown (`group:`, or `group:Fiction` in a folder): the items, and when that was.
-    orders: HashMap<String, (Vec<String>, u64)>,
+    orders: Orders,
     /// Whether it is in that order.
     pub by_hand: bool,
 }
@@ -520,7 +522,7 @@ fn definition(row: &Row) -> Option<Definition> {
 
 /// The orders made by hand, by shelf and then by what is shown. An order is in parts, which count
 /// only when all of them are here.
-fn orders(replicas: &Replicas) -> HashMap<String, HashMap<String, (Vec<String>, u64)>> {
+fn orders(replicas: &Replicas) -> HashMap<String, Orders> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Part { shelf_id: String, scope: String, chunk: usize, chunks: usize, ids: Vec<String>, ordered_at: Option<u64> }
@@ -738,13 +740,7 @@ pub fn reorder_moved_up(settings: &mut Settings, section: &Section, above: &[Ite
     for shelf in shelves(settings) {
         let mut orders = shelf.orders.clone();
         if let Some((from, to)) = renamed {
-            // A folder that has another name is another one to every order, and so are those in it.
-            let moved = |name: &str| name.strip_prefix(from).filter(|r| r.is_empty() || r.starts_with('/')).map(|rest| format!("{to}{rest}"));
-            let ids: HashMap<String, String> = folders.iter().filter_map(|f| Some((format!("g:{}", group_id(f)), format!("g:{}", group_id(&moved(f)?))))).collect();
-            orders = orders.into_iter().map(|(scope, (order, at))| {
-                let Some(folder) = scope.strip_prefix("group:").map(str::to_owned) else { return (scope, (order, at)) };
-                (moved(&folder).map_or(scope, |f| format!("group:{f}")), (order.into_iter().map(|id| ids.get(&id).cloned().unwrap_or(id)).collect(), at))
-            }).collect();
+            orders = renamed_orders(orders, from, to, folders);
         }
         if shelf.definition.id == section.shelf.id {
             if let Some((order, _)) = orders.get_mut(&scope("group", folder)) {
@@ -758,14 +754,40 @@ pub fn reorder_moved_up(settings: &mut Settings, section: &Section, above: &[Ite
             let at = order.iter().position(|i| *i == out_of).map_or(order.len(), |i| i + 1);
             order.insert(at, is.clone());
         }
-        let all: BTreeSet<&String> = shelf.orders.keys().chain(orders.keys()).collect();
-        for scope in all {
-            let (old, new) = (shelf.orders.get(scope), orders.get(scope));
-            if old.map(|o| &o.0) != new.map(|o| &o.0) {
-                let at = new.or(old).map(|o| o.1).filter(|at| *at > 0);
-                write_order(&mut settings.replicas, &shelf.definition.id, scope, new.map_or(&[], |o| &o.0), at);
-            }
+        write_changed(&mut settings.replicas, &shelf, &orders);
+    }
+}
+
+/// `a/b/c`, once `a/b` has another name.
+pub fn renamed(name: &str, from: &str, to: &str) -> Option<String> {
+    name.strip_prefix(from).filter(|rest| rest.is_empty() || rest.starts_with('/')).map(|rest| format!("{to}{rest}"))
+}
+
+/// A folder that has another name is another one to every order, and so are those in it.
+fn renamed_orders(orders: Orders, from: &str, to: &str, folders: &[String]) -> Orders {
+    let ids: HashMap<String, String> = folders.iter().filter_map(|f| Some((format!("g:{}", group_id(f)), format!("g:{}", group_id(&renamed(f, from, to)?))))).collect();
+    orders.into_iter().map(|(scope, (order, at))| {
+        let Some(folder) = scope.strip_prefix("group:").map(str::to_owned) else { return (scope, (order, at)) };
+        (renamed(&folder, from, to).map_or(scope, |f| format!("group:{f}")), (order.into_iter().map(|id| ids.get(&id).cloned().unwrap_or(id)).collect(), at))
+    }).collect()
+}
+
+fn write_changed(replicas: &mut Replicas, shelf: &Shelf, orders: &Orders) {
+    let all: BTreeSet<&String> = shelf.orders.keys().chain(orders.keys()).collect();
+    for scope in all {
+        let (old, new) = (shelf.orders.get(scope), orders.get(scope));
+        if old.map(|o| &o.0) != new.map(|o| &o.0) {
+            let at = new.or(old).map(|o| o.1).filter(|at| *at > 0);
+            write_order(replicas, &shelf.definition.id, scope, new.map_or(&[], |o| &o.0), at);
         }
+    }
+}
+
+/// Every order made by hand goes along with a folder's new name.
+pub fn rename_in_orders(settings: &mut Settings, from: &str, to: &str, folders: &[String]) {
+    for shelf in shelves(settings) {
+        let orders = renamed_orders(shelf.orders.clone(), from, to, folders);
+        write_changed(&mut settings.replicas, &shelf, &orders);
     }
 }
 

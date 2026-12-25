@@ -19,6 +19,7 @@ mod dialogs;
 mod drawing;
 mod field;
 mod find;
+mod groups;
 mod handles;
 mod integrations;
 mod keep;

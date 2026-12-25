@@ -348,9 +348,16 @@ impl Readest {
     fn marks(&self, page: Option<&Shot>) -> Marks {
         let t = self.theme;
         let r = self.reader.as_ref().expect("an open book");
+        let selected = r.selection.as_ref().filter(|s| !s.in_note);
+        // What a note is written on is highlighted already; it stays so if there is one in the end.
+        let noted = selected.filter(|_| r.writing.is_some() && r.chosen.is_none()).map(|s| {
+            let style = self.settings.highlight_style.clone();
+            let color = self.settings.highlight_styles.get(&style).cloned().unwrap_or_else(|| "yellow".into());
+            Shown { id: String::new(), style, color, note: String::new(), text: s.text.clone(), rects: s.rects.clone() }
+        });
         Marks {
-            highlights: page.map(|p| p.highlights.clone()).unwrap_or_default(),
-            selection: r.selection.as_ref().filter(|s| !s.in_note).map(|s| s.lit.clone()).unwrap_or_default(),
+            selection: selected.filter(|_| noted.is_none()).map(|s| s.lit.clone()).unwrap_or_default(),
+            highlights: page.map(|p| p.highlights.clone()).unwrap_or_default().into_iter().chain(noted).collect(),
             lit: self.under_selected(),
             found: page.map(|p| p.found.clone()).unwrap_or_default(),
             reached: page.filter(|_| r.reached.is_some()).map(|p| p.reached.clone()).unwrap_or_default(),
@@ -594,7 +601,7 @@ impl Readest {
     pub fn write_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &self.reader else { return };
         let note = r.shown().map(|h| h.note.clone()).unwrap_or_default();
-        let field = cx.new(|cx| Field::new("Add your notes here...", cx).lines());
+        let field = cx.new(|cx| Field::new("Add Note", cx).lines());
         field.update(cx, |f, cx| f.set(note, cx));
         cx.subscribe_in(&field, window, |this, _, typed: &Typed, window, cx| match typed {
             Typed::Enter => this.save_note(window, cx),
@@ -609,7 +616,7 @@ impl Readest {
         cx.notify();
     }
 
-    fn leave_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn leave_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(r) = &mut self.reader {
             r.close_popups();
         }
@@ -683,10 +690,38 @@ impl Readest {
         self.search_for(text.lines().next().unwrap_or_default(), window, cx);
     }
 
+    /// Where a note is written, and what ends that.
+    fn writes(&self, el: Div, field: &gpui::Entity<Field>, cx: &mut Context<Self>) -> Div {
+        let blue = theme::hsla(0x3b82f6);
+        let size = 0.875 * ui::content();
+        el.p_4().flex().flex_col().text_size(px(size)).line_height(px(size * 1.25)).font_weight(FontWeight::NORMAL).child(div().flex_1().min_h_0().child(field.clone())).child(
+            div().mt_2().flex().justify_end().gap_3()
+                .child(ui::link("Cancel", blue).on_click(cx.listener(|this, _, window, cx| this.leave_note(window, cx))))
+                .child(ui::link("Save", blue).on_click(cx.listener(|this, _, window, cx| this.save_note(window, cx)))),
+        )
+    }
+
+    /// What a word means, or the note that is being written, over the lower part of a narrow window.
+    pub fn render_popup_sheet(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let r = self.reader.as_ref().filter(|_| self.slim)?;
+        let (part, inside) = match (&r.over, &r.writing) {
+            (Some(crate::lookup::Over::Words(l)), _) => (0.75, self.render_lookup_sheet(l, window, cx)),
+            // A third of the window, on top of the keyboard.
+            (None, Some(field)) => {
+                let all = self.tall + f32::from(crate::device::around().keyboard);
+                ((0.3 * all / self.tall).min(1.), self.writes(div().flex_1().min_h_0(), field, cx))
+            }
+            _ => return None,
+        };
+        let shade = self.sheet_shade(part).on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| this.leave_note(window, cx)));
+        Some(ui::appears("popup sheet", shade.child(self.over_sheet(part, self.theme.base100, inside, cx)), &self.theme).into_any_element())
+    }
+
     /// The popup for the selection, or for the highlight pressed.
     pub fn render_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
-        let r = self.reader.as_ref().filter(|r| r.over.is_none())?;
+        // A note is written on a sheet in a narrow window.
+        let r = self.reader.as_ref().filter(|r| r.over.is_none() && !(self.slim && r.writing.is_some()))?;
         let shown = r.shown();
         let rects = shown.map(|h| &h.rects).or(r.selection.as_ref().map(|s| &s.rects))?;
         let (first, last) = (rects.first()?, rects.last()?);
@@ -713,22 +748,7 @@ impl Readest {
         let line = t.faint(0.2);
         let reading = shown.filter(|h| r.reading && !h.note.is_empty());
         let inside = if let Some(field) = &r.writing {
-            let blue = theme::hsla(0x3b82f6);
-            card(back, line, &t)
-                .h(px(ui::big(EDITOR)))
-                .p_4()
-                .flex()
-                .flex_col()
-                .child(div().flex_1().min_h_0().line_height(px(17.5)).child(field.clone()))
-                .child(
-                    div()
-                        .mt_2()
-                        .flex()
-                        .justify_end()
-                        .gap_3()
-                        .child(ui::link("Cancel", blue).on_click(cx.listener(|this, _, window, cx| this.leave_note(window, cx))))
-                        .child(ui::link("Save", blue).on_click(cx.listener(|this, _, window, cx| this.save_note(window, cx)))),
-                )
+            self.writes(card(back, line, &t).h(px(ui::big(EDITOR))), field, cx)
         } else if let Some(h) = reading {
             card(back, line, &t)
                 .p_4()

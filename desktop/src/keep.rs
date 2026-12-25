@@ -431,7 +431,7 @@ impl Readest {
                 })))
             }),
         };
-        self.panel("Backup & Restore", 520., div().px_6().py_4().flex().flex_col().gap_6().child(inside).child(buttons), cx)
+        self.panel_of(if readest_core::phone() { 0.65 } else { 1. }, "Backup & Restore", 520., div().px_6().py_4().flex().flex_col().gap_6().child(inside).child(buttons), cx)
     }
 
     fn render_cache(&self, state: &State, files: Option<&[Leftover]>, deleted: bool, asks: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

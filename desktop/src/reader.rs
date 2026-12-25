@@ -1129,6 +1129,7 @@ impl Readest {
         })
         .children(edge)
         .children(over)
+        .children(self.render_popup_sheet(window, cx))
         .children(self.render_solo(window, cx))
         .children(self.render_viewer(window, cx))
         .children(self.render_picture_menu(cx))

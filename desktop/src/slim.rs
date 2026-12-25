@@ -291,6 +291,8 @@ impl Readest {
                 if this.dialog.is_some() {
                     this.close_dialog(window, cx);
                     this.going = None;
+                } else if this.reader.as_ref().is_some_and(|r| r.over.is_some() || r.writing.is_some()) {
+                    this.leave_note(window, cx);
                 } else if this.reader.as_ref().is_some_and(|r| r.notebook.open) {
                     this.close_notebook(cx);
                 } else {

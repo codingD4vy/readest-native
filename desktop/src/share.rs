@@ -287,6 +287,6 @@ impl Readest {
                     })))
             }))
             .child(row("Last Synced".into(), last));
-        Some(self.panel("Sync Info", 520., body, cx))
+        Some(self.panel_of(0.7, "Sync Info", 520., body, cx))
     }
 }

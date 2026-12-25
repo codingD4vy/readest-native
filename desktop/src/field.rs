@@ -347,6 +347,10 @@ impl Field {
             None => vec![run(text.len(), false)],
         };
         let wrap = self.lines.then_some(bounds.size.width);
+        let picked = (self.focus.is_focused(window) && !self.selected.is_empty()).then(|| {
+            let white: Vec<TextRun> = runs.iter().map(|r| TextRun { color: gpui::white(), ..r.clone() }).collect();
+            window.text_system().shape_text(text.clone(), font_size, &white, wrap, None).unwrap_or_default()
+        });
         let laid = window.text_system().shape_text(text, font_size, &runs, wrap, None).unwrap_or_default();
         (self.laid, self.bounds, self.line_height) = (laid.into_vec(), bounds, line_height);
 
@@ -364,27 +368,28 @@ impl Field {
         let focused = self.focus.is_focused(window);
         let selected = self.to_shown(self.selected.start)..self.to_shown(self.selected.end);
         window.with_content_mask(Some(gpui::ContentMask { bounds, ..Default::default() }), |window| {
-            if focused && !selected.is_empty() {
-                let (from, to) = (self.position(selected.start), self.position(selected.end));
-                let row = |top: Pixels, left: Pixels, right: Pixels| {
-                    fill(Bounds::new(origin + point(left, top), size((right - left).max(px(2.)), line_height)), style.color.opacity(0.2))
-                };
-                if from.y == to.y {
-                    window.paint_quad(row(from.y, from.x, to.x));
-                } else {
-                    window.paint_quad(row(from.y, from.x, bounds.size.width));
-                    let mut y = from.y + line_height;
-                    while y < to.y - px(1.) {
-                        window.paint_quad(row(y, px(0.), bounds.size.width));
-                        y += line_height;
-                    }
-                    window.paint_quad(row(to.y, px(0.), to.x));
+            let mut write = |lines: &[WrappedLine], window: &mut Window| {
+                let mut top = origin;
+                for line in lines {
+                    let _ = line.paint(top, line_height, TextAlign::Left, None, window, cx);
+                    top.y += line.size(line_height).height;
                 }
-            }
-            let mut top = origin;
-            for line in &self.laid {
-                let _ = line.paint(top, line_height, TextAlign::Left, None, window, cx);
-                top.y += line.size(line_height).height;
+            };
+            write(&self.laid, window);
+            // Over what is selected, in the browser's own colors.
+            if let Some(white) = picked {
+                let (from, to) = (self.position(selected.start), self.position(selected.end));
+                let mut y = from.y;
+                while y <= to.y + px(1.) {
+                    let (first, last) = (y <= from.y, y >= to.y - px(1.));
+                    let (left, right) = (if first { from.x } else { px(0.) }, if last { to.x } else { bounds.size.width });
+                    let row = Bounds::new(origin + point(left, y), size((right - left).max(px(2.)), line_height));
+                    window.with_content_mask(Some(gpui::ContentMask { bounds: row, ..Default::default() }), |window| {
+                        window.paint_quad(fill(row, crate::theme::selected()));
+                        write(&white, window);
+                    });
+                    y += line_height;
+                }
             }
             if focused && self.selected.is_empty() {
                 let height = font_size * 1.2;

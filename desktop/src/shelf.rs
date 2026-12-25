@@ -393,6 +393,7 @@ impl Readest {
             .children(self.textured(theme::written(t.base200), cx))
             .child(self.render_shelf_header(window, cx))
             .when(self.shelf.is_open() && !searching, |el| el.child(self.render_group_header(cx)))
+            .when(searching && !self.shelf.all.on, |el| el.child(self.render_to_contents(cx)))
             .child(div().relative().flex_1().min_h_0().child(body).children(self.render_way_up()).when(!texts, |el| el.child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain))))
             .when(self.steps() && !empty && !texts, |el| el.child(self.render_turns(rows, f32::from(scroll.bounds().size.height), cx)))
             .when(self.shelf.picked.is_some() && self.dialog.is_none(), |el| el.child(self.render_pick_bar(cx)))
@@ -443,7 +444,7 @@ impl Readest {
             })))
             .when(typed, |el| {
                 el.child(
-                    ui::button("IoMdCloseCircle", 16., "Clear Search", &t).size_6().child(div()).on_click(cx.listener(|this, _, window, cx| {
+                    div().id("Clear Search").role(gpui::Role::Button).aria_label("Clear Search").flex_none().pr_1().cursor_pointer().child(icon("IoMdCloseCircle", 16., t.faint(0.4))).on_click(cx.listener(|this, _, window, cx| {
                         this.shelf.set_text("", cx);
                         this.typed_for_books(&Typed::Changed, window, cx);
                     })),

@@ -455,7 +455,9 @@ pub fn preview<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, o
     definitions[at].enabled = true;
     let found = bookshelves::share(&books, &definitions).swap_remove(at);
     let (count, matching) = (found.books.len(), found.matching);
-    (section(&shelves[at], definitions.swap_remove(at), found, settings, "", pace), count, matching)
+    let mut shown = section(&shelves[at], definitions.swap_remove(at), found, settings, "", pace);
+    shown.heading.get_or_insert_with(|| of.title().to_owned());
+    (shown, count, matching)
 }
 
 /// How far a series is read, and the book to go on with.
