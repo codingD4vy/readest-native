@@ -25,4 +25,4 @@ adb shell input keyevent BACK; sleep 3; see 8-back
 adb shell dumpsys meminfo $app | grep -E "TOTAL PSS|Native Heap:|Graphics:" | tee $out/memory.txt
 adb logcat -d --pid="$pid" > $out/log.txt; grep -v "requestNetwork" $out/log.txt | cut -c1-260 | head -150
 adb logcat -d -b crash | tail -40
-[ -n "$(adb shell pidof $app)" ] || { echo "It isn't running any more."; exit 1; }
+[ -n "$(adb shell pidof $app)" ] || { echo "It isn't running any more."; adb logcat -d | grep -E "readest|AndroidRuntime|DEBUG  |libc  |ActivityManager" | grep -v requestNetwork | cut -c1-260 | head -150; exit 1; }

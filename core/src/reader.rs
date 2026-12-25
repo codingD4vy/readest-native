@@ -36,6 +36,7 @@ mod count;
 mod ink;
 mod media;
 mod note;
+mod painting;
 mod timed;
 pub use alone::{Alone, Flash, Flashes, From as FlashFrom};
 pub use aloud::{Aloud, Heard, Timer, Voicing};
@@ -256,7 +257,7 @@ pub struct Page<P> {
     /// The note over the page.
     pub note: Option<Popup<P>>,
     /// What is drawn on the page, and where that picture goes; and what is picked of it.
-    pub ink: Option<(P, Rect)>,
+    pub ink: Vec<(P, Rect)>,
     pub picked: Option<Picked>,
     /// How many lines were drawn since the book was opened.
     pub drawn: u32,
@@ -375,25 +376,26 @@ pub struct Selection {
 
 /// Opens the book at `path`, with its place and notes in `open`. `picture` turns pixels into what
 /// the UI draws, and `tell` hands it news; both run on the book's thread, which ends when the
-/// sender is dropped.
-pub fn open<P: Clone + 'static>(
+/// sender is dropped, or on that of its pages.
+pub fn open<P: Clone + Send + 'static>(
     path: PathBuf,
     open: Open,
     style: PageStyle,
-    picture: impl Fn(Image) -> P + Send + 'static,
+    picture: impl Fn(Image) -> P + Send + Sync + 'static,
     tell: impl Fn(Tell<P>) + Send + 'static,
 ) -> mpsc::Sender<Ask> {
     let (sender, asks) = mpsc::channel();
     let run = move || {
         let run = || -> Result<()> {
-            let pdf;
-            let doc = if crate::formats::is_fixed(&path) {
-                pdf = Pdf::open(&path)?;
-                Doc::Pdf { pdf: &pdf, painter: Painter::new(&pdf), texts: HashMap::new() }
-            } else {
-                Doc::Epub(Arc::new(Book::open(&path)?))
-            };
-            Reader::new(doc, open, style, &picture, &tell)?.run(asks);
+            if crate::formats::is_fixed(&path) {
+                let pdf = Pdf::open(&path)?;
+                return thread::scope(|scope| {
+                    let painting = painting::Painting::new(scope, &pdf, &picture);
+                    Reader::new(Doc::Pdf { pdf: &pdf, texts: HashMap::new() }, Some(painting), open, style, &picture, &tell)?.run(asks);
+                    Ok(())
+                });
+            }
+            Reader::new(Doc::Epub(Arc::new(Book::open(&path)?)), None, open, style, &picture, &tell)?.run(asks);
             Ok(())
         };
         if let Err(e) = run() {
@@ -423,7 +425,7 @@ const SETTLED: Duration = Duration::from_millis(250);
 
 enum Doc<'a> {
     Epub(Arc<Book>),
-    Pdf { pdf: &'a Pdf, painter: Painter<'a>, texts: HashMap<usize, Text> },
+    Pdf { pdf: &'a Pdf, texts: HashMap<usize, Text> },
 }
 
 /// Part of the text.
@@ -466,6 +468,8 @@ enum Run {
 
 struct Reader<'a, P> {
     doc: Doc<'a>,
+    /// Of a PDF.
+    painting: Option<painting::Painting<P>>,
     open: Open,
     unsaved: bool,
     fonts: FontContext,
@@ -515,6 +519,7 @@ struct Reader<'a, P> {
     under: Under,
     shown: Vec<Shown>,
     ink: ink::Drawing,
+    inks: Vec<ink::Sheet<P>>,
     numbered: bool,
     /// Where the contents entries are: chapter and part of it, and Readest's page number.
     parts_of_contents: Vec<(usize, f64)>,
@@ -527,7 +532,7 @@ struct Reader<'a, P> {
 }
 
 impl<'a, P: Clone> Reader<'a, P> {
-    fn new(doc: Doc<'a>, open: Open, style: PageStyle, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
+    fn new(doc: Doc<'a>, painting: Option<painting::Painting<P>>, open: Open, style: PageStyle, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
         tell(match &doc {
             Doc::Epub(book) => Tell::Opened { contents: book.toc.clone(), fixed: false, printed: !book.pages.is_empty(), languages: book.metadata.languages.clone() },
             Doc::Pdf { pdf, .. } => Tell::Opened { contents: pdf.toc.clone(), fixed: true, printed: true, languages: Vec::new() },
@@ -535,9 +540,9 @@ impl<'a, P: Clone> Reader<'a, P> {
         let look = Self::look(&doc, &style);
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
-            doc, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
+            doc, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, selected: None, press: None, fixed: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), numbered: false,
+            run: None, moving: false, selected: None, press: None, fixed: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -556,12 +561,17 @@ impl<'a, P: Clone> Reader<'a, P> {
                 (self.tell)(Tell::Aloud(None));
             }
             queue.extend(asks.try_iter());
+            if queue.is_empty() && matches!(self.collect(false), Ok(true)) && self.painting.as_ref().is_some_and(|p| p.missing) && let Err(e) = self.pass() {
+                (self.tell)(Tell::Failed(e));
+            }
             let Some(ask) = queue.pop_front() else {
                 // Nothing to do: save, then get ready what is next, one thing at a time; then wait.
                 if !self.save() && !self.paint_ahead() && !self.number_contents() {
                     // A strip that lies still for a moment: this is the place to come back to.
                     let wait = if self.moving { SETTLED.saturating_sub(last.elapsed()) } else { Duration::MAX };
                     let wait = if self.aloud.is_some() { wait.min(aloud::LOOK) } else { wait }.min(self.reads_for());
+                    // ponytail: looked for, as nothing else could end a wait for the reader.
+                    let wait = if self.painting.as_ref().is_some_and(|p| p.busy) { wait.min(Duration::from_millis(2)) } else { wait };
                     match asks.recv_timeout(wait) {
                         Ok(ask) => queue.push_back(ask),
                         Err(mpsc::RecvTimeoutError::Timeout) if !self.moving || last.elapsed() < SETTLED => self.read_no_more(),
@@ -712,7 +722,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 }
                 self.pulled = Some(Instant::now());
                 self.moving |= self.flows();
-                self.show()
+                self.pass()
             }
             Ask::Sample(voice) => self.sample(voice),
             Ask::Zoom(zoom, held) => {
@@ -721,7 +731,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let screen = self.screen(self.at)?;
                 let corner = self.places(&screen).first().map(|p| self.cropped(screen[0], p));
                 self.zoom = zoom;
-                self.pictures.clear();
+                self.paint_anew();
                 self.over.1 *= by;
                 if let (Some([(x, y), to]), Some(corner)) = (held, corner) {
                     self.over.0 = by * (x - corner.x) - to.0;
@@ -902,7 +912,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             r.stale = true;
         }
         self.untie_ink();
-        self.pictures.clear();
+        self.paint_anew();
         self.marks.clear();
         self.results_in.clear();
         (self.selected, self.found, self.over_page, self.ended) = (None, None, None, None);
@@ -2471,36 +2481,37 @@ impl<'a, P: Clone> Reader<'a, P> {
         if let Some(p) = self.pictures.get(&key) {
             return Ok(p.clone());
         }
-        let s = &self.style.settings;
-        let invert = self.style.dark && s.invert_img_color_in_dark;
-        let comic = self.is_comic();
-        let look = pdf::Look { colors: (s.apply_theme_to_p_d_f && !comic).then_some((self.style.paper, self.style.ink)), invert, contrast: s.contrast };
-        let (image, paper) = match &mut self.doc {
-            Doc::Epub(_) => {
-                let image = self.section(key.0)?.paint(key.1);
-                let paper = image.opaque.then(|| [image.pixels[0], image.pixels[1], image.pixels[2]]);
-                (image, paper)
+        if self.painting.is_some() {
+            if self.painting.as_ref().is_some_and(|p| p.passes) {
+                self.painting.as_mut().expect("a PDF").missing = true;
+                return Ok(self.blank());
             }
-            Doc::Pdf { painter, .. } => {
-                let pixels = |v: f32| (v * self.style.scale).round();
-                let part = pdf::Part {
-                    x: pixels(rect.x - place.0.x) as i32,
-                    y: pixels(rect.y - place.0.y) as i32,
-                    width: pixels(rect.width).min(8192.0) as u16,
-                    height: pixels(rect.height).min(8192.0) as u16,
-                };
-                let mut image = painter.paint(key.0, place.1 * self.style.scale, Some(part), &look);
-                let paper = look.colors.map_or([if invert { 0 } else { 255 }; 3], |c| c.0);
-                if !comic {
-                    take_out_paper(&mut image, paper);
+            loop {
+                self.order(key, rect, place);
+                self.collect(true)?;
+                if let Some(p) = self.pictures.get(&key) {
+                    return Ok(p.clone());
                 }
-                (image, Some(paper))
             }
-        };
+        }
+        let image = self.section(key.0)?.paint(key.1);
+        let paper = image.opaque.then(|| [image.pixels[0], image.pixels[1], image.pixels[2]]);
         let covered = Arc::new(Covered::of(&image, image.width as f32 / self.style.scale));
         let picture = ((self.picture)(image), covered, paper);
         self.pictures.insert(key, picture.clone());
         Ok(picture)
+    }
+
+    /// Shows the page while it moves, with what is painted of it.
+    fn pass(&mut self) -> Result<()> {
+        if let Some(p) = &mut self.painting {
+            (p.passes, p.missing) = (true, false);
+        }
+        let shown = self.show();
+        if let Some(p) = &mut self.painting {
+            p.passes = false;
+        }
+        shown
     }
 
     fn show(&mut self) -> Result<()> {
@@ -2621,8 +2632,12 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.sections.retain(|&k, _| k.abs_diff(i) <= 1 || around.iter().any(|a| a.0 == k));
         self.marks.retain(|&k, _| k.abs_diff(i) <= 1 || around.iter().any(|a| a.0 == k));
         match parts.into_iter().find(|p| !self.pictures.contains_key(&p.0)) {
+            Some((key, rect, place)) if self.painting.is_some() => {
+                self.order(key, &rect, &place);
+                false
+            }
             Some((key, rect, place)) => self.painted(key, &rect, &place).is_ok(),
-            None => false,
+            None => self.ink_ahead(&around),
         }
     }
 

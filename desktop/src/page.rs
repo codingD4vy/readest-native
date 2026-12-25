@@ -286,6 +286,10 @@ fn level(r: &Rect, origin: Point<Pixels>, window: &Window) -> Bounds<Pixels> {
 /// A picture's place at its own size: while the window is resized the last page stays sharp, not stretched.
 pub fn whole(tile: &Tile<Arc<RenderImage>>, origin: Point<Pixels>, window: &Window) -> Bounds<Pixels> {
     let pixels = tile.image.size(0);
+    // Paper alone, until the page is painted.
+    if pixels.width.0 == 1 {
+        return quad(&tile.rect, origin);
+    }
     let own = |v: gpui::DevicePixels| px(i32::from(v) as f32 / window.scale_factor());
     Bounds::new(quad(&tile.rect, origin).origin, size(own(pixels.width), own(pixels.height)))
 }
@@ -326,7 +330,7 @@ pub fn flat(app: &Readest, page: &Shot, scale: f32, by: f32, sheet: &mut Sheet) 
         sheet.lay((w, h, tile.image.as_bytes(0).unwrap_or_default()), (tile.rect.x * scale, tile.rect.y * scale), by);
         under_or_over(true, sheet);
     }
-    if let Some((ink, rect)) = &page.ink {
+    for (ink, rect) in &page.ink {
         let (w, h) = (i32::from(ink.size(0).width) as usize, i32::from(ink.size(0).height) as usize);
         sheet.lay((w, h, ink.as_bytes(0).unwrap_or_default()), (rect.x * scale, rect.y * scale), rect.width * scale / w as f32);
     }
@@ -422,7 +426,7 @@ impl Readest {
                     within(part, window, |window| drop(window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false)));
                     marks.paint(tile, true, origin, window);
                 }
-                if let Some((ink, rect)) = &page.ink {
+                for (ink, rect) in &page.ink {
                     let place = quad(rect, origin);
                     let _ = window.paint_image(place, place, Corners::default(), ink.clone(), 0, false);
                 }

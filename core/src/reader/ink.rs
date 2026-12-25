@@ -53,11 +53,28 @@ pub(super) struct Drawing {
     note: String,
     last: Option<(Span, usize, Instant, Rect)>,
     tied: HashMap<String, Tied>,
-    pub traces: Vec<Trace>,
     picked: Vec<String>,
     /// How many strokes were drawn, so that the window knows which of its own are here.
     pub drawn: u32,
 }
+
+/// Ink that moves with a page or a chapter: placed from the corner of that, and painted once, in parts.
+pub(super) struct Sheet<P> {
+    traces: Vec<Trace>,
+    /// How wide the page is, and its pixels to one of CSS.
+    of: (f32, f32),
+    patches: Vec<Patch<P>>,
+}
+
+struct Patch<P> {
+    room: Rect,
+    traces: Vec<Trace>,
+    /// By column and row; none where nothing is drawn.
+    parts: HashMap<(usize, usize), Option<(P, Rect)>>,
+}
+
+/// How large those parts are, pixels.
+const PART: f32 = 1024.0;
 
 /// A section on the screen: how far its coordinates are off those of the page area, and which of
 /// its tiles show.
@@ -223,6 +240,14 @@ impl Finder<'_> {
     }
 }
 
+fn line(s: &Stroke, page: f32, dots: Vec<Dot>) -> Trace {
+    Trace { id: s.id.clone(), color: s.color.clone(), width: s.width * f64::from(page), marker: s.is_marker(), dots }
+}
+
+fn on(r: Rect, dots: &[Dot]) -> Vec<Dot> {
+    dots.iter().map(|d| Dot { x: f64::from(r.x) + d.x * f64::from(r.width), y: f64::from(r.y) + d.y * f64::from(r.height), ..*d }).collect()
+}
+
 impl<P: Clone> Reader<'_, P> {
     /// Takes the strokes from the notes, if those changed.
     fn read_ink(&mut self) {
@@ -284,36 +309,47 @@ impl<P: Clone> Reader<'_, P> {
     }
 
     /// Where every stroke on the screen is now.
-    fn trace(&mut self) -> Result<Vec<Trace>> {
+    fn traces(&mut self) -> Result<Vec<Trace>> {
+        let all = self.sheets_of_ink()?;
+        Ok(all.into_iter().flat_map(|((x, y), mut traces)| {
+            traces.iter_mut().flat_map(|t| &mut t.dots).for_each(|d| (d.x, d.y) = (d.x + f64::from(x), d.y + f64::from(y)));
+            traces
+        }).collect())
+    }
+
+    /// The strokes on a page of a PDF that is so large.
+    fn traces_on(&self, page: usize, rect: Rect) -> Vec<Trace> {
+        let size = Rect { x: 0.0, y: 0.0, ..rect };
+        self.ink.strokes.iter().filter(|k| k.section == page).map(|k| line(&k.stroke, rect.width, on(size, &k.stroke.points))).collect()
+    }
+
+    /// The strokes on the screen by what they move with: where that is, and they from there.
+    fn sheets_of_ink(&mut self) -> Result<Vec<((f32, f32), Vec<Trace>)>> {
         self.read_ink();
         if self.ink.strokes.is_empty() {
             return Ok(Vec::new());
         }
-        let line = |s: &Stroke, page: f32, dots: Vec<Dot>| Trace { id: s.id.clone(), color: s.color.clone(), width: s.width * f64::from(page), marker: s.is_marker(), dots };
-        let on = |r: Rect, dots: &[Dot]| -> Vec<Dot> { dots.iter().map(|d| Dot { x: f64::from(r.x) + d.x * f64::from(r.width), y: f64::from(r.y) + d.y * f64::from(r.height), ..*d }).collect() };
-        let mut out = Vec::new();
         if matches!(self.doc, Doc::Pdf { .. }) {
             let sheets = self.sheets()?;
-            for (page, rect) in sheets {
-                out.extend(self.ink.strokes.iter().filter(|k| k.section == page).map(|k| line(&k.stroke, rect.width, on(rect, &k.stroke.points))));
-            }
-            return Ok(out);
+            return Ok(sheets.into_iter().map(|(page, rect)| ((rect.x, rect.y), self.traces_on(page, rect))).collect());
         }
         let page = Rect { x: 0.0, y: 0.0, width: self.style.width, height: self.style.height };
+        let (mut out, mut loose) = (Vec::new(), Vec::new());
         for here in self.sections_here()? {
+            let mut tied = Vec::new();
             let strokes: Vec<Stroke> = self.ink.strokes.iter().filter(|k| k.section == here.section).map(|k| k.stroke.clone()).collect();
             for s in strokes {
                 let Some(anchor) = &s.anchor else {
                     // Tied to nothing, it stays where it was drawn; a strip has no such place.
                     if !self.flows() {
-                        out.push(line(&s, page.width, on(page, &s.points)));
+                        loose.push(line(&s, page.width, on(page, &s.points)));
                     }
                     continue;
                 };
                 if !self.ink.tied.contains_key(anchor) {
                     let section = self.section(here.section)?;
-                    let tied = section.find(anchor).map(|(a, b)| (ink::lines(&section.boxes(a, b)), section.is_letter((a, b)))).filter(|t| !t.0.is_empty());
-                    self.ink.tied.insert(anchor.clone(), tied);
+                    let to = section.find(anchor).map(|(a, b)| (ink::lines(&section.boxes(a, b)), section.is_letter((a, b)))).filter(|t| !t.0.is_empty());
+                    self.ink.tied.insert(anchor.clone(), to);
                 }
                 let Some((lines, by_letter)) = self.ink.tied[anchor].clone() else { continue };
                 let Some(room) = ink::whole(&lines) else { continue };
@@ -321,31 +357,88 @@ impl<P: Clone> Reader<'_, P> {
                 if !self.flows() && !here.tiles.iter().any(|t| t.0 == tile) {
                     continue;
                 }
-                let lines: Vec<Rect> = lines.iter().map(|r| moved(r, here.off)).collect();
                 let parts = Shape::read(s.shape.as_deref(), by_letter).place(&s.points, &lines);
-                out.extend(parts.into_iter().filter(|p| !p.is_empty()).map(|p| line(&s, page.width, p)));
+                tied.extend(parts.into_iter().filter(|p| !p.is_empty()).map(|p| line(&s, page.width, p)));
             }
+            out.push((here.off, tied));
         }
+        out.push(((0.0, 0.0), loose));
         Ok(out)
     }
 
-    /// The ink on the screen, as a picture and where that goes, and what is picked of it.
-    pub(super) fn inked(&mut self) -> Result<(Option<(P, Rect)>, Option<Picked>)> {
-        self.ink.traces = self.trace()?;
-        if self.ink.traces.is_empty() {
-            return Ok((None, None));
-        }
+    /// The ink on the screen, as pictures and where they go, and what is picked of it.
+    pub(super) fn inked(&mut self) -> Result<(Vec<(P, Rect)>, Option<Picked>)> {
         let (top, height) = if self.flows() { self.window() } else { (0.0, self.style.height) };
-        let area = Rect { x: 0.0, y: top, width: self.style.width, height };
-        let picture = ink::paint(&self.ink.traces, self.style.width.into(), area, self.style.scale).map(|(image, rect)| ((self.picture)(image), rect));
-        let picked: Vec<&Trace> = self.ink.traces.iter().filter(|t| self.ink.picked.contains(&t.id)).collect();
+        let mut out = Vec::new();
+        for ((x, y), traces) in self.sheets_of_ink()? {
+            let seen = Rect { x: -x, y: top - y, width: self.style.width, height };
+            out.extend(self.wet(traces, seen, usize::MAX).0.into_iter().map(|(p, r)| (p, moved(&r, (x, y)))));
+        }
+        if self.ink.picked.is_empty() {
+            return Ok((out, None));
+        }
+        let all = self.traces()?;
+        let picked: Vec<&Trace> = all.iter().filter(|t| self.ink.picked.contains(&t.id)).collect();
         let room = picked.iter().map(|t| t.room()).reduce(ink::union);
         let picked = room.map(|room| Picked {
             room,
             color: Some(picked[0].color.clone()).filter(|c| picked.iter().all(|t| t.color == *c)),
             marker: picked.iter().all(|t| t.marker),
         });
-        Ok((picture, picked))
+        Ok((out, picked))
+    }
+
+    /// The pictures of these strokes that are in `seen`, and how many of them had to be painted: no more than `most`.
+    fn wet(&mut self, traces: Vec<Trace>, seen: Rect, most: usize) -> (Vec<(P, Rect)>, usize) {
+        if traces.is_empty() {
+            return (Vec::new(), 0);
+        }
+        let of @ (page, scale) = (self.style.width, self.style.scale);
+        let mut sheet = match self.inks.iter().position(|s| s.of == of && s.traces == traces) {
+            Some(i) => self.inks.remove(i),
+            None => {
+                let patches = ink::patches(&traces).into_iter().map(|(room, traces)| Patch { room, traces, parts: HashMap::new() }).collect();
+                Sheet { traces, of, patches }
+            }
+        };
+        let (size, mut painted, mut out) = (PART / scale, 0, Vec::new());
+        for patch in &mut sheet.patches {
+            // From a whole pixel on, so that parts meet without a seam.
+            let (left, top) = ((patch.room.x * scale).floor() / scale, (patch.room.y * scale).floor() / scale);
+            let (right, bottom) = (patch.room.x + patch.room.width, patch.room.y + patch.room.height);
+            let some = |from: f32, to: f32, seen: f32, room: f32| ((seen.max(from) - from) / size).floor() as usize..((((seen + room).min(to) - from) / size).ceil().max(0.0) as usize);
+            for row in some(top, bottom, seen.y, seen.height) {
+                for column in some(left, right, seen.x, seen.width) {
+                    if painted == most && !patch.parts.contains_key(&(column, row)) {
+                        continue;
+                    }
+                    let part = patch.parts.entry((column, row)).or_insert_with(|| {
+                        painted += 1;
+                        let area = Rect { x: left + column as f32 * size, y: top + row as f32 * size, width: size, height: size };
+                        ink::paint(&patch.traces, page.into(), area, scale).map(|(image, rect)| ((self.picture)(image), rect))
+                    });
+                    out.extend(part.clone());
+                }
+            }
+        }
+        self.inks.push(sheet);
+        // Those of the pages around are kept.
+        let old = self.inks.len().saturating_sub(8 + 2 * self.pictures.len());
+        self.inks.drain(..old);
+        (out, painted)
+    }
+
+    /// Paints some ink of the pages around that isn't yet. False when it all is.
+    pub(super) fn ink_ahead(&mut self, around: &[At]) -> bool {
+        if !self.flows() || !matches!(self.doc, Doc::Pdf { .. }) || self.ink.strokes.is_empty() {
+            return false;
+        }
+        around.iter().any(|&at| {
+            let rect = self.places(&[at])[0].0;
+            // As much of a page zoomed far in as is about to show.
+            let seen = Rect { x: 0.0, y: 0.0, width: self.style.width, height: self.style.height };
+            self.wet(self.traces_on(at.0, rect), seen, 1).1 > 0
+        })
     }
 
     pub(super) fn draw(&mut self, dots: Vec<Dot>, marker: bool, color: String, width: f64) -> Result<()> {
@@ -441,14 +534,15 @@ impl<P: Clone> Reader<'_, P> {
     }
 
     pub(super) fn erase(&mut self, way: &[Dot], radius: f64) -> Result<()> {
-        let hit: HashSet<String> = self.ink.traces.iter().filter(|t| t.touches(way, radius)).map(|t| t.id.clone()).collect();
+        let hit: HashSet<String> = self.traces()?.iter().filter(|t| t.touches(way, radius)).map(|t| t.id.clone()).collect();
         if hit.is_empty() { Ok(()) } else { self.take_out(&hit) }
     }
 
     pub(super) fn pick_ink(&mut self, room: Option<Rect>) -> Result<()> {
+        let traces = self.traces()?;
         self.ink.picked = room.map_or(Vec::new(), |room| {
             let reach = if room.width.max(room.height) < TAP { f64::from(TAP) } else { 0.0 };
-            self.ink.traces.iter().filter(|t| t.is_in(room, reach)).map(|t| t.id.clone()).collect()
+            traces.iter().filter(|t| t.is_in(room, reach)).map(|t| t.id.clone()).collect()
         });
         self.show()
     }

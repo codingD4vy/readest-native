@@ -432,15 +432,37 @@ fn color(text: &str) -> Color {
     Color::from_rgb8(r, g, b)
 }
 
+/// The room a line takes with its breadth.
+fn broad(t: &Trace) -> Rect {
+    let (b, w) = (bounds(&t.dots), t.width as f32 + 2.0);
+    Rect { x: b.x - w, y: b.y - w, width: b.width + 2.0 * w, height: b.height + 2.0 * w }
+}
+
+/// Lines whose rooms touch, together, in the order they were drawn, and the room of all of them.
+/// Each can be painted by itself.
+pub fn patches(traces: &[Trace]) -> Vec<(Rect, Vec<Trace>)> {
+    let touch = |a: &Rect, b: &Rect| a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height;
+    let mut out: Vec<(Rect, Vec<usize>)> = Vec::new();
+    for (i, t) in traces.iter().enumerate().filter(|(_, t)| !t.dots.is_empty()) {
+        let mut new = (broad(t), vec![i]);
+        // Grown by one, it may touch another.
+        while let Some(k) = out.iter().position(|o| touch(&o.0, &new.0)) {
+            let old = out.swap_remove(k);
+            new = (union(old.0, new.0), [old.1, new.1].concat());
+        }
+        out.push(new);
+    }
+    out.into_iter().map(|(room, mut of)| { of.sort_unstable(); (room, of.into_iter().map(|i| traces[i].clone()).collect()) }).collect()
+}
+
 /// A picture of strokes on a page `page` px wide, no larger than they are, and where it goes.
 pub fn paint(traces: &[Trace], page: f64, area: Rect, scale: f32) -> Option<(Image, Rect)> {
-    let broad = |t: &Trace| { let (b, w) = (bounds(&t.dots), t.width as f32 + 2.0); Rect { x: b.x - w, y: b.y - w, width: b.width + 2.0 * w, height: b.height + 2.0 * w } };
     let all = traces.iter().filter(|t| !t.dots.is_empty()).map(broad).reduce(union)?;
-    // On whole pixels of the screen.
-    let down = |v: f32| (v * scale).floor() / scale;
+    // On whole pixels of the screen, or next to one by the last digit.
+    let down = |v: f32| (v * scale + 0.01).floor() / scale;
     let (x, y) = (down(all.x.max(area.x)), down(all.y.max(area.y)));
     let (right, bottom) = ((all.x + all.width).min(area.x + area.width), (all.y + all.height).min(area.y + area.height));
-    let (width, height) = (((right - x) * scale).ceil(), ((bottom - y) * scale).ceil());
+    let (width, height) = (((right - x) * scale - 0.01).ceil(), ((bottom - y) * scale - 0.01).ceil());
     if width < 1.0 || height < 1.0 {
         return None;
     }

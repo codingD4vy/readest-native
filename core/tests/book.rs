@@ -398,7 +398,7 @@ fn a_drawing_stays_with_its_words() {
     let under = |r: Rect| (0..20).map(|i| Dot { x: (r.x + 2.0 + (r.width - 4.0) * i as f32 / 19.0) as f64, y: (r.y + r.height) as f64, force: None }).collect::<Vec<_>>();
     let line = under(words);
     let close = |page: &Page<Arc<Image>>| {
-        let (at, ink) = (page.highlights[0].rects[0], page.ink.as_ref().expect("ink").1);
+        let (at, ink) = (page.highlights[0].rects[0], page.ink.first().expect("ink").1);
         assert!(ink.x < at.x + 8.0 && ink.x + ink.width > at.x + at.width - 8.0, "{at:?} {ink:?}");
         assert!(ink.y < at.y + at.height + 4.0 && ink.y + ink.height > at.y + at.height - 6.0, "{at:?} {ink:?}");
     };
@@ -413,7 +413,7 @@ fn a_drawing_stays_with_its_words() {
     close(&ui.ask(Ask::Style(Box::new(large))));
     ui.ask(Ask::Style(Box::new(style())));
 
-    assert!(ui.ask(Ask::UndoInk).ink.is_none());
+    assert!(ui.ask(Ask::UndoInk).ink.is_empty());
     close(&ui.ask(Ask::RedoInk));
     ui.close();
     // It is kept as Readest keeps it, and is there again.
@@ -423,7 +423,7 @@ fn a_drawing_stays_with_its_words() {
     assert_eq!((stroke["shape"].as_str(), stroke["color"].as_str()), (Some("flow"), Some("#ff0000")));
     let ui = open(&mut shelf, &hash, style());
     close(&ui.page());
-    assert!(ui.ask(Ask::Erase(vec![line[0].clone(), line[10].clone()], 6.0)).ink.is_none());
+    assert!(ui.ask(Ask::Erase(vec![line[0].clone(), line[10].clone()], 6.0)).ink.is_empty());
     ui.close();
     assert!(shelf.open_book(&hash).unwrap().config().booknotes.iter().filter(|n| n.kind == "ink").all(|n| !n.is_shown()));
     drop(shelf);
@@ -1424,4 +1424,30 @@ fn a_pdf_is_selected_as_in_readest() {
     ui.close();
     drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn ink_is_painted_in_patches() {
+    use readest_core::ink::{Trace, paint, patches};
+    let line = |id: &str, marker, y: f64| Trace { id: id.into(), color: "#ff0000".into(), width: 10.0, marker, dots: vec![Dot { x: 20.0, y, force: None }, Dot { x: 180.0, y, force: None }] };
+    // The second marker is partly over the first one; the pen is far from both.
+    let all = [line("a", true, 20.0), line("pen", false, 80.0), line("b", true, 25.0)];
+    let apart = patches(&all);
+    let ids: Vec<Vec<&str>> = apart.iter().map(|(_, of)| of.iter().map(|t| &*t.id).collect()).collect();
+    assert!(ids.len() == 2 && ids.contains(&vec!["a", "b"]) && ids.contains(&vec!["pen"]), "{ids:?}");
+    // In parts, and all in one: the same pixels.
+    let page = Rect { x: 0.0, y: 0.0, width: 200.0, height: 100.0 };
+    let laid = |parts: Vec<(Image, Rect)>| {
+        let mut sheet = vec![[0u8; 4]; 400 * 200];
+        for (image, at) in parts {
+            for (i, pixel) in image.pixels.as_chunks::<4>().0.iter().enumerate().filter(|p| p.1[3] > 0) {
+                let (x, y) = (at.x as usize * 2 + i % image.width as usize, at.y as usize * 2 + i / image.width as usize);
+                assert_eq!(std::mem::replace(&mut sheet[y * 400 + x], *pixel), [0; 4], "painted twice at {x}, {y}");
+            }
+        }
+        sheet
+    };
+    let half = |x| Rect { x, width: 100.0, ..page };
+    let parts = apart.iter().flat_map(|(_, of)| [0.0, 100.0].map(|x| paint(of, 200.0, half(x), 2.0))).flatten().collect();
+    assert!(laid(parts) == laid(paint(&all, 200.0, page, 2.0).into_iter().collect()));
 }

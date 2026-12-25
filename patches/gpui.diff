@@ -295,7 +295,22 @@
      removed: Range<usize>,
 --- gpui/src/window.rs
 +++ gpui/src/window.rs
-@@ -1565,6 +1565,7 @@
+@@ -1294,11 +1294,9 @@
+         rendered_painted: &[RenderImageParams],
+         next_painted: &[RenderImageParams],
+     ) {
+-        for frame_index in 0..data.frame_count() {
+-            let params = RenderImageParams {
+-                image_id: data.id,
+-                frame_index,
+-            };
++        // Of a picture in parts these are more than it has frames.
++        let resident = self.resident_tiles.keys().filter(|p| p.image_id == data.id);
++        for params in resident.copied().collect::<Vec<_>>() {
+             if rendered_painted.contains(&params) || next_painted.contains(&params) {
+                 if let Some(tile) = self.resident_tiles.get_mut(&params) {
+                     tile.evict_when_inactive = true;
+@@ -1565,6 +1563,7 @@
      mouse_hit_test: HitTest,
      modifiers: Modifiers,
      capslock: Capslock,
@@ -303,7 +318,7 @@
      scale_factor: f32,
      pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
      appearance: WindowAppearance,
-@@ -1588,6 +1589,7 @@
+@@ -1588,6 +1587,7 @@
      touch_gestures: TouchGestureRecognizer,
      touch_prediction_enabled: bool,
      long_press_timer: Option<Task<()>>,
@@ -311,7 +326,7 @@
      long_press_capture: Option<EntityId>,
      pub(crate) refreshing: bool,
      pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
-@@ -1925,6 +1927,10 @@
+@@ -1925,6 +1925,10 @@
      window_bounds_ctor(Bounds::new(final_origin, base_size))
  }
  
@@ -322,7 +337,7 @@
  impl Window {
      pub(crate) fn new(
          handle: AnyWindowHandle,
-@@ -2241,7 +2247,10 @@
+@@ -2241,7 +2245,10 @@
                      mem::take(&mut deferred_force_render) || request_frame_options.force_render;
  
                  let power_state = handle
@@ -334,7 +349,7 @@
                      .with_context(|| {
                          format!(
                              "reading power state for frame request for window {:?}",
-@@ -2770,6 +2779,7 @@
+@@ -2770,6 +2777,7 @@
              modifiers,
              capslock,
              scale_factor,
@@ -342,7 +357,7 @@
              bounds_observers: SingleSubscriberSet::new(),
              appearance,
              appearance_observers: SingleSubscriberSet::new(),
-@@ -2791,6 +2801,7 @@
+@@ -2791,6 +2799,7 @@
              ),
              touch_prediction_enabled: true,
              long_press_timer: None,
@@ -350,7 +365,7 @@
              long_press_capture: None,
              refreshing: false,
              activation_observers: SingleSubscriberSet::new(),
-@@ -4986,6 +4997,33 @@
+@@ -4986,6 +4995,33 @@
          }
      }
  
@@ -384,7 +399,7 @@
      /// Updates the global element offset relative to the current offset. This is used to implement
      /// scrolling. This method should only be called during the prepaint phase of element drawing.
      pub fn with_element_offset<R>(
-@@ -5377,7 +5415,8 @@
+@@ -5377,7 +5413,8 @@
              if shape_bounds.is_empty() {
                  continue;
              }
@@ -394,7 +409,7 @@
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
                  blur_radius,
-@@ -5426,7 +5465,7 @@
+@@ -5426,7 +5463,7 @@
              };
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
@@ -403,7 +418,101 @@
                  bounds: element_bounds,
                  content_mask,
                  corner_radii: element_corner_radii,
-@@ -6287,10 +6326,11 @@
+@@ -5938,6 +5975,20 @@
+             frame_index,
+         };
+         let frame_size = data.size(frame_index);
++        // Its own size, but for the last digit.
++        let own = |shown: Pixels, pixels: DevicePixels| {
++            (f32::from(shown) * self.scale_factor() - pixels.0 as f32).abs() < 0.1
++        };
++        if frame_size.width.0.max(frame_size.height.0) > 512
++            && data.frame_count() == 1
++            && corner_radii == Corners::default()
++            && bounds == image_bounds
++            && own(image_bounds.size.width, frame_size.width)
++            && own(image_bounds.size.height, frame_size.height)
++        {
++            let origin = self.snap_bounds(image_bounds).origin;
++            return self.paint_image_in_parts(origin, data, grayscale);
++        }
+         let tile_bytes = (frame_size.width.0.max(0) as usize)
+             .saturating_mul(frame_size.height.0.max(0) as usize)
+             .saturating_mul(4);
+@@ -6028,6 +6079,72 @@
+         Ok(())
+     }
+ 
++    /// A large picture at its own size goes to the GPU part by part, as each scrolls into view: all of it in
++    /// one frame, and a texture made for it, takes longer than a frame has. Parts share textures.
++    fn paint_image_in_parts(
++        &mut self,
++        origin: Point<ScaledPixels>,
++        data: Arc<RenderImage>,
++        grayscale: bool,
++    ) -> Result<()> {
++        const WIDE: usize = 512;
++        const HIGH: usize = 128;
++        let own = data.size(0);
++        let (width, height) = (own.width.0 as usize, own.height.0 as usize);
++        let bytes = data.as_bytes(0).expect("it has a frame");
++        let content_mask = self.snapped_content_mask();
++        let opacity = self.element_opacity();
++        let columns = width.div_ceil(WIDE);
++        for (row, y) in (0..height).step_by(HIGH).enumerate() {
++            for (column, x) in (0..width).step_by(WIDE).enumerate() {
++                let (wide, high) = (WIDE.min(width - x), HIGH.min(height - y));
++                let bounds = Bounds {
++                    origin: origin + point(ScaledPixels(x as f32), ScaledPixels(y as f32)),
++                    size: size(ScaledPixels(wide as f32), ScaledPixels(high as f32)),
++                };
++                if bounds.intersect(&content_mask.bounds).is_empty() {
++                    continue;
++                }
++                // 0 is the whole of it.
++                let params = RenderImageParams {
++                    image_id: data.id,
++                    frame_index: 1 + row * columns + column,
++                };
++                let tile = self
++                    .sprite_atlas
++                    .get_or_insert_with(AtlasKey::from(params), &mut || {
++                        let mut part = Vec::with_capacity(wide * high * 4);
++                        for line in y..y + high {
++                            part.extend_from_slice(&bytes[(line * width + x) * 4..][..wide * 4]);
++                        }
++                        Ok(Some((
++                            size(DevicePixels(wide as i32), DevicePixels(high as i32)),
++                            Cow::Owned(part),
++                        )))
++                    })?
++                    .expect("Callback above only returns Some");
++                self.next_frame.painted_images.push(params);
++                self.image_atlas_cache.record_painted(
++                    &data,
++                    params.frame_index,
++                    tile.texture_id,
++                    wide * high * 4,
++                );
++                self.next_frame.scene.insert_primitive(PolychromeSprite {
++                    order: 0,
++                    pad: 0,
++                    grayscale: grayscale.into(),
++                    bounds,
++                    content_mask,
++                    corner_radii: Corners::default(),
++                    tile,
++                    opacity,
++                });
++            }
++        }
++        Ok(())
++    }
++
+     /// Paint a surface into the scene for the next frame at the current z-index.
+     ///
+     /// This method should only be called as part of the paint phase of element drawing.
+@@ -6287,10 +6404,11 @@
          let content_mask = self.content_mask();
          let id = self.next_hitbox_id;
          self.next_hitbox_id = self.next_hitbox_id.next();
@@ -417,7 +526,7 @@
              behavior,
          };
          self.next_frame.hitboxes.push(hitbox.clone());
-@@ -6867,7 +6907,13 @@
+@@ -6867,7 +6985,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -431,7 +540,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +6921,7 @@
+@@ -6875,6 +6999,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -439,7 +548,7 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +6962,24 @@
+@@ -6915,6 +7040,24 @@
          }
      }
  
@@ -464,7 +573,7 @@
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
-@@ -6940,7 +7005,7 @@
+@@ -6940,7 +7083,7 @@
  
      fn schedule_touch_momentum_tick(&mut self) {
          self.on_next_frame(|window, cx| {
