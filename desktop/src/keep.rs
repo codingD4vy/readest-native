@@ -12,6 +12,7 @@ use gpui::{AnyElement, Context, Div, Font, FontWeight, Hsla, KeyDownEvent, PathP
 use readest_core::{
     keep::{self, Leftover},
     library::lock,
+    phone,
     sync::Do,
 };
 use std::{
@@ -97,7 +98,8 @@ impl Readest {
             .when_some(refreshing.clone(), |el, at| el.opacity(0.5).child(div().text_xs().text_color(t.quiet).child(at)))
             .when(refreshing.is_none(), |el| el.on_click(cx.listener(|this, _, _, cx| this.refresh_metadata(cx))));
         el.child(line("Backup & Restore", cx, backup))
-            .child(line("Change Data Location", cx, || Keep::Move { state: State::Idle, size: None, to: None }))
+            // ponytail: Readest has it on Android too, for memory cards.
+            .when(!phone(), |el| el.child(line("Change Data Location", cx, || Keep::Move { state: State::Idle, size: None, to: None })))
             .child(refresh)
             .child(line("Manage Cache", cx, || Keep::Cache { state: State::Idle, files: None, deleted: false, asks: false }))
             .when(!locked, |el| el.child(line("Set PIN…", cx, || Keep::Pin(Pin::new(PinFor::Set))).tooltip(ui::tip("Require a 4-digit PIN to open Readest", &t))))
@@ -202,22 +204,21 @@ impl Readest {
         *restores = false;
         let (books, settings) = (*books, *settings);
         let name = format!("readest-backup-{}.zip", jiff::Zoned::now().strftime("%Y-%m-%d"));
-        let folder = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default();
-        let to = cx.prompt_for_new_path(&folder, Some(&name));
+        let to = crate::device::save_path(cx, dirs::document_dir(), &name);
         cx.spawn(async move |this, cx| {
             let to = to.await;
             let _ = this.update(cx, |this, cx| match to {
-                Ok(Ok(Some(to))) => {
+                Ok(Some(to)) => {
                     this.at_work((0, 0, String::new()));
                     let library = this.library.clone();
-                    this.work(cx, move |told| keep::back_up(&library, &to, books, settings, told), Self::at_work, |this, done, _| {
+                    this.work(cx, move |told| keep::back_up(&library, &to, books, settings, told).and_then(|()| crate::device::put(&to)), Self::at_work, |this, done, _| {
                         this.keep_is(match done {
                             Ok(()) => State::Done("Your backup has been saved to the selected location.".into()),
                             Err(e) => State::Failed(format!("Backup failed: {e}")),
                         });
                     });
                 }
-                Ok(Err(e)) => this.keep_is(State::Failed(format!("Backup failed: {e}"))),
+                Err(e) => this.keep_is(State::Failed(format!("Backup failed: {e}"))),
                 _ => {}
             });
         })

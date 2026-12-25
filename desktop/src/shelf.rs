@@ -783,13 +783,14 @@ impl Readest {
                 }
                 cx.notify();
             }))
-            .on_mouse_down(
+            // Phones have the selection's bar for that.
+            .when(!readest_core::phone(), |el| el.on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     this.menu = Some(if group { Menu::OnGroup(right.clone(), e.position) } else { Menu::OnBook(right[0].clone(), e.position) });
                     cx.notify();
                 }),
-            )
+            ))
     }
 
     pub fn render_tile(&self, item: &Item, cell: f32, on: On, cx: &mut Context<Self>) -> impl IntoElement + use<> {

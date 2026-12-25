@@ -196,11 +196,10 @@ impl Readest {
     }
 
     pub fn save_picture(&mut self, file: Arc<Vec<u8>>, kind: &'static str, cx: &mut Context<Self>) {
-        let dir = dirs::picture_dir().or_else(dirs::home_dir).unwrap_or_default();
-        let chosen = cx.prompt_for_new_path(&dir, Some(&format!("image.{kind}")));
+        let chosen = crate::device::save_path(cx, dirs::picture_dir(), &format!("image.{kind}"));
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = chosen.await else { return };
-            let saved = cx.background_spawn(async move { std::fs::write(path, &*file) }).await;
+            let Ok(Some(path)) = chosen.await else { return };
+            let saved = cx.background_spawn(async move { std::fs::write(&path, &*file).map_err(|e| e.to_string()).and_then(|()| crate::device::put(&path)) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.say(if saved.is_ok() { "Image saved successfully" } else { "Failed to save the image" }, saved.is_err(), cx);
                 cx.notify();

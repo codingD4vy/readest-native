@@ -24,7 +24,7 @@ tar xzf "$T/parley.crate" -C "$T"; mkdir vendor/parley; cp -R "$T/parley-0.12.0/
 curl -sSfL https://static.crates.io/crates/gpui/gpui-0.3.0.crate -o "$T/gpui.crate"
 echo "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c  $T/gpui.crate" | sha256sum -c --quiet -
 tar xzf "$T/gpui.crate" -C "$T"; mkdir vendor/gpui; for f in src resources Cargo.toml build.rs LICENSE-APACHE README.md; do cp -R "$T/gpui-0.3.0/$f" vendor/gpui/; done
-# What draws on Android: it kept the volume keys from the system, and opened no links.
+# What draws on Android: it kept the keys for volume and media from the system, and opened no links.
 at https://github.com/itsbalamurali/gpui-mobile a6d4262a4d2b5cb75faf609b9e325e4df08f78c4 "$T/mobile"
 mkdir vendor/gpui-mobile; for f in src Cargo.toml README.md LICENSE-AGPL; do cp -R "$T/mobile/$f" vendor/gpui-mobile/; done
 for t in ${PATCHES:-blitz stylo taffy blitz-text blitz-files parley gpui gpui-mobile}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

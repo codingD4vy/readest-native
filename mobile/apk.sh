@@ -17,16 +17,19 @@ export "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
 cargo build --locked --profile "$profile" --target "$target" -p readest-android
 out=target/apk/$arch; rm -rf "$out"; mkdir -p "$out/classes" "$out/dex" "$out/lib/$abi"
 "$ndk/bin/llvm-strip" -o "$out/lib/$abi/libreadest_android.so" "target/$target/$profile/libreadest_android.so"
+# Its number has to grow with every build: ten minutes each. Before the Java, which knows the resources by numbers made here.
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' mobile/Cargo.toml | head -1)
+"$tools/aapt2" compile --dir mobile/res -o "$out/res.zip"
+"$tools/aapt2" link -o "$out/bare.apk" -I "$platform" --manifest mobile/AndroidManifest.xml --java "$out/r" --min-sdk-version $least --target-sdk-version 35 --version-code $(( $(date +%s) / 600 )) --version-name "$version" "$out/res.zip"
 java=$(cargo metadata --format-version 1 --locked | python3 -c "import json,sys,os; print(next(os.path.dirname(p['manifest_path']) for p in json.load(sys.stdin)['packages'] if p['name']=='gpui-mobile'))")/src
 # On a computer with only what runs Java, JAVAC can be "java -jar ecj.jar".
-${JAVAC:-javac} -nowarn -proc:none -source 8 -target 8 -bootclasspath "$platform:$tools/core-lambda-stubs.jar" -d "$out/classes" "$java"/android/java/dev/gpui/mobile/{GpuiInputActivity,GpuiPathPicker,GpuiPlatformView}.java "$java"/packages/clipboard/java/dev/gpui/mobile/*.java mobile/java/com/readest/native_app/*.java
+${JAVAC:-javac} -nowarn -proc:none -source 8 -target 8 -bootclasspath "$platform:$tools/core-lambda-stubs.jar" -d "$out/classes" "$java"/android/java/dev/gpui/mobile/{GpuiInputActivity,GpuiPathPicker,GpuiPlatformView}.java "$java"/packages/clipboard/java/dev/gpui/mobile/*.java mobile/java/com/readest/native_app/*.java "$out"/r/com/readest/native_app/R.java
 "$tools/d8" --release --min-api $least --lib "$platform" --output "$out/dex" $(find "$out/classes" -name '*.class')
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' mobile/Cargo.toml | head -1)
-"$tools/aapt2" link -o "$out/bare.apk" -I "$platform" --manifest mobile/AndroidManifest.xml --min-sdk-version $least --target-sdk-version 35 --version-code "${VERSION_CODE:-1}" --version-name "$version"
 cp "$out/dex/classes.dex" "$out/"; (cd "$out" && python3 -c "import sys,zipfile; z=zipfile.ZipFile('bare.apk','a',zipfile.ZIP_DEFLATED); [z.write(f) for f in sys.argv[1:]]; z.close()" classes.dex "lib/$abi/libreadest_android.so")
 "$tools/zipalign" -f -p 4 "$out/bare.apk" "$out/aligned.apk"
-# Without a key of ours, one for trying things.
-key=${ANDROID_KEY:-$out/try.keystore} pass=${ANDROID_KEY_PASS:-android}
-[ -f "$key" ] || keytool -genkeypair -keystore "$key" -storepass "$pass" -keypass "$pass" -alias readest -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Readest Native" >/dev/null 2>&1
-"$tools/apksigner" sign --ks "$key" --ks-pass "pass:$pass" --out "target/readest-native-$arch.apk" "$out/aligned.apk"
+# Without a key of ours (mobile/key.sh), one for trying things.
+key=${ANDROID_KEY:-$out/try.keystore}
+export ANDROID_KEY_PASS=${ANDROID_KEY_PASS:-android}
+[ -f "$key" ] || keytool -genkeypair -keystore "$key" -storepass:env ANDROID_KEY_PASS -alias readest -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Readest Native" >/dev/null 2>&1
+"$tools/apksigner" sign --ks "$key" --ks-pass env:ANDROID_KEY_PASS --out "target/readest-native-$arch.apk" "$out/aligned.apk"
 ls -lh "target/readest-native-$arch.apk"

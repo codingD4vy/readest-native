@@ -4,8 +4,8 @@
  /// The Activity only acts when it sees both halves of the press, so the key-up
  /// follows what happened to its key-down.
  fn key_falls_through_to_activity(key_code: i32, is_down: bool, consumed_by_gpui: bool) -> bool {
-+    // Those are the system's, and the Activity's to look at first.
-+    if matches!(key_code, super::keyboard::AKEYCODE_VOLUME_UP | super::keyboard::AKEYCODE_VOLUME_DOWN | super::keyboard::AKEYCODE_VOLUME_MUTE) {
++    // What GPUI has no name for is not its to keep: volume keys, a headset's keys.
++    if super::keyboard::android_keycode_to_key(key_code).is_none() {
 +        return true;
 +    }
      if key_code != super::keyboard::AKEYCODE_BACK {

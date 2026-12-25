@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
@@ -20,14 +21,19 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.MimeTypeMap;
 import dev.gpui.mobile.GpuiInputActivity;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * What the app wants of the phone, and what the phone has for the app. Rust asks for things with
@@ -39,7 +45,7 @@ public class ReadestActivity extends GpuiInputActivity {
     private static volatile boolean takesVolumeKeys;
     private int tookKey;
 
-    private static native void tell(String what, String value);
+    static native void tell(String what, String value);
 
     @Override protected void onCreate(Bundle state) {
         now = this;
@@ -143,24 +149,78 @@ public class ReadestActivity extends GpuiInputActivity {
             if (all != null) uris.addAll(all);
         }
         uris.removeIf(uri -> uri == null);
-        if (uris.isEmpty()) return;
-        new Thread(() -> {
-            StringBuilder paths = new StringBuilder();
-            for (Uri uri : uris) {
-                try {
-                    paths.append(copied(uri)).append('\n');
-                } catch (Exception e) {
-                    tell("failed", String.valueOf(e.getMessage()));
-                }
+        if (!uris.isEmpty()) new Thread(() -> take(uris, action.equals(Intent.ACTION_VIEW) ? "open" : "add")).start();
+    }
+
+    private void take(List<Uri> uris, String for_) {
+        StringBuilder paths = new StringBuilder();
+        for (Uri uri : uris) {
+            try {
+                paths.append(copied(uri)).append('\n');
+            } catch (Exception e) {
+                tell("failed", String.valueOf(e.getMessage()));
             }
-            if (paths.length() > 0) tell(action.equals(Intent.ACTION_VIEW) ? "open" : "add", paths.toString().trim());
-        }).start();
+        }
+        tell(for_, paths.toString().trim());
     }
 
     private static void empty(File folder) {
         File[] all = folder.listFiles();
         if (all != null) for (File f : all) empty(f);
         folder.delete();
+    }
+
+    /** What a folder and those in it have of files with these endings. */
+    private void taken(Uri folder, String in, List<String> endings, List<Uri> into) {
+        Uri all = DocumentsContract.buildChildDocumentsUriUsingTree(folder, in);
+        try (Cursor c = getContentResolver().query(all, new String[] {DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null)) {
+            while (c != null && c.moveToNext()) {
+                String name = String.valueOf(c.getString(1)).toLowerCase(Locale.ROOT);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2))) taken(folder, c.getString(0), endings, into);
+                else if (endings.contains(name.substring(name.lastIndexOf('.') + 1))) into.add(DocumentsContract.buildDocumentUriUsingTree(folder, c.getString(0)));
+            }
+        }
+    }
+
+    /** What the system's own screens for files answered. */
+    @Override protected void onActivityResult(int what, int result, Intent data) {
+        Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+        if (what == SAVE) {
+            to = uri;
+            chosen.add(uri == null ? "" : new File(getCacheDir(), "saved").getPath());
+        } else if (what == FOLDER && uri != null) {
+            new Thread(() -> {
+                List<Uri> uris = new ArrayList<>();
+                try {
+                    taken(uri, DocumentsContract.getTreeDocumentId(uri), endings, uris);
+                } catch (Exception e) {
+                    tell("failed", String.valueOf(e.getMessage()));
+                }
+                take(uris, "add");
+            }).start();
+        } else {
+            super.onActivityResult(what, result, data);
+        }
+    }
+
+    private static final int SAVE = 71;
+    private static final int FOLDER = 72;
+    /** Where a file is saved to, once that was chosen; and whether it was, for who waits for that. */
+    private static Uri to;
+    private static final BlockingQueue<String> chosen = new LinkedBlockingQueue<>();
+    private static List<String> endings;
+
+    /** Hands a file that is ready on to where it was to be saved. */
+    private void put(File file) throws Exception {
+        try (InputStream in = new FileInputStream(file); OutputStream out = getContentResolver().openOutputStream(to, "wt")) {
+            copy(in, out);
+        }
+        file.delete();
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws Exception {
+        byte[] part = new byte[1 << 16];
+        for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
     }
 
     /** A copy of what another app offers, under its own name, in a folder that is emptied when the app starts. */
@@ -179,8 +239,7 @@ public class ReadestActivity extends GpuiInputActivity {
         if (!folder.mkdirs()) throw new Exception("No room for " + name);
         File to = new File(folder, name);
         try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(to)) {
-            byte[] part = new byte[1 << 16];
-            for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
+            copy(in, out);
         }
         return to.getPath();
     }
@@ -216,7 +275,7 @@ public class ReadestActivity extends GpuiInputActivity {
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
-    /** Called by Rust, on its own thread. Answers with an empty string where there is nothing to say. */
+    /** Called by Rust, on a thread of its own. Answers with an empty string where there is nothing to say. */
     public static String ask(String what, String value) {
         ReadestActivity it = now;
         if (it == null) return "";
@@ -225,6 +284,21 @@ public class ReadestActivity extends GpuiInputActivity {
                 case "bars": it.runOnUiThread(() -> it.bars(value.charAt(0) == '1', value.charAt(1) == '1', value.charAt(2) == '1')); break;
                 case "awake": it.runOnUiThread(() -> it.keep(value.equals("1"))); break;
                 case "volume": takesVolumeKeys = value.equals("1"); break;
+                // This one waits for the reader.
+                case "save": {
+                    chosen.clear();
+                    String kind = MimeTypeMap.getSingleton().getMimeTypeFromExtension(value.substring(value.lastIndexOf('.') + 1));
+                    it.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(kind == null ? "application/octet-stream" : kind).putExtra(Intent.EXTRA_TITLE, value), SAVE);
+                    return chosen.take();
+                }
+                case "put": it.put(new File(value)); break;
+                case "folder":
+                    endings = Arrays.asList(value.split(" "));
+                    it.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), FOLDER);
+                    break;
+                case "says": it.runOnUiThread(() -> VoiceService.says(value)); break;
+                case "plays": it.runOnUiThread(() -> VoiceService.plays(it, value)); break;
+                case "ends": it.runOnUiThread(VoiceService::ends); break;
                 case "light": it.runOnUiThread(() -> it.light(Float.parseFloat(value))); break;
                 case "lit": {
                     float own = it.getWindow().getAttributes().screenBrightness;

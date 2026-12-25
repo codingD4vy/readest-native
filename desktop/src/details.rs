@@ -388,11 +388,10 @@ impl Readest {
     fn export_book(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.details else { return };
         let (from, name) = (lock(&self.library).book_path(&d.book), format!("{}.{}", readest_core::cloud::safe_name(&d.book.title), d.book.file_name().rsplit('.').next().unwrap_or_default()));
-        let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default();
-        let chosen = cx.prompt_for_new_path(&dir, Some(&name));
+        let chosen = crate::device::save_path(cx, dirs::document_dir(), &name);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(to))) = chosen.await else { return };
-            let done = apart(move || std::fs::copy(from, to).is_ok()).await.unwrap_or(false);
+            let Ok(Some(to)) = chosen.await else { return };
+            let done = apart(move || std::fs::copy(from, &to).is_ok() && crate::device::put(&to).is_ok()).await.unwrap_or(false);
             let _ = this.update(cx, |this, cx| this.say(if done { "Book exported successfully." } else { "Failed to export the book." }, !done, cx));
         })
         .detach();

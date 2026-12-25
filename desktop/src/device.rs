@@ -3,9 +3,9 @@
 
 use crate::{Readest, motion::Fade, ui::{Raised, icon}};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gpui::{AnyElement, Context, Edges, Pixels, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Edges, Pixels, Window, div, prelude::*, px};
 use readest_core::phone;
-use std::{collections::BTreeMap, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
+use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
 
 /// What lies over the window, in its pixels.
 #[derive(Clone, Copy, Default)]
@@ -90,6 +90,28 @@ pub fn want(what: &'static str, value: impl Into<String>) {
     }
 }
 
+/// Asks where to save a file of this name. What is written there has to be `put` then.
+pub fn save_path(cx: &App, folder: Option<PathBuf>, name: &str) -> impl Future<Output = Result<Option<PathBuf>, String>> + use<> {
+    let name = name.to_owned();
+    let desk = (!phone()).then(|| cx.prompt_for_new_path(&folder.or_else(dirs::home_dir).unwrap_or_default(), Some(&name)));
+    async move {
+        if let Some(chosen) = desk {
+            return chosen.await.map_or(Ok(None), |c| c.map_err(|e| e.to_string()));
+        }
+        let path = crate::integrations::apart(move || ask("save", &name)).await.unwrap_or_default();
+        match path.strip_prefix('!') {
+            Some(e) => Err(e.to_owned()),
+            None => Ok(Some(path).filter(|p| !p.is_empty()).map(PathBuf::from)),
+        }
+    }
+}
+
+/// On a phone the system has the file from here; elsewhere it is where it was to be.
+pub fn put(path: &Path) -> Result<(), String> {
+    let done = if phone() { ask("put", &path.to_string_lossy()) } else { String::new() };
+    done.strip_prefix('!').map_or(Ok(()), |e| Err(e.to_owned()))
+}
+
 /// The light of the screen that a finger sets.
 pub struct Light {
     /// Set in the book, where the system's own light is wanted otherwise: until the book is left.
@@ -152,6 +174,8 @@ impl Readest {
                         "add" => this.add_all(files(), false, window, cx),
                         "failed" => this.say(value, true, cx),
                         "volume" => this.turn(if value == "up" { -1 } else { 1 }),
+                        #[cfg(target_os = "android")]
+                        "media" => crate::media_phone::MediaControlEvent::read(&value).into_iter().for_each(|key| this.media_key(key)),
                         // The system may have changed what this app wanted while another was in front.
                         "back" => {
                             WANTED.lock().unwrap().clear();

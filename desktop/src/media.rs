@@ -1,9 +1,11 @@
-//! What the system shows of Read Aloud, and its media keys: MPRIS on Linux, the media controls on Windows.
+//! What the system shows of Read Aloud, and its media keys: MPRIS on Linux, the media controls on Windows, a notification on Android.
 
 use crate::Readest;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, EntityId, Task, Window};
 use readest_core::reader::{Aloud, Heard};
+#[cfg(target_os = "android")]
+use crate::media_phone as souvlaki;
 use souvlaki::{MediaControlEvent as Key, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
 use std::{cell::RefCell, time::Duration};
 
@@ -63,7 +65,7 @@ impl Readest {
                 let _ = this.update(cx, |this, _| this.media_key(key));
             }
         });
-        let cover = self.shelf.covers.get(&r.book.hash).map(|p| if cfg!(windows) { format!("file://{}", p.display()) } else { file_url(p) });
+        let cover = self.shelf.covers.get(&r.book.hash).map(|p| if cfg!(windows) { format!("file://{}", p.display()) } else if cfg!(target_os = "android") { p.display().to_string() } else { file_url(p) });
         Some(Media {
             of: cx.entity_id(), controls, title: r.book.title.clone(), artist: r.book.author.clone(), album: r.book.title.clone(), cover, label: None,
             line: usize::MAX, seconds: 0., playing: false, _keys: keys,
@@ -106,7 +108,7 @@ impl Readest {
         }
     }
 
-    fn media_key(&mut self, key: Key) {
+    pub fn media_key(&mut self, key: Key) {
         let Some(playing) = self.listens().map(|h| h.playing) else { return };
         let step = |on, sentence| Aloud::Step { on, sentence };
         self.aloud(match key {

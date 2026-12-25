@@ -22,8 +22,9 @@ mod integrations;
 mod keep;
 mod keys;
 mod lookup;
-#[cfg_attr(target_os = "android", path = "media_none.rs")]
 mod media;
+#[cfg(target_os = "android")]
+mod media_phone;
 mod motion;
 mod notebook;
 mod notes;
@@ -438,6 +439,10 @@ impl Readest {
             for file in files {
                 let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let _ = sender.unbounded_send(library::copy_in(&dir, &file).map_err(|e| (name, e)));
+                // What a phone gives is a copy, made for this.
+                if cfg!(target_os = "android") {
+                    let _ = std::fs::remove_file(&file);
+                }
             }
         })
         .detach();
@@ -491,6 +496,10 @@ impl Readest {
     }
 
     pub fn choose_files(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if folder && phone() {
+            // The phone says what was in it.
+            return drop(device::ask("folder", &readest_core::formats::ENDINGS.join(" ")));
+        }
         let prompt = Some(if folder { "Import folder" } else { "Import books" }.into());
         let chosen = cx.prompt_for_paths(PathPromptOptions { files: !folder, directories: folder, multiple: !folder, prompt });
         cx.spawn_in(window, async move |this, cx| {

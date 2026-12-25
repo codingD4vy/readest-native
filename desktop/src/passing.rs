@@ -302,11 +302,10 @@ impl Readest {
             cx.write_to_clipboard(ClipboardItem::new_string(out.to_string()));
         }
         self.close_dialog(window, cx);
-        let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default();
-        let chosen = cx.prompt_for_new_path(&dir, Some(&name));
+        let chosen = crate::device::save_path(cx, dirs::document_dir(), &name);
         cx.spawn_in(window, async move |this, cx| {
             let saved = match chosen.await {
-                Ok(Ok(Some(path))) => std::fs::write(&path, out.as_bytes()).is_ok(),
+                Ok(Some(path)) => std::fs::write(&path, out.as_bytes()).is_ok() && crate::device::put(&path).is_ok(),
                 _ => false,
             };
             let (said, failed) = match (saved, json) {
