@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-# A newer push takes the place of a build that isn't done.
+# A newer push takes the place of a build that isn't done, but not of a release.
 concurrency:
-  group: ${{ github.ref }}
+  group: ${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 env:
   # A push is built with the quick profile, a tag or a run by hand as a release. Tests share it, so nothing is built twice.
