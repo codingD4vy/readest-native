@@ -1,7 +1,7 @@
 //! A book's pictures and a PDF's pages in the reader's colors: what Readest does with CSS and SVG
 //! filters (its style.ts, imageBackground.ts and imageClassifier.ts), done to the pixels.
 
-use crate::{dom::Dom, style::PageStyle};
+use crate::{dom::Dom, section::each, style::PageStyle};
 use blitz_dom::NodeId;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -200,20 +200,18 @@ pub fn invert_page(pixels: &mut [u8]) {
             ((at(i) + (at(i + 1.0) - at(i)) * part) * 255.0).round() as u8
         })
     });
-    for p in pixels.as_chunks_mut::<4>().0 {
-        if p[0] == p[1] && p[1] == p[2] {
+    each(pixels, |[r, g, b, a]| {
+        if r == g && g == b {
             // Gray has no hue.
-            let v = LIFT[usize::from(255 - p[0])];
-            (p[0], p[1], p[2]) = (v, v, v);
-            continue;
+            let v = LIFT[usize::from(255 - r)];
+            return [v, v, v, a];
         }
-        let [r, g, b] = [255 - p[0], 255 - p[1], 255 - p[2]].map(i32::from);
+        let [r, g, b] = [255 - r, 255 - g, 255 - b].map(i32::from);
         // hue-rotate(180deg)
         let turned = [-574 * r + 1430 * g + 144 * b, 426 * r + 430 * g + 144 * b, 426 * r + 1430 * g - 856 * b];
-        for (c, v) in turned.into_iter().enumerate() {
-            p[c] = LIFT[((v + 500) / 1000).clamp(0, 255) as usize];
-        }
-    }
+        let [r, g, b] = turned.map(|v| LIFT[((v + 500) / 1000).clamp(0, 255) as usize]);
+        [r, g, b, a]
+    });
 }
 
 #[cfg(test)]

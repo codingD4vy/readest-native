@@ -9,7 +9,7 @@ fn small(at: At) -> At {
 }
 
 /// What is still to be painted, the nearest first.
-pub(super) type Wanted = Vec<(At, Rect, (Rect, f32))>;
+pub(super) type Wanted = Vec<Piece>;
 
 #[derive(Default)]
 pub(super) struct Spread {
@@ -81,8 +81,8 @@ impl<P: Clone> Reader<'_, P> {
 
     /// Has the next of it painted.
     pub(super) fn paint_beyond(&mut self) {
-        if let Some((key, rect, place)) = self.wide.wanted.iter().find(|w| !self.pictures.contains_key(&w.0)).copied() {
-            self.order(key, &rect, &place);
-        }
+        let wanted = std::mem::take(&mut self.wide.wanted);
+        self.order(&wanted);
+        self.wide.wanted = wanted;
     }
 }

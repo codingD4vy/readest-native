@@ -34,6 +34,25 @@ pub struct Image {
     pub pixels: Vec<u8>,
 }
 
+/// Changes every pixel. Most of a page is its paper, so eight like the last one are done at once.
+pub fn each(pixels: &mut [u8], change: impl Fn([u8; 4]) -> [u8; 4]) {
+    let (mut was, mut is) = ([[0; 4]; 8], [change([0; 4]); 8]);
+    let (eights, rest) = pixels.as_chunks_mut::<4>().0.as_chunks_mut::<8>();
+    for eight in eights {
+        if *eight == was {
+            *eight = is;
+            continue;
+        }
+        for p in eight {
+            if *p != was[0] {
+                (was, is) = ([*p; 8], [change(*p); 8]);
+            }
+            *p = is[0];
+        }
+    }
+    rest.iter_mut().for_each(|p| *p = change(*p));
+}
+
 /// In CSS px, or a PDF page's points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {

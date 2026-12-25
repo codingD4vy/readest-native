@@ -4,7 +4,7 @@ use crate::{
     Result,
     epub::TocItem,
     formats::{self, comic::Comic},
-    section::{Image, Link, Rect},
+    section::{Image, Link, Rect, each},
 };
 use hayro::{
     RenderCache, RenderSettings,
@@ -146,7 +146,7 @@ impl Pdf {
         match &self.file {
             Pages::Pdf(file) => {
                 let painted = drawn(&file.pages()[page], cache, scale, part);
-                (painted.width(), painted.height(), painted.data_as_u8_slice().to_vec())
+                (painted.width(), painted.height(), painted.take_rgba8(vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied))
             }
             Pages::Comic(comic) => (part.width.max(1), part.height.max(1), comic.paint(page, scale, part)),
         }
@@ -336,14 +336,14 @@ pub fn take_out_paper(image: &mut Image, paper: [u8; 3]) {
             Ordering::Greater => ((v - p) * 255).div_ceil(255 - p) as u8,
         })
     });
-    for p in image.pixels.as_chunks_mut::<4>().0 {
+    each(&mut image.pixels, |p| {
         let a = (0..3).map(|c| least[c][usize::from(p[c])]).max().unwrap_or(255);
-        for c in 0..3 {
+        let [r, g, b] = std::array::from_fn(|c| {
             let under = (u32::from(paper[c]) * u32::from(255 - a) + 127) / 255;
-            p[c] = p[c].saturating_sub(under as u8).min(a);
-        }
-        p[3] = a;
-    }
+            p[c].saturating_sub(under as u8).min(a)
+        });
+        [r, g, b, a]
+    });
     image.opaque = false;
 }
 
@@ -353,14 +353,13 @@ fn recolor(pixels: &mut [u8], paper: [u8; 3], ink: [u8; 3]) {
     let ramp: Vec<[i32; 3]> = (0..256).map(|l| {
         std::array::from_fn(|c| i32::from(ink[c]) + (i32::from(paper[c]) - i32::from(ink[c])) * l / 255)
     }).collect();
-    for p in pixels.as_chunks_mut::<4>().0 {
-        let [r, g, b] = [p[0], p[1], p[2]].map(i32::from);
-        let light = (r * 2126 + g * 7152 + b * 722) / 10_000;
+    each(pixels, |[r, g, b, a]| {
+        let was = [r, g, b].map(i32::from);
+        let light = (was[0] * 2126 + was[1] * 7152 + was[2] * 722) / 10_000;
         let to = ramp[light as usize];
-        for (c, v) in [r, g, b].into_iter().enumerate() {
-            p[c] = (to[c] + v - light).clamp(0, 255) as u8;
-        }
-    }
+        let [r, g, b] = std::array::from_fn(|c| (to[c] + was[c] - light).clamp(0, 255) as u8);
+        [r, g, b, a]
+    });
 }
 
 /// Notes down where a page's pictures are.
@@ -535,5 +534,15 @@ mod tests {
             }
             assert_eq!(image.pixels.last(), Some(&0), "the paper itself is clear");
         }
+    }
+
+    #[test]
+    fn each_pixel_is_changed() {
+        // Paper with a letter's edge now and then, and an end that isn't a whole eight.
+        let page: Vec<[u8; 4]> = (0..107u8).map(|i| if i % 37 < 4 { [i, 1, 2, 255] } else { [i / 50; 4] }).collect();
+        let change = |[r, g, b, a]: [u8; 4]| [b, g ^ 9, r.wrapping_mul(3), a / 2];
+        let mut pixels = page.concat();
+        each(&mut pixels, change);
+        assert_eq!(pixels, page.into_iter().map(change).collect::<Vec<_>>().concat());
     }
 }

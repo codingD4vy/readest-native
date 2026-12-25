@@ -25,7 +25,7 @@ use readest_core::{
     library::{Book, Note, Settings, lock},
     pdf::By,
     reader::{self, Ask, Look, Page, Popup, Selection, Shown, Tell, Under},
-    section::Image,
+    section::{Image, each},
     style::{Geometry, PageStyle},
     sync::Do,
 };
@@ -178,15 +178,13 @@ pub struct Said {
 /// A page's pixels as GPUI wants them: BGRA, not premultiplied.
 pub fn picture(image: Image) -> Arc<RenderImage> {
     let mut pixels = image.pixels;
-    for p in pixels.as_chunks_mut::<4>().0 {
-        p.swap(0, 2);
-        let a = u32::from(p[3]);
-        if a != 0 && a != 255 {
-            for c in &mut p[..3] {
-                *c = (u32::from(*c) * 255 / a).min(255) as u8;
-            }
+    each(&mut pixels, |[r, g, b, a]| match a {
+        0 | 255 => [b, g, r, a],
+        _ => {
+            let [r, g, b] = [r, g, b].map(|c| (u32::from(c) * 255 / u32::from(a)).min(255) as u8);
+            [b, g, r, a]
         }
-    }
+    });
     let buffer = image::RgbaImage::from_raw(image.width, image.height, pixels).expect("a page's pixels");
     Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]))
 }

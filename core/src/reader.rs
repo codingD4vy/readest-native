@@ -421,6 +421,8 @@ pub fn open<P: Clone + Send + 'static>(
 
 /// A section, and a tile in it.
 type At = (usize, usize);
+/// A part of a page to be painted, and where all of the page is.
+type Piece = (At, Rect, (Rect, f32));
 
 /// Between two pages of a PDF in a strip, CSS px.
 const BETWEEN_PAGES: f32 = 8.0;
@@ -580,7 +582,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                     let wait = if self.moving { SETTLED.saturating_sub(last.elapsed()) } else { Duration::MAX };
                     let wait = if self.aloud.is_some() { wait.min(aloud::LOOK) } else { wait }.min(self.reads_for());
                     // ponytail: looked for, as nothing else could end a wait for the reader.
-                    let wait = if self.painting.as_ref().is_some_and(|p| p.busy) { wait.min(Duration::from_millis(2)) } else { wait };
+                    let wait = if self.painting.as_ref().is_some_and(|p| !p.busy.is_empty()) { wait.min(Duration::from_millis(2)) } else { wait };
                     match asks.recv_timeout(wait) {
                         Ok(ask) => queue.push_back(ask),
                         Err(mpsc::RecvTimeoutError::Timeout) if !self.moving || last.elapsed() < SETTLED => self.read_no_more(),
@@ -2500,7 +2502,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 return Ok(self.blank());
             }
             loop {
-                self.order(key, rect, place);
+                self.order(&[(key, *rect, *place)]);
                 self.collect(true)?;
                 if let Some(p) = self.pictures.get(&key) {
                     return Ok(p.clone());
@@ -2542,11 +2544,12 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.at = screen[0];
         let places = self.places(&screen);
         let mut tiles = Vec::new();
-        for (&at, place) in screen.iter().zip(&places) {
-            for (key, rect) in self.parts(at, place, 0.0) {
-                let (image, covered, paper) = self.painted(key, &rect, place)?;
-                tiles.push(Tile { image, covered, paper, rect, ratio: 1.0, of: None });
-            }
+        let parts: Vec<Piece> = screen.iter().zip(&places).flat_map(|(&at, place)| self.parts(at, place, 0.0).into_iter().map(|(key, rect)| (key, rect, *place))).collect();
+        for (k, (key, rect, place)) in parts.iter().enumerate() {
+            // The next ones, too, while this one is waited for.
+            self.order(&parts[k..]);
+            let (image, covered, paper) = self.painted(*key, rect, place)?;
+            tiles.push(Tile { image, covered, paper, rect: *rect, ratio: 1.0, of: None });
         }
         let beyond = if self.fixed() { (self.beyond(false)?, self.beyond(true)?) } else { (0.0, 0.0) };
         self.shown = self.highlights()?;
@@ -2633,7 +2636,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
         // Of a page zoomed far in, what is about the window; and nothing of the others, whose place
         // isn't known yet.
-        let mut parts: Vec<(At, Rect, (Rect, f32))> = Vec::new();
+        let mut parts: Vec<Piece> = Vec::new();
         for (k, &at) in around.iter().enumerate() {
             let screen = if k < here.len() || self.flows() { here.clone() } else { self.screen(at).unwrap_or_default() };
             let places = self.places(&screen);
@@ -2651,11 +2654,9 @@ impl<'a, P: Clone> Reader<'a, P> {
         let i = self.at.0;
         self.sections.retain(|&k, _| k.abs_diff(i) <= 1 || around.iter().any(|a| a.0 == k));
         self.marks.retain(|&k, _| k.abs_diff(i) <= 1 || around.iter().any(|a| a.0 == k));
+        self.order(&parts);
         match parts.into_iter().find(|p| !self.pictures.contains_key(&p.0)) {
-            Some((key, rect, place)) if self.painting.is_some() => {
-                self.order(key, &rect, &place);
-                false
-            }
+            Some(_) if self.painting.is_some() => false,
             Some((key, rect, place)) => self.painted(key, &rect, &place).is_ok(),
             None => self.ink_ahead(&around),
         }
