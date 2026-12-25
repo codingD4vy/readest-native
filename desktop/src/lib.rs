@@ -9,6 +9,7 @@ mod account;
 mod aloud;
 mod assets;
 mod bookshelves;
+mod carry;
 mod catalogs;
 mod color;
 mod details;

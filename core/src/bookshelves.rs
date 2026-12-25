@@ -5,12 +5,12 @@
 use crate::{
     library::{Book, Settings, group_id, now},
     replica::{Replicas, Row, SHELF, read_stamp},
-    shelf::{Item, authors, pages},
+    shelf::{Item, Section, authors, pages},
 };
 use jiff::{Span, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::{BTreeSet, HashMap, HashSet}, sync::Arc};
 use unicode_normalization::UnicodeNormalization;
 
 /// Readest's own shelves, where they stand unless moved, and their names.
@@ -652,8 +652,125 @@ pub fn share(books: &[Arc<Book>], shelves: &[Definition]) -> Vec<Found> {
     }).collect()
 }
 
+/// What an order made by hand is of: a shelf as it is grouped, or a group on it.
+fn scope(group_by: &str, group: &str) -> String {
+    let group = if group_by == "group" || group.is_empty() { group.to_owned() } else { group_id(&format!("{group_by}:{group}")) };
+    format!("{group_by}:{group}")
+}
+
+/// Items as they stand, among those of an order that aren't here.
+fn merged(items: &[Item], group_by: &str, order: &[String]) -> Vec<String> {
+    let here: Vec<String> = items.iter().map(|i| item_id(i, group_by)).collect();
+    let (known, mut once, mut next) = (here.iter().collect::<HashSet<_>>(), HashSet::new(), here.iter());
+    let kept: Vec<&String> = order.iter().map(|id| if known.contains(id) { next.next().unwrap_or(id) } else { id }).collect();
+    kept.into_iter().chain(next).filter(|id| once.insert(*id)).cloned().collect()
+}
+
+/// Keeps an order made by hand, in parts that a row has room for.
+fn write_order(replicas: &mut Replicas, shelf: &str, scope: &str, order: &[String], at: Option<u64>) {
+    let stamp = replicas.stamp();
+    let at = at.or(read_stamp(&stamp).map(|s| s.0)).unwrap_or(0);
+    let parts: Vec<&[String]> = if order.is_empty() { vec![order] } else { order.chunks(256).collect() };
+    for (i, ids) in parts.iter().enumerate() {
+        let value = json!({ "shelfId": shelf, "scope": scope, "chunk": i, "chunks": parts.len(), "ids": ids, "orderedAt": at });
+        replicas.write_at(&stamp, SHELF, &row_id(json!(["item-order", shelf, scope, i])), [("itemOrder", value)], false);
+    }
+}
+
+/// Puts an item of a shelf before or after another; the ids are `item_id`'s. The shelf has an order of its own then.
+pub fn reorder(settings: &mut Settings, section: &Section, group: &str, item: &str, beside: &str, after: bool) {
+    let Some(shelf) = shelves(settings).into_iter().find(|s| s.definition.id == section.shelf.id) else { return };
+    let scope = scope(&section.group_by, group);
+    let mut order = merged(&section.items, &section.group_by, shelf.orders.get(&scope).map_or(&[], |o| &o.0));
+    if item != beside && order.iter().any(|i| i == item) {
+        order.retain(|i| i != item);
+        let Some(at) = order.iter().position(|i| i == beside) else { return };
+        order.insert(at + usize::from(after), item.to_owned());
+    }
+    begin_order(settings, shelf.definition, shelf.by_hand);
+    write_order(&mut settings.replicas, &section.shelf.id, &scope, &order, Some(now()));
+}
+
+fn begin_order(settings: &mut Settings, mut definition: Definition, by_hand: bool) {
+    if !by_hand {
+        (definition.use_global_sort, definition.sort) = (Some(false), Sort::new("updated", false));
+        save(&mut settings.replicas, &definition, true);
+    }
+}
+
+/// The folder for a book and the one it is dropped on: a new one in the folder they are in.
+pub fn untitled(folders: &[String], parent: &str) -> String {
+    let base = if parent.is_empty() { "Untitled Group".to_owned() } else { format!("{parent}/Untitled Group") };
+    (1..).map(|n| format!("{base} {n}")).find(|n| !folders.contains(n)).unwrap_or(base)
+}
+
+/// The folder a book went to has the place of what it was dropped on.
+pub fn reorder_grouped(settings: &mut Settings, section: &Section, group: &str, item: &str, onto: &str, folder: &str) {
+    let Some(shelf) = shelves(settings).into_iter().find(|s| s.definition.id == section.shelf.id) else { return };
+    let scope = scope(&section.group_by, group);
+    let Some((order, at)) = shelf.orders.get(&scope) else { return };
+    let folder = format!("g:{}", group_id(folder));
+    let mut order = merged(&section.items, &section.group_by, order);
+    order.retain(|i| i != item);
+    order.iter_mut().filter(|i| *i == onto).for_each(|i| *i = folder.clone());
+    let at = *at;
+    begin_order(settings, shelf.definition, shelf.by_hand);
+    write_order(&mut settings.replicas, &section.shelf.id, &scope, &order, Some(at));
+}
+
+/// The folder a book or folder is in once it is out of the one it was in; its own new name, if it is a folder.
+pub fn moved_up(item: &Item, folder: &str, folders: &[String]) -> Option<String> {
+    let parent = folder.rsplit_once('/').map_or("", |p| p.0);
+    let Item::Group { name, .. } = item else { return Some(parent.to_owned()).filter(|p| !p.is_empty()) };
+    let leaf = name.strip_prefix(folder).unwrap_or(name).trim_start_matches('/');
+    let base = if parent.is_empty() { leaf.to_owned() } else { format!("{parent}/{leaf}") };
+    [base.clone()].into_iter().chain((2..).map(|n| format!("{base} ({n})"))).find(|n| !folders.contains(n))
+}
+
+/// What came out of a folder stands right after it. `above` is what the shelf shows of the folder that one is in.
+pub fn reorder_moved_up(settings: &mut Settings, section: &Section, above: &[Item], folder: &str, item: &Item, to: Option<&str>, folders: &[String]) {
+    let parent = folder.rsplit_once('/').map_or("", |p| p.0);
+    let was = item_id(item, "group");
+    let (is, renamed) = match item {
+        Item::Group { name, .. } => (format!("g:{}", group_id(to.unwrap_or(name))), Some((name.as_str(), to.unwrap_or(name)))),
+        Item::Book(_) => (was.clone(), None),
+    };
+    for shelf in shelves(settings) {
+        let mut orders = shelf.orders.clone();
+        if let Some((from, to)) = renamed {
+            // A folder that has another name is another one to every order, and so are those in it.
+            let moved = |name: &str| name.strip_prefix(from).filter(|r| r.is_empty() || r.starts_with('/')).map(|rest| format!("{to}{rest}"));
+            let ids: HashMap<String, String> = folders.iter().filter_map(|f| Some((format!("g:{}", group_id(f)), format!("g:{}", group_id(&moved(f)?))))).collect();
+            orders = orders.into_iter().map(|(scope, (order, at))| {
+                let Some(folder) = scope.strip_prefix("group:").map(str::to_owned) else { return (scope, (order, at)) };
+                (moved(&folder).map_or(scope, |f| format!("group:{f}")), (order.into_iter().map(|id| ids.get(&id).cloned().unwrap_or(id)).collect(), at))
+            }).collect();
+        }
+        if shelf.definition.id == section.shelf.id {
+            if let Some((order, _)) = orders.get_mut(&scope("group", folder)) {
+                *order = merged(&section.items, "group", order);
+                order.retain(|i| *i != was && *i != is);
+            }
+            let (order, _) = orders.entry(scope("group", parent)).or_insert((Vec::new(), 0));
+            *order = merged(above, "group", order);
+            order.retain(|i| *i != is);
+            let out_of = format!("g:{}", group_id(folder));
+            let at = order.iter().position(|i| *i == out_of).map_or(order.len(), |i| i + 1);
+            order.insert(at, is.clone());
+        }
+        let all: BTreeSet<&String> = shelf.orders.keys().chain(orders.keys()).collect();
+        for scope in all {
+            let (old, new) = (shelf.orders.get(scope), orders.get(scope));
+            if old.map(|o| &o.0) != new.map(|o| &o.0) {
+                let at = new.or(old).map(|o| o.1).filter(|at| *at > 0);
+                write_order(&mut settings.replicas, &shelf.definition.id, scope, new.map_or(&[], |o| &o.0), at);
+            }
+        }
+    }
+}
+
 /// An item's name in an order made by hand.
-fn item_id(item: &Item, group_by: &str) -> String {
+pub fn item_id(item: &Item, group_by: &str) -> String {
     match item {
         Item::Book(b) => format!("b:{}", b.hash),
         Item::Group { name, .. } if group_by == "group" => format!("g:{}", group_id(name)),
@@ -664,8 +781,7 @@ fn item_id(item: &Item, group_by: &str) -> String {
 impl Shelf {
     /// Puts items in the order made by hand. What was read since comes first, as in Readest.
     pub fn arrange_by_hand(&self, items: &mut [Item], group_by: &str, group: &str) {
-        let scope = if group_by == "group" || group.is_empty() { group.to_owned() } else { group_id(&format!("{group_by}:{group}")) };
-        let (order, at) = self.orders.get(&format!("{group_by}:{scope}")).cloned().unwrap_or((Vec::new(), u64::MAX));
+        let (order, at) = self.orders.get(&scope(group_by, group)).cloned().unwrap_or((Vec::new(), u64::MAX));
         let rank: HashMap<&str, usize> = order.iter().enumerate().map(|(i, id)| (&**id, i)).collect();
         items.sort_by_cached_key(|item| {
             let read = match item {
@@ -696,7 +812,7 @@ pub fn suggestions<'a>(books: impl Iterator<Item = &'a Book>, field: &str) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shelf::{Pace, Section, sections};
+    use crate::shelf::{Pace, sections};
 
     fn book(title: &str, status: &str, progress: Option<(f64, f64)>, tags: &[&str], updated_at: u64) -> Book {
         Book {
@@ -796,6 +912,58 @@ mod tests {
         assert!(shelves(&s).iter().any(|s| s.by_hand));
         save(&mut s.replicas, &mine, false);
         assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new()))[0], "Mine: B A C");
+    }
+
+    #[test]
+    fn items_are_put_in_order_by_hand() {
+        let mut books: Vec<Book> = ["A", "B", "C", "D"].iter().enumerate().map(|(i, t)| book(t, "", None, &[], 100 - i as u64)).collect();
+        books[3].group_name = Some("Math".into());
+        let mut s = Settings { library_sort_custom: true, ..Settings::default() };
+        let one = |books: &[Book], s: &Settings, open: &str| sections(books.iter(), s, "", Some(open).filter(|o| !o.is_empty()).map(|o| (DEFAULT, o)), &Pace::new()).into_iter().find(|s| s.shelf.id == DEFAULT).unwrap();
+        let shown = |books: &[Book], s: &Settings, open: &str| show(&[one(books, s, open)]).remove(0);
+        assert_eq!(shown(&books, &s, ""), "-: A B C Math(1)");
+        let math = format!("g:{}", group_id("Math"));
+        let section = one(&books, &s, "");
+        assert!(section.by_hand);
+        reorder(&mut s, &section, "", "b:C", "b:A", false);
+        assert_eq!(shown(&books, &s, ""), "-: C A B Math(1)");
+        let section = one(&books, &s, "");
+        reorder(&mut s, &section, "", &math, "b:A", false);
+        assert_eq!(shown(&books, &s, ""), "-: C Math(1) A B");
+        // That is the shelf's own order, whatever the menu says.
+        s.library_sort_custom = false;
+        assert_eq!(shown(&books, &s, ""), "-: C Math(1) A B");
+
+        // A book on a book makes a folder where that one was.
+        let section = one(&books, &s, "");
+        let name = untitled(&["Math".into(), "Untitled Group 1".into()], "");
+        assert_eq!((&*name, &*untitled(&[], "Math")), ("Untitled Group 2", "Math/Untitled Group 1"));
+        reorder_grouped(&mut s, &section, "", "b:B", "b:A", &name);
+        (books[0].group_name, books[1].group_name) = (Some(name.clone()), Some(name.clone()));
+        assert_eq!(shown(&books, &s, ""), "-: C Math(1) Untitled Group 2(2)");
+
+        // Out of a folder, right after it.
+        let (section, above) = (one(&books, &s, &name), one(&books, &s, ""));
+        let item = Item::Book(Arc::new(books[0].clone()));
+        assert_eq!(moved_up(&item, &name, &[]), None);
+        reorder_moved_up(&mut s, &section, &above.items, &name, &item, None, &[]);
+        books[0].group_name = None;
+        assert_eq!(shown(&books, &s, ""), "-: C Math(1) Untitled Group 2(1) A");
+
+        // A folder takes the order in it along.
+        books[2].group_name = Some("Math/Sub".into());
+        books[0].group_name = Some("Math/Sub".into());
+        let section = one(&books, &s, "Math/Sub");
+        reorder(&mut s, &section, "Math/Sub", "b:C", "b:A", false);
+        assert_eq!(shown(&books, &s, "Math/Sub"), "-: C A");
+        let folders = ["Math".to_owned(), "Math/Sub".into(), name.clone()];
+        let (section, above) = (one(&books, &s, "Math"), one(&books, &s, ""));
+        let sub = section.items.iter().find(|i| matches!(i, Item::Group { .. })).unwrap().clone();
+        let to = moved_up(&sub, "Math", &folders).unwrap();
+        assert_eq!((&*to, moved_up(&sub, "Math", &["Sub".into()]).unwrap()), ("Sub", "Sub (2)".into()));
+        reorder_moved_up(&mut s, &section, &above.items, "Math", &sub, Some(&to), &folders);
+        (books[0].group_name, books[2].group_name) = (Some(to.clone()), Some(to));
+        assert_eq!((shown(&books, &s, ""), shown(&books, &s, "Sub")), ("-: Math(1) Sub(2) Untitled Group 2(1)".into(), "-: C A".into()));
     }
 
     #[test]

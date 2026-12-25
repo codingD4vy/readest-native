@@ -6,7 +6,8 @@ use crate::{
     drags_window,
     field::{Field, Typed},
     find::AllBooks,
-    motion::{Fade, Glide},
+    carry::{Carry, Places},
+    motion::{EASE, Fade, Glide},
     theme::{self, Theme},
     stream::{Look, On, cover_in, edge, spine},
     ui::{self, Raised, Scroll, icon, item, rule},
@@ -83,6 +84,8 @@ pub struct Shelf {
     pub pace: shelf::Pace,
     timed: bool,
     sorting: Option<Sorting>,
+    pub carry: Option<Carry>,
+    pub places: std::rc::Rc<std::cell::RefCell<Places>>,
     /// How covers look off the shelves: as on the default one.
     look: Look,
     /// How many lines titles take, in letters and a width of these sizes.
@@ -103,7 +106,7 @@ impl Shelf {
         Self {
             search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: HashMap::new(), count: 0, shown: 0,
             scroll: ScrollHandle::new(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
-            pace: Default::default(), timed: false, sorting: None,
+            pace: Default::default(), timed: false, sorting: None, carry: None, places: Default::default(),
         }
     }
 
@@ -191,6 +194,11 @@ impl Shelf {
         self.open.as_ref().filter(|o| o.by == "group").map(|o| o.name.clone())
     }
 
+    /// The group that is open, or nothing.
+    pub fn opened(&self) -> String {
+        self.open.as_ref().map(|o| o.name.clone()).unwrap_or_default()
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -255,12 +263,13 @@ fn hashes(books: &[Arc<Book>]) -> Vec<String> {
 }
 
 impl Readest {
-    pub fn shelf_key(&mut self, event: &KeyDownEvent, window: &mut Window, _: &mut Context<Self>) {
+    pub fn shelf_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if !self.focus.is_focused(window) {
             return;
         }
         match key {
+            "escape" if self.shelf.carry.take().is_some() => drop(cx.stop_active_drag(window)),
             "escape" => drop(self.shelf_back()),
             "backspace" => self.up_to(None),
             "pageup" | "pagedown" => self.turn_shelf(key == "pagedown", window),
@@ -342,6 +351,7 @@ impl Readest {
         if self.shelf.sorting.is_some() && !cx.has_active_drag() {
             self.end_sorting();
         }
+        self.carry_on(window, cx);
         self.shelf.arrange(&self.library, &self.settings, cx);
         let pinned = self.pins_details(window, cx);
         crate::times::arrived();
@@ -373,7 +383,7 @@ impl Readest {
             .children(self.textured(theme::written(t.base200), cx))
             .child(self.render_shelf_header(window, cx))
             .when(self.shelf.is_open() && !searching, |el| el.child(self.render_group_header(cx)))
-            .child(div().relative().flex_1().min_h_0().child(body).when(!texts, |el| el.child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain))))
+            .child(div().relative().flex_1().min_h_0().child(body).children(self.render_way_up()).when(!texts, |el| el.child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain))))
             .when(self.steps() && !empty && !texts, |el| el.child(self.render_turns(rows, f32::from(scroll.bounds().size.height), cx)))
             .when(self.shelf.picked.is_some() && self.dialog.is_none(), |el| el.child(self.render_pick_bar(cx)))
             .children(match self.menu.clone() {
@@ -637,7 +647,7 @@ impl Readest {
                 Some(s) if held.is_some() => s.moved,
                 Some(s) => {
                     let to = if i > s.from && i <= s.over { -LINE } else if i < s.from && i >= s.over { LINE } else { 0. };
-                    let (at, more) = s.lines.borrow_mut().entry(c.by.clone()).or_default().go(to, if t.eink { 1. } else { 200. });
+                    let (at, more) = s.lines.borrow_mut().entry(c.by.clone()).or_default().go(to, if t.eink { 1. } else { 200. }, EASE);
                     moves |= more;
                     at
                 }
@@ -973,7 +983,7 @@ impl Readest {
                 cx.notify();
             }).is_ok()
         });
-        el.cursor_pointer()
+        self.carried(el.cursor_pointer(), item, on, cx)
             .child(held)
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if this.shelf.picked.is_some() || e.modifiers().secondary(cx) {
@@ -1068,7 +1078,7 @@ impl Readest {
     }
 
     /// Its picture, or what stands for it.
-    fn face(&self, book: &Book, width: f32, look: Look) -> AnyElement {
+    pub fn face(&self, book: &Book, width: f32, look: Look) -> AnyElement {
         let radius = px(if look.spine { 0. } else if width < 40. { 2. } else { 4. });
         let instead = fallback(book, width, (look.hide || look.plain).then_some(self.theme), &self.theme);
         let Some(path) = self.shelf.covers.get(&book.hash).filter(|_| !look.hide).cloned() else { return instead.draw() };
@@ -1076,7 +1086,7 @@ impl Readest {
         img(path).size_full().rounded(radius).object_fit(fit).with_fallback(move || instead.clone().draw()).into_any_element()
     }
 
-    fn cover(&self, book: &Book, width: f32, small: bool, look: Look) -> AnyElement {
+    pub fn cover(&self, book: &Book, width: f32, small: bool, look: Look) -> AnyElement {
         let series = book.series().and_then(|s| s.1).filter(|_| look.number && !small);
         let radius = px(if width < 40. { 2. } else { 4. });
         let moving = self.transfers.iter().find(|t| t.hash == book.hash && t.done < 1. && t.failed.is_none()).map(|t| t.done);

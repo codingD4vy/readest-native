@@ -155,24 +155,34 @@ impl Replicas {
 
     /// Sets fields of a row, or deletes it. Returns the time of it.
     pub fn write(&mut self, kind: &str, id: &str, fields: impl IntoIterator<Item = (&'static str, Value)>, deleted: bool) -> String {
+        let at = self.stamp();
+        self.write_at(&at, kind, id, fields, deleted);
+        at
+    }
+
+    /// The time of what is written next. Rows that count only together are of one time.
+    pub fn stamp(&mut self) -> String {
         let device = self.device();
         // Later than all that is here, or it would lose to it; but the clock the cloud is told
         // the time by must not run ahead with a row that does.
         let mut clock = self.clock.clone();
         self.rows.values().for_each(|r| clock.observe(&r.updated_at_ts));
-        let at = clock.next(&device);
+        clock.next(&device)
+    }
+
+    pub fn write_at(&mut self, at: &str, kind: &str, id: &str, fields: impl IntoIterator<Item = (&'static str, Value)>, deleted: bool) {
+        let device = self.device();
         let row = self.rows.entry(id.to_owned()).or_insert_with(|| Row {
             user_id: String::new(), kind: kind.into(), replica_id: id.into(), fields_jsonb: Map::new(),
-            deleted_at_ts: None, updated_at_ts: at.clone(), schema_version: 1, unsent: true,
+            deleted_at_ts: None, updated_at_ts: at.to_owned(), schema_version: 1, unsent: true,
         });
         for (name, value) in fields {
             row.fields_jsonb.insert(name.into(), json!({ "v": value, "t": at, "s": device }));
         }
         if deleted {
-            row.deleted_at_ts = Some(at.clone());
+            row.deleted_at_ts = Some(at.to_owned());
         }
-        (row.updated_at_ts, row.unsent) = (at.clone(), true);
-        at
+        (row.updated_at_ts, row.unsent) = (at.to_owned(), true);
     }
 
     /// Takes in what the cloud has.

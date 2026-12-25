@@ -46,6 +46,8 @@ pub struct On<'a> {
     pub look: Look,
     /// Only to be looked at.
     pub inert: bool,
+    /// It can be put in another order by hand.
+    pub by_hand: bool,
 }
 
 enum Line {
@@ -178,7 +180,7 @@ impl Readest {
         let shown: Vec<_> = seen.map(|row| {
             let s = &sections[row.section];
             let look = Look { number: s.group_by == "series" && self.shelf.is_open() && s.layout == "grid", ..Look::of(&s.shelf) };
-            let on = On { shelf: &s.shelf.id, by: &s.group_by, look, inert };
+            let on = On { shelf: &s.shelf.id, by: &s.group_by, look, inert, by_hand: s.by_hand && !inert && self.shelf.picked.is_none() && !readest_core::phone() };
             let inside: AnyElement = match &row.line {
                 Line::Rule => div().mx(px(edge())).mt_1().h(px(1.)).bg(t.tint(t.text, 0.1)).into_any_element(),
                 Line::Heading => {
@@ -187,15 +189,16 @@ impl Readest {
                 }
                 Line::Carousel => self.render_carousel(s, on, cell, row.height, cx).into_any_element(),
                 Line::Tiles(range, add) => {
-                    let tiles: Vec<_> = s.items[range.clone()].iter().map(|item| self.render_tile(item, cell, on, cx).into_any_element()).collect();
+                    let tiles: Vec<_> = range.clone().map(|i| self.render_cell(s, i, on, Some(cell), cx)).collect();
                     div().pl(px(side())).flex().children(tiles).when(*add, |el| el.child(self.render_add_tile(cell, cx))).into_any_element()
                 }
-                Line::Item(i) => self.render_line(&s.items[*i], on, cx).into_any_element(),
+                Line::Item(i) => self.render_cell(s, *i, on, None, cx),
             };
             div().absolute().left_0().w_full().top(px(row.top)).h(px(row.height)).child(inside)
         }).collect();
         let length = rows.last().map_or(0., |r| r.top + r.height) + 34.;
-        div().id(id).size_full().overflow_y_scroll().track_scroll(scroll).child(div().relative().w_full().h(px(length)).children(shown))
+        let whole = div().id(id).size_full().overflow_y_scroll().track_scroll(scroll);
+        (if inert { whole } else { self.carries(whole, cx) }).child(div().relative().w_full().h(px(length)).children(shown))
     }
 
     fn render_carousel(&self, s: &Section, on: On, cell: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -207,7 +210,7 @@ impl Readest {
         let at = -f32::from(scroll.offset().x);
         let first = ((at / cell) as usize).saturating_sub(2).min(count);
         let end = (((at + across.max(1600.)) / cell) as usize + 3).min(count);
-        let tiles: Vec<_> = (first..end).map(|i| div().absolute().top_0().left(px(cell * i as f32)).child(self.render_tile(&s.items[i], cell, on, cx))).collect();
+        let tiles: Vec<_> = (first..end).map(|i| div().absolute().top_0().left(px(cell * i as f32)).child(self.render_cell(s, i, on, Some(cell), cx))).collect();
         let step = |forward: bool, by: f32, scroll: &ScrollHandle| {
             let scroll = scroll.clone();
             cx.listener(move |_, _, _, cx| {

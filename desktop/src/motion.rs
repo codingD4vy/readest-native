@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub type Bezier = (f32, f32, f32, f32);
 const EASE_OUT: Bezier = (0., 0., 0.58, 1.);
 /// CSS's `ease`.
-const EASE: Bezier = (0.25, 0.1, 0.25, 1.);
+pub const EASE: Bezier = (0.25, 0.1, 0.25, 1.);
 /// Tailwind's own.
 const TAILWIND: Bezier = (0.4, 0., 0.2, 1.);
 
@@ -52,26 +52,28 @@ impl Pass {
     }
 }
 
-/// Something that moves to where it is told with CSS's `ease`, from wherever it is.
+/// Something that moves to where it is told, from wherever it is.
 #[derive(Default)]
 pub struct Glide {
     from: f32,
     to: f32,
     since: Option<Instant>,
+    lasts: f32,
+    curve: Bezier,
 }
 
 impl Glide {
     /// Where it is, and whether it moves still.
-    pub fn go(&mut self, to: f32, lasts: f32) -> (f32, bool) {
+    pub fn go(&mut self, to: f32, lasts: f32, curve: Bezier) -> (f32, bool) {
         if to != self.to {
-            *self = Self { from: self.now(lasts).0, to, since: Some(Instant::now()) };
+            *self = Self { from: self.now().0, to, since: Some(Instant::now()), lasts, curve };
         }
-        self.now(lasts)
+        self.now()
     }
 
-    fn now(&self, lasts: f32) -> (f32, bool) {
-        match self.since.map(|s| part(s, 0., lasts)) {
-            Some(t) if t < 1. => (self.from + (self.to - self.from) * curve(EASE, t), true),
+    fn now(&self) -> (f32, bool) {
+        match self.since.map(|s| part(s, 0., self.lasts)) {
+            Some(t) if t < 1. => (self.from + (self.to - self.from) * curve(self.curve, t), true),
             _ => (self.to, false),
         }
     }

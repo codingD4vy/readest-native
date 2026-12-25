@@ -27,7 +27,7 @@ icons! {
     "IoMdExpand" "IoPause" "IoPlay" "IoPlayCircle" "IoPlaySkipBack" "IoPlaySkipForward" "IoPhonePortraitOutline" "IoPhoneLandscapeOutline" "IoPricetag" "IoRemove"
     "IoSettingsSharp" "IoShareOutline" "IoShareSocialOutline" "IoSync" "IoText" "IoVolumeHigh" "IoVolumeMediumOutline"
     "LiaCloudDownloadAltSolid" "LiaCloudUploadAltSolid" "LiaHandPointerSolid" "LiaInfoCircleSolid" "LuBookA"
-    "LuBookPlus" "LuFolderPlus" "LuLibrary" "LuSparkles" "MdAdd" "MdAlarm" "MdArrowBack" "MdArrowBackIosNew"
+    "LuBookPlus" "LuFolderPlus" "LuLibrary" "LuSparkles" "MdAdd" "MdAlarm" "MdArrowBack" "MdArrowBackIosNew" "MdArrowUpward"
     "MdArrowDropDown" "MdBookmarkBorder" "MdCalendarMonth" "MdCallMerge" "MdCheck" "MdCheckCircle"
     "MdCheckCircleOutline" "MdChecklist" "MdChevronLeft" "MdChevronRight" "MdClose" "MdCloudDownload" "MdCloudSync"
     "MdCloudUpload" "MdCollectionsBookmark" "MdComment" "MdContentCopy" "MdContrast" "MdDataObject" "MdDelete"
