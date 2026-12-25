@@ -766,7 +766,7 @@ impl Readest {
         let to = move |by: f32| (((value + by) * places).round() / places).clamp(min, max);
         let turn = |name: &'static str, does: &'static str, by: f32, cx: &mut Context<Self>| {
             let (set, new) = (set.clone(), to(by));
-            let on = new != value;
+            let on = if by > 0. { value < max } else { value > min };
             round_in(t.text, name, 32., 16., does, t).when(!on, |b| b.opacity(0.5).cursor_default()).when(on, |b| {
                 b.on_click(cx.listener(move |this, _, _, cx| {
                     set(this, new, cx);

@@ -538,7 +538,7 @@ impl Readest {
 
     fn view_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, s) = (self.theme, &self.settings);
-        let low = px(6.);
+        let low = px(if self.slim { 4. } else { 6. });
         let mode = |label: &'static str, mode: &'static str, cx: &mut Context<Self>| {
             let on = s.library_view_mode == mode;
             self.pick(label, ui::check(on), cx, move |this, _, _| this.set(|s| s.library_view_mode = mode.into())).py(low)
@@ -552,7 +552,7 @@ impl Readest {
             .py(low)
         };
         let list = s.library_view_mode == "list";
-        let columns = self.columns(self.shelf_width(window));
+        let columns = s.library_columns;
         ui::menu(&t)
             .child(self.pick("Bookshelves", "", cx, |this, _, cx| this.open_bookshelves(cx)).min_h(px(44.)))
             .child(rule(&t))
@@ -560,7 +560,7 @@ impl Readest {
             .child(mode("Grid", "grid", cx))
             .child(mode("Masonry", "masonry", cx))
             .child(rule(&t))
-            .child(div().h_8().flex().items_center().pl(px(28.)).text_xs().text_color(t.tint(theme::hsla(0x9ca3af), 1.)).child("Columns"))
+            .child(div().h_8().flex().items_center().pl(px(12. + ui::big(16.))).text_size(px(if self.slim { 14. } else { 12. })).text_color(t.tint(theme::hsla(0x9ca3af), 1.)).child("Columns"))
             .child(
                 div()
                     .flex()
