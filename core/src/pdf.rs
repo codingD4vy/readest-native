@@ -10,7 +10,7 @@ use hayro::{
     RenderCache, RenderSettings,
     hayro_interpret::{
         BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image as PdfImage, ImageDrawProps, InterpreterCache,
-        InterpreterSettings, SoftMask, font::{Glyph, GlyphRun}, hayro_cmap::BfString, interpret_page, util::{RectExt, TransformExt},
+        InterpreterSettings, SoftMask, font::{Glyph, GlyphRun}, hayro_cmap::{BfString, WritingMode}, interpret_page, util::{RectExt, TransformExt},
     },
     hayro_syntax::{
         self, DecryptionError, LoadPdfError,
@@ -23,6 +23,9 @@ use hayro::{
 };
 use std::{cmp::Ordering, collections::HashMap, fs::File, ops::Range, path::Path, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
+
+mod text;
+pub use text::{By, Text};
 
 /// A part of a page on white.
 fn drawn<'a>(page: &'a Page<'a>, cache: &RenderCache<'a>, scale: f32, part: Part) -> Pixmap {
@@ -170,12 +173,12 @@ impl Pdf {
 
     pub fn text(&self, page: usize) -> Text {
         let Some((_, page)) = self.page(page) else { return Text::default() };
-        let (width, height) = page.render_dimensions();
-        let mut reader = TextReader::default();
-        let area = kurbo::Rect::new(0.0, 0.0, width.into(), height.into());
+        let view = page.intersected_crop_box().to_kurbo();
+        let mut reader = text::TextReader::new(page.initial_transform(true).to_kurbo(), view);
         let cache = InterpreterCache::new();
-        let mut context = Context::new(page.initial_transform(true).to_kurbo(), area, &cache, page.xref(), InterpreterSettings::default());
+        let mut context = Context::new(Affine::IDENTITY, view, &cache, page.xref(), InterpreterSettings::default());
         interpret_page(page, &mut context, &mut reader);
+        reader.flush();
         reader.text
     }
 
@@ -358,176 +361,6 @@ fn recolor(pixels: &mut [u8], paper: [u8; 3], ink: [u8; 3]) {
             p[c] = (to[c] + v - light).clamp(0, 255) as u8;
         }
     }
-}
-
-/// A letter, or a few that are one glyph: where in the text, and where on the page in points.
-struct Letter {
-    text: Range<usize>,
-    rect: Rect,
-    line: usize,
-}
-
-/// A page's text in the order it was written, which for nearly all books is reading order.
-#[derive(Default)]
-pub struct Text {
-    /// With a space where a gap shows one, and a line break after each line.
-    pub content: String,
-    letters: Vec<Letter>,
-}
-
-impl Text {
-    /// The letter at a point or, when dragging past the text, nearest to it: the nearest line first.
-    fn letter_near(&self, x: f32, y: f32) -> Option<usize> {
-        let outside = |v: f32, from: f32, size: f32| (from - v).max(v - from - size).max(0.0);
-        let far = |l: &Letter| (outside(y, l.rect.y, l.rect.height), outside(x, l.rect.x, l.rect.width));
-        (0..self.letters.len()).min_by(|&a, &b| {
-            let ((ay, ax), (by, bx)) = (far(&self.letters[a]), far(&self.letters[b]));
-            // Lines overlap a little; and in the next column a line may be as near.
-            (ay * 4.0 + ax).total_cmp(&(by * 4.0 + bx))
-        })
-    }
-
-    /// The gap between letters nearest to a point, as a place in `content`.
-    pub fn place_at(&self, x: f32, y: f32) -> Option<usize> {
-        let letter = &self.letters[self.letter_near(x, y)?];
-        let after = x > letter.rect.x + letter.rect.width / 2.0;
-        Some(if after { letter.text.end } else { letter.text.start })
-    }
-
-    /// The word at a point that is on it.
-    pub fn word_at(&self, x: f32, y: f32) -> Option<Range<usize>> {
-        let letter = &self.letters[self.letter_near(x, y)?];
-        let r = &letter.rect;
-        if x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height {
-            return None;
-        }
-        self.content.split_word_bound_indices()
-            .map(|(from, word)| (from..from + word.len(), word))
-            .find(|(range, word)| range.contains(&letter.text.start) && word.chars().any(char::is_alphanumeric))
-            .map(|(range, _)| range)
-    }
-
-    /// A box for each line of a range.
-    pub fn rects(&self, range: &Range<usize>) -> Vec<Rect> {
-        let mut out: Vec<(usize, Rect)> = Vec::new();
-        for l in self.letters.iter().filter(|l| l.text.start < range.end && l.text.end > range.start) {
-            match out.last_mut().filter(|(line, _)| *line == l.line) {
-                Some((_, r)) => {
-                    let (right, bottom) = ((r.x + r.width).max(l.rect.x + l.rect.width), (r.y + r.height).max(l.rect.y + l.rect.height));
-                    (r.x, r.y) = (r.x.min(l.rect.x), r.y.min(l.rect.y));
-                    (r.width, r.height) = (right - r.x, bottom - r.y);
-                }
-                None => out.push((l.line, l.rect)),
-            }
-        }
-        out.into_iter().map(|(_, r)| r).collect()
-    }
-
-    /// The text of a range on one line, words cut at line ends whole again.
-    pub fn text_of(&self, range: &Range<usize>) -> String {
-        let text = self.content.get(range.clone()).unwrap_or_default();
-        let mut out = String::new();
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let cut = out.ends_with(['-', '\u{ad}', '\u{2010}']) && line.starts_with(char::is_lowercase);
-            if cut {
-                out.pop();
-            } else if !out.is_empty() {
-                out.push(' ');
-            }
-            out += line;
-        }
-        out
-    }
-
-    /// Where a highlight's text is on the page. Programs space and hyphenate the same text
-    /// differently, so only the letters are compared, as Readest does (its pageTextAnchor.ts).
-    pub fn find(&self, text: &str) -> Option<Range<usize>> {
-        let letters = |s: &str| {
-            let mut out: Vec<(char, Range<usize>)> = Vec::new();
-            for (i, c) in s.char_indices() {
-                let skip = c.is_whitespace() || c.is_control() || "\u{ad}\u{2010}\u{2011}-*•‣⁃∙■○●◦".contains(c);
-                if !skip {
-                    out.extend(c.to_lowercase().map(|l| (l, i..i + c.len_utf8())));
-                }
-            }
-            out
-        };
-        let (page, wanted) = (letters(&self.content), letters(text));
-        if wanted.is_empty() || wanted.len() > page.len() {
-            return None;
-        }
-        let at = page.windows(wanted.len()).position(|w| w.iter().zip(&wanted).all(|(a, b)| a.0 == b.0))?;
-        Some(page[at].1.start..page[at + wanted.len() - 1].1.end)
-    }
-}
-
-/// Notes down letters where a page would have painted them.
-#[derive(Default)]
-struct TextReader {
-    text: Text,
-    line: usize,
-    /// Where the last letter ended, and how tall it was.
-    end: Option<(Point, f64)>,
-}
-
-impl TextReader {
-    fn letter(&mut self, text: &str, transform: Affine, advance: f64) {
-        // Glyphs are 1000 units to the em.
-        let corner = |x: f64, y: f64| transform * Point::new(x, y);
-        let (start, end) = (corner(0.0, 0.0), corner(advance, 0.0));
-        let height = (corner(0.0, 1000.0) - start).hypot();
-        if !(height > 0.0 && height.is_finite() && start.is_finite() && end.is_finite()) {
-            return;
-        }
-        if let Some((last, last_height)) = self.end {
-            // ponytail: a line runs left to right, level. Text turned on its side selects letter by letter.
-            let (gap, drop) = (start.x - last.x, (start.y - last.y).abs());
-            let em = height.max(last_height);
-            if drop > em * 0.5 || gap < -em || gap > em * 3.0 {
-                self.line += 1;
-                self.text.content.push('\n');
-            } else if gap > em * 0.18 && !self.text.content.ends_with(' ') && !text.starts_with(' ') {
-                self.text.content.push(' ');
-            }
-        }
-        self.end = Some((end, height));
-        let from = self.text.content.len();
-        self.text.content += text;
-        // From a little under the line to the top of its tall letters.
-        let corners = [corner(0.0, -220.0), corner(advance, -220.0), corner(0.0, 780.0), corner(advance, 780.0)];
-        let least = |f: fn(&Point) -> f64| corners.iter().map(f).fold(f64::INFINITY, f64::min) as f32;
-        let most = |f: fn(&Point) -> f64| corners.iter().map(f).fold(f64::NEG_INFINITY, f64::max) as f32;
-        let (x, y) = (least(|p| p.x), least(|p| p.y));
-        let rect = Rect { x, y, width: most(|p| p.x) - x, height: most(|p| p.y) - y };
-        self.text.letters.push(Letter { text: from..self.text.content.len(), rect, line: self.line });
-    }
-}
-
-impl<'a> Device<'a> for TextReader {
-    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
-        for glyph in run.glyphs() {
-            let text = match glyph.as_unicode() {
-                Some(BfString::Char(c)) => c.to_string(),
-                Some(BfString::String(s)) => s,
-                None => continue,
-            };
-            let text: String = text.chars().filter(|c| !c.is_control()).collect();
-            if text.is_empty() {
-                continue;
-            }
-            let advance = match &**glyph {
-                Glyph::Outline(g) => g.advance_width(),
-                Glyph::Type3(g) => g.advance_width(),
-            };
-            self.letter(&text, props.transform * glyph.transform(), advance.unwrap_or(500.0).into());
-        }
-    }
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
-    fn draw_image(&mut self, _: PdfImage<'a, '_>, _: ImageDrawProps<'a>) {}
-    fn push_clip_path(&mut self, _: &ClipPath) {}
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode, _: bool, _: bool) {}
-    fn pop_clip(&mut self) {}
-    fn pop_transparency_group(&mut self) {}
 }
 
 /// Notes down where a page's pictures are.
