@@ -62,13 +62,20 @@ pub struct Pass {
     pub shelf: Option<Was>,
     /// The book that leaves is still read aloud.
     pub plays: bool,
+    /// The book comes out of its cover.
+    pub grows: Option<crate::flights::Grows>,
     /// From the first frame on, so that none of it is missed.
     begun: Option<Moment>,
 }
 
 impl Pass {
     pub fn new(book: Option<Reader>) -> Self {
-        Self { book, shelf: None, plays: false, begun: None }
+        Self { book, shelf: None, plays: false, grows: None, begun: None }
+    }
+
+    /// Into a book, out of its cover if that is seen.
+    pub fn out_of(grows: Option<crate::flights::Grows>) -> Self {
+        Self { grows, ..Self::new(None) }
     }
 
     pub fn from_playing() -> Self {

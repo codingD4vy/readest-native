@@ -10,7 +10,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, ScrollHandle, Styled, Window, canvas, div, fill, hsla, point, prelude::*, px
 };
-use readest_core::{bookshelves::Definition, shelf::{Item, Section}};
+use readest_core::{bookshelves::{Definition, item_id}, shelf::{Item, Section}};
 use std::ops::Range;
 
 /// How a shelf shows its covers.
@@ -244,6 +244,12 @@ impl Readest {
         let low = if inert { 0. } else { self.floats(cx) };
         let at = at - low;
         let (above, below) = if went == 0. { (200., 200.) } else if went > 0. { (0., 600.) } else { (600., 0.) };
+        // ponytail: a shelf in an order by hand has its own way to move what is put down (`Standing`), and moves nothing else.
+        let flights = if inert { None } else { self.shelf.fly(rows.as_ptr() as usize, f32::from(scroll.offset().y), self.menu.is_some() || self.dialog.is_some()) };
+        let flies = |s: &Section, i: usize, el: AnyElement| match flights.as_ref().filter(|_| !s.by_hand) {
+            Some(f) => crate::flights::flies(f, format!("{}/{}/{}", self.shelf.opened(), s.shelf.id, item_id(&s.items[i], &s.group_by)), scroll.clone(), el),
+            None => el,
+        };
         let seen = rows.iter().filter(|r| r.top + r.height > at - above && r.top < at + high + below);
         let shown: Vec<_> = seen.map(|row| {
             let s = &sections[row.section];
@@ -257,17 +263,17 @@ impl Readest {
                 }
                 Line::Carousel => self.render_carousel(s, on, cell, row.height, cx).into_any_element(),
                 Line::Tiles(range, add) => {
-                    let tiles: Vec<_> = range.clone().map(|i| self.render_cell(s, i, on, Some(cell), cx)).collect();
+                    let tiles: Vec<_> = range.clone().map(|i| flies(s, i, self.render_cell(s, i, on, Some(cell), cx))).collect();
                     div().pl(px(side())).flex().children(tiles).when(*add, |el| el.child(self.render_add_tile(cell, cx))).into_any_element()
                 }
                 Line::Stacked(i, column) => {
                     let tile = match i {
-                        Some(i) => self.render_cell(s, *i, on, Some(cell), cx),
+                        Some(i) => flies(s, *i, self.render_cell(s, *i, on, Some(cell), cx)),
                         None => self.render_add_tile(cell, cx).into_any_element(),
                     };
                     div().absolute().top_0().left(px(side() + cell * *column as f32)).child(tile).into_any_element()
                 }
-                Line::Item(i) => self.render_cell(s, *i, on, None, cx),
+                Line::Item(i) => flies(s, *i, self.render_cell(s, *i, on, None, cx)),
             };
             div().absolute().left_0().w_full().top(px(row.top + low)).h(px(row.height)).child(inside)
         }).collect();

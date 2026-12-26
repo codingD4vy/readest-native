@@ -20,6 +20,7 @@ mod dialogs;
 mod drawing;
 mod field;
 mod find;
+mod flights;
 mod groups;
 mod handles;
 mod integrations;
@@ -654,7 +655,8 @@ impl Readest {
             Ok(mut reader) => {
                 reader.notebook.open = self.settings.is_notebook_pinned && !self.slim;
                 self.reader = Some(reader);
-                self.pass = Some(motion::Pass::new(None));
+                let grows = self.reader.as_ref().and_then(|r| self.shelf.grows(&r.book));
+                self.pass = Some(motion::Pass::out_of(grows));
                 self.go_to_spot();
                 let hash = Some(hash.to_owned());
                 let rests = self.side_rests();
@@ -680,10 +682,12 @@ impl Readest {
             self.save_notebook();
             self.stop_playing();
             self.playing = self.reader.take();
-            self.pass = Some(motion::Pass::from_playing());
+            let back = self.playing.as_ref().is_some_and(|r| self.shelf.takes_back(&r.book.hash));
+            self.pass = (!back).then(motion::Pass::from_playing);
         } else if let Some(reader) = self.end_book() {
             // It is only seen to leave.
-            self.pass = Some(motion::Pass::new(Some(reader)));
+            let back = self.shelf.takes_back(&reader.book.hash);
+            self.pass = (!back).then(|| motion::Pass::new(Some(reader)));
         } else {
             return;
         }
@@ -905,18 +909,24 @@ pub fn drags_window<E: InteractiveElement>(bar: E) -> E {
 impl Readest {
     /// The shelf or the open book; for a moment both, on the way from one to the other.
     fn render_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let ready = self.reader.as_ref().is_some_and(|r| r.page.is_some());
+        let now = |p: &mut motion::Pass| match &mut p.grows { Some(g) => g.now(ready), None => p.now() };
+        let pass = self.pass.take().filter(|_| !self.theme.eink).and_then(|mut p| { let now = now(&mut p)?; Some((p, now)) });
+        self.shelf.flights.borrow_mut().rests = pass.is_some();
+        let out = pass.as_ref().and_then(|p| p.0.grows.as_ref()).map(|g| g.way());
         let mut render = |this: &mut Self| {
             // The shelf and the books may have a theme each.
             this.theme = Theme::of(&this.settings, this.reader.is_some(), window);
             if this.reader.is_some() {
-                this.render_reader(window, cx).into_any_element()
+                let page = this.render_reader(window, cx).into_any_element();
+                if motion::redux().is_some() { this.out_of_cover(page, out.clone()) } else { page }
             } else if this.browser.is_some() {
                 this.render_browser(window, cx)
             } else {
                 this.render_shelf(window, cx).into_any_element()
             }
         };
-        let Some((mut pass, shows)) = self.pass.take().filter(|_| !self.theme.eink).and_then(|mut p| { let now = p.now()?; Some((p, now)) }) else {
+        let Some((mut pass, shows)) = pass else {
             return render(self);
         };
         let new = render(self);
@@ -930,9 +940,14 @@ impl Readest {
         trade(self);
         let old = render(self);
         trade(self);
-        self.pass = Some(pass);
         window.request_animation_frame();
         let place = |screen| div().absolute().inset_0().child(screen);
+        if let Some(grows) = &pass.grows {
+            let screen = div().size_full().relative().child(place(old).id("was")).child(place(new).occlude()).child(self.growing_cover(grows));
+            self.pass = Some(pass);
+            return screen.into_any_element();
+        }
+        self.pass = Some(pass);
         div().size_full().relative().child(place(old).id("was")).child(place(new).opacity(shows).occlude()).into_any_element()
     }
 

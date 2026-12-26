@@ -97,6 +97,8 @@ pub struct Shelf {
     sorting: Option<Sorting>,
     pub carry: Option<Carry>,
     pub places: std::rc::Rc<std::cell::RefCell<Places>>,
+    pub flights: Rc<std::cell::RefCell<crate::flights::Flights>>,
+    pub faces: Rc<std::cell::RefCell<crate::flights::Faces>>,
     /// How covers look off the shelves: as on the default one.
     pub look: Look,
     /// How many lines titles take, in letters and a width of these sizes.
@@ -146,7 +148,7 @@ impl Shelf {
         Self {
             search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: Covers::default(), rows: Default::default(), letters: Default::default(), shapes: Default::default(), count: 0, shown: 0,
             scroll: ScrollHandle::new(), at: Default::default(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
-            pace: Default::default(), timed: false, sorting: None, carry: None, places: Default::default(),
+            pace: Default::default(), timed: false, sorting: None, carry: None, places: Default::default(), flights: Default::default(), faces: Default::default(),
         }
     }
 
@@ -1241,6 +1243,7 @@ impl Readest {
         let own = if loose { place } else { picture };
         let t = self.theme;
         let face = self.face(book, picture, round, look);
+        let face = if look.inside || small { face } else { self.shelf.marks_face(&book.hash, face) };
         let cover = div()
             .relative()
             .flex_none()

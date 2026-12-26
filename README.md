@@ -71,7 +71,7 @@ Settings, Mods has what Readest doesn't: all of it is off until you turn it on, 
 - Clean Read Aloud: page numbers, the headers and footers that come again on each page, the numbers of notes and the footnotes aren't read, and a sentence that goes over to the next page is read whole. A PDF doesn't say what is what: it is told by where a line stands, how large it is, and what the four pages before and after have in the same place. In EPUBs it goes by what the book says of its parts, and finds the page numbers and headers that were left between paragraphs.
 - Material You: Android's colors, shapes, switches, sliders and lists, in the color of the wallpaper, of the open book's cover, or of the theme. The colors are made as Material's own library makes them. It and glass take turns.
 - Liquid Glass: menus, dialogs, bars and buttons are glass that bends, blurs and lights what is behind it, and bars float over the page and the books, with a switch for each, and how tinted and how blurred it is. The optics are Morphe's for YouTube (GPL-3.0, `licenses/MORPHE-NOTICE.txt`). On Windows it only lets through what is behind it.
-- Animations Redux: menus grow out of what was pressed, dialogs, panels, tabs and switches move on springs that can be turned back halfway. Nothing waits for it, and nothing moves if the system is set to reduce motion, or on E-Ink.
+- Animations Redux: menus grow out of what was pressed, dialogs, panels, tabs and switches move on springs that can be turned back halfway; books fly to their places when the shelf is sorted, narrowed down or resized, and a cover grows into its book, which goes back into it. Nothing waits for it, and nothing moves if the system is set to reduce motion, or on E-Ink.
 
 ## Compatibility with Readest
 

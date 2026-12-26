@@ -276,7 +276,7 @@ impl Readest {
             MODS.set(Some(new));
         });
         let kept = self.kept(format!("{:.2}×", m.animation_speed), speed, cx);
-        let mut moves = vec![self.mod_switch("Animations Redux", "Springy menus, dialogs and panels", m.animations, cx, |m, on| m.animations = on)];
+        let mut moves = vec![self.mod_switch("Animations Redux", "Springy menus, dialogs and panels, and books that move", m.animations, cx, |m, on| m.animations = on)];
         if m.animations {
             moves.push(ui::row("Animation Speed", kept));
         }
