@@ -34,6 +34,11 @@ impl Dom<'_> {
         }
     }
 
+    /// Whether it is a mark that a note is told by: small and above the line, or a link.
+    pub fn is_marker(self, n: NodeId) -> bool {
+        MARKER.is_match(self.text(n).trim()) && (self.raised(n) || self.is(n, &["a"]) && self.attr(n, "href").is_some_and(|h| h.contains('#')))
+    }
+
     fn leads_back(self, a: NodeId) -> bool {
         self.declared(a, &["backlink"])
             || self.has(a, "class", &["backlink", "footnote-backref", "reversefootnote"])

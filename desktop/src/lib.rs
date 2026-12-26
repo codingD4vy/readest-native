@@ -1042,6 +1042,14 @@ impl Render for Readest {
             .id("app")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            // A phone's Back first lowers the keyboard, and does no more than that.
+            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                if phone() && e.keystroke.key == "escape" && !this.focus.is_focused(window) && device::types() {
+                    this.focus.focus(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .capture_any_mouse_down(cx.listener(Self::mouse_key))
             .when(self.lock.is_none(), |el| el.on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| this.add_all(files.paths().to_vec(), false, window, cx))))
             .relative()

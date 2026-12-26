@@ -1,7 +1,8 @@
 //! What of a book is read aloud, sentence by sentence, as Readest cuts it (foliate-js's tts.js and
 //! its own nodeFilter.ts).
 
-use crate::{cfi::Place, dom::Dom, pdf::Text, section::Section};
+use super::skips::{self, Skips};
+use crate::{cfi::Place, dom::Dom, pdf::{Text, furniture::Cuts}, section::Section};
 use blitz_dom::{NodeId, node::NodeData};
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
@@ -18,6 +19,15 @@ const BLOCKS: &[&str] = &[
 pub enum At {
     Epub(Place),
     Pdf(usize),
+}
+
+impl At {
+    fn on(self, by: usize) -> Self {
+        match self {
+            Self::Epub(place) => Self::Epub(Place { offset: place.offset + by, ..place }),
+            Self::Pdf(at) => Self::Pdf(at + by),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +48,8 @@ pub struct Line {
     pub text: String,
     pub lang: String,
     pieces: Vec<Piece>,
+    /// From here on it is of the next section: a sentence that goes over to a PDF's next page.
+    over: usize,
 }
 
 impl Line {
@@ -46,15 +58,43 @@ impl Line {
         self.text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
+    /// The section a place in its text is of.
+    pub fn section_at(&self, at: usize) -> usize {
+        self.section + usize::from(at >= self.over && self.over < self.text.len())
+    }
+
+    /// What of its text is on the page that this place in it is on, if it is on two.
+    pub fn side(&self, at: usize) -> Option<Range<usize>> {
+        (self.over < self.text.len()).then(|| if at < self.over { 0..self.over } else { self.over..self.text.len() })
+    }
+
+    /// The stretches of a PDF's page a part of its text is made of, without what is left out between them.
+    pub fn stretches(&self, part: Range<usize>) -> Vec<Range<usize>> {
+        let part = self.within(part);
+        let mut out: Vec<Range<usize>> = Vec::new();
+        for p in self.pieces.iter().filter(|p| p.from < part.end && p.from + p.len > part.start) {
+            let At::Pdf(at) = p.at else { continue };
+            let (from, to) = (at + part.start.saturating_sub(p.from), at + (part.end - p.from).min(p.len));
+            // A line's break, a hyphen or a note's mark is no gap.
+            match out.last_mut().filter(|l| from >= l.end && from - l.end < 8) {
+                Some(last) => last.end = to,
+                None => out.push(from..to),
+            }
+        }
+        out
+    }
+
+    /// A part of its text, as far as that is on one page.
+    fn within(&self, part: Range<usize>) -> Range<usize> {
+        if part.start < self.over { part.start..part.end.min(self.over) } else { part }
+    }
+
     /// Where a part of its text begins and ends in the book.
     pub fn places(&self, part: Range<usize>) -> Option<(At, At)> {
+        let part = self.within(part);
         let first = self.pieces.iter().find(|p| p.from + p.len > part.start)?;
         let last = self.pieces.iter().rev().find(|p| p.from < part.end)?;
-        let on = |p: &Piece, by: usize| match p.at {
-            At::Epub(place) => At::Epub(Place { offset: place.offset + by, ..place }),
-            At::Pdf(at) => At::Pdf(at + by),
-        };
-        Some((on(first, part.start.saturating_sub(first.from)), on(last, (part.end - last.from).min(last.len))))
+        Some((first.at.on(part.start.saturating_sub(first.from)), last.at.on((part.end - last.from).min(last.len))))
     }
 
     pub fn whole(&self) -> Option<(At, At)> {
@@ -75,6 +115,32 @@ impl Gathered {
         self.text.extend(text.chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }));
     }
 
+    /// The rest of what was cut in two.
+    fn join(&mut self, rest: Self) {
+        self.text.truncate(self.text.trim_end().len());
+        if !self.unhyphened(&rest.text) {
+            self.text.push(' ');
+        }
+        let (by, start) = (self.text.len(), rest.text.trim_start());
+        let lead = rest.text.len() - start.len();
+        self.pieces.extend(rest.pieces.iter().filter(|p| p.from + p.len > lead).map(|p| {
+            let skip = lead.saturating_sub(p.from);
+            Piece { at: p.at.on(skip), from: p.from + skip - lead + by, len: p.len - skip }
+        }));
+        self.text += start;
+    }
+
+    /// Takes the hyphen off the end of a word that goes on. False if there is none.
+    fn unhyphened(&mut self, rest: &str) -> bool {
+        let cut = self.text.ends_with(['-', '\u{ad}', '\u{2010}']) && rest.trim_start().starts_with(char::is_lowercase);
+        if cut {
+            self.text.pop();
+        }
+        let end = self.text.len();
+        self.pieces.retain_mut(|p| { p.len = p.len.min(end.saturating_sub(p.from)); p.len > 0 });
+        cut
+    }
+
     /// The sentences in it. Of a book's paragraph each has that as its block, of a PDF each is one.
     fn lines(&self, section: usize, block: &mut usize, each: bool, lang: &str, out: &mut Vec<Line>) {
         let before = out.len();
@@ -88,14 +154,10 @@ impl Gathered {
             let to = from + text.len();
             let pieces = self.pieces.iter().filter(|p| p.from < to && p.from + p.len > from).map(|p| {
                 let skip = from.saturating_sub(p.from);
-                let at = match p.at {
-                    At::Epub(place) => At::Epub(Place { offset: place.offset + skip, ..place }),
-                    At::Pdf(at) => At::Pdf(at + skip),
-                };
                 let start = p.from + skip;
-                Piece { at, from: start - from, len: (p.from + p.len).min(to) - start }
+                Piece { at: p.at.on(skip), from: start - from, len: (p.from + p.len).min(to) - start }
             });
-            out.push(Line { section, block: *block, text: text.to_owned(), lang: language_of(text, lang), pieces: pieces.collect() });
+            out.push(Line { section, block: *block, text: text.to_owned(), lang: language_of(text, lang), pieces: pieces.collect(), over: text.len() });
             *block += each as usize;
         }
         *block += (!each && out.len() > before) as usize;
@@ -177,19 +239,21 @@ fn tidy(lang: &str) -> Option<String> {
 
 struct Walk<'a> {
     dom: Dom<'a>,
-    section: usize,
     book: Option<String>,
+    skips: Skips,
     now: Gathered,
     /// Of the text gathered now.
     lang: String,
-    block: usize,
-    out: Vec<Line>,
+    /// The paragraphs, and what language each is in.
+    out: Vec<(Gathered, String)>,
 }
 
 impl Walk<'_> {
     fn end_block(&mut self) {
         let now = std::mem::take(&mut self.now);
-        now.lines(self.section, &mut self.block, false, &self.lang, &mut self.out);
+        if !now.text.trim().is_empty() {
+            self.out.push((now, self.lang.clone()));
+        }
     }
 
     /// Notes and their marks, and what is no text.
@@ -201,6 +265,18 @@ impl Walk<'_> {
             || dom.is(n, &["aside"]) && dom.has(n, "epub:type", &["footnote", "endnote", "note", "rearnote"])
             || dom.is(n, &["a"]) && MARK[0].is_match(&dom.text(n))
             || dom.is(n, &["sup"]) && MARK[1].is_match(&dom.text(n))
+            || self.skips != Skips::default() && self.skips_more(n)
+    }
+
+    /// And what the reader wants to have skipped, which Readest reads.
+    fn skips_more(&self, n: NodeId) -> bool {
+        let (dom, skips) = (self.dom, self.skips);
+        let named = |of: &Regex| dom.attr(n, "class").is_some_and(|c| c.split_whitespace().any(|c| of.is_match(c)));
+        static PAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:page|pg)[-_]?(?:n(?:um(?:ber)?|o)?|break)s?$|^folio$|^running-?head(?:er)?$").unwrap());
+        static NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:foot|end|rear)-?_?notes?(?:[-_]?(?:text|body|content|list|block|item|section|para))?\d*$").unwrap());
+        skips.furniture && (dom.declared(n, &["pagebreak"]) || named(&PAGE) && dom.text(n).chars().count() < 60)
+            || skips.marks && !dom.is(n, BLOCKS) && dom.text(n).chars().count() < 12 && (dom.declared(n, &["noteref"]) || dom.is_marker(n))
+            || skips.notes && (dom.declared(n, &["footnote", "footnotes", "endnote", "endnotes", "rearnote", "rearnotes"]) || dom.is(n, BLOCKS) && named(&NOTE))
     }
 
     fn walk(&mut self, n: NodeId, lang: &str) {
@@ -211,7 +287,13 @@ impl Walk<'_> {
                 if self.now.text.trim().is_empty() {
                     self.lang = lang.to_owned();
                 }
-                self.now.add(&t.content, At::Epub(Place { node: n, offset: 0 }));
+                let mut from = 0;
+                for mark in self.skips.marks.then(|| skips::marks_in(&t.content)).into_iter().flatten().chain([t.content.len()..0]) {
+                    if mark.start > from {
+                        self.now.add(&t.content[from..mark.start], At::Epub(Place { node: n, offset: from }));
+                    }
+                    from = mark.end;
+                }
             }
             return;
         }
@@ -238,33 +320,93 @@ impl Walk<'_> {
 
 impl Section {
     /// The sentences of a chapter, in order.
-    pub fn lines(&self, book: Option<&str>) -> Vec<Line> {
-        let book = book.and_then(tidy);
-        let lang = book.clone().unwrap_or_else(|| "en".into());
-        let mut walk = Walk { dom: self.dom(), section: self.index, book, now: Gathered::default(), lang: lang.clone(), block: 0, out: Vec::new() };
+    pub fn lines(&self, book: Option<&str>, skips: Skips) -> Vec<Line> {
+        let of = book.and_then(tidy);
+        let lang = of.clone().unwrap_or_else(|| "en".into());
+        let mut walk = Walk { dom: self.dom(), book: of, skips, now: Gathered::default(), lang: lang.clone(), out: Vec::new() };
         walk.walk(self.dom().0.root_element().id, &lang);
         walk.end_block();
-        walk.out
+        let mut blocks = walk.out;
+        if skips.furniture {
+            let left = skips::left_over(&blocks.iter().map(|b| b.0.text.trim()).collect::<Vec<_>>());
+            let mut whole: Vec<(Gathered, String)> = Vec::new();
+            let mut gone = false;
+            for (block, left) in blocks.into_iter().zip(left) {
+                match whole.last_mut() {
+                    _ if left => gone = true,
+                    // The sentence it stood in is whole again.
+                    Some(last) if std::mem::take(&mut gone) && skips::is_cut(&last.0.text) && skips::goes_on(&block.0.text) => last.0.join(block.0),
+                    _ => whole.push(block),
+                }
+            }
+            blocks = whole;
+        }
+        let (mut out, mut count) = (Vec::new(), 0);
+        blocks.iter().for_each(|(text, lang)| text.lines(self.index, &mut count, false, lang, &mut out));
+        // A chapter that is all notes was opened to be read.
+        if out.is_empty() && skips.notes { self.lines(book, Skips { notes: false, ..skips }) } else { out }
     }
 }
 
 /// The sentences of a PDF's page. Words cut at the end of a line are whole again.
-pub fn lines_of_page(page: usize, text: &Text, lang: Option<&str>) -> Vec<Line> {
-    let mut all = Gathered::default();
-    let mut at = 0;
+pub fn lines_of_page(page: usize, text: &Text, lang: Option<&str>, cuts: &Cuts) -> Vec<Line> {
+    let lang = lang.and_then(tidy).unwrap_or_else(|| "en".into());
+    // What is read of each line, and where that is in the page's text.
+    let (mut lines, mut at): (Vec<Vec<Range<usize>>>, usize) = (Vec::new(), 0);
+    let mut out = cuts.out.iter().peekable();
     for line in text.content.split_inclusive('\n') {
-        let (words, next) = (line.trim_end_matches('\n'), &text.content[at + line.len()..]);
-        let cut = words.ends_with(['-', '\u{ad}', '\u{2010}']) && next.starts_with(char::is_lowercase);
-        let kept = if cut { &words[..words.len() - words.chars().next_back().map_or(0, char::len_utf8)] } else { words };
-        all.add(kept, At::Pdf(at));
-        if !cut {
+        let (mut from, end) = (at, at + line.trim_end_matches('\n').len());
+        at += line.len();
+        let mut kept = Vec::new();
+        while let Some(gone) = out.next_if(|r| r.start < end) {
+            if gone.start > from {
+                kept.push(from..gone.start);
+            }
+            from = from.max(gone.end);
+        }
+        if from < end {
+            kept.push(from..end);
+        }
+        if !kept.is_empty() {
+            lines.push(kept);
+        }
+    }
+    let (mut found, mut block, mut all) = (Vec::new(), 0, Gathered::default());
+    for (i, line) in lines.iter().enumerate() {
+        let start = line[0].start;
+        if cuts.breaks.contains(&start) {
+            std::mem::take(&mut all).lines(page, &mut block, true, &lang, &mut found);
+        }
+        if cuts.glued.contains(&start) {
+            all.text.truncate(all.text.trim_end().len());
+        }
+        line.iter().for_each(|r| all.add(&text.content[r.clone()], At::Pdf(r.start)));
+        if !lines.get(i + 1).is_some_and(|next| all.unhyphened(&text.content[next[0].clone()])) {
             all.text.push(' ');
         }
-        at += line.len();
     }
-    let (mut out, lang) = (Vec::new(), lang.and_then(tidy).unwrap_or_else(|| "en".into()));
-    all.lines(page, &mut 0, true, &lang, &mut out);
-    out
+    all.lines(page, &mut block, true, &lang, &mut found);
+    found
+}
+
+/// The sentences of a PDF's page, where one that goes over to the next page is whole on the page it begins on.
+pub fn across(before: Option<Vec<Line>>, mut lines: Vec<Line>, after: Option<Vec<Line>>) -> Vec<Line> {
+    // The next page keeps its own if that is all it has, or nothing would lead on from it.
+    let goes_over = |a: &[Line], b: &[Line]| {
+        let (Some(a), Some(b), true) = (a.last(), b.first(), b.len() > 1) else { return false };
+        // A name may follow; after a few words alone, like a title's, it hardly does.
+        skips::is_cut(&a.text) && (skips::goes_on(&b.text) || a.text.len() > 60) || goes_on(&a.text, &b.text, &a.lang)
+    };
+    let first = before.is_some_and(|b| goes_over(&b, &lines)) as usize;
+    if let Some(rest) = after.filter(|a| goes_over(&lines, a)).and_then(|a| a.into_iter().next()) {
+        let last = lines.last_mut().expect("it goes over");
+        let mut all = Gathered { text: std::mem::take(&mut last.text), pieces: std::mem::take(&mut last.pieces) };
+        let count = all.pieces.len();
+        all.join(Gathered { text: rest.text, pieces: rest.pieces });
+        last.over = all.pieces.get(count).map_or(all.text.len(), |p| p.from);
+        (last.text, last.pieces) = (all.text, all.pieces);
+    }
+    lines.split_off(first)
 }
 
 #[cfg(test)]

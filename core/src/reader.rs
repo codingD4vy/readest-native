@@ -509,7 +509,8 @@ struct Reader<'a, P> {
     fonts: FontContext,
     style: PageStyle,
     /// What pages are made by: they are made again only when it changes.
-    look: String,
+    /// What the pages are laid out by, and what only colors them.
+    look: (String, String),
     sections: HashMap<usize, Section>,
     pictures: HashMap<At, Painted<P>>,
     /// What of a PDF's pages is not margin, where those are trimmed.
@@ -545,6 +546,7 @@ struct Reader<'a, P> {
     spoken: Option<Part>,
     /// Up to where it has been read aloud, where the rest is hidden.
     heard_to: Option<(usize, crate::speech::text::At)>,
+    skips: crate::speech::skips::Skips,
     aloud: Option<aloud::Reading>,
     alone: alone::State,
     timed: timed::Timed,
@@ -583,7 +585,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
+            run: None, moving: false, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -896,7 +898,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.noted()
             }
             Ask::Reload => {
-                self.look.clear();
+                self.look.0.clear();
                 self.restyle(self.style.clone())
             }
             Ask::Draw(dots, marker, color, width) => self.draw(dots, marker, color, width),
@@ -937,7 +939,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
     }
 
-    fn look(doc: &Doc, style: &PageStyle) -> String {
+    fn look(doc: &Doc, style: &PageStyle) -> (String, String) {
         let s = &style.settings;
         match doc {
             Doc::Epub(_) => {
@@ -946,12 +948,14 @@ impl<'a, P: Clone> Reader<'a, P> {
                 // What its pictures are drawn with is in no sheet.
                 let colors = (style.paper, style.ink, s.invert_img_color_in_dark, s.override_color, s.transparent_image_background, s.remove_blank_lines, &s.ignore_publisher_fonts);
                 let rules: Vec<_> = s.proofread_rules.iter().filter(|r| r.enabled && !r.only_for_tts).collect();
-                format!("{g:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size)
+                (format!("{g:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size), String::new())
             }
-            Doc::Pdf { .. } => format!(
-                "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {:?}",
-                s.writing_mode, s.split_wide_pages, s.scrolled_direction, s.trim_p_d_f_margins, s.trim_comic_margins, s.contrast, s.webtoon_mode, style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
-                (s.apply_theme_to_p_d_f.then_some((style.paper, style.ink)), style.dark && s.invert_img_color_in_dark),
+            Doc::Pdf { .. } => (
+                format!(
+                    "{} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                    s.writing_mode, s.split_wide_pages, s.scrolled_direction, s.trim_p_d_f_margins, s.trim_comic_margins, s.webtoon_mode, style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
+                ),
+                format!("{} {:?}", s.contrast, (s.apply_theme_to_p_d_f.then_some((style.paper, style.ink)), style.dark && s.invert_img_color_in_dark)),
             ),
         }
     }
@@ -964,7 +968,13 @@ impl<'a, P: Clone> Reader<'a, P> {
             self.over_page = None;
             return self.show();
         }
+        let moves = self.look.0 != look.0;
         self.look = look;
+        if !moves {
+            // The page stays as it is.
+            self.paint_anew();
+            return self.show();
+        }
         self.looked_at = None;
         self.fonts = fonts::of(&self.style.settings);
         self.screens = Default::default();
@@ -1017,7 +1027,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn text(&mut self, page: usize) -> &Text {
         let Doc::Pdf { pdf, texts, .. } = &mut self.doc else { unreachable!("only PDFs have a page's text") };
         if texts.len() > 32 {
-            texts.retain(|&i, _| i.abs_diff(page) < 8);
+            texts.retain(|&i, _| i.abs_diff(page) < 12);
         }
         texts.entry(page).or_insert_with(|| pdf.text(page))
     }
@@ -2089,10 +2099,10 @@ impl<'a, P: Clone> Reader<'a, P> {
             let mut rects = match part {
                 Part::Epub(section, a, b) if *section == i => self.section(i)?.shown(tile, *a, *b, lit),
                 Part::Pdf(page, range) if *page == i => self.text(i).rects(range),
-                Part::Pages(parts) => match parts.iter().find(|p| p.0 == i) {
-                    Some((_, range)) => self.text(i).rects(range),
-                    None => continue,
-                },
+                Part::Pages(parts) => {
+                    let text = parts.iter().any(|p| p.0 == i).then(|| self.text(i));
+                    text.map(|text| parts.iter().filter(|p| p.0 == i).flat_map(|p| text.rects(&p.1)).collect()).unwrap_or_default()
+                }
                 _ => continue,
             };
             if self.flows() && tile > 0 && k > 0 {

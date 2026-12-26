@@ -2,8 +2,8 @@
 //! page after it.
 
 use super::*;
-use crate::speech::{Pace, Say, player::{Open as Device, Player}, text::{At as In, Line, lines_of_page}};
-
+use crate::pdf::furniture::{AROUND, Sheet, cuts};
+use crate::speech::{Pace, Say, player::{Open as Device, Player}, skips::Skips, text::{At as In, Line, across, lines_of_page}};
 
 /// How often it looks where the voice is.
 pub(super) const LOOK: Duration = Duration::from_millis(30);
@@ -22,6 +22,7 @@ pub struct Voicing {
     pub hides: bool,
     /// From what is selected, not from the page's first sentence.
     pub selection: bool,
+    pub skips: Skips,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -115,9 +116,14 @@ impl Reading {
 
     fn part(&self, line: usize, word: Option<Range<usize>>) -> Option<Part> {
         let l = self.lines.get(line)?;
-        match l.places(word.unwrap_or(0..l.text.len()))? {
-            (In::Epub(a), In::Epub(b)) => Some(Part::Epub(l.section, a, b)),
-            (In::Pdf(a), In::Pdf(b)) => Some(Part::Pdf(l.section, a..b)),
+        let of = word.unwrap_or(0..l.text.len());
+        let section = l.section_at(of.start);
+        match l.places(of.clone())? {
+            (In::Epub(a), In::Epub(b)) => Some(Part::Epub(section, a, b)),
+            (In::Pdf(a), In::Pdf(b)) => Some(match l.stretches(of) {
+                apart if apart.len() > 1 => Part::Pages(apart.into_iter().map(|r| (section, r)).collect()),
+                _ => Part::Pdf(section, a..b),
+            }),
             _ => None,
         }
     }
@@ -128,9 +134,21 @@ impl<P: Clone> Reader<'_, P> {
         let lines = match &self.doc {
             Doc::Epub(book) => {
                 let lang = book.metadata.languages.first().cloned();
-                self.section(section)?.lines(lang.as_deref())
+                let skips = self.skips;
+                self.section(section)?.lines(lang.as_deref(), skips)
             }
-            Doc::Pdf { .. } => lines_of_page(section, self.text(section), None),
+            Doc::Pdf { .. } if self.skips == Skips::default() => lines_of_page(section, self.text(section), None, &Default::default()),
+            Doc::Pdf { pdf, .. } => {
+                // What is on this page and the ones beside it is told by those around them.
+                let (from, to) = (section.saturating_sub(AROUND + 1), (section + AROUND + 2).min(pdf.pages()));
+                for page in from..to {
+                    self.text(page);
+                }
+                let Doc::Pdf { pdf, texts } = &self.doc else { unreachable!() };
+                let sheets: Vec<Sheet> = (from..to).map(|page| Sheet::of(page, pdf.size(page).1, &texts[&page])).collect();
+                let of = |page: usize| lines_of_page(page, &texts[&page], None, &cuts(page, &sheets, self.skips));
+                across(section.checked_sub(1).map(of), of(section), Some(section + 1).filter(|&p| p < to).map(of))
+            }
         };
         Ok(lines.into_iter().map(Arc::new).collect())
     }
@@ -241,7 +259,11 @@ impl<P: Clone> Reader<'_, P> {
                 let here = of(&r.lines[line]);
                 let first = if paragraph { r.lines[..line].iter().rposition(|l| of(l) != here).map_or(0, |i| i + 1) } else { line };
                 let last = if paragraph { r.lines[line..].iter().position(|l| of(l) != here).map_or(r.lines.len(), |i| line + i) - 1 } else { line };
-                let part = match (r.part(first, None), r.part(last, None)) {
+                let whole = |line| match r.part(line, None)? {
+                    Part::Pages(of) => Some(Part::Pdf(of[0].0, of[0].1.start..of[of.len() - 1].1.end)),
+                    part => Some(part),
+                };
+                let part = match (whole(first), whole(last)) {
                     (Some(Part::Epub(i, a, _)), Some(Part::Epub(_, _, b))) => Some(Part::Epub(i, a, b)),
                     (Some(Part::Pdf(i, a)), Some(Part::Pdf(_, b))) => Some(Part::Pdf(i, a.start..b.end)),
                     _ => None,
@@ -309,6 +331,7 @@ impl<P: Clone> Reader<'_, P> {
 
     fn start_reading(&mut self, v: Voicing) -> Result<()> {
         self.aloud = None;
+        self.skips = v.skips;
         self.alone.away = false;
         let from = match self.selected.clone().filter(|_| v.selection) {
             Some(Part::Epub(section, a, _)) => Some((section, In::Epub(a))),
@@ -393,8 +416,12 @@ impl<P: Clone> Reader<'_, P> {
             }
         }
         let moved = r.place != (self.at, self.over);
-        // A voice that tells its words has them marked, one that doesn't, the sentence.
-        let word = now.word.clone().filter(|_| r.by_word);
+        // A voice that tells its words has them marked, one that doesn't, the sentence; or what of that is on the page that is read.
+        let line = r.lines[now.line].clone();
+        let word = now.word.clone().filter(|_| r.by_word).or_else(|| line.side(now.word.as_ref().map_or_else(|| {
+            let lasts = r.player.lengths(now.line..now.line + 1)[0].0.max(0.1);
+            (line.text.len() as f32 * now.at / lasts) as usize
+        }, |w| w.start)));
         let seen = (now.line, word.clone());
         if r.seen.as_ref() != Some(&seen) || moved {
             let part = r.part(now.line, word.clone());
@@ -405,11 +432,12 @@ impl<P: Clone> Reader<'_, P> {
             }
             r.seen = Some(seen);
             // Before its first word is heard, all of a sentence is still to come.
-            let begins = r.by_word && word.is_none() && now.at < 0.5;
+            let begins = r.by_word && now.word.is_none() && now.at < 0.5;
             self.heard_to = r.part(now.line, word).filter(|_| r.hides).and_then(|part| Some(match part {
                 Part::Epub(section, a, b) => (section, In::Epub(if begins { a } else { b })),
                 Part::Pdf(page, range) => (page, In::Pdf(if begins { range.start } else { range.end })),
-                Part::Note(..) | Part::Pages(_) => return None,
+                Part::Pages(of) => (of[0].0, In::Pdf(if begins { of[0].1.start } else { of[of.len() - 1].1.end })),
+                Part::Note(..) => return None,
             }));
             self.spoken = part;
             if rects.is_empty() && r.follows && self.over_page.is_none() {
@@ -421,7 +449,6 @@ impl<P: Clone> Reader<'_, P> {
             r.place = (self.at, self.over);
         }
 
-        let line = r.lines[now.line].clone();
         self.listened(now.playing.then_some((now.line, &*line)))?;
         let quarter = |t: f32| (t * 4.0).floor() / 4.0;
         let left = r.until.map(|t| t.saturating_duration_since(Instant::now()).as_secs());
@@ -458,6 +485,7 @@ impl<P: Clone> Reader<'_, P> {
         match self.spoken.clone() {
             Some(Part::Epub(section, a, _)) => self.go_to_place(section, Some(a))?,
             Some(Part::Pdf(page, range)) => self.go_to_letters(page, &range)?,
+            Some(Part::Pages(of)) => self.go_to_letters(of[0].0, &of[0].1)?,
             _ => return Ok(()),
         }
         self.moved()

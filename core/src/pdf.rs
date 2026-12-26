@@ -24,6 +24,7 @@ use hayro::{
 use std::{cmp::Ordering, collections::{HashMap, HashSet}, fs::File, ops::Range, path::Path, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub mod furniture;
 mod layout;
 mod text;
 pub use hayro::kurbo::{PathEl, Point as At};

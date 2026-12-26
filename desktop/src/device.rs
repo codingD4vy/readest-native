@@ -40,6 +40,14 @@ static WORDS: LazyLock<(UnboundedSender<Word>, Mutex<Option<UnboundedReceiver<Wo
 /// What the phone was asked for last, so that it is asked only for what changes.
 static WANTED: Mutex<BTreeMap<&'static str, String>> = Mutex::new(BTreeMap::new());
 
+/// When the keyboard went down last.
+static LOWERED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether the keyboard is up, or was until Back was pressed: the phone lowers it before that is heard of here.
+pub fn types() -> bool {
+    AROUND.lock().unwrap().keyboard > px(0.) || LOWERED.lock().unwrap().is_some_and(|l| l.elapsed() < Duration::from_millis(600))
+}
+
 pub fn around() -> Around {
     let (a, larger) = (*AROUND.lock().unwrap(), crate::mods::mods().interface_size);
     let all = |e: Edges<Pixels>| e.map(|p| *p / larger);
@@ -141,6 +149,9 @@ fn told(what: String, value: String) {
     if what == "around" {
         let n: Vec<_> = value.split(' ').filter_map(|n| n.parse().ok().map(px)).collect();
         let &[left, top, right, bottom, status, first, last, under, keyboard, corner] = &n[..] else { return };
+        if keyboard == px(0.) && around().keyboard > px(0.) {
+            *LOWERED.lock().unwrap() = Some(Instant::now());
+        }
         *AROUND.lock().unwrap() = Around { cutout: Edges { top, right, bottom, left }, status, buttons: Edges { left: first, right: last, bottom: under, top: px(0.) }, keyboard, corner };
     }
     let _ = WORDS.0.unbounded_send((what, value));

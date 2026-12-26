@@ -355,7 +355,7 @@ impl Fade {
         self.now()
     }
 
-    fn now(&self) -> (f32, bool) {
+    pub fn now(&self) -> (f32, bool) {
         if let Some((at, _, moves)) = self.sprung() {
             return (if self.held < 1. { at } else { at.clamp(0., 1.) }, moves);
         }

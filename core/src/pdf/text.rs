@@ -18,10 +18,10 @@ pub(super) struct Piece {
     letters: Range<usize>,
     /// From along its line, and below it, to the page. In points.
     pub place: Affine,
-    size: f64,
+    pub size: f64,
     pub width: f64,
     stand_in: &'static StandIn,
-    line: usize,
+    pub line: usize,
     /// Of a tall bracket, which math fonts hang from the line, how far it goes up from there and down, in ems.
     ink: Option<(f64, f64)>,
 }

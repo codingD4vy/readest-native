@@ -920,7 +920,7 @@ fn voicing(asked: Arc<std::sync::Mutex<Vec<(String, String)>>>) -> Voicing {
     };
     Voicing {
         say: Arc::new(say), device: Box::new(device), pace: Pace { rate: 1.0, sentence_gap: 0.15, paragraph_gap: 0.3 },
-        voices: [("en".to_owned(), "en-GB-OliverNeural".to_owned())].into(), pause_after: false, by_word: true, hides: true, selection: false,
+        voices: [("en".to_owned(), "en-GB-OliverNeural".to_owned())].into(), pause_after: false, by_word: true, hides: true, selection: false, skips: Default::default(),
     }
 }
 
@@ -1027,6 +1027,86 @@ fn a_pdf_is_read_aloud() {
     ui.close();
     drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A PDF of these pages, each of lines with a size and a place, from its top left corner.
+fn printed(pages: &[Vec<(f32, f32, f32, String)>]) -> PathBuf {
+    let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_owned(), String::new(), "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>".to_owned()];
+    let mut kids = String::new();
+    for page in pages {
+        let text: String = page.iter().map(|(size, x, y, words)| format!("BT /F {size} Tf {x} {} Td ({}) Tj ET\n", 700.0 - y, words.replace('(', "\\(").replace(')', "\\)"))).collect();
+        kids += &format!("{} 0 R ", objects.len() + 1);
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 450 700] /Contents {} 0 R /Resources << /Font << /F 3 0 R >> >> >>", objects.len() + 2));
+        objects.push(format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()));
+    }
+    objects[1] = format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len());
+    let (mut out, mut places) = ("%PDF-1.4\n".to_owned(), Vec::new());
+    for (i, object) in objects.iter().enumerate() {
+        places.push(out.len());
+        out += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+    }
+    let start = out.len();
+    out += &format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    places.iter().for_each(|p| out += &format!("{p:010} 00000 n \n"));
+    out += &format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n", objects.len() + 1);
+    let path = library().0.join("printed.pdf");
+    std::fs::write(&path, out).unwrap();
+    path
+}
+
+#[test]
+fn only_the_text_is_read_aloud() {
+    use readest_core::speech::skips::Skips;
+    let heard = |path: &Path, skips: Skips| {
+        let (dir, mut shelf) = library();
+        let book = library::copy_in(&dir, path).unwrap();
+        let hash = book.hash.clone();
+        shelf.add(book);
+        let ui = open(&mut shelf, &hash, style());
+        ui.page();
+        let asked = Arc::default();
+        ui.0.send(Ask::Aloud(Aloud::Start(Box::new(Voicing { skips, ..voicing(Arc::clone(&asked)) })))).unwrap();
+        ui.until(|t| matches!(t, Tell::Aloud(None)).then_some(()));
+        ui.close();
+        drop(shelf);
+        std::fs::remove_dir_all(dir).unwrap();
+        // It asks for what comes next, sometimes for something once more.
+        let mut asked: Vec<String> = std::mem::take(&mut *asked.lock().unwrap()).into_iter().map(|a| a.0).collect();
+        let mut seen = std::collections::HashSet::new();
+        asked.retain(|a| seen.insert(a.clone()));
+        asked
+    };
+    let all = Skips { furniture: true, marks: true, notes: true };
+
+    // Five pages: the author over the left ones, the chapter over the right ones, which is there only once more; a number
+    // at the foot; a note with its mark; and a sentence over the end of each.
+    let names = ["one", "two", "three", "four", "five"];
+    let pages: Vec<_> = (0..5).map(|i| {
+        let mut lines = vec![(9.0, 60.0, 40.0, if i % 2 == 0 { "Jane Austen".to_owned() } else { format!("Of number {}", names[i]) })];
+        let mut body = vec![format!("the end of page {}. Here begins the text", names[i]), "of it, and it says that x".into(), "goes on as it did before.".into()];
+        body.extend((0..12).map(|k| format!("Line {} of page {} is only there to be read.", names[k % 5], names[i])));
+        body.push(format!("From page {} it goes over to", names[i]));
+        lines.extend(body.into_iter().enumerate().map(|(k, l)| (11.0, 60.0, 80.0 + 14.0 * k as f32, l)));
+        lines.insert(4, (7.0, 180.0, 104.0, "3".into()));
+        lines.push((8.0, 60.0, 560.0, format!("3 See the letters of {}, which are", 1800 + i)));
+        lines.push((8.0, 60.0, 570.0, "in print.".into()));
+        lines.push((9.0, 220.0, 640.0, format!("{}", 17 + i)));
+        lines
+    }).collect();
+    let path = printed(&pages);
+    let (plain, clean) = (heard(&path, Skips::default()).join("|"), heard(&path, all).join("|"));
+    for gone in ["Jane Austen", "Of number", "See the letters", "in print", "19"] {
+        assert!(plain.contains(gone) && !clean.contains(gone), "{gone}: {plain}\n{clean}");
+    }
+    assert!(clean.contains("|From page two it goes over to the end of page three.|"), "{clean}");
+    assert!(clean.starts_with("the end of page one.|Here begins the text of it, and it says that x goes on as it did before.|") && clean.ends_with("|From page five it goes over to"), "{clean}");
+
+    // A chapter with what its book says of its parts, and one that was made of printed pages.
+    let said = "<p>It was<span epub:type='pagebreak'>12</span> late.<span class='sup'><a href='#n'>[3]</a></span> He said [4] so.¹</p><div class='footnotes'><p id='n'>A note.</p></div>";
+    let left = "<p>It was a night on which he</p><p>12</p><p>THE NIGHT</p><p>went out. He sat and</p><p>13</p><p>THE NIGHT</p><p>thought. Then he</p><p>14</p><p>THE NIGHT</p><p>left.</p>";
+    let path = made(&[said, left], "");
+    assert_eq!(heard(&path, all), ["It was late.", "He said so.", "It was a night on which he went out.", "He sat and thought.", "Then he left."]);
+    assert!(heard(&path, Skips::default()).join("|").contains("THE NIGHT"));
 }
 
 /// A picture of one color, as a PNG in a chapter.

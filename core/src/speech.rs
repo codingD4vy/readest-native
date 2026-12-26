@@ -3,6 +3,7 @@
 
 pub mod kept;
 pub mod player;
+pub mod skips;
 mod sound;
 mod spoken;
 pub mod text;

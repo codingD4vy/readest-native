@@ -3,7 +3,7 @@
 
 use crate::{Readest, motion, settings::{Sub, Tab}, ui, windows};
 use gpui::{AnyElement, App, Context, Div, Window, div, prelude::*, px};
-use readest_core::library::lock;
+use readest_core::{library::lock, speech::skips::Skips};
 use serde::{Deserialize, Serialize};
 use std::{cell::Cell, path::Path};
 
@@ -29,6 +29,11 @@ pub struct Mods {
     pub hidden: u32,
     /// The sidebar isn't there with a book that has no contents, also if it is pinned.
     pub no_empty_sidebar: bool,
+    /// Read Aloud leaves out what isn't the text, and which of it.
+    pub clean_aloud: bool,
+    pub aloud_furniture: bool,
+    pub aloud_marks: bool,
+    pub aloud_notes: bool,
 }
 
 /// Where the colors come from.
@@ -124,7 +129,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, material: false, material_from: Source::System, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false }
+        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, material: false, material_from: Source::System, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_notes: true }
     }
 }
 
@@ -273,6 +278,12 @@ impl Readest {
                 this.change_mods(|m| m.material_from = SOURCES.iter().find(|s| s.1 == name).map_or(Source::System, |s| s.0), cx);
             })));
         }
+        let mut aloud = vec![self.mod_switch("Clean Read Aloud", "Reads only the text of the book, and sentences whole from page to page. It counts from the next time you start it", m.clean_aloud, cx, |m, on| m.clean_aloud = on)];
+        if m.clean_aloud {
+            aloud.push(self.mod_switch("Skip Page Numbers and Headers", "And the names of the author and the chapter over each page", m.aloud_furniture, cx, |m, on| m.aloud_furniture = on));
+            aloud.push(self.mod_switch("Skip Note Numbers", "The small numbers in the text, and [12]", m.aloud_marks, cx, |m, on| m.aloud_marks = on));
+            aloud.push(self.mod_switch("Skip Footnotes", "", m.aloud_notes, cx, |m, on| m.aloud_notes = on));
+        }
         let off = m.hidden.count_ones();
         let tidy = [
             self.leads("Features", if off == 0 { "All shown".to_owned() } else { format!("{off} hidden") }, cx, Sub::Features),
@@ -283,6 +294,8 @@ impl Readest {
             .child(ui::card([ui::noted("Interface Size", "Book text stays the same", size, t)], t))
             .child(ui::heading("Declutter", t))
             .child(ui::card(tidy, t))
+            .child(ui::heading("Read Aloud", t))
+            .child(ui::card(aloud, t))
             .child(ui::heading("Material You", t))
             .child(ui::card(material, t))
             .child(ui::heading("Glass", t))
@@ -293,6 +306,12 @@ impl Readest {
             .when(m.animations && cx.reduce_motion(), |el| el.child(div().mt_2().pl_4().text_xs().text_color(t.faint(0.65)).child("Your system asks apps not to animate, so nothing moves.")))
             .when(m.animations && t.eink && !cx.reduce_motion(), |el| el.child(div().mt_2().pl_4().text_xs().text_color(t.faint(0.65)).child("Nothing moves in E-Ink Mode.")))
     }
+}
+
+/// What isn't read aloud.
+pub fn skips() -> Skips {
+    let m = mods();
+    if m.clean_aloud { Skips { furniture: m.aloud_furniture, marks: m.aloud_marks, notes: m.aloud_notes } } else { Skips::default() }
 }
 
 /// Whether things are to move as they do in here, and how fast.

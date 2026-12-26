@@ -4,6 +4,7 @@ use super::Sub;
 use crate::{
     Menu, Readest,
     field::{Field, Typed},
+    glass::Kind,
     ui::{self, Fades, Raised, card, heading, icon, row},
 };
 use gpui::{Anchor, AnyElement, Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Stateful, Subscription, anchored, deferred, div, prelude::*, px, uniform_list};
@@ -37,7 +38,8 @@ pub fn face(name: &SharedString) -> SharedString {
 }
 
 /// A list over its button.
-fn above(list: impl IntoElement) -> Div {
+fn above(id: &'static str, list: impl IntoElement) -> Div {
+    let list = ui::moves(SharedString::from(format!("{id} list")), ui::How::Grows, crate::motion::MENU, list);
     div().absolute().right_0().top_0().child(deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.)).child(div().pb_1().child(list))).with_priority(2))
 }
 
@@ -120,7 +122,7 @@ impl Readest {
         }));
         let list = (self.menu == Some(Menu::Choice(id.into()))).then(|| {
             let lines = BOTH.map(|b| self.font_line(b.1.into(), b == *now, cx, |s, v| s.default_font = BOTH[usize::from(v == BOTH[1].1)].0.into()));
-            above(ui::menu(&t).w(px(176.)).px_0().bg(t.base200).children(lines))
+            above(id, ui::menu(&t).w(px(176.)).px_0().bg(t.on_glass(Kind::Menu).base200).children(lines))
         });
         row(id, div().relative().child(button).children(list))
     }
@@ -187,17 +189,18 @@ impl Readest {
                 }));
             let beside = (list.system && !searching).then(|| {
                 let high = (system.len() as f32 * LINE).min(320.);
-                ui::menu(&t).w(px(200.)).px_0().bg(t.base200).child(lines("system-fonts", system, shown.clone(), cx).h(px(high)))
+                let list = ui::menu(&t).w(px(200.)).px_0().bg(t.on_glass(Kind::Menu).base200).child(lines("system-fonts", system, shown.clone(), cx).h(px(high)));
+                ui::moves("beside", ui::How::Grows, crate::motion::MENU, list)
             });
             let main = ui::menu(&t)
                 .w(px(176.))
                 .px_0()
-                .bg(t.base200)
+                .bg(t.on_glass(Kind::Menu).base200)
                 .child(div().px_2().pb_2().child(ui::input(&list.search, &t).h_8().py(px(5.))))
                 .child(main)
                 .when(!searching, |el| el.child(more));
             let both = div().flex().items_end().gap_4().children(beside).child(main);
-            above(both)
+            above(label, both)
         });
         row(label, div().relative().max_w(gpui::relative(0.6)).child(button).children(list))
     }

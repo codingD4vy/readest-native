@@ -1272,6 +1272,8 @@ pub enum How {
     Fades,
     /// From so many times its own width and height away.
     From(f32, f32),
+    /// From its own height below, faintly; or from above, for -1.
+    Rises(f32),
     /// As one page after the other.
     Turns,
     /// Out of a tip this far along its lower edge, or its upper one.
@@ -1289,6 +1291,7 @@ impl How {
             }
             Self::Tip(x, low) => Self::Grows.seen(there, goes, b, Some(point(b.left() + px(x), if low { b.bottom() } else { b.top() }))),
             Self::Fades => gpui::Motion { opacity: there, ..all },
+            Self::Rises(y) => gpui::Motion { by: point(px(0.), b.size.height * (y * off)), scale: 1. - 0.06 * off, around: b.center(), opacity: (1.5 * there).min(1.), ..all },
             Self::From(x, y) => gpui::Motion { by: point(b.size.width * (x * off), b.size.height * (y * off)), ..all },
             // The old one is gone before the new one is there.
             Self::Turns => {
