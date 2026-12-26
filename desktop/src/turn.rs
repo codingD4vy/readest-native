@@ -397,11 +397,14 @@ impl Readest {
                 vec![self.leaf(under, cx).into_any_element(), over.into_any_element()]
             }
             "curl" | "flip" => {
-                let (moves, under) = if forward { (&from, &to) } else { (&to, &from) };
+                // On phones a page that comes back curls back over; elsewhere Readest has the one that goes curl the other way.
+                let returns = !forward && (flips || phone());
+                let mirrored = rtl != (!forward && !returns);
+                let (moves, under) = if returns { (&to, &from) } else { (&from, &to) };
                 if turn.sheets.is_none() {
                     let back = if to.spread { self.sheet(under, window, cx) } else { Sheet::new(1, 1, [0; 3]) };
                     let mut sheets = (self.sheet(moves, window, cx), back);
-                    if rtl {
+                    if mirrored {
                         for sheet in [&mut sheets.0, &mut sheets.1] {
                             mirror(&mut sheet.pixels, sheet.width);
                         }
@@ -411,9 +414,9 @@ impl Readest {
                 let (page, back) = turn.sheets.as_ref().expect("made above");
                 let mut pixels = match &turn.flip {
                     Some((flip, _)) => flip.draw(page),
-                    None => curl(page, back, (width, self.reader.as_ref()?.style.height), if forward { turned } else { 1. - turned }, to.spread),
+                    None => curl(page, back, (width, self.reader.as_ref()?.style.height), if returns { 1. - turned } else { turned }, to.spread),
                 };
-                if rtl {
+                if mirrored {
                     mirror(&mut pixels, page.width);
                 }
                 let picture = image::RgbaImage::from_raw(page.width as u32, page.height as u32, pixels).expect("a page's pixels");

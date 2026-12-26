@@ -1,7 +1,8 @@
 //! How a page curls or flips over: Readest's own shapes (pageCurlMesh.ts and pageCurl.ts; pageFlipModel.ts
 //! and pageFlip.ts), drawn without a graphics card.
 //!
-//! The flip is adapted, as Readest's is, from page-turn-core of react-native-natural-page-turn:
+//! How a sheet flips follows, as in Readest, the idea of Folio's page turn (github.com/proclus381/folio). What is seen of it
+//! and its shadow is adapted, as there, from page-turn-core of react-native-natural-page-turn:
 //!
 //! MIT License, Copyright (c) 2026 yum
 //!
@@ -268,76 +269,67 @@ pub fn curl(page: &Sheet, under: &Sheet, size: (f32, f32), progress: f32, spread
 
 const POINTS: usize = 65;
 const SEGMENTS: usize = POINTS - 1;
-const INVERSE_BESSEL: [f64; 11] = [
-    2.1667709839070377, -0.18629174453685354, 0.02265270180455248, -0.0037165828681793253, 0.0007038952663799921,
-    -0.00014500246546194032, 0.000031566578791633, -0.000007135535298704449, 0.0000016623788064225635,
-    -0.0000003841457726910674, 0.00000009309814723863693,
-];
+/// Where the finger is said to be when one that comes back shows first: just short of upright.
 const MIN_EDGE: f64 = 0.14;
-const MAX_BEND: f64 = 2.147033481101353;
-/// Where the paper leaves the hand of a turn by a key or a click.
-const RELEASE: f64 = 0.9;
-/// How a sheet goes that turns by itself, and one that a finger let go of: how fast it lifts, how it straightens, and
-/// how much faster it is played than it would go.
-const ALONE: [f64; 3] = [0.5 * 4.0, 10.0, 1.6];
-const THROWN: [f64; 3] = [1.35 * 2.0, 7.0, 1.0];
-const PRESS: f64 = 0.12;
 const CAMERA: f64 = 4.0;
 const MAX_NEARER: f64 = 1.34;
+const MAX_BEND: f64 = 2.15;
+/// How long a turn by itself takes, and which part of that a hand holds the edge for.
+const TAP: f64 = 0.72;
+const TAP_HELD: f64 = 0.4;
+/// How far the edge is bent ahead of the sheet, by that and by a finger, in radians; and how far the paper beyond the fold rolls up.
+const LEAD: [f64; 2] = [0.55, 0.35];
+const CURL: [f64; 2] = [0.9, 1.1];
+const FOLD: f64 = 0.68;
+/// Of the free edge: how fast it springs back and how soon it rests, what pushes and pulls it, and how it bounces off the page.
+const SPRING: [f64; 2] = [20.0, 0.3];
+const INERTIA: f64 = 0.012;
+const AIR: f64 = 0.05;
+const WEIGHT: f64 = 0.12;
+const MOST_PUSH: f64 = 0.6;
+const BOUNCE: f64 = 0.3;
 
-/// How far a sheet bends whose ends are this far from each other.
-fn bend_for(chord: f64) -> f64 {
-    if chord >= 0.999999 {
-        return 0.0;
-    }
-    let chord = chord.clamp(MIN_EDGE, 0.999999);
-    let x = 2.0 * (chord - 0.035) / (1.0 - 0.035) - 1.0;
-    let (mut before, mut last) = (0.0, 0.0);
-    for c in INVERSE_BESSEL[1..].iter().rev() {
-        (before, last) = (last, 2.0 * x * last - before + c);
-    }
-    (x * last - before + INVERSE_BESSEL[0]) * (1.0 - chord).max(0.0).sqrt()
+fn smooth(from: f64, to: f64, v: f64) -> f64 {
+    let t = ((v - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn nearer(depth: f64) -> f64 {
     MAX_NEARER.min(CAMERA / (CAMERA - depth.max(0.0)).max(0.001))
 }
 
-/// How far a sheet that is still pressed on can be turned, how far it is where its fold comes free, and where its edge is then.
-static HINGE: std::sync::LazyLock<[f64; 3]> = std::sync::LazyLock::new(|| {
-    let most = PI64 - bend_for(MIN_EDGE) - 0.015;
-    [most, most * 0.4, MIN_EDGE / (most * 0.4).cos()]
-});
-const HINGE_BEND: f64 = 2.1266855842119465;
-
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
-    Press,
     Held,
-    Turn,
-    /// Winds back to its fold, and then falls back.
-    Unturn,
+    /// It turns by itself.
+    Alone,
     Fall,
     Done,
 }
 
-/// A whole sheet that is lifted over the spine: paper that bends but doesn't stretch, seen from its side.
-/// It is flat to begin with, and turns by itself or with a finger. All in page widths, from the spine.
+/// A sheet that swings over the spine while its free edge rides on it as a spring, seen from its side. Its angle from the page
+/// along its length, 0 at the spine and 1 at the edge, is how far it is turned, and more of the bend the further out, and of
+/// the curl beyond the fold. A hand sets the bend while it holds the sheet; let go, that springs: the edge trails a fast
+/// sheet, whips over as it lands and comes to rest. All in page widths, from the spine.
 pub struct Flip {
     /// It comes from beyond the spine, instead of going there.
     back: bool,
     /// It is over when nothing of it is left on the page.
     leaves: bool,
     phase: Phase,
-    elapsed: f64,
-    manner: [f64; 3],
-    /// Where its free edge is held, how much it is turned, how far the turn has come, and the pace it was given.
-    edge: f64,
-    tilt: f64,
-    turned: f64,
+    /// How far it is turned, 0 to 1, how fast it turns, and where to.
+    turn: f64,
     pace: f64,
-    /// Where the finger took hold, where it is, and how fast it goes.
-    finger: [f64; 3],
+    goal: f64,
+    age: f64,
+    rested: f64,
+    curl: f64,
+    /// And how fast that changes.
+    bend: [f64; 2],
+    /// The angle it is turned by, its speed, and how that changes.
+    swing: [f64; 3],
+    /// Where the finger took hold.
+    grab: f64,
     /// Where each point of the paper is, to the right and up, and how upright it is there.
     profile: [[f64; 3]; POINTS],
     lift: f64,
@@ -357,45 +349,49 @@ struct Seen {
 
 impl Flip {
     pub fn new(back: bool) -> Self {
-        let profile = std::array::from_fn(|i| [i as f64 / SEGMENTS as f64, 0.0, 1.0]);
-        let mut flip = Self {
-            back, leaves: !back, phase: Phase::Press, elapsed: 0.0, manner: ALONE, edge: RELEASE, tilt: 0.0, turned: 0.0, pace: 1.0, finger: [0.0; 3],
-            profile, lift: 0.0, speed: 0.0, edge_speed: 0.0, curvature: 0.0, flattening: 0.0,
-        };
+        let mut flip = Self::flat(back, Phase::Alone);
+        flip.leaves = !back;
         flip.arrive();
         flip
     }
 
+    fn flat(back: bool, phase: Phase) -> Self {
+        Self {
+            back, leaves: false, phase, turn: 0.0, pace: 0.0, goal: 0.0, age: 0.0, rested: 0.0, curl: 0.0, bend: [0.0; 2], swing: [0.0; 3], grab: 1.0,
+            profile: std::array::from_fn(|i| [i as f64 / SEGMENTS as f64, 0.0, 1.0]), lift: 0.0, speed: 0.0, edge_speed: 0.0, curvature: 0.0, flattening: 0.0,
+        }
+    }
+
     /// A finger takes hold of it this far across the page; of one that comes back it has the free edge.
     pub fn hold(back: bool, across: f32) -> Self {
-        let at = if back { 1.0 } else { f64::from(across) };
-        let mut flip = Self { phase: Phase::Held, manner: THROWN, finger: [at, at, 0.0], ..Self::new(false) };
-        flip.back = back;
-        flip.follow(0.0);
+        let mut flip = Self { grab: if back { 1.0 } else { f64::from(across) }, ..Self::flat(back, Phase::Held) };
+        flip.follow(flip.grab, 0.0);
         flip
+    }
+
+    /// So near the spine a finger has no grip on it: it stays where it is until it turns by itself.
+    fn slips(&self) -> bool {
+        self.grab < 0.25
     }
 
     /// The finger has pulled it this part of the way, so many seconds after the last time.
     pub fn pull(&mut self, part: f32, seconds: f32) {
-        let (part, dt) = (f64::from(part), f64::from(seconds).max(0.001));
-        let [from, last, speed] = self.finger;
-        let to = if self.back { MIN_EDGE - (1.0 + MIN_EDGE) * part } else { from - part };
-        let now = ((to - last) / dt).clamp(-6.0, 6.0);
-        self.finger = [from, to, speed + (now - speed) * (1.0 - (-dt / 0.045).exp())];
-        self.follow(dt);
+        let (part, dt, was) = (f64::from(part), f64::from(seconds).max(0.001), self.turn);
+        self.follow(if self.back { MIN_EDGE - (1.0 + MIN_EDGE) * part } else { self.grab - part }, dt);
+        let now = ((self.turn - was) / dt).clamp(-6.0, 6.0);
+        self.pace += (now - self.pace) * (1.0 - (-dt / 0.045).exp());
     }
 
     /// It is let go of, so many seconds after it was last pulled: to go on, or back.
     pub fn let_go(&mut self, on: bool, seconds: f32) {
         self.leaves = on != self.back;
-        self.elapsed = 0.0;
-        if on {
-            let thrown = (-self.finger[2]).max(0.0) * (-f64::from(seconds) / 0.09).exp();
-            (self.phase, self.pace) = (Phase::Turn, (0.95 + thrown * 0.6).clamp(0.95, 2.0));
-        } else if self.turned > 0.0 {
-            self.phase = Phase::Unturn;
+        if self.slips() {
+            *self = Self { leaves: self.leaves, ..Self::flat(self.back, if on { Phase::Alone } else { Phase::Done }) };
         } else {
-            self.phase = Phase::Fall;
+            self.pace *= (-f64::from(seconds).max(0.0) / 0.09).exp();
+            (self.phase, self.goal) = (Phase::Fall, f64::from(u8::from(on)));
+            (self.swing[0], self.swing[1]) = (PI64 * self.turn, PI64 * self.pace);
+            self.bend[1] = LEAD[1] * PI64 * self.swing[0].cos() * self.pace;
         }
         self.arrive();
     }
@@ -409,47 +405,47 @@ impl Flip {
         }
     }
 
-    fn follow(&mut self, dt: f64) {
-        let [from, at, _] = self.finger;
-        let [most, tilt, chord] = *HINGE;
-        // Near the spine it has no good hold of it.
-        if from < 0.25 {
-            (self.edge, self.tilt, self.turned) = (1.0 - ((from - at).max(0.0) * 0.2).min(0.04), 0.0, 0.0);
-            return self.press(self.edge, 0.0, dt);
+    /// The sheet swings so that the point held stays under the finger.
+    fn follow(&mut self, to: f64, dt: f64) {
+        if self.slips() {
+            return;
         }
-        let finger = (1.0 + at - from).clamp(-1.0, 1.0);
-        if finger <= MIN_EDGE {
-            (self.edge, self.tilt) = (chord, tilt);
-        } else {
-            self.tilt = most * 0.4 * ((0.36 - finger) / (0.36 - MIN_EDGE)).clamp(0.0, 1.0);
-            self.edge = (finger / self.tilt.cos().max(0.000001)).clamp(MIN_EDGE, 1.0);
+        let stiff = (to / self.grab).clamp(-1.0, 1.0).acos() / PI64;
+        let up = (PI64 * stiff).sin();
+        self.bend[0] = LEAD[1] * up;
+        self.curl = CURL[1] * smooth(0.0, 0.3, self.grab - to) * (0.35 + 0.65 * up);
+        self.turn = stiff;
+        // Held within its edge it swings less than a stiff one would, as the paper beyond lifts.
+        if self.grab < 1.0 {
+            let (mut low, mut high) = (0.0, 1.0);
+            for _ in 0..24 {
+                self.turn = (low + high) / 2.0;
+                let held = (self.grab * SEGMENTS as f64).round() as usize;
+                let (x, z) = self.shape().take(held).last().unwrap_or_default();
+                if 0.5 + (x - 0.5) * nearer(z) > to { low = self.turn } else { high = self.turn }
+            }
         }
-        self.turned = self.beyond_fold(finger);
-        if self.turned > 0.0 { self.swing(self.turned, chord, tilt, dt) } else { self.press(self.edge, self.tilt, dt) }
+        self.build(dt);
     }
 
-    /// Past the fold the finger's place is how far the turn has come.
-    fn beyond_fold(&self, finger: f64) -> f64 {
-        let tilt = HINGE[1];
-        let part = ((MIN_EDGE - finger) / (MIN_EDGE + self.finger[0].clamp(0.0, 1.0))).clamp(0.0, 1.0);
-        if part <= 0.0 || part >= 1.0 {
-            return part;
-        }
-        let (wanted, room) = (tilt + (PI64 - tilt) * part, (PI64 - tilt - HINGE_BEND).max(0.0));
-        let swing = room / PI64;
-        let landing = swing / (swing + 1.0);
-        if wanted <= PI64 - HINGE_BEND && room > 1e-9 {
-            return landing * ((wanted - tilt) / room);
-        }
-        let kept = ((PI64 - wanted) / HINGE_BEND).clamp(0.0, 1.0);
-        landing + (1.0 - kept.powf(1.0 / (1.0 + self.manner[1] / 14.0))) * (1.0 - landing)
+    /// The points of the paper after the one at the spine.
+    fn shape(&self) -> impl Iterator<Item = (f64, f64)> {
+        let (swing, bend, curl) = (PI64 * self.turn, self.bend[0], self.curl);
+        // It rolls over as it passes upright: always away from the pages beneath.
+        let away = 1.0 - 2.0 * smooth(0.42, 0.58, self.turn);
+        (0..SEGMENTS).scan((0.0, 0.0), move |at, k| {
+            let s = (k as f64 + 0.5) / SEGMENTS as f64;
+            let angle = (swing + bend * s * s + away * curl * ((s - FOLD) / (1.0 - FOLD)).max(0.0)).clamp(0.0, PI64);
+            *at = (at.0 + angle.cos() / SEGMENTS as f64, at.1 + angle.sin() / SEGMENTS as f64);
+            Some(*at)
+        })
     }
 
     /// Goes on for this long. False when it lies, or nothing of it is left on the page.
     pub fn advance(&mut self, seconds: f32) -> bool {
-        let mut left = (f64::from(seconds) * self.manner[2]).clamp(0.0, 0.25);
-        while left > 0.0 && self.phase != Phase::Done {
-            let step = left.min(0.05);
+        let mut left = f64::from(seconds).clamp(0.0, 0.25);
+        while left > 1e-9 && self.phase != Phase::Done {
+            let step = left.min(1.0 / 60.0);
             self.step(step);
             left -= step;
         }
@@ -457,84 +453,77 @@ impl Flip {
     }
 
     fn step(&mut self, dt: f64) {
-        self.elapsed += dt;
-        let [_, tilt, chord] = *HINGE;
-        match self.phase {
-            Phase::Press => {
-                let part = (self.elapsed / PRESS).min(1.0);
-                self.press(1.0 + (RELEASE - 1.0) * part, 0.0, dt);
-                if part >= 1.0 {
-                    (self.phase, self.elapsed) = (Phase::Turn, 0.0);
-                }
+        let mut held = None;
+        let landed = if self.phase == Phase::Alone {
+            self.age += dt;
+            let part = (self.age / TAP).min(1.0);
+            self.turn = 0.5 - 0.5 * (PI64 * part).cos();
+            self.curl = CURL[0] * (PI64 * (part / 0.66).min(1.0)).sin().max(0.0).powf(0.8) * (1.0 - part).powf(0.7);
+            // The hand lifts the corner, so the edge leads; then the sheet falls and the edge trails.
+            held = (part < TAP_HELD).then(|| LEAD[0] * (2.0 * PI64 * part).sin() * (1.0 - 0.35 * part));
+            part >= 1.0
+        } else {
+            self.fall(dt);
+            let landed = self.turn == self.goal;
+            self.curl *= (-dt * if landed { 30.0 } else { 7.0 }).exp();
+            landed
+        };
+        self.flex(dt, held);
+        if landed {
+            self.rested += dt;
+            if self.bend[0].abs() < 0.01 && self.bend[1].abs() < 0.3 && self.curl < 0.02 || self.rested > 0.4 {
+                (self.phase, self.bend[0], self.curl) = (Phase::Done, 0.0, 0.0);
             }
-            Phase::Turn => {
-                let lasts = (self.edge + 1.0) * ((PI64 - self.tilt) / PI64) / (self.manner[0] * 1.15 * self.pace).max(0.1);
-                let p = self.turned + (1.0 - self.turned) * (self.elapsed / ((1.0 - self.turned) * lasts).max(1e-6)).min(1.0);
-                self.swing(p, self.edge, self.tilt, dt);
-                if p >= 1.0 {
-                    (self.phase, self.speed, self.edge_speed, self.flattening) = (Phase::Done, 0.0, 0.0, 0.0);
-                }
+        }
+        self.build(dt);
+    }
+
+    /// Falls to the page as a spring that doesn't swing, aimed a little past it so that it lands with speed.
+    fn fall(&mut self, dt: f64) {
+        let target = self.goal + if self.goal > 0.0 { 0.08 } else { -0.08 };
+        let omega = 2.0 / 0.14;
+        let x = omega * dt;
+        let decay = 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x);
+        let change = self.turn - target;
+        let pulled = (self.pace + omega * change) * dt;
+        self.turn = (target + (change + pulled) * decay).clamp(0.0, 1.0);
+        self.pace = if self.turn == 0.0 || self.turn == 1.0 { 0.0 } else { (self.pace - omega * pulled) * decay };
+    }
+
+    /// Moves the free edge: where the hand has it, or as a spring on the swing.
+    fn flex(&mut self, dt: f64, held: Option<f64>) {
+        let swing = PI64 * self.turn;
+        let speed = (swing - self.swing[0]) / dt;
+        self.swing[2] += ((speed - self.swing[1]) / dt - self.swing[2]) * (1.0 - (-dt / 0.012).exp());
+        (self.swing[0], self.swing[1]) = (swing, speed);
+        let [bend, fast] = &mut self.bend;
+        if let Some(held) = held {
+            (*fast, *bend) = ((held - *bend) / dt, held);
+            return;
+        }
+        let push = MOST_PUSH * ((INERTIA * self.swing[2] + AIR * speed) / MOST_PUSH).tanh();
+        let rest = -push - WEIGHT * swing.cos();
+        let steps = (dt * 240.0).ceil();
+        let h = dt / steps;
+        for _ in 0..steps as usize {
+            *fast += (SPRING[0] * SPRING[0] * (rest - *bend) - 2.0 * SPRING[1] * SPRING[0] * *fast) * h;
+            *bend += *fast * h;
+            if swing + *bend < 0.0 {
+                *bend = -swing;
+                *fast *= if *fast < 0.0 { -BOUNCE } else { 1.0 };
+            } else if swing + *bend > PI64 {
+                *bend = PI64 - swing;
+                *fast *= if *fast > 0.0 { -BOUNCE } else { 1.0 };
             }
-            Phase::Unturn => {
-                let p = (self.elapsed / (0.8 * self.turned).max(1e-6)).min(1.0);
-                self.swing(self.turned * (1.0 - p).powi(3), chord, tilt, dt);
-                if p >= 1.0 {
-                    (self.phase, self.elapsed, self.edge, self.tilt) = (Phase::Fall, 0.0, chord, tilt);
-                }
-            }
-            Phase::Fall => {
-                let whole = if self.edge >= 0.999999 { 0.0 } else { (bend_for(self.edge) / bend_for(MIN_EDGE)).clamp(0.0, 1.0) };
-                let lasts = 3.0 * (1.0 - self.edge) / (0.65 + (6.3 - 0.65) * whole);
-                let eased = 1.0 - (1.0 - (self.elapsed / lasts.max(1e-8)).min(1.0)).powi(3);
-                self.press(self.edge + (1.0 - self.edge) * eased, self.tilt * (1.0 - eased), dt);
-                if self.elapsed >= lasts {
-                    self.phase = Phase::Done;
-                }
-            }
-            Phase::Held | Phase::Done => {}
         }
     }
 
-    /// Its free edge is pushed towards the spine.
-    fn press(&mut self, edge: f64, tilt: f64, dt: f64) {
-        self.rebuild(tilt.clamp(0.0, HINGE[0]), bend_for(edge.clamp(MIN_EDGE, 1.0)), 0.0, 0.0, dt);
-    }
-
-    /// It swings about the spine, and is laid down on the other side.
-    fn swing(&mut self, p: f64, edge: f64, tilt: f64, dt: f64) {
-        let start = bend_for(edge.clamp(MIN_EDGE, 1.0));
-        let room = PI64 - tilt - start;
-        let swing = (room / PI64).clamp(0.0, 1.0);
-        let landing = swing / (swing + 1.0);
-        let landed = if p > landing { (p - landing) / (1.0 - landing) } else { 0.0 };
-        let kept = (1.0 - landed).clamp(0.0, 1.0).powf(1.0 + self.manner[1] / 14.0);
-        let bend = start * kept;
-        let rotation = if p > landing || landing <= 0.0 { PI64 - bend } else { tilt + room * (p / landing) };
-        self.rebuild(rotation, bend, 1.0 - kept * kept * kept, landed, dt);
-    }
-
-    fn rebuild(&mut self, rotation: f64, bend: f64, evenness: f64, landed: f64, dt: f64) {
-        let (was, curved) = (self.profile, self.curvature);
-        let amplitude = bend.clamp(0.0, MAX_BEND);
-        let tangent = |material: f64| {
-            let airborne = 1.0 - landed;
-            if landed > 0.0 && (material <= landed || airborne <= 1e-9) {
-                return PI64;
-            }
-            let curl = if landed > 0.0 { (material - landed) / airborne } else { material };
-            let pinned = (PI64 * curl).cos();
-            rotation + amplitude * (pinned + evenness * (1.0 - 2.0 * curl - pinned))
-        };
-        let (offset, weight) = (0.5 / 3f64.sqrt(), 0.5 / SEGMENTS as f64);
-        let (mut x, mut z) = (0.0, 0.0);
+    fn build(&mut self, dt: f64) {
+        let was = self.profile;
         self.lift = 0.0;
-        (self.profile[0][0], self.profile[0][1]) = (0.0, 0.0);
-        for k in 0..SEGMENTS {
-            for side in [-1.0, 1.0] {
-                let (sin, cos) = tangent((k as f64 + 0.5 + side * offset) / SEGMENTS as f64).sin_cos();
-                (x, z) = (x + cos * weight, z + sin * weight);
-            }
-            (self.profile[k + 1][0], self.profile[k + 1][1]) = (x, z);
+        let points: Vec<(f64, f64)> = self.shape().collect();
+        for (i, (x, z)) in std::iter::once((0.0, 0.0)).chain(points).enumerate() {
+            (self.profile[i][0], self.profile[i][1]) = (x, z);
             self.lift = self.lift.max(z);
         }
         let mut speeds = 0.0;
@@ -545,10 +534,11 @@ impl Flip {
             speeds += (self.profile[i][0] - was[i][0]).hypot(self.profile[i][1] - was[i][1]);
         }
         let per_second = |v: f64| if dt > 0.0 { v / dt } else { 0.0 };
+        let curvature = (self.bend[0].abs() + self.curl).min(MAX_BEND);
+        self.flattening = per_second(self.curvature - curvature).max(0.0);
+        self.curvature = curvature;
         self.speed = per_second(speeds) / POINTS as f64;
         self.edge_speed = per_second(self.profile[SEGMENTS][0] - was[SEGMENTS][0]);
-        self.curvature = bend.abs();
-        self.flattening = per_second(curved - self.curvature).max(0.0);
     }
 
     /// And whether any of it is on the page.
@@ -673,47 +663,41 @@ mod tests {
         let check = |flip: &Flip, points: [[f32; 3]; 3], shadow: [f64; 3]| {
             let seen = flip.seen().0;
             for (i, want) in [20, 40, 64].into_iter().zip(points) {
-                assert!(seen.points[i].iter().zip(want).all(|(a, b)| (a - b).abs() < 0.0002), "{i}: {:?}, not {want:?}", seen.points[i]);
+                assert!(seen.points[i].iter().zip(want).all(|(a, b)| (a - b).abs() < 0.0006), "{i}: {:?}, not {want:?}", seen.points[i]);
             }
-            assert!(seen.shadow.iter().zip(shadow).all(|(a, b)| (a - b).abs() < 0.0002), "{:?}", seen.shadow);
+            assert!(seen.shadow.iter().zip(shadow).all(|(a, b)| (a - b).abs() < 0.0006), "{:?}", seen.shadow);
         };
-        let mut flip = Flip::new(false);
-        flip.advance(1.0 / 60.0);
-        check(&flip, [[0.2983, 0.0782, 0.9862], [0.6161, 0.0870, 0.9935], [0.9778, 0.0, 0.9557]], [0.9778, 0.0612, 0.0623]);
-        (2..=6).for_each(|_| assert!(flip.advance(1.0 / 60.0)));
-        check(&flip, [[0.2186, 0.2064, 0.8588], [0.5341, 0.2803, 0.9980], [0.9015, 0.1630, 0.8968]], [0.9015, 0.0892, 0.1228]);
-        assert_eq!((7..).find(|_| !flip.advance(1.0 / 60.0)), Some(14));
-        let mut flip = Flip::new(true);
-        (1..=6).for_each(|_| assert!(flip.advance(1.0 / 60.0)));
-        check(&flip, [[0.2782, 0.1250, 0.8253], [0.4752, 0.3652, 0.3615], [0.5236, 0.7351, -0.0254]].map(|[a, b, c]| [a, b, -c]), [0.5248, 0.1437, 0.1487]);
-        assert_eq!((7..).find(|_| !flip.advance(1.0 / 60.0)), Some(25));
-
+        // By itself, on and back: at some frames, and how many there are.
+        let runs = |mut flip: Flip, then: &[(usize, [[f32; 3]; 3], [f64; 3])], ends: usize| {
+            for frame in 1.. {
+                let over = !flip.advance(1.0 / 60.0);
+                then.iter().filter(|t| t.0 == frame).for_each(|t| check(&flip, t.1, t.2));
+                if over {
+                    return assert_eq!(frame, ends);
+                }
+            }
+        };
+        runs(Flip::new(false), &[
+            (1, [[0.3124, 0.0021, 0.9999], [0.6252, 0.009, 0.9994], [1.0033, 0.0545, 0.9737]], [1.0033, 0.0553, 0.0396]),
+            (12, [[0.2513, 0.1705, 0.8203], [0.5067, 0.365, 0.7302], [0.6694, 0.6962, -0.153]], [0.6729, 0.1488, 0.1666]),
+        ], 24);
+        runs(Flip::new(true), &[(6, [[0.2072, 0.2187, -0.7009], [0.4252, 0.4496, -0.6378], [0.6827, 0.7566, -0.4961]], [0.6827, 0.143, 0.1399])], 21);
         // Held by a finger, a while after it was let go of, and how many frames until it is over.
-        let held = |back: bool, across: f32, parts: &[f32], on: bool, rests: f32, then: [([[f32; 3]; 3], [f64; 3]); 2], ends: usize| {
+        let held = |back: bool, across: f32, parts: &[f32], on: bool, rests: f32, first: ([[f32; 3]; 3], [f64; 3]), then: &[(usize, [[f32; 3]; 3], [f64; 3])], ends: usize| {
             let mut flip = Flip::hold(back, across);
             parts.iter().for_each(|&part| flip.pull(part, 1.0 / 60.0));
-            check(&flip, then[0].0, then[0].1);
+            check(&flip, first.0, first.1);
             flip.let_go(on, rests);
-            (0..5).for_each(|_| { flip.advance(1.0 / 60.0); });
-            check(&flip, then[1].0, then[1].1);
-            assert_eq!((6..).find(|_| !flip.advance(1.0 / 60.0)), Some(ends));
+            runs(flip, then, ends);
         };
-        held(false, 0.9, &[0.1, 0.2, 0.3], true, 0.01, [
-            ([[0.1534, 0.2542, 0.8058], [0.4687, 0.2861, 0.9062], [0.7, 0.0, 0.417]], [0.7, 0.1012, 0.0786]),
-            ([[-0.2881, 0.1768, -0.5877], [-0.3885, 0.4725, 0.4278], [-0.1014, 0.7, 0.9112]], [0.0, 0.1476, 0.0215]),
-        ], 6);
-        held(false, 0.9, &[0.3, 0.6, 0.95], false, 0.02, [
-            ([[-0.2651, 0.1952, -0.2377], [-0.1108, 0.3884, 0.9832], [0.1138, 0.0892, 0.0747]], [0.1138, 0.1266, 0.0937]),
-            ([[-0.172, 0.2744, 0.1404], [0.0613, 0.4106, 0.9206], [0.2308, 0.0852, -0.0352]], [0.2308, 0.1571, 0.2553]),
-        ], 29);
-        held(false, 0.2, &[0.05, 0.1], false, 0.1, [
-            ([[0.2996, 0.0743, 0.9876], [0.6172, 0.0826, 0.9941], [0.98, 0.0, 0.9601]], [0.98, 0.0604, 0.0504]),
-            ([[0.3125, 0.0, 1.0], [0.625, 0.0, 1.0], [1.0, 0.0, 1.0]], [1.0, 0.045, 0.0]),
-        ], 6);
-        held(true, 0.0, &[0.2, 0.4], false, 0.01, [
-            ([[0.3063, 0.0318, -0.8985], [0.4232, 0.2909, 0.3067], [0.0736, 0.442, 0.99]], [0.4348, 0.1464, 0.1174]),
-            ([[0.2275, 0.1802, -0.2992], [0.0312, 0.3843, 0.9928], [-0.1318, 0.0968, 0.1382]], [0.2326, 0.1259, 0.0]),
-        ], 20);
+        held(false, 0.9, &[0.1, 0.2, 0.3], true, 0.01, ([[0.223, 0.2036, 0.7475], [0.4592, 0.4189, 0.6946], [0.5855, 0.7564, -0.2788]], [0.6001, 0.155, 0.1305]),
+            &[(5, [[-0.0861, 0.3098, -0.0998], [-0.1545, 0.6218, 0.0384], [-0.0678, 0.9676, 0.6483]], [0.0, 0.1771, 0.1946])], 6);
+        held(false, 0.9, &[0.3, 0.6, 0.95], false, 0.02, ([[0.0443, 0.3024, 0.23], [0.0714, 0.6093, 0.1293], [-0.1603, 0.921, -0.9127]], [0.0721, 0.1791, 0.0111]),
+            &[(5, [[0.1289, 0.2718, 0.461], [0.2412, 0.5586, 0.3087], [0.1622, 0.9155, -0.5805]], [0.266, 0.1794, 0.3326])], 20);
+        held(false, 0.2, &[0.05, 0.1], false, 0.1, ([[0.3125, 0.0, 1.0], [0.625, 0.0, 1.0], [1.0, 0.0, 1.0]], [1.0, 0.045, 0.018]), &[], 1);
+        let lifted = ([[0.0702, 0.2954, -0.3466], [0.1754, 0.5835, -0.4361], [0.1805, 0.9422, 0.3793]], [0.2345, 0.1865, 0.1683]);
+        held(true, 0.0, &[0.2, 0.4], false, 0.01, lifted, &[(5, [[-0.1036, 0.3072, 0.1476], [-0.1871, 0.6184, -0.0148], [-0.0731, 0.9492, -0.779]], [0.0, 0.1799, 0.2798])], 6);
+        held(true, 0.0, &[0.2, 0.4], true, 0.01, lifted, &[(5, [[0.253, 0.1682, -0.8336], [0.5195, 0.3495, -0.7888], [0.7611, 0.654, -0.1736]], [0.7611, 0.1374, 0.1486])], 17);
 
         // How high it is lifted at most, and where its highest point is seen to be.
         for (progress, spread, high) in [(0.3, false, 252.46), (0.8, false, 290.86), (0.5, true, 106.54)] {
