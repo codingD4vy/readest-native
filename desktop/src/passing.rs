@@ -182,7 +182,7 @@ impl Readest {
     pub fn render_export(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (Some(Dialog::Export(e)), t, export) = (&self.dialog, self.theme, &self.settings.note_export_config) else { return None };
         let bold = |label: &'static str| div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::BOLD).child(label);
-        let blue = theme::hsla(0x3b82f6);
+        let blue = t.blue();
         let (custom, json) = (export.use_custom_template, export.is_json());
         let mut body = div().id("export").px_8().py_2().pb_4().flex().flex_col().gap_4().child(
             div().flex().items_center().justify_between().gap_3().child(bold("Format")).child(self.select(

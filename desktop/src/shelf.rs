@@ -1169,7 +1169,7 @@ impl Readest {
     fn render_pick(&self, books: &[&str]) -> Option<impl IntoElement + use<>> {
         let picked = self.shelf.picked.as_ref()?;
         let on = books.iter().all(|h| picked.contains(*h));
-        let (name, color) = if on { ("MdCheckCircle", theme::hsla(0x3b82f6)) } else { ("MdCheckCircleOutline", theme::hsla(0xd1d5db)) };
+        let (name, color) = if on { ("MdCheckCircle", self.theme.blue()) } else { ("MdCheckCircleOutline", theme::hsla(0xd1d5db)) };
         Some(
             div()
                 .absolute()

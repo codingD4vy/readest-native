@@ -81,7 +81,7 @@ pub fn cell(id: impl Into<SharedString>, name: &'static str, label: impl Into<Sh
     div().id(id.into()).min_w_0().flex_1().p_2().flex().items_center().gap_2().rounded_md().cursor_pointer().hover(move |s| s.bg(hover))
         .child(icon(name, size, t.text))
         .child(div().flex_1().min_w_0().truncate().when(!ui::slim(), |el| el.text_size(px(14.)).line_height(px(20.))).child(label.into()))
-        .children(mark.map(|n| icon(n, size, theme::hsla(0x3b82f6))))
+        .children(mark.map(|n| icon(n, size, t.blue())))
 }
 
 impl Readest {
@@ -205,7 +205,7 @@ impl Readest {
 
     pub fn render_groups(&self, g: &Groups, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let blue: Hsla = theme::hsla(0x3b82f6);
+        let blue: Hsla = t.blue();
         let grouped = {
             let library = lock(&self.library);
             g.books.iter().filter_map(|h| library.book(h)).any(|b| b.group_name.as_ref().is_some_and(|n| !n.is_empty()))

@@ -203,7 +203,7 @@ impl Readest {
             let color = if t.eink && !s.is_color_eink { t.text } else { theme::hsla(theme::read(&s.reading_ruler_line_color).unwrap_or(0x808080)).opacity(if t.eink { 1. } else { s.reading_ruler_opacity }) };
             return Some(all.child(div().absolute().left(px(is.x)).top(px(y)).w(px(is.width)).h(px(thick)).bg(color).child(handle("ruler").top(px(-8.)))).into_any_element());
         }
-        let dim = t.base100.opacity(s.reading_ruler_opacity.min(0.9));
+        let dim = t.page.opacity(s.reading_ruler_opacity.min(0.9));
         let shade = |x: f32, y: f32, w: f32, h: f32| div().absolute().left(px(x)).top(px(y)).w(px(w.max(0.))).h(px(h.max(0.))).bg(dim);
         // In columns those beside it are dimmed, too.
         let alone = r.page.as_ref().is_none_or(|p| p.columns.len() < 2);

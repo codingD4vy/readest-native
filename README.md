@@ -67,6 +67,7 @@ Settings, Mods has what Readest doesn't: all of it is off until you turn it on, 
 
 - Interface Size: menus, dialogs, the sidebar and the library from 70 to 160 %. The text of books keeps its size.
 - Features: turn off what you don't use, from Read Aloud to Statistics; its buttons, menu lines, shortcuts and settings go away, and without page thumbnails none are drawn. The sidebar can stay away from books that have no contents.
+- Material You: Android's colors, shapes, switches, sliders and lists, in the color of the wallpaper, of the open book's cover, or of the theme. The colors are made as Material's own library makes them. It and glass take turns.
 - Liquid Glass: menus, dialogs, bars and buttons are glass that bends, blurs and lights what is behind it, and bars float over the page and the books, with a switch for each, and how tinted and how blurred it is. The optics are Morphe's for YouTube (GPL-3.0, `licenses/MORPHE-NOTICE.txt`). On Windows it only lets through what is behind it.
 - Animations Redux: menus grow out of what was pressed, dialogs, panels, tabs and switches move on springs that can be turned back halfway. Nothing waits for it, and nothing moves if the system is set to reduce motion, or on E-Ink.
 

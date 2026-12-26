@@ -1211,7 +1211,7 @@ impl Readest {
         let (side, notebook) = (side.map(|el| below(el, true)), notebook.map(|el| below(el, false)));
         let (fixed, over) = if s.is_notebook_pinned && !self.slim { (notebook, None) } else { (None, notebook) };
         let page = ui::makes_room(page, beside);
-        div().size_full().relative().flex().bg(t.base100).map(|el| {
+        div().size_full().relative().flex().bg(t.page).map(|el| {
             // The page comes first, so that it goes out from under the sidebar when that is pinned.
             let el = el.child(div().flex_1().min_w_0().h_full().flex().child(page).children(fixed));
             if beside > 0. {
@@ -1323,20 +1323,20 @@ impl Readest {
         let back = match s.header_footer_background.as_str() {
             "none" => None,
             custom => match theme::read(custom) {
-                Some(_) if t.eink => Some(t.base100),
+                Some(_) if t.eink => Some(t.page),
                 Some(c) => Some(theme::hsla(c).opacity(s.header_footer_bg_opacity)),
                 None => None,
             },
         };
         let auto = back.is_none() && s.header_footer_background != "none" && floats;
-        let under = if auto { Some(t.base100.opacity(0.85)) } else { back };
+        let under = if auto { Some(t.page.opacity(0.85)) } else { back };
         let pill = |el: Div, back: Option<gpui::Hsla>| el.when_some(back, |el, back| el.px(px(6.)).rounded_md().bg(back).when(t.eink, |el| el.border_1().border_color(t.text)));
         let mut lines = Vec::new();
         if let Some(title) = title {
             lines.push(line(true).child(pill(div().min_w_0().truncate(), back).child(title)).into_any_element());
         }
         if let Some((hint, _)) = r.hint.as_ref().filter(|_| hints) {
-            lines.push(line(true).justify_end().child(div().px_2().rounded_md().bg(t.base100).child(hint.clone())).into_any_element());
+            lines.push(line(true).justify_end().child(div().px_2().rounded_md().bg(t.page).child(hint.clone())).into_any_element());
         }
         if !s.show_footer {
             return lines;
@@ -1552,7 +1552,7 @@ impl Readest {
             .h(px(HEADER))
             .px(px(if self.beside(window) > 0. || self.slim { 22. } else { 12. }))
             .pr_4()
-            .bg(t.base100)
+            .bg(t.material.map_or(t.base100, |m| m.bar))
             .map(|el| if t.eink { el.border_b_1().border_color(t.text) } else { el.shadow_xs() })
             .when(floats, |el| el.top(px(8.)).left(px(10.)).right(px(10.)).rounded_full().glassy(Kind::Bar, &t))
             .flex()
@@ -1566,7 +1566,7 @@ impl Readest {
             })
             .child(
                 div()
-                    .when(!floats, |el| el.bg(t.base100))
+                    .when(!floats, |el| el.bg(t.material.map_or(t.base100, |m| m.bar)))
                     .flex()
                     .gap_4()
                     .when(!self.settings.is_side_bar_visible && !self.slim, |el| el.child(self.side_button(cx).occlude()))
@@ -1856,7 +1856,7 @@ impl Readest {
             .right_0()
             .h(px(FOOTER))
             .px_4()
-            .bg(t.base100)
+            .bg(t.material.map_or(t.base100, |m| m.bar))
             .map(|el| if t.eink { el.border_t_1().border_color(t.text) } else { el.shadow_xs() })
             .when(glass(Kind::Bar, &t).is_some(), |el| el.bottom(px(8.)).left(px(10.)).right(px(10.)).rounded_full().glassy(Kind::Bar, &t))
             .overflow_x_scroll()
@@ -1868,7 +1868,7 @@ impl Readest {
             .child(act("RiArrowGoForwardLine", "Go Forward", forward, || Ask::Forward, cx))
             .child(div().mx_2().flex_none().text_sm().line_height(px(20.)).child(self.page_number(false, cx)))
             .child(self.render_slider(cx))
-            .child(ui::mute_button("FaHeadphones", 20., "Speak".into(), &Theme { text: if r.listening.heard.is_some() { theme::hsla(0x3b82f6) } else { t.text }, ..t }).tooltip(ui::tip("Speak", &t)).on_click(cx.listener(|this, _, _, cx| this.speak(false, cx))))
+            .child(ui::mute_button("FaHeadphones", 20., "Speak".into(), &Theme { text: if r.listening.heard.is_some() { t.blue() } else { t.text }, ..t }).tooltip(ui::tip("Speak", &t)).on_click(cx.listener(|this, _, _, cx| this.speak(false, cx))))
             .when(turns, |el| el.child(near("RiArrowRightSLine", !rtl, cx)).child(far("RiArrowRightDoubleLine", !rtl, cx)))
     }
 
@@ -1956,15 +1956,19 @@ impl Readest {
         // A browser's range input, which Readest's is.
         let blue = theme::hsla(if t.dark { 0x99c8ff } else { 0x0075ff });
         let (track, line) = if t.dark { (theme::hsla(0x3b3b3b), theme::hsla(0x858585)) } else { (theme::hsla(0xefefef), theme::hsla(0xb2b2b2)) };
-        div().id("slider").role(gpui::Role::Slider).aria_label("Jump to Location").aria_numeric_value(f64::from(at)).flex_1().h_4().mx_2().cursor_pointer().child(
+        div().id("slider").role(gpui::Role::Slider).aria_label("Jump to Location").aria_numeric_value(f64::from(at)).flex_1().h(px(if t.material.is_some() { 32. } else { 16. })).mx_2().cursor_pointer().child(
             canvas(
                 |_, _, _| (),
                 move |b, _, window, _| {
-                    let bar = Bounds::new(b.origin + point(px(0.), px(4.)), size(b.size.width, px(8.)));
-                    window.paint_quad(fill(bar, track).corner_radii(px(4.)).border_widths(px(1.)).border_color(line));
-                    let x = (b.size.width - px(16.)) * at;
-                    window.paint_quad(fill(Bounds::new(bar.origin, size(x + px(8.), px(8.))), blue).corner_radii(px(4.)));
-                    window.paint_quad(fill(Bounds::new(b.origin + point(x, px(0.)), size(px(16.), px(16.))), blue).corner_radii(px(8.)));
+                    if let Some(m) = &t.material {
+                        crate::material::paint_slider(b, at, &t, m, window);
+                    } else {
+                        let bar = Bounds::new(b.origin + point(px(0.), px(4.)), size(b.size.width, px(8.)));
+                        window.paint_quad(fill(bar, track).corner_radii(px(4.)).border_widths(px(1.)).border_color(line));
+                        let x = (b.size.width - px(16.)) * at;
+                        window.paint_quad(fill(Bounds::new(bar.origin, size(x + px(8.), px(8.))), blue).corner_radii(px(4.)));
+                        window.paint_quad(fill(Bounds::new(b.origin + point(x, px(0.)), size(px(16.), px(16.))), blue).corner_radii(px(8.)));
+                    }
                     let to = move |p: Point<Pixels>| ((p.x - b.origin.x - px(8.)) / (b.size.width - px(16.))).clamp(0., 1.);
                     let slide = move |app: &Entity<Self>, to: Option<f32>, cx: &mut gpui::App| {
                         app.update(cx, |this, cx| {

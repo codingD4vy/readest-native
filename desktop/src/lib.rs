@@ -30,6 +30,7 @@ mod media;
 #[cfg(target_os = "android")]
 mod media_phone;
 mod glass;
+mod material;
 mod mods;
 mod motion;
 mod notebook;
@@ -292,6 +293,7 @@ impl Readest {
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
             if active {
+                material::look_around();
                 this.sync.ask(this.reader.as_ref().map_or(Do::Library, |r| Do::Book(r.book.hash.clone())));
             }
             this.links_active(active, cx);
@@ -992,6 +994,7 @@ impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         motion::tick(window.frame_time());
         device::lively(false, cx);
+        self.seek_colors(cx);
         if std::mem::take(&mut self.changed) && cx.windows().len() > 1 {
             cx.defer(|cx| windows::each(cx, |this, _, cx| {
                 this.reset();

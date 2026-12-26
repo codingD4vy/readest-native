@@ -28,7 +28,6 @@ use std::{
 
 const GRAY: u32 = 0x6b7280;
 const RED: u32 = 0xef4444;
-const BLUE: u32 = 0x3b82f6;
 const STYLES: [&str; 3] = ["highlight", "underline", "squiggly"];
 
 pub struct Notes {
@@ -455,7 +454,7 @@ impl Readest {
         let card = div().id(SharedString::from(format!("note {id}"))).p_2().rounded_lg().bg(if current { t.base300.opacity(0.85) } else { t.base100 }).when(t.eink, |el| el.border_1().border_color(t.text)).text_size(px(letters));
         if let Some((_, field)) = r.side.notes.writing.as_ref().filter(|w| w.0 == id) {
             let blank = bookmark && field.read(cx).text().is_empty();
-            let link = |label: &'static str, on: bool| ui::link(label, theme::hsla(BLUE).opacity(if on { 1. } else { 0.4 })).line_height(px(letters * 1.3));
+            let link = |label: &'static str, on: bool| ui::link(label, t.blue().opacity(if on { 1. } else { 0.4 })).line_height(px(letters * 1.3));
             return card.child(
                 div().p_2().flex().flex_col().gap_2().child(div().min_h(px(letters * 1.5)).line_height(px(letters * 1.5)).child(field.clone())).child(
                     div().flex().justify_end().gap_3()
@@ -539,7 +538,7 @@ impl Readest {
                 cx.notify();
             })))
             .when(editable, |el| {
-                el.child(act("MdEdit", if noted || bookmark { "Edit" } else { "Add Note" }, theme::hsla(BLUE)).on_click(cx.listener(move |this, _, window, cx| {
+                el.child(act("MdEdit", if noted || bookmark { "Edit" } else { "Add Note" }, t.blue()).on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.edit_line(edited.clone(), said_now.clone(), bookmark, window, cx);
                 })))

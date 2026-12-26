@@ -46,6 +46,72 @@ pub fn around() -> Around {
     Around { cutout: all(a.cutout), status: a.status / larger, buttons: all(a.buttons), keyboard: a.keyboard / larger, corner: a.corner / larger }
 }
 
+/// The picture behind their windows, where it can be told.
+pub fn wallpaper() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "android")]
+    return None;
+    #[cfg(windows)]
+    return std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("Microsoft/Windows/Themes/TranscodedWallpaper")).filter(|p| p.exists());
+    #[cfg(not(any(target_os = "android", windows)))]
+    {
+        use std::path::PathBuf;
+        let home = std::env::home_dir()?;
+        // Plasma's may be a folder with one picture in several sizes.
+        let one = |p: PathBuf| match p.is_dir() {
+            true => std::fs::read_dir(p.join("contents/images")).ok()?.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e != "svg")).max(),
+            false => p.is_file().then_some(p),
+        };
+        let path = |said: &str| one(PathBuf::from(said.trim().trim_matches('\'').trim_start_matches("file://").replace("%20", " ")));
+        if std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().contains("KDE") {
+            let config = std::fs::read_to_string(home.join(".config/plasma-org.kde.plasma.desktop-appletsrc")).ok()?;
+            return papers(&config).find_map(path);
+        }
+        let asked = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.background", "picture-uri"]).output().ok()?;
+        path(&String::from_utf8_lossy(&asked.stdout))
+    }
+}
+
+/// The pictures of Plasma's desktops in its settings: what belongs to no activity is a panel, or of a desktop that was.
+#[cfg_attr(any(target_os = "android", windows), allow(dead_code))]
+fn papers(config: &str) -> impl Iterator<Item = &str> {
+    let (mut group, mut desks) = ("", std::collections::HashSet::new());
+    config.lines().filter_map(move |l| {
+        if l.starts_with('[') {
+            group = l.strip_prefix("[Containments][").and_then(|l| l.split(']').next()).unwrap_or_default();
+        }
+        if l.strip_prefix("activityId=").is_some_and(|a| !a.is_empty()) {
+            desks.insert(group);
+        }
+        l.strip_prefix("Image=").filter(|_| desks.contains(group))
+    })
+}
+
+#[test]
+fn a_wallpaper_is_of_a_desktop_there_is() {
+    let config = "[Containments][4]\nactivityId=\n[Containments][4][Wallpaper][org.kde.image][General]\nImage=/old.png\n[Containments][43]\nactivityId=36\nlastScreen=0\n[Containments][43][Wallpaper][org.kde.image][General]\nImage=file:///new.jpg\n";
+    assert_eq!(papers(config).collect::<Vec<_>>(), ["file:///new.jpg"]);
+}
+
+/// The color that the system has for what is chosen: on Android, the wallpaper's.
+pub fn accent() -> Option<u32> {
+    #[cfg(target_os = "android")]
+    return u32::from_str_radix(&ask("accent", ""), 16).ok();
+    #[cfg(windows)]
+    {
+        let (mut color, mut opaque) = (0u32, 0i32);
+        // SAFETY: it writes both.
+        let failed = unsafe { windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut color, &mut opaque) } != 0;
+        (!failed).then_some(color & 0xffffff)
+    }
+    #[cfg(not(any(target_os = "android", windows)))]
+    {
+        let config = std::fs::read_to_string(std::env::home_dir()?.join(".config/kdeglobals")).ok()?;
+        let said = config.lines().find_map(|l| l.strip_prefix("AccentColor="))?;
+        let c: Vec<u8> = said.split(',').filter_map(|c| c.trim().parse().ok()).collect();
+        (c.len() >= 3).then(|| u32::from_be_bytes([0, c[0], c[1], c[2]]))
+    }
+}
+
 /// Whether the reader told the system that they want nothing to move.
 pub fn is_still() -> bool {
     #[cfg(target_os = "android")]

@@ -783,7 +783,7 @@ impl Readest {
 
     /// Where a note is written, and what ends that.
     fn writes(&self, el: Div, field: &gpui::Entity<Field>, cx: &mut Context<Self>) -> Div {
-        let blue = theme::hsla(0x3b82f6);
+        let blue = self.theme.blue();
         let size = 0.875 * ui::content();
         el.p_4().flex().flex_col().text_size(px(size)).line_height(px(size * 1.25)).font_weight(FontWeight::NORMAL).child(div().flex_1().min_h_0().child(field.clone())).child(
             div().mt_2().flex().justify_end().gap_3()
@@ -850,7 +850,7 @@ impl Readest {
                         .flex()
                         .justify_end()
                         .gap_3()
-                        .child(ui::link("Edit", theme::hsla(0x3b82f6)).on_click(cx.listener(|this, _, window, cx| this.write_note(window, cx)))),
+                        .child(ui::link("Edit", t.blue()).on_click(cx.listener(|this, _, window, cx| this.write_note(window, cx)))),
                 )
         } else {
             let marked = shown.is_some();

@@ -412,6 +412,8 @@ public class ReadestActivity extends GpuiInputActivity {
                     it.setRequestedOrientation(value.equals("portrait") ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT : value.equals("landscape") ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_USER);
                     break;
                 case "battery": return String.valueOf(((BatteryManager) it.getSystemService(BATTERY_SERVICE)).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
+                // The wallpaper's color, as Android has it since 12.
+                case "accent": return android.os.Build.VERSION.SDK_INT < 31 ? "" : String.format("%06x", it.getColor(android.R.color.system_accent1_500) & 0xffffff);
                 case "still": return Settings.Global.getFloat(it.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0 ? "1" : "0";
                 case "locale": return java.util.Locale.getDefault().toString();
                 case "voices": return Voices.all(it);

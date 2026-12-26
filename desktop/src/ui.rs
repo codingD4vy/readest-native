@@ -116,6 +116,7 @@ pub fn mute_button(name: &'static str, icon_size: f32, label: SharedString, t: &
         .items_center()
         .justify_center()
         .rounded_lg()
+        .when(t.material.is_some(), |el| el.rounded_full())
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .fades(t)
@@ -173,6 +174,7 @@ fn bare_plate(label: SharedString, back: Hsla, front: Hsla, t: &Theme) -> Statef
         .justify_center()
         .gap_2()
         .rounded_lg()
+        .when(t.material.is_some(), |el| el.rounded_full())
         .bg(back)
         .lined(t)
         .text_color(front)
@@ -202,7 +204,7 @@ pub fn alert(title: impl Into<SharedString>, message: Option<SharedString>, insi
         _ => 576.,
     };
     let said = div().flex_1().min_w_0().flex().flex_col().gap_1().child(div().font_weight(FontWeight::MEDIUM).child(title.into())).children(message);
-    dialog_box(wide, t).bg(t.base300).rounded_lg().p_4().gap_3().text_size(px(14.)).line_height(px(20.))
+    dialog_box(wide, t).bg(t.base300).rounded_lg().when_some(t.material, |el, m| el.rounded(px(28.)).bg(m.bar)).p_4().gap_3().text_size(px(14.)).line_height(px(20.))
         .child(div().flex().items_start().gap_3().child(div().h_5().flex_none().flex().items_center().child(icon("AlertInfo", 24., t.tint(crate::theme::hsla(crate::theme::INFO), 1.)))).child(said))
         .children(inside)
         .child(div().flex().items_center().justify_end().gap_2().child(no).child(yes))
@@ -218,7 +220,7 @@ pub fn checkbox(label: impl Into<SharedString>, on: bool, t: &Theme) -> Stateful
 
 /// The box of a checkbox: daisyUI's, whose mark is two bars turned by an eighth.
 pub fn tick(on: bool, t: &Theme) -> Div {
-    let color = t.text;
+    let color = t.material.map_or(t.text, |m| m.on_primary);
     let mark = canvas(|_, _, _| (), move |b, _, window, _| {
         let (middle, half) = (b.center(), f32::from(b.size.width) / 2.);
         let mut path = gpui::PathBuilder::fill();
@@ -232,7 +234,7 @@ pub fn tick(on: bool, t: &Theme) -> Div {
             window.paint_path(path, color);
         }
     });
-    div().size_5().flex_none().rounded(px(8.)).border_1().border_color(if t.eink { t.text } else { t.text.opacity(0.2) }).p(px(3.)).when(on, |el| el.child(mark.size_full()))
+    div().size_5().flex_none().rounded(px(8.)).border_1().border_color(if t.eink { t.text } else { t.text.opacity(0.2) }).p(px(3.)).when_some(t.material, |el, m| el.size(px(18.)).rounded(px(2.)).p_0().border_2().border_color(if on { t.primary } else { m.outline }).when(on, |el| el.bg(t.primary))).when(on, |el| el.child(mark.size_full()))
 }
 
 /// With something between the box and what it is for.
@@ -369,6 +371,7 @@ pub fn menu(t: &Theme) -> Stateful<Div> {
         .rounded(px(14.))
         .bg(t.base100)
         .raised(&t, under_menu)
+        .when_some(t.material, |el, m| el.rounded(px(16.)).p_2().bg(m.menu))
         .glassy(Kind::Menu, t)
         .text_color(t.text)
         .text_size(px(em(14.)))
@@ -421,7 +424,7 @@ pub fn switch(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
 /// One that can't be turned now is pale, and its knob hollow. A small one is as high as a line.
 pub fn switch_if(can: bool, small: bool, label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
     let t = *t;
-    let (wide, high, knob_size) = if small { (32., 20., 12.) } else { (48., 24., 20.) };
+    let (wide, high, knob_size) = match (small, t.material) { (true, _) => (32., 20., 12.), (_, None) => (48., 24., 20.), _ => (52., 32., 24.) };
     div()
         .id(label)
         .role(Role::Switch)
@@ -442,6 +445,9 @@ pub fn switch_if(can: bool, small: bool, label: &'static str, on: bool, t: &Them
                         window.request_animation_frame();
                     }
                     let (at, strong) = if t.eink { (on as u8 as f32, on as u8 as f32) } else { (at, strong) };
+                    if let Some(m) = &t.material {
+                        return crate::material::paint_switch(b, (at, strong), &t, m, window);
+                    }
                     let color = t.text.opacity(0.5 + 0.5 * strong);
                     window.paint_quad(fill(b, color.opacity(0.)).corner_radii(b.size.height / 2.).border_widths(px(1.)).border_color(color));
                     // One on a spring is longer the faster it goes.
@@ -461,6 +467,15 @@ pub fn switch_if(can: bool, small: bool, label: &'static str, on: bool, t: &Them
 /// A list of settings on a card, a line between each two.
 pub fn card(rows: impl IntoIterator<Item = AnyElement>, t: &Theme) -> Div {
     let line = t.base200;
+    if let Some(m) = t.material {
+        // Each is a card of its own, round where the list is.
+        let rows: Vec<_> = rows.into_iter().collect();
+        let last = rows.len().saturating_sub(1);
+        return div().flex().flex_col().gap(px(2.)).children(rows.into_iter().enumerate().map(|(i, row)| {
+            let (top, low) = (if i == 0 { 20. } else { 4. }, if i == last { 20. } else { 4. });
+            div().min_h(px(60.)).px_4().flex().items_center().bg(m.card).rounded_t(px(top)).rounded_b(px(low)).child(row)
+        }));
+    }
     div().rounded(px(16.)).overflow_hidden().bg(t.base100).border_1().border_color(if t.eink { t.text } else { t.base200 }).pl_4().flex().flex_col().children(
         rows.into_iter().enumerate().map(|(i, row)| {
             div().min_h(px(56.)).pr_4().flex().items_center().when(i > 0, |d| d.border_t_1().border_color(line)).child(row)
@@ -471,8 +486,9 @@ pub fn card(rows: impl IntoIterator<Item = AnyElement>, t: &Theme) -> Div {
 /// A card whose lines go from side to side, and whose rows have their own room.
 pub fn full_card(rows: impl IntoIterator<Item = AnyElement>, t: &Theme) -> Div {
     let line = t.base200;
-    div().rounded(px(16.)).overflow_hidden().bg(t.base100).border_1().border_color(if t.eink { t.text } else { line }).flex().flex_col()
-        .children(rows.into_iter().enumerate().map(|(i, row)| div().when(i > 0, |d| d.border_t_1().border_color(line)).child(row)))
+    div().rounded(px(16.)).overflow_hidden().bg(t.base100).border_1().border_color(if t.eink { t.text } else { line })
+        .when_some(t.material, |el, m| el.rounded(px(20.)).border_0().bg(m.card)).flex().flex_col()
+        .children(rows.into_iter().enumerate().map(|(i, row)| div().when(i > 0, |d| d.border_t(px(if t.material.is_some() { 2. } else { 1. })).border_color(line)).child(row)))
 }
 
 /// The last row of a card where it leads somewhere and says no more than where: as low as its words.
@@ -498,7 +514,7 @@ pub fn noted(label: impl Into<SharedString>, note: impl Into<SharedString>, cont
 
 pub fn heading(label: impl Into<SharedString>, t: &Theme) -> Div {
     let label = label.into();
-    div().relative().children(glow(&label)).mt_6().mb_2().pl_4().text_size(px(em(11.2))).line_height(px(em(16.8))).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label)
+    div().relative().children(glow(&label)).mt_6().mb_2().pl_4().text_size(px(em(11.2))).line_height(px(em(16.8))).font_weight(FontWeight::MEDIUM).text_color(if t.material.is_some() { t.primary } else { t.faint(0.65) }).child(label)
 }
 
 /// A setting that was searched for.
@@ -1114,13 +1130,18 @@ impl Readest {
         let (t, this) = (self.theme, cx.entity().downgrade());
         let line = canvas(|_, _, _| (), move |b, _, window, cx| {
             let held = window.use_keyed_state(id, cx, |_, _| false);
+            if let Some(m) = &t.material {
+                crate::material::paint_slider(b, now, &t, m, window);
+            }
             let (knob, room) = (px(20.), b.size.width - px(20.));
             let at = room * now.clamp(0., 1.);
             let middle = b.center().y;
             let bar = Bounds::new(point(b.origin.x, middle - px(5.)), size(b.size.width, px(10.)));
-            window.paint_quad(fill(bar, t.text.opacity(0.1)).corner_radii(px(5.)));
-            window.paint_quad(fill(Bounds::new(bar.origin, size(at + knob / 2., px(10.))), t.text).corner_radii(px(5.)));
-            window.paint_quad(fill(Bounds::new(point(b.origin.x + at, middle - knob / 2.), size(knob, knob)), t.solid).corner_radii(knob / 2.).border_widths(px(4.)).border_color(t.text));
+            if t.material.is_none() {
+                window.paint_quad(fill(bar, t.text.opacity(0.1)).corner_radii(px(5.)));
+                window.paint_quad(fill(Bounds::new(bar.origin, size(at + knob / 2., px(10.))), t.text).corner_radii(px(5.)));
+                window.paint_quad(fill(Bounds::new(point(b.origin.x + at, middle - knob / 2.), size(knob, knob)), t.solid).corner_radii(knob / 2.).border_widths(px(4.)).border_color(t.text));
+            }
             let go = move |x: Pixels, cx: &mut gpui::App| {
                 let to = ((x - b.origin.x - knob / 2.) / room).clamp(0., 1.);
                 let set = set.clone();
@@ -1147,7 +1168,7 @@ impl Readest {
                 }
             });
         });
-        div().w(px(128.)).h(px(20.)).relative().cursor_pointer().child(line.size_full()).child(finger())
+        div().w(px(128.)).h(px(if t.material.is_some() { 32. } else { 20. })).relative().cursor_pointer().child(line.size_full()).child(finger())
     }
 
     /// The shade behind a dialog. A press on it closes that.
@@ -1233,7 +1254,7 @@ pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
         .max_h_full()
         .flex()
         .flex_col()
-        .rounded(px(16.))
+        .rounded(px(if t.material.is_some() { 28. } else { 16. }))
         .overflow_hidden()
         .bg(t.base100)
         .text_color(t.text)
@@ -1419,7 +1440,7 @@ pub struct Track {
 impl Track {
     /// Whether what is behind the picked one is drawn on its own: if it moves, or is glass.
     fn draws(t: &Theme) -> bool {
-        motion::redux().is_some() || glass(Kind::Bar, t).is_some()
+        motion::redux().is_some() || glass(Kind::Bar, t).is_some() || t.material.is_some()
     }
 
     /// What is behind the picked one; the first thing in the row.
@@ -1433,6 +1454,9 @@ impl Track {
             g
         });
         let (this, begins, picked) = (self.clone(), self.base.clone(), picked.into());
+        // Material's are round, and those of a bar are no wider than this.
+        let (color, round) = t.material.map_or((color, round), |m| (m.picked, 999.));
+        let most = (t.material.is_some() && id != "tab picked" && id != "shelf picked").then_some(size(px(64.), px(32.)));
         Some(canvas(move |b, _, _| begins.set(b.origin), move |_, _, window, cx| {
             let Some(b) = this.picked.take() else { return };
             let from = this.base.get();
@@ -1452,9 +1476,10 @@ impl Track {
                 window.request_animation_frame();
             }
             let at = Bounds::new(from + point(now[0], now[1]), size(now[2], now[3]));
+            let at = most.map_or(at, |most| Bounds::centered_at(at.center(), most.min(&at.size)));
             match drop {
                 Some(drop) => window.paint_glass(at, px(round).into(), drop),
-                None => window.paint_quad(fill(at, color).corner_radii(px(round))),
+                None => window.paint_quad(fill(at, color).corner_radii(px(round).min(at.size.height / 2.))),
             }
         }).absolute().top_0().left_0().size_0().into_any_element())
     }

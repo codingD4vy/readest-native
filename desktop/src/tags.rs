@@ -1,6 +1,6 @@
 //! Tags of the books that are picked: Readest's TaggingModal. Nothing changes before Confirm, and only on these books.
 
-use crate::{Readest, dialogs::Dialog, field::{Field, Typed}, theme, groups::{act, acts, cell, cells, names}, ui};
+use crate::{Readest, dialogs::Dialog, field::{Field, Typed}, groups::{act, acts, cell, cells, names}, ui};
 use gpui::{AnyElement, Context, Entity, Focusable, Subscription, Window, div, prelude::*, px};
 use readest_core::{library::{Book, lock, now}, sync::Do};
 
@@ -103,7 +103,7 @@ impl Readest {
 
     pub fn render_tags(&self, g: &Tagging, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let blue = theme::hsla(0x3b82f6);
+        let blue = t.blue();
         let (some, changed) = (g.tags.iter().any(|x| x.2 != On::None), g.tags.iter().any(|x| x.1 != x.2));
         let can = acts([
             act("MdLabelOff", "Remove All Tags", some).when(some, |el| el.on_click(cx.listener(|this, _, _, cx| {

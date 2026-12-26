@@ -15,6 +15,9 @@ pub struct Mods {
     pub animations: bool,
     pub animation_speed: f32,
     pub liquid_glass: bool,
+    /// Not both.
+    pub material: bool,
+    pub material_from: Source,
     pub glass_bars: bool,
     pub glass_menus: bool,
     pub glass_buttons: bool,
@@ -27,6 +30,20 @@ pub struct Mods {
     /// The sidebar isn't there with a book that has no contents, also if it is pinned.
     pub no_empty_sidebar: bool,
 }
+
+/// Where the colors come from.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    /// The wallpaper.
+    System,
+    /// Of the book that is open.
+    Cover,
+    /// The accent of the theme color.
+    Theme,
+}
+
+const SOURCES: [(Source, &str); 3] = [(Source::System, "Wallpaper"), (Source::Cover, "Book Cover"), (Source::Theme, "Theme Color")];
 
 /// Something that can be done without.
 pub struct Feature {
@@ -107,7 +124,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false }
+        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, material: false, material_from: Source::System, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false }
     }
 }
 
@@ -132,6 +149,7 @@ pub fn begin(dir: &Path, window: &mut Window, cx: &mut App) {
         if mods().animations {
             cx.set_reduce_motion(crate::device::is_still());
         }
+        crate::material::look_around();
     }
     window.set_interface_size(size(), cx);
 }
@@ -147,7 +165,11 @@ impl Readest {
         if new.animations && !mods().animations {
             cx.set_reduce_motion(crate::device::is_still());
         }
+        let turned = new.material && !mods().material;
         MODS.set(Some(new));
+        if turned {
+            crate::material::look_around();
+        }
         if SAVED.replace(Some(new)) == Some(new) {
             return;
         }
@@ -235,7 +257,7 @@ impl Readest {
         if m.animations {
             moves.push(ui::row("Animation Speed", kept));
         }
-        let mut glass = vec![self.mod_switch("Liquid Glass", if crate::glass::DRAWN { "Bends and blurs what is behind it" } else { "Lets through what is behind it; it doesn't bend that on Windows yet" }, m.liquid_glass, cx, |m, on| m.liquid_glass = on)];
+        let mut glass = vec![self.mod_switch("Liquid Glass", if crate::glass::DRAWN { "Bends and blurs what is behind it" } else { "Lets through what is behind it; it doesn't bend that on Windows yet" }, m.liquid_glass, cx, |m, on| (m.liquid_glass, m.material) = (on, m.material && !on))];
         if m.liquid_glass {
             glass.push(self.mod_switch("Glass Bars", "They float over the page", m.glass_bars, cx, |m, on| m.glass_bars = on));
             glass.push(self.mod_switch("Glass Menus and Dialogs", "", m.glass_menus, cx, |m, on| m.glass_menus = on));
@@ -243,16 +265,26 @@ impl Readest {
             glass.push(self.mod_slider("Glass Tint", m.glass_tint, 60., "%", cx, |m, to| m.glass_tint = to));
             glass.push(self.mod_slider("Glass Blur", m.glass_blur, 18., " px", cx, |m, to| m.glass_blur = to));
         }
+        let mut material = vec![self.mod_switch("Material You", "Android's colors and shapes", m.material, cx, |m, on| (m.material, m.liquid_glass) = (on, m.liquid_glass && !on))];
+        if m.material {
+            let now = SOURCES.iter().find(|s| s.0 == m.material_from).map_or("", |s| s.1);
+            let from = SOURCES.map(|s| (s.1.into(), s.1.into())).to_vec();
+            material.push(ui::row("Colors From", self.value(true, "Colors From", now, from, cx, |this, name, cx| {
+                this.change_mods(|m| m.material_from = SOURCES.iter().find(|s| s.1 == name).map_or(Source::System, |s| s.0), cx);
+            })));
+        }
         let off = m.hidden.count_ones();
         let tidy = [
             self.leads("Features", if off == 0 { "All shown".to_owned() } else { format!("{off} hidden") }, cx, Sub::Features),
-            self.mod_switch("Hide Empty Sidebar", "With books that have no contents, even if pinned", m.no_empty_sidebar, cx, |m, on| m.no_empty_sidebar = on),
+            self.mod_switch("Hide Empty Sidebar", "For books without contents", m.no_empty_sidebar, cx, |m, on| m.no_empty_sidebar = on),
         ];
         div()
             .child(ui::heading("Interface", t).mt_0())
             .child(ui::card([ui::noted("Interface Size", "Book text stays the same", size, t)], t))
             .child(ui::heading("Declutter", t))
             .child(ui::card(tidy, t))
+            .child(ui::heading("Material You", t))
+            .child(ui::card(material, t))
             .child(ui::heading("Glass", t))
             .child(ui::card(glass, t))
             .when(m.liquid_glass, |el| el.child(self.notice(window, cx)))

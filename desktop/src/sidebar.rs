@@ -711,7 +711,7 @@ impl Readest {
                             .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Contents(i), cx))),
                     ).into_any_element()))
                     .when(here, |el| {
-                        let color = if slim && !t.eink { theme::hsla(0x3b82f6) } else { t.text };
+                        let color = if slim && !t.eink { t.blue() } else { t.text };
                         el.child(slides(Folds::HERE, rowed().child(
                             div()
                                 .pl(px(12. * (entry.depth as f32 + 1.) + 8.))
@@ -742,7 +742,7 @@ impl Readest {
         let room = small.wide - left - right;
         let across = small.across as f32;
         let wide = (room - 4. * (across - 1.)) / across;
-        let blue = theme::hsla(0x3b82f6);
+        let blue = t.blue();
         let mut row = div().w_full().flex().gap_1().pb_1().pl(px(left)).pr(px(right));
         for page in pages {
             let here = page == small.here;

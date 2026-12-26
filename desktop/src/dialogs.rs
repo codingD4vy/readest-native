@@ -438,7 +438,7 @@ impl Readest {
     fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {
         const VERSION: &str = concat!("Readest native ", env!("CARGO_PKG_VERSION"), " (nightly c22a4fe3)");
         let t = self.theme;
-        let blue = theme::hsla(0x3b82f6);
+        let blue = t.blue();
         let link = |label: &'static str, to: &'static str| ui::link(label, blue).underline().on_click(move |_, _, cx| cx.open_url(to));
         let small = || div().text_size(px(12.)).line_height(px(16.)).text_color(t.quiet);
         let row = || small().flex().flex_wrap().justify_center().gap_x_1();

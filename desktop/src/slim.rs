@@ -28,7 +28,6 @@ pub enum Tray {
 const CAPSULE: f32 = 58.;
 /// The bar: its buttons, and a line above.
 const BAR: f32 = 65.;
-const BLUE: u32 = 0x3b82f6;
 
 pub fn trays() -> [Fade; 3] {
     std::array::from_fn(|_| Fade::new(150.))
@@ -81,10 +80,10 @@ impl Readest {
         }
         let heard = self.reader.as_ref().is_some_and(|r| r.listening.heard.is_some());
         let button = |name: &'static str, size: f32, label: &'static str, on: bool| {
-            ui::mute_button(name, size, label.into(), &Theme { text: if on { theme::hsla(BLUE) } else { t.text }, ..t })
+            ui::mute_button(name, size, label.into(), &Theme { text: if on { t.blue() } else { t.text }, ..t })
         };
         let tray = |b: Stateful<Div>, to: Tray, cx: &mut Context<Self>| {
-            b.when(floats, |b| b.w(px(62.)).h(px(CAPSULE - 10.))).when(floats && open == Some(to), |b| track.here(b, &t, t.base300)).on_click(cx.listener(move |this, _, _, cx| {
+            b.when(floats, |b| b.w(px(62.)).h(px(CAPSULE - 10.))).when(t.material.is_some(), |b| b.w(px(64.))).when((floats || t.material.is_some()) && open == Some(to), |b| track.here(b, &t, t.base300)).on_click(cx.listener(move |this, _, _, cx| {
                 this.tray = (this.tray != Some(to)).then_some(to);
                 cx.notify();
             }))
@@ -258,9 +257,9 @@ impl Readest {
             |b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal),
             move |b, hitbox, window, cx| {
                 let round = px(high / 2.);
-                window.paint_quad(fill(b, t.base300.opacity(0.4)).corner_radii(round));
+                window.paint_quad(fill(b, t.material.map_or(t.base300.opacity(0.4), |m| m.picked)).corner_radii(round));
                 if part > 0. {
-                    window.paint_quad(fill(Bounds::new(b.origin, size((b.size.width - px(high)) * part + px(high), b.size.height)), t.base300).corner_radii(round));
+                    window.paint_quad(fill(Bounds::new(b.origin, size((b.size.width - px(high)) * part + px(high), b.size.height)), t.material.map_or(t.base300, |_| t.primary)).corner_radii(round));
                 }
                 // The place of a browser's own thumb, 16 px wide, in whole percents.
                 ui::follow(track.label, hitbox, window, cx, move |p, done, _, cx| {
@@ -274,7 +273,7 @@ impl Readest {
             },
         );
         let [first, last] = track.ends;
-        let bubble = div().size(px(high)).rounded_full().bg(t.base200).raised(&t, Styled::shadow_md).glassy(Kind::Button, &t).flex().items_center().justify_center().text_xs().line_height(px(16.)).child(track.bubble);
+        let bubble = div().size(px(high)).rounded_full().bg(t.base200).when_some(t.material, |el, m| el.bg(t.primary).text_color(m.on_primary)).raised(&t, Styled::shadow_md).glassy(Kind::Button, &t).flex().items_center().justify_center().text_xs().line_height(px(16.)).child(track.bubble);
         div().id(track.label).role(Role::Slider).aria_label(track.label).aria_numeric_value(f64::from(now)).relative().w_full().h(px(high)).flex_none().cursor_pointer()
             .child(under.absolute().inset_0())
             .child(div().absolute().inset_0().px_6().flex().items_center().justify_between().child(first).child(last))

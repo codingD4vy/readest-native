@@ -37,7 +37,7 @@ const CONTRAST: f32 = 0.55;
 pub fn glass(kind: Kind, t: &Theme) -> Option<Glass> {
     let m = mods();
     let on = match kind { Kind::Bar => m.glass_bars, Kind::Menu => m.glass_menus, Kind::Button => m.glass_buttons };
-    if !m.liquid_glass || !on || t.eink {
+    if !m.liquid_glass || m.material || !on || t.eink {
         return None;
     }
     let [shift, more_shift, band, more_band, most, dispersion, gloss] = LOOKS[kind as usize];

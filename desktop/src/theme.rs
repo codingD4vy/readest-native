@@ -1,5 +1,6 @@
 //! Readest's themes (its styles/themes.ts): three colors each, and shades of them.
 
+use crate::material::Material;
 use gpui::{Hsla, Rgba, Window, WindowAppearance, rgb};
 use readest_core::{library::Settings, replica::CustomTheme};
 
@@ -11,6 +12,10 @@ pub struct Theme {
     pub base300: Hsla,
     /// The first of these, also where that is let through.
     pub solid: Hsla,
+    /// What books are on.
+    pub page: Hsla,
+    /// Set where it is all to look like that.
+    pub material: Option<Material>,
     pub text: Hsla,
     pub quiet: Hsla,
     pub primary: Hsla,
@@ -97,6 +102,8 @@ impl Theme {
         Self {
             base100: bg,
             solid: bg,
+            page: bg,
+            material: None,
             base200: step(bg, 0.05, 0.),
             base300: step(bg, 0.12, 0.),
             text: fg,
@@ -125,7 +132,7 @@ impl Theme {
         let own = if THEMES.iter().any(|t| t.0 == color) { Vec::new() } else { settings.replicas.themes() };
         let theme = Self::new(colors(color, &own), dark);
         if !settings.is_eink {
-            return theme;
+            return theme.in_material();
         }
         Self { quiet: theme.text, eink: true, negative: !settings.is_color_eink, ..theme }
     }
@@ -133,6 +140,11 @@ impl Theme {
     /// A color let through; on ink, that of the text, as there are no lighter ones.
     pub fn tint(&self, color: Hsla, alpha: f32) -> Hsla {
         if self.eink { self.text } else { color.opacity(alpha) }
+    }
+
+    /// The blue of what is picked.
+    pub fn blue(&self) -> Hsla {
+        if self.material.is_some() { self.primary } else { hsla(0x3b82f6) }
     }
 
     /// Of the lines between things.
