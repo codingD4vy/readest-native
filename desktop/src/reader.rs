@@ -1669,7 +1669,7 @@ impl Readest {
             }))
         };
         ui::menu(&t)
-            .bg(t.base200)
+            .bg(t.on_glass(Kind::Menu).base200)
             .when(!self.slim, |el| el.min_w(px(266.)))
             .when(r.fixed, |el| {
                 el.child(
@@ -1735,7 +1735,7 @@ impl Readest {
                         self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.lock_horizontal_pan = !locked))
                     }
                 })
-                .child(rule(&t).bg(t.base300))
+                .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
             })
             .when(!r.fixed, |el| {
                 let scrolled = self.pick("Scrolled Mode", ui::check(strip), cx, move |this, _, _| this.set(|s| s.scrolled = !strip));
@@ -1750,11 +1750,11 @@ impl Readest {
             .when(r.fixed && !comic, |el| {
                 el.child(self.pick("Apply Theme Colors", ui::check(themed), cx, move |this, _, _| this.set(|s| s.apply_theme_to_p_d_f = !themed)))
             })
-            .child(rule(&t).bg(t.base300))
+            .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
             .when(!r.fixed, |el| {
                 el.child(self.pick("Paragraph Mode", "", cx, |this, _, cx| this.toggle_paragraph(cx)).child(ui::keys("Shift+P", &t)))
                     .child(self.pick("Speed Reading Mode", "", cx, |this, _, cx| this.speed_read(cx)).child(ui::keys("Shift+V", &t)))
-                    .child(rule(&t).bg(t.base300))
+                    .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
             })
             .when(r.fixed && !across, |el| {
                 let (label, mark) = toggled("Split Wide Pages", split);
@@ -1778,7 +1778,7 @@ impl Readest {
                     self.pick(label, mark, cx, move |this, _, _| this.set(|s| if comic { s.trim_comic_margins = !trim } else { s.trim_p_d_f_margins = !trim })).min_h_11()
                 })
                 .when(!comic, |el| el.child(self.pick("Speed Reading Mode", "", cx, |this, _, cx| this.speed_read(cx)).child(ui::keys("Shift+V", &t))))
-                .child(rule(&t).bg(t.base300))
+                .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
             })
             .child(div().flex().items_center().child(div().flex_1().min_w_0().child(if self.account.is_some() {
                 self.pick_sync(cx, |this, _, _| {
@@ -1786,11 +1786,11 @@ impl Readest {
                     this.sync.ask(Do::Library);
                 })
             } else {
-                self.pick("Sign in to Sync", "MdSyncProblem", cx, |this, window, cx| this.sign_in(window, cx))
+                div().child(self.pick("Sign in to Sync", "MdSyncProblem", cx, |this, window, cx| this.sign_in(window, cx)))
             })).child(
                 div().id("Sync Info").role(gpui::Role::Button).aria_label("Sync Info").tooltip(ui::tip("Sync Info", &t)).mx_1().px_2().h_8().flex().items_center().rounded_md().cursor_pointer().hover(move |s| s.bg(t.base300)).child(ui::icon("MdInfoOutline", 16., t.faint(0.7))).on_click(cx.listener(|this, _, _, cx| this.show_sync_info(cx))),
             ))
-            .child(rule(&t).bg(t.base300))
+            .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
             .when(!crate::phone(), |el| el.child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()).child(ui::keys("F11", &t))))
             .child(item(mode, mode_icon, &t).on_click(cx.listener(|this, _, _, cx| {
                 this.next_theme_mode();
@@ -1799,7 +1799,7 @@ impl Readest {
             .child(self.pick("Reading Statistics", "PiChartBar", cx, |this, _, cx| this.open_stats(None, cx)))
             .child(self.pick("Vocabulary", "PiCardsThree", cx, |this, window, cx| this.show_vocabulary(window, cx)))
             .child(self.pick("Settings", "PiGear", cx, |this, _, cx| this.open_settings(cx)).child(ui::keys("Shift+F", &t)))
-            .child(rule(&t).bg(t.base300))
+            .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
             .child(self.pick("Share Book", "IoShareOutline", cx, |this, window, cx| {
                 let hash = this.reader.as_ref().map(|r| r.book.hash.clone()).unwrap_or_default();
                 this.share_book(&hash, window, cx);

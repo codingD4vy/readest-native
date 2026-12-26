@@ -1,7 +1,7 @@
 //! Searching a book, and all of them: Readest's SearchBar, SearchOptions, SearchResultsNav and LibrarySearchResults.
 
 use crate::{
-    glass::{Glassy, Kind},
+    glass::{Glassy, Kind, glass},
     Menu, Readest,
     field::Typed,
     theme::{self, Theme},
@@ -450,7 +450,7 @@ impl Readest {
                 .raised(&t, Styled::shadow_lg)
                 .glassy(Kind::Button, &t)
                 .map(|el| match to {
-                    Some(to) => el.cursor_pointer().hover(move |s| s.bg(t.base300)).on_click(cx.listener(move |this, _, window, cx| to(this, window, cx))),
+                    Some(to) => el.cursor_pointer().hover(move |s| s.bg(t.on_glass(Kind::Button).base300)).on_click(cx.listener(move |this, _, window, cx| to(this, window, cx))),
                     None => el.opacity(0.4),
                 })
                 .child(icon(name, ui::big(20.), t.text))
@@ -473,7 +473,7 @@ impl Readest {
             .bg(t.base100)
             .raised(&t, Styled::shadow_lg)
             .glassy(Kind::Bar, &t)
-            .child(ui::grows("found", progress, 300., div().absolute().top_0().bottom_0().left_0().bg(t.base200), &t))
+            .child(ui::grows("found", progress, 300., div().absolute().top_0().bottom_0().left_0().bg(if glass(Kind::Bar, &t).is_some() { t.text.opacity(0.1) } else { t.base200 }), &t))
             .child(plain("IoIosList", 20., list, cx))
             .child(
                 div()

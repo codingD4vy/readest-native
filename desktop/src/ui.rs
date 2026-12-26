@@ -1027,11 +1027,14 @@ impl Readest {
     }
 
     /// The line that syncs, and tells when that was.
-    pub fn pick_sync(&self, cx: &mut Context<Self>, does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
-        match self.syncing {
+    pub fn pick_sync(&self, cx: &mut Context<Self>, does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Div {
+        let line = match self.syncing {
             true => self.picks(item_with(self.synced(), Some(SyncIcon(self.theme)), &self.theme), cx, does),
             false => self.pick(self.synced(), "MdSync", cx, does),
-        }
+        };
+        // As wide as the longest it ever says, so that the menu stays as wide while it is open.
+        let longest = item("Synced a few seconds ago", "", &self.theme);
+        div().flex().flex_col().child(line).child(div().h_0().overflow_hidden().invisible().child(longest))
     }
 
     /// A line that opens more lines below it.

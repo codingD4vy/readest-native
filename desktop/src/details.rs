@@ -261,7 +261,7 @@ impl Readest {
                         cx.notify();
                     })))
                     .when(delete, |el| {
-                        let menu = ui::menu(&t).bg(t.base200).child(removal("Remove from Cloud & Device", true, crate::dialogs::Way::All, cx)).child(removal("Remove from Device Only", here && there, crate::dialogs::Way::Device, cx));
+                        let menu = ui::menu(&t).bg(t.on_glass(crate::glass::Kind::Menu).base200).child(removal("Remove from Cloud & Device", true, crate::dialogs::Way::All, cx)).child(removal("Remove from Device Only", here && there, crate::dialogs::Way::Device, cx));
                         el.child(ui::drop_down(gpui::Anchor::TopCenter, menu))
                     }),
             ))
@@ -273,7 +273,7 @@ impl Readest {
                     })))
                     .when(more, |el| {
                         let local = d.size.is_some() && !d.busy;
-                        let menu = ui::menu(&t).bg(t.base200)
+                        let menu = ui::menu(&t).bg(t.on_glass(crate::glass::Kind::Menu).base200)
                             .child(self.pick("Search on Goodreads", "", cx, move |_, _, cx| cx.open_url(&query)))
                             .child(doing("Refresh Metadata", local, cx, Self::reread_details))
                             .child(doing("Refresh Cover", local, cx, Self::refresh_cover))
