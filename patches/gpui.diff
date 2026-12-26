@@ -690,6 +690,26 @@
      fn catching_a_fling_takes_the_axis_from_the_new_touch() {
          let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
          let now = Instant::now();
+--- gpui/src/interactive.rs
++++ gpui/src/interactive.rs
+@@ -132,7 +132,8 @@
+     /// classification, or velocity estimation, and any error it introduces
+     /// must be corrected by later events for the same touch.
+     pub predicted_position: Option<Point<Pixels>>,
+-    /// Normalized touch force in `0.0..=1.0`, if the hardware reports it.
++    /// Normalized touch force in `0.0..=1.0`, if the hardware reports it. On Android only a pen has any, and
++    /// one that is to rub out, by its other end or its button, a negative one.
+     pub force: Option<f32>,
+ }
+ 
+@@ -142,6 +143,7 @@
+         PlatformInput::Touch(self)
+     }
+ }
++impl MouseEvent for TouchEvent {}
+ 
+ /// A mouse down event from the platform
+ #[derive(Clone, Debug, Default)]
 --- gpui/src/platform.rs
 +++ gpui/src/platform.rs
 @@ -1934,6 +1934,11 @@
@@ -1130,15 +1150,24 @@
      /// Runs the portable gesture recognizer over a raw touch event and
      /// dispatches whatever it resolves (scroll steps, synthesized taps)
      /// through the ordinary mouse-event path.
-@@ -6828,6 +6999,7 @@
+@@ -6828,6 +6999,16 @@
          if !self.touch_prediction_enabled {
              event.predicted_position = None;
          }
++        // Who takes the bare contact, by preventing what is done by default, has it alone: it is no tap and no pan.
++        let was = mem::replace(&mut self.mouse_position, event.position);
++        cx.propagate_event = true;
++        self.default_prevented = false;
++        self.dispatch_mouse_event(&event, cx);
++        if self.default_prevented {
++            return self.leave_mouse();
++        }
++        self.mouse_position = was;
 +        self.touch_gestures.display = self.viewport_size;
          let recognized_gestures = self.touch_gestures.handle_event(&event);
          if event.phase == crate::TouchPhase::Started
              && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
-@@ -6867,7 +7039,13 @@
+@@ -6867,7 +7048,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -1152,7 +1181,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +7053,7 @@
+@@ -6875,6 +7062,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -1160,7 +1189,7 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +7094,24 @@
+@@ -6915,6 +7103,24 @@
          }
      }
  
@@ -1185,7 +1214,7 @@
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
-@@ -6940,7 +7137,7 @@
+@@ -6940,7 +7146,7 @@
  
      fn schedule_touch_momentum_tick(&mut self) {
          self.on_next_frame(|window, cx| {
@@ -1194,7 +1223,7 @@
                  window.dispatch_recognized_touch_gesture(gesture, cx);
              }
              if window.touch_gestures.has_momentum() {
-@@ -12431,3 +12628,79 @@
+@@ -12431,3 +12637,79 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }

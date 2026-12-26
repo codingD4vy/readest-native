@@ -7,8 +7,8 @@ use crate::{
     ui::{self, Raised, icon, tip},
 };
 use gpui::{
-    AnyElement, Bounds, Context, DispatchPhase, Div, Hsla, LineCap, LineJoin, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels,
-    Point, Stateful, StrokeOptions, Window, canvas, div, fill, point, prelude::*, px, relative, size,
+    AnyElement, Bounds, Context, DispatchPhase, Div, HitboxBehavior, Hsla, LineCap, LineJoin, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels,
+    Point, Stateful, StrokeOptions, TouchEvent, TouchId, TouchPhase, Window, canvas, div, fill, point, prelude::*, px, relative, size,
 };
 use readest_core::{
     ink::{self, Dot, MARKER_COLORS, MARKER_WIDTHS, PEN_COLORS, PEN_WIDTHS},
@@ -16,6 +16,7 @@ use readest_core::{
     reader::{Ask, NARROWEST},
     section::Rect,
 };
+use std::{collections::HashMap, time::Instant};
 
 /// How thick a bar is, and how far it is from the edge and from what it opens.
 const BAR: f32 = 48.;
@@ -53,6 +54,21 @@ pub struct Drawing {
     options: bool,
     /// Where the tools are dragged to right now.
     dragged: Option<BarPlace>,
+    contacts: Contacts,
+}
+
+/// The fingers and the pen on the page (Readest's pointerBackend). Once a pen was seen, fingers don't draw: they turn the page.
+#[derive(Default)]
+struct Contacts {
+    pen: bool,
+    fingers: HashMap<TouchId, Point<Pixels>>,
+    /// Where the first of them came down, and when; how many there were; and whether they moved, or were a hand in the way.
+    first: Option<(Point<Pixels>, Instant)>,
+    most: usize,
+    moved: bool,
+    blocked: bool,
+    /// What draws: whether it is a pen, and whether it is one that rubs out.
+    draws: Option<(TouchId, bool, bool)>,
 }
 
 /// How the bars fit a book's size: a phone's is narrow, or low when it lies on its side.
@@ -96,11 +112,24 @@ fn tool(s: &Settings) -> (bool, &str, f64) {
 impl Line {
     pub fn paint(&self, origin: Point<Pixels>, window: &mut Window) {
         let at = |d: &Dot| origin + point(px(d.x as f32), px(d.y as f32));
+        // As broad as the pen was pressed, in parts that are about as broad all along.
+        let broad = |d: &Dot| (ink::pressed(d.force) * 12.).round() as f32 / 12.;
+        if self.dots.iter().any(|d| d.force.is_some()) && self.dots.len() > 1 {
+            let mut from = 0;
+            for to in 1..self.dots.len() {
+                if to + 1 == self.dots.len() || broad(&self.dots[to]) != broad(&self.dots[from]) {
+                    let dots = self.dots[from..=to].iter().map(|d| Dot { force: None, ..*d }).collect();
+                    Line { dots, width: self.width * broad(&self.dots[from]), color: self.color }.paint(origin, window);
+                    from = to;
+                }
+            }
+            return;
+        }
         let mut path = PathBuilder::stroke(px(self.width)).with_style(PathStyle::Stroke(StrokeOptions {
             line_width: px(self.width).into(), line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default()
         }));
         if let [one] = self.dots[..] {
-            let r = px(self.width / 2.);
+            let r = px(self.width * broad(&one) / 2.);
             window.paint_quad(fill(Bounds::new(at(&one) - point(r, r), size(r * 2., r * 2.)), self.color).corner_radii(r));
             return;
         }
@@ -118,6 +147,10 @@ impl Line {
 }
 
 impl Drawing {
+    fn mode(&self) -> Mode {
+        if self.contacts.draws.is_some_and(|d| d.2) { Mode::Erase } else { self.mode }
+    }
+
     /// A page came that has this many lines.
     pub fn arrived(&mut self, drawn: u32) {
         self.waiting.retain(|w| w.0 > drawn);
@@ -127,7 +160,7 @@ impl Drawing {
     /// What isn't in the page yet: the lines drawn last, and the one being drawn; and the box that is.
     pub fn over(&self, s: &Settings, page: f32) -> (Vec<Line>, Option<Rect>) {
         let mut lines: Vec<Line> = self.waiting.iter().map(|w| w.1.clone()).collect();
-        match self.mode {
+        match self.mode() {
             Mode::Draw if !self.way.is_empty() => lines.push(self.line(s, page)),
             Mode::Pick => return (lines, self.room()),
             _ => {}
@@ -139,7 +172,8 @@ impl Drawing {
         let (marker, color, width) = tool(s);
         let color = theme::hsla(theme::read(color).unwrap_or(0x1a1a1a));
         let width = ink::width_on(page.into(), width, marker) as f32 * page;
-        Line { dots: self.way.clone(), color: if marker { color.opacity(ink::MARKER_ALPHA) } else { color }, width }
+        let dots = self.way.iter().map(|d| if marker { Dot { force: None, ..*d } } else { *d }).collect();
+        Line { dots, color: if marker { color.opacity(ink::MARKER_ALPHA) } else { color }, width }
     }
 
     fn room(&self) -> Option<Rect> {
@@ -154,8 +188,8 @@ impl Drawing {
 }
 
 /// A place of the pointer on what there is to draw on.
-fn dot(at: (f32, f32), on: Rect) -> Dot {
-    Dot::new(at.0.clamp(on.x, on.x + on.width).into(), at.1.clamp(on.y, on.y + on.height).into())
+fn dot(at: (f32, f32), force: Option<f32>, on: Rect) -> Dot {
+    Dot { force: force.map(|f| f.abs().into()), ..Dot::new(at.0.clamp(on.x, on.x + on.width).into(), at.1.clamp(on.y, on.y + on.height).into()) }
 }
 
 impl Readest {
@@ -174,36 +208,130 @@ impl Readest {
         self.reader.as_ref().map_or(Rect::default(), |r| r.page.as_ref().map_or(Rect { x: 0., y: 0., width: r.style.width, height: r.style.height }, |p| p.board))
     }
 
-    pub fn draw_from(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
+    pub fn draw_from(&mut self, at: (f32, f32), force: Option<f32>, cx: &mut Context<Self>) {
         let on = self.board();
         let Some(d) = self.reader.as_mut().and_then(|r| r.drawing.as_mut()) else { return };
         d.options = false;
-        d.way = vec![dot(at, on)];
+        d.way = vec![dot(at, force, on)];
         cx.notify();
     }
 
-    pub fn draw_to(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
+    pub fn draw_to(&mut self, at: (f32, f32), force: Option<f32>, cx: &mut Context<Self>) {
         let on = self.board();
         let reach = Drawing::reach(&self.settings, on.width);
         let Some(r) = &mut self.reader else { return };
         let Some(d) = r.drawing.as_mut().filter(|d| !d.way.is_empty()) else { return };
-        let dot = dot(at, on);
+        let dot = dot(at, force, on);
         let last = d.way[d.way.len() - 1];
         if last == dot {
             return;
         }
         d.way.push(dot);
-        if d.mode == Mode::Erase {
+        if d.mode() == Mode::Erase {
             r.ask(Ask::Erase(vec![last, dot], reach));
         }
         cx.notify();
+    }
+
+    /// A finger or a pen on the page: it draws, or it is one of several that take back what was drawn, or one that turns the page.
+    fn draw_touched(&mut self, e: &TouchEvent, cx: &mut Context<Self>) {
+        let Some(r) = &mut self.reader else { return };
+        let (at, rtl) = (r.at(e.position), r.rtl());
+        let along = r.page.as_ref().is_some_and(|p| p.strip.is_some() && !p.sideways);
+        let Some(d) = &mut r.drawing else { return };
+        let (c, pen) = (&mut d.contacts, e.force.is_some());
+        let (rubs, draws) = (e.force.is_some_and(|f| f < 0.), c.draws.filter(|d| d.0 == e.id));
+        match e.phase {
+            TouchPhase::Started => {
+                if pen {
+                    c.pen = true;
+                    c.blocked |= !c.fingers.is_empty();
+                } else {
+                    if c.fingers.is_empty() {
+                        (c.first, c.most, c.moved) = (Some((e.position, Instant::now())), 0, false);
+                        c.blocked = c.draws.is_some_and(|d| d.1);
+                    }
+                    c.fingers.insert(e.id, e.position);
+                    c.most = c.most.max(c.fingers.len());
+                }
+                // A finger that drew was one of two, or the hand with the pen.
+                if c.draws.is_some_and(|d| !d.1) && (pen || c.fingers.len() > 1) {
+                    c.draws = None;
+                    d.way.clear();
+                    cx.notify();
+                }
+                if !pen && (c.pen || c.most > 1 || c.blocked) || c.draws.is_some() {
+                    return;
+                }
+                c.draws = Some((e.id, pen, rubs));
+                self.draw_from(at, e.force, cx);
+            }
+            TouchPhase::Moved => {
+                c.moved |= c.fingers.get(&e.id).is_some_and(|from| (e.position - *from).magnitude() > 12.);
+                let Some((id, _, rubbed)) = draws else { return };
+                if rubs != rubbed {
+                    self.draw_done(cx);
+                    if let Some(d) = self.reader.as_mut().and_then(|r| r.drawing.as_mut()) {
+                        d.contacts.draws = Some((id, pen, rubs));
+                    }
+                    return self.draw_from(at, e.force, cx);
+                }
+                self.draw_to(at, e.force, cx);
+            }
+            TouchPhase::Ended => {
+                if c.fingers.remove(&e.id).is_some() && c.fingers.is_empty() && !c.blocked && let Some((from, since)) = c.first {
+                    let (by, turns) = (e.position - from, c.most == 1 && c.pen);
+                    let (x, y) = (f32::from(by.x), f32::from(by.y));
+                    let ask = if turns && by.magnitude() >= 40. {
+                        let to = if along { -y } else if rtl { x } else { -x };
+                        ((y.abs() > x.abs()) == along).then_some(Ask::Turn(to.signum() as isize))
+                    } else if !c.moved && since.elapsed().as_millis() < 300 {
+                        match c.most { 2 => Some(Ask::UndoInk), 3 => Some(Ask::RedoInk), _ => None }
+                    } else {
+                        None
+                    };
+                    ask.into_iter().for_each(|ask| r.ask(ask));
+                }
+                if draws.is_some() {
+                    self.draw_done(cx);
+                    if let Some(d) = self.reader.as_mut().and_then(|r| r.drawing.as_mut()) {
+                        d.contacts.draws = None;
+                    }
+                }
+            }
+            TouchPhase::Cancelled => {
+                c.blocked |= c.fingers.remove(&e.id).is_some();
+                if draws.is_some() {
+                    c.draws = None;
+                    d.way.clear();
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Where fingers and a pen draw.
+    pub fn draws_touched(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let app = cx.entity();
+        canvas(|b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal), move |_, hitbox, window, _| {
+            window.on_mouse_event(move |e: &TouchEvent, phase, window, cx| {
+                let known = |this: &Self| this.reader.as_ref().and_then(|r| r.drawing.as_ref()).is_some_and(|d| d.contacts.fingers.contains_key(&e.id) || d.contacts.draws.is_some_and(|d| d.0 == e.id));
+                if phase == DispatchPhase::Bubble && if e.phase == TouchPhase::Started { hitbox.is_hovered(window) } else { known(app.read(cx)) } {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    app.update(cx, |this, cx| this.draw_touched(e, cx));
+                }
+            });
+        })
+        .absolute()
+        .inset_0()
     }
 
     pub fn draw_done(&mut self, cx: &mut Context<Self>) {
         let (s, page) = (self.settings.clone(), self.board().width);
         let Some(r) = &mut self.reader else { return };
         let Some(d) = r.drawing.as_mut().filter(|d| !d.way.is_empty()) else { return };
-        let ask = match d.mode {
+        let ask = match d.mode() {
             Mode::Draw => {
                 let line = d.line(&s, page);
                 let broad = line.width.into();
@@ -416,7 +544,7 @@ impl Readest {
         let (left, right) = if r.rtl() { (("Next Page", 1), ("Previous Page", -1)) } else { (("Previous Page", -1), ("Next Page", 1)) };
         Some(
             floats(&t).absolute().top(px(fit.top + GAP)).right(px(GAP)).h(px(BAR)).rounded(px(24.)).p(px(3.)).flex().items_center().gap(px(2.))
-                .child(div().flex().child(act("RiArrowLeftSLine", left.0, true, Box::new(move || Ask::Turn(left.1)), cx)).child(act("RiArrowRightSLine", right.0, true, Box::new(move || Ask::Turn(right.1)), cx)))
+                .when(!r.drawing.as_ref().is_some_and(|d| d.contacts.pen), |el| el.child(div().flex().child(act("RiArrowLeftSLine", left.0, true, Box::new(move || Ask::Turn(left.1)), cx)).child(act("RiArrowRightSLine", right.0, true, Box::new(move || Ask::Turn(right.1)), cx))))
                 .child(act("RiArrowGoBackLine", "Undo", undo, Box::new(|| Ask::UndoInk), cx))
                 .child(act("RiArrowGoForwardLine", "Redo", redo, Box::new(|| Ask::RedoInk), cx))
                 .child(

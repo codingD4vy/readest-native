@@ -364,7 +364,7 @@ pub struct Trace {
 }
 
 /// Pressed as one does, a pen is as broad as it is set.
-fn pressed(force: Option<f64>) -> f64 {
+pub fn pressed(force: Option<f64>) -> f64 {
     0.5 + force.unwrap_or(0.5)
 }
 

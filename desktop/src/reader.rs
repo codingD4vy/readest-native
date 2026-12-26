@@ -838,7 +838,7 @@ impl Readest {
         let Some(r) = &mut self.reader else { return };
         let at = r.at(e.position);
         if r.drawing.is_some() {
-            return self.draw_from(at, cx);
+            return self.draw_from(at, None, cx);
         }
         if r.over.is_some() {
             // Beside a popup is where to press to be done with it.
@@ -907,7 +907,7 @@ impl Readest {
         if r.drawing.is_some() {
             r.near = false;
             // Let go of outside of the window.
-            return if e.pressed_button == Some(MouseButton::Left) { self.draw_to(to, cx) } else { self.draw_done(cx) };
+            return if e.pressed_button == Some(MouseButton::Left) { self.draw_to(to, None, cx) } else { self.draw_done(cx) };
         }
         if r.stretch.is_some() {
             return;
@@ -1147,9 +1147,7 @@ impl Readest {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::grab))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::wheel))
-            .on_pinch(cx.listener(Self::pinched))
-            // What is drawn takes a finger for a pen.
-            .when(drawing, |el| el.child(ui::finger()))
+            .map(|el| if drawing { el.child(self.draws_touched(cx)) } else { el.on_pinch(cx.listener(Self::pinched)) })
             .on_hover(cx.listener(Self::left))
             .child(self.hears_hold(cx))
             .map(|el| match pulled {

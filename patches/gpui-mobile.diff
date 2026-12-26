@@ -201,12 +201,13 @@
  /// How long the loop may block on its looper: zero with a frame due, up to
 --- gpui-mobile/src/android/host.rs
 +++ gpui-mobile/src/android/host.rs
-@@ -410,6 +410,8 @@
+@@ -410,6 +410,9 @@
              x: pointer.x,
              y: pointer.y,
              action: touch_action,
 +            at: None,
 +            drawn: None,
++            force: None,
          }));
      }
      true
@@ -236,7 +237,7 @@
 +fn finish_finger(win: &super::window::AndroidWindow) {
 +    let (id, left) = FINGER.with_borrow_mut(|(id, finger)| (*id, finger.finish()));
 +    if let Some(s) = left {
-+        win.handle_touch(crate::android::TouchPoint { id, x: s.x, y: s.y, action: AMOTION_EVENT_ACTION_MOVE, at: Some(s.at), drawn: None });
++        win.handle_touch(crate::android::TouchPoint { id, x: s.x, y: s.y, action: AMOTION_EVENT_ACTION_MOVE, at: Some(s.at), drawn: None, force: None });
 +    }
 +}
 +
@@ -247,7 +248,7 @@
 +        (*id, taken, finger.is_waiting())
 +    });
 +    if let Some((s, drawn)) = taken {
-+        win.handle_touch(crate::android::TouchPoint { id, x: s.x, y: s.y, action: AMOTION_EVENT_ACTION_MOVE, at: Some(s.at), drawn: Some(drawn) });
++        win.handle_touch(crate::android::TouchPoint { id, x: s.x, y: s.y, action: AMOTION_EVENT_ACTION_MOVE, at: Some(s.at), drawn: Some(drawn), force: None });
 +    }
 +    if waits {
 +        super::frame_source::schedule_frame();
@@ -257,11 +258,18 @@
  /// Process input events from the `AndroidApp` and dispatch them to the window.
  fn process_input_events(app: &AndroidApp) {
      let platform = match PLATFORM.get() {
-@@ -522,6 +553,18 @@
+@@ -522,6 +553,25 @@
                                  return android_activity::InputStatus::Unhandled;
                              }
  
-+                            if action == MotionAction::Move && pointer_count == 1 {
++                            // How hard a pen is pressed, less than nothing if it is to rub out: by its other end or its button.
++                            let force = |pointer: &android_activity::input::Pointer<'_>, pressure: f32| {
++                                use android_activity::input::ToolType;
++                                let rubs = pointer.tool_type() == ToolType::Eraser || motion_event.button_state().stylus_primary();
++                                let pressed = pressure.clamp(0.01, 1.);
++                                matches!(pointer.tool_type(), ToolType::Stylus | ToolType::Eraser).then_some(if rubs { -pressed } else { pressed })
++                            };
++                            if action == MotionAction::Move && pointer_count == 1 && force(&motion_event.pointer_at_index(0), 0.).is_none() {
 +                                let pointer = motion_event.pointer_at_index(0);
 +                                let sample = |ns, x, y| crate::resample::Sample { at: super::frame_source::instant(ns), x, y };
 +                                FINGER.with_borrow_mut(|(id, finger)| {
@@ -276,16 +284,36 @@
                              for i in 0..pointer_count {
                                  let pointer = motion_event.pointer_at_index(i);
  
-@@ -552,6 +595,8 @@
+@@ -547,11 +597,28 @@
+                                     _ => continue,
+                                 };
+ 
++                                // A pen's way counts, not only where it is by the next frame.
++                                if touch_action == AMOTION_EVENT_ACTION_MOVE && force(&pointer, 0.).is_some() {
++                                    for was in pointer.history() {
++                                        win.handle_touch(crate::android::TouchPoint {
++                                            id: pointer.pointer_id(),
++                                            x: was.x(),
++                                            y: was.y(),
++                                            action: touch_action,
++                                            at: Some(super::frame_source::instant(was.event_time())),
++                                            drawn: None,
++                                            force: force(&pointer, was.pressure()),
++                                        });
++                                    }
++                                }
+                                 let touch = crate::android::TouchPoint {
+                                     id: pointer.pointer_id(),
                                      x: pointer.x(),
                                      y: pointer.y(),
                                      action: touch_action,
 +                                    at: Some(super::frame_source::instant(motion_event.event_time())),
 +                                    drawn: None,
++                                    force: force(&pointer, pointer.pressure()),
                                  };
  
                                  log::debug!(
-@@ -808,8 +853,8 @@
+@@ -808,8 +875,8 @@
          // 4. ConfigChanged
          if CONFIG_CHANGED_PENDING.swap(false, Ordering::Relaxed) {
              log::debug!("deferred: ConfigChanged");
@@ -296,7 +324,7 @@
              }
              if let Some(platform) = PLATFORM.get() {
                  platform.notify_keyboard_layout_change();
-@@ -841,8 +886,8 @@
+@@ -841,8 +908,8 @@
          // 6. Resume / foreground
          if RESUME_PENDING.swap(false, Ordering::Relaxed) {
              log::info!("deferred: Resume (iter={})", iteration);
@@ -307,7 +335,7 @@
              }
              if let Some(platform) = PLATFORM.get() {
                  platform.did_become_active();
-@@ -914,9 +959,12 @@
+@@ -914,9 +981,12 @@
                      super::frame_source::schedule_frame();
                  }
                  if super::frame_source::take_frame() {
@@ -330,7 +358,7 @@
  pub mod platform;
  pub mod platform_view;
  mod system_font_fallback;
-@@ -236,6 +237,10 @@
+@@ -236,6 +237,12 @@
      pub y: f32,
      /// `AMOTION_EVENT_ACTION_*` action masked to a single pointer.
      pub action: u32,
@@ -338,6 +366,8 @@
 +    pub at: Option<std::time::Instant>,
 +    /// Where it is taken to be at the time the next frame is for.
 +    pub drawn: Option<(f32, f32)>,
++    /// How hard a pen is pressed, 0 to 1; negative of one that is to rub out. A finger has none.
++    pub force: Option<f32>,
  }
  
  // ── shared logging helper ─────────────────────────────────────────────────────
@@ -471,17 +501,19 @@
              log::info!(
                  "Display refresh rate: active={active_hz:.2} Hz, max_supported={max_hz:.2} Hz"
              );
-@@ -1700,7 +1701,9 @@
+@@ -1700,8 +1701,10 @@
                      id,
                      phase,
                      position: gpui::point(gpui::px(touch.x / scale), gpui::px(touch.y / scale)),
 -                    predicted_position: None,
+-                    force: None,
 +                    predicted_position: touch
 +                        .drawn
 +                        .map(|(x, y)| gpui::point(gpui::px(x / scale), gpui::px(y / scale))),
-                     force: None,
++                    force: touch.force,
                  };
                  let pointer_phase = match phase {
+                     gpui::TouchPhase::Started => crate::pinch::PointerPhase::Down,
 @@ -1741,6 +1744,7 @@
                      }
                  }
@@ -490,30 +522,33 @@
                      cb(gpui::PlatformInput::Touch(event));
                  });
                  if let Some(input) = pinch_step {
-@@ -2351,6 +2355,8 @@
+@@ -2351,6 +2355,9 @@
              x: 100.0,
              y: 200.0,
              action: 0,
 +            at: None,
 +            drawn: None,
++            force: None,
          });
  
          let pts = received.lock();
-@@ -2462,6 +2468,8 @@
+@@ -2462,6 +2469,9 @@
              x: 100.,
              y,
              action,
 +            at: None,
 +            drawn: None,
++            force: None,
          });
      }
  
-@@ -2518,6 +2526,8 @@
+@@ -2518,6 +2528,9 @@
              x: 120.,
              y: 220.,
              action: 0,
 +            at: None,
 +            drawn: None,
++            force: None,
          });
          send_touch(&window, 1, 200.);
          send_touch(&window, 0, 200.);
