@@ -406,6 +406,13 @@ impl Section {
         body.and_then(|b| dom.attr(b, "dir")).or_else(|| dom.attr(html, "dir")).is_some_and(|d| d.eq_ignore_ascii_case("rtl"))
     }
 
+    /// Whether what is written beside its text by hand is in words with gaps between them.
+    pub fn wraps_by_words(&self) -> bool {
+        let dom = Dom(&self.doc);
+        let language = dom.attr(self.doc.root_element().id, "lang").unwrap_or_default().to_lowercase();
+        !self.is_rtl() && !["zh", "ja", "ko", "jpn", "kor"].iter().any(|l| language.split(['-', '_']).next() == Some(l) || language.starts_with("zho"))
+    }
+
     /// Whether a tile starts where the book asks for a new page.
     pub fn begins(&self, tile: usize) -> bool {
         self.doc.tree().columns().is_some_and(|c| c.forced.get(tile) == Some(&true))
@@ -432,7 +439,7 @@ impl Section {
     }
 
     /// Hit tests take the chapter's coordinates; boxes come back in the tile scrolled to.
-    fn in_chapter(&self, tile: usize, x: f32, y: f32) -> (f32, f32) {
+    pub fn in_chapter(&self, tile: usize, x: f32, y: f32) -> (f32, f32) {
         match self.strip {
             // The box of a chapter from right to left is at the right of the window.
             Some(_) => (x + self.doc.root_element().final_layout().location.x, y + self.height * tile as f32),

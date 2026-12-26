@@ -1,6 +1,7 @@
 //! Drawing on pages, as Readest's (its services/handwriting): what a stroke is, how it is tied to
 //! the words it marks so that it goes where they go, and how it looks.
 
+pub mod margin;
 pub mod merge;
 
 use crate::section::{Image, Rect};
@@ -67,7 +68,7 @@ impl Dot {
 }
 
 /// One line drawn, as Readest keeps it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stroke {
     pub id: String,
     pub color: String,
@@ -79,13 +80,23 @@ pub struct Stroke {
     /// The CFI of what it marks, by which the points are then given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<String>,
-    /// How it changes when that is laid out anew: `flow`, `box`, `spanL`, `spanR`; none for a note
-    /// beside the text, which only moves.
+    /// How it changes when that is laid out anew: `flow`, `box`, `spanL`, `spanR`; `noteL` or `noteR`
+    /// for a note beside the text; none for what only moves with a letter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<String>,
+    /// Of a note in the margin: how far the text's edge was from its letter, in lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<f64>,
     /// The page of a PDF it is on, from 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<usize>,
+    /// `page`: the points are parts of that. Without, they are of what was on the screen, which can
+    /// be two pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    /// When it was drawn or last changed, ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t: Option<u64>,
     pub points: Vec<Dot>,
     /// What a newer Readest adds.
     #[serde(flatten)]
@@ -95,6 +106,11 @@ pub struct Stroke {
 impl Stroke {
     pub fn is_marker(&self) -> bool {
         self.tool.as_deref() == Some("marker")
+    }
+
+    /// Whether it is of a note in the margin.
+    pub fn is_note(&self) -> bool {
+        matches!(self.shape.as_deref(), Some("noteL" | "noteR"))
     }
 }
 
@@ -501,6 +517,35 @@ pub fn paint(traces: &[Trace], page: f64, area: Rect, scale: f32) -> Option<(Ima
     );
     let rect = Rect { x, y, width: width as f32 / scale, height: height as f32 / scale };
     Some((Image { width, height, opaque: false, pixels }, rect))
+}
+
+/// A drawing by itself, off its page: the ink on its first page, or a note as it was written in a margin. None for
+/// marks on text, which say nothing without it. And how large that is, CSS px (Readest's inkPreview.ts).
+pub fn preview(strokes: &[Stroke], ratio: Option<f64>, scale: f32) -> Option<(Image, (f32, f32))> {
+    // About as wide as a page is, and as high as a line and a page of A4 are.
+    const PAGE: f64 = 600.0;
+    const LINE: f64 = 20.0;
+    const PEN: f64 = 1.8;
+    let first = strokes.first()?;
+    let is_note = first.anchor.is_some();
+    if if is_note { !first.is_note() } else { first.page.is_none() } {
+        return None;
+    }
+    let (x, y) = if is_note { (LINE, LINE) } else { (PAGE, PAGE * ratio.unwrap_or(std::f64::consts::SQRT_2)) };
+    let mut traces: Vec<Trace> = strokes.iter().filter(|s| s.page == first.page && s.anchor == first.anchor).map(|s| Trace {
+        id: String::new(),
+        color: s.color.clone(),
+        width: if is_note && !s.is_marker() { PEN } else { s.width * PAGE },
+        marker: s.is_marker(),
+        dots: s.points.iter().map(|d| Dot::new(d.x * x, d.y * y)).collect(),
+    }).collect();
+    let b = traces.iter().filter(|t| !t.dots.is_empty()).map(|t| bounds(&t.dots)).reduce(union)?;
+    let pad = traces.iter().map(|t| t.width).fold(0.0, f64::max) / 2.0 + 1.0;
+    let (left, top) = (f64::from(b.x) - pad, f64::from(b.y) - pad);
+    traces.iter_mut().flat_map(|t| &mut t.dots).for_each(|d| (d.x, d.y) = (d.x - left, d.y - top));
+    let all = Rect { x: 0.0, y: 0.0, width: b.width + 2.0 * pad as f32, height: b.height + 2.0 * pad as f32 };
+    let (image, rect) = paint(&traces, PAGE, all, scale)?;
+    Some((image, (rect.width, rect.height)))
 }
 
 /// How near two lines come, each through its dots.

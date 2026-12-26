@@ -1,9 +1,9 @@
 //! Drawing on the open book: strokes are tied to what they mark, put where that is now, and kept
-//! in the book's notes, one note for each time the reader took up the pen.
+//! in the book's notes as they are drawn. A page of a PDF has one drawing, a note in the margin is
+//! one, and so are marks on the text that were drawn one after another or touch.
 
 use super::*;
-use crate::ink::{self, Dot, Shape, Stroke, Trace};
-
+use crate::ink::{self, Dot, Shape, Stroke, Trace, margin, merge};
 
 /// A letter written soon after another and close to it goes with the same words.
 const BURST: Duration = Duration::from_secs(4);
@@ -23,6 +23,26 @@ struct Kept {
     stroke: Stroke,
 }
 
+/// How wide a note in the margin is that is picked whole, and how far that goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Width {
+    pub left: bool,
+    pub now: f32,
+    pub most: f32,
+}
+
+/// The narrowest one can be made.
+pub const NARROWEST: f32 = 80.0;
+
+/// A note that is folded, opened: as it was written, and where its mark is.
+#[derive(Clone)]
+pub struct Unfolded<P> {
+    pub picture: P,
+    pub size: (f32, f32),
+    pub mark: Rect,
+    pub left: bool,
+}
+
 /// What one act did to the strokes: at which place, what was there, and what is now.
 struct Change {
     at: usize,
@@ -38,10 +58,20 @@ pub struct Picked {
     pub color: Option<String>,
     /// Whether all are a marker's.
     pub marker: bool,
+    pub width: Option<Width>,
 }
 
-/// Where what a stroke is tied to is in its chapter: its lines, and whether it is a letter.
-type Tied = Option<(Vec<Rect>, bool)>;
+/// Where what a stroke is tied to is in its chapter: its lines, whether it is a letter, and where that is.
+type Tied = Option<(Vec<Rect>, bool, Rect)>;
+
+/// The stroke drawn last, which the next one may go with.
+struct Last {
+    span: Option<Span>,
+    section: usize,
+    at: Instant,
+    room: Rect,
+    drawing: String,
+}
 
 #[derive(Default)]
 pub(super) struct Drawing {
@@ -49,10 +79,14 @@ pub(super) struct Drawing {
     read: bool,
     undo: Vec<Vec<Change>>,
     redo: Vec<Vec<Change>>,
-    /// The note that is being drawn.
-    note: String,
-    last: Option<(Span, usize, Instant, Rect)>,
+    /// The reader draws. Until they are done, notes in the margins stay as they are laid out.
+    on: bool,
+    last: Option<Last>,
     tied: HashMap<String, Tied>,
+    /// The notes beside each chapter, the widths the reader set for them, and the one being set.
+    margins: HashMap<usize, margin::Notes>,
+    wraps: HashMap<String, f64>,
+    draft: Option<(String, f64)>,
     picked: Vec<String>,
     /// How many strokes were drawn, so that the window knows which of its own are here.
     pub drawn: u32,
@@ -106,6 +140,40 @@ struct Finder<'s> {
     here: Here,
     flows: bool,
     order: HashMap<blitz_dom::NodeId, usize>,
+    g: Geometry,
+    width: f32,
+    notes: &'s mut margin::Notes,
+}
+
+/// A stroke as it is tied to what it marks.
+struct Pinned {
+    to: To,
+    shape: Option<String>,
+    edge: Option<f64>,
+    dots: Vec<Dot>,
+}
+
+enum To {
+    Text(Span),
+    /// The note in the margin that it joins, by what that is tied to, and how much smaller that shows than it was written.
+    Note { anchor: String, drawing: String, scale: f64 },
+}
+
+/// A column of text on the page, and where the margins beside it end.
+struct Column {
+    left: f32,
+    right: f32,
+    start: f32,
+    end: f32,
+}
+
+/// That of a tile that is there.
+fn column(g: &Geometry, width: f32, place: &Rect) -> Column {
+    let left = place.x + g.text_left;
+    // The outer ones have all of the room beside the pages.
+    let start = if place.x - g.left < 1.0 { 0.0 } else { place.x };
+    let end = if place.x + g.tile > g.left + g.tile * g.columns as f32 - 1.0 { width } else { place.x + g.tile };
+    Column { left, right: left + g.text_width, start: start.min(left), end: end.max(left + g.text_width) }
 }
 
 impl Finder<'_> {
@@ -191,12 +259,71 @@ impl Finder<'_> {
         if self.lines(span).len() > 1 { self.span(points, false, on) } else { Some(span) }
     }
 
+    /// The box of a letter. The first one after a hyphen at a line's end has that of the hyphen too.
+    fn letter(&mut self, (a, b): Span) -> Option<Rect> {
+        self.section.boxes(a, b).last().map(|r| moved(r, self.here.off)).filter(|r| r.height > 0.0)
+    }
+
+    /// A line drawn in a margin: of the note that is there, or the first of one.
+    fn note(&mut self, dots: &[Dot], b: &Rect, center: f32) -> Option<Pinned> {
+        let (x, y) = (dots[0].x as f32, dots[0].y as f32);
+        let across = b.x + b.width / 2.0;
+        let off = |r: &Rect| (r.x - across).max(across - r.x - r.width).max(0.0);
+        let place = self.here.tiles.iter().map(|t| t.1).min_by(|a, b| off(a).total_cmp(&off(b)))?;
+        let column = column(&self.g, self.width, &place);
+        if (column.left..=column.right).contains(&across) {
+            return None;
+        }
+        let left = across < column.left;
+        let middle = (column.left + column.right) / 2.0;
+        let edge = if left { column.left } else { column.right };
+        let mut beside = self.toward((if left { edge + 1.0 } else { edge - 1.0 }, y), (middle, y)).or_else(|| self.toward((x, y), (middle, center)))?;
+        if !self.section.is_letter(beside) {
+            return None;
+        }
+        // After a hyphen at the line's end is the first letter of the next line; the one before it is on this one.
+        if self.letter(beside).is_some_and(|r| r.y > y) {
+            let mut before = self.section.letter_before(beside);
+            while let Some(b) = before.filter(|b| self.section.text_of(b.0, b.1) == "\u{ad}") {
+                before = self.section.letter_before(b);
+            }
+            let on_it = |r: &Rect| r.y <= y && r.y + r.height >= y;
+            beside = before.filter(|b| self.letter(*b).is_some_and(|r| on_it(&r))).unwrap_or(beside);
+        }
+        let room = self.letter(beside)?;
+        // A bar or a bracket marks the lines beside it, unless it is drawn on a note.
+        let is_bar = ink::is_bar(b, room.height);
+        let there = |x: f32, y: f32| (x - self.here.off.0, y - self.here.off.1);
+        let (bx, by) = there(b.x, b.y);
+        if let Some(note) = self.notes.near(&Rect { x: bx, y: by, ..*b }, is_bar).cloned() {
+            let first = note.strokes.first()?;
+            let there: Vec<Dot> = dots.iter().map(|d| Dot { x: d.x - f64::from(self.here.off.0), y: d.y - f64::from(self.here.off.1), ..*d }).collect();
+            let to = To::Note { anchor: first.anchor.clone()?, drawing: note.id.clone(), scale: note.scale };
+            return Some(Pinned { to, shape: first.shape.clone(), edge: first.edge, dots: self.notes.join(&note, &there) });
+        }
+        if is_bar {
+            return None;
+        }
+        // One drawn over words marks them, however far out it goes: round the last ones, or an arrow
+        // from them. A letter can brush the text's edge.
+        let inside = if left { b.x + b.width - edge } else { edge - b.x };
+        if inside > room.height / 4.0 && self.span(&few(&ink::dense(dots, f64::from(room.height) / 2.0)), true, Self::covered).is_some() {
+            return None;
+        }
+        let far = (f64::from(edge - room.x) / f64::from(room.height) * 1e4).round() / 1e4;
+        Some(Pinned { to: To::Text(beside), shape: Some(if left { "noteL" } else { "noteR" }.into()), edge: Some(far), dots: Shape::Note.tie(dots, &[room])? })
+    }
+
+    fn tie(&mut self, dots: &[Dot], center: (f32, f32), before: Option<Span>) -> Option<Pinned> {
+        let note = self.note(dots, &ink::bounds(dots), center.1);
+        note.or_else(|| self.mark(dots, center, before).map(|(span, shape, dots)| Pinned { to: To::Text(span), shape: shape.name(), edge: None, dots }))
+    }
+
     /// Ties a line on the page to what it marks.
-    fn tie(&mut self, dots: &[Dot], center: (f32, f32), before: Option<Span>) -> Option<(Span, Shape, Vec<Dot>)> {
+    fn mark(&mut self, dots: &[Dot], center: (f32, f32), before: Option<Span>) -> Option<(Span, Shape, Vec<Dot>)> {
         let b = ink::bounds(dots);
         let near = self.toward((b.x + b.width / 2.0, b.y + b.height / 2.0), center);
         if let Some(line) = near.and_then(|s| self.room(s)).map(|r| r.height) {
-            let few = |dots: &[Dot]| -> Vec<Dot> { dots.iter().step_by((dots.len() / 24).max(1)).copied().collect() };
             let flat = ink::is_flat(&b, line);
             let path = if flat { ink::dense(dots, f64::from(line) / 2.0) } else { dots.to_vec() };
             let samples = few(&path);
@@ -240,6 +367,11 @@ impl Finder<'_> {
     }
 }
 
+/// Some of the dots of a line, to look at what is there.
+fn few(dots: &[Dot]) -> Vec<Dot> {
+    dots.iter().step_by((dots.len() / 24).max(1)).copied().collect()
+}
+
 fn line(s: &Stroke, page: f32, dots: Vec<Dot>) -> Trace {
     Trace { id: s.id.clone(), color: s.color.clone(), width: s.width * f64::from(page), marker: s.is_marker(), dots }
 }
@@ -256,7 +388,9 @@ impl<P: Clone> Reader<'_, P> {
         }
         let is_pdf = matches!(self.doc, Doc::Pdf { .. });
         let mut strokes = Vec::new();
+        self.ink.wraps.clear();
         for note in self.open.config().booknotes.iter().filter(|n| n.kind == "ink" && n.is_shown()) {
+            self.ink.wraps.extend(merge::Meta::of(note).wrap.map(|w| (note.id.clone(), w.0)));
             let ink = note.rest.get("ink").and_then(|i| i.as_array()).into_iter().flatten();
             for stroke in ink.filter_map(|s| <Stroke as serde::Deserialize>::deserialize(s).ok()) {
                 let of = |cfi: &str| cfi::section(cfi);
@@ -269,7 +403,20 @@ impl<P: Clone> Reader<'_, P> {
         if sorted(&strokes) != sorted(&self.ink.strokes) {
             // Another device's: what was done here can't be told apart from it any more.
             (self.ink.strokes, self.ink.undo, self.ink.redo) = (strokes, Vec::new(), Vec::new());
-            self.ink.picked.clear();
+        }
+    }
+
+    /// What was drawn over two pages as one goes to the page it is over, once both are seen.
+    fn part_spreads(&mut self) {
+        if !matches!(self.doc, Doc::Pdf { .. }) || self.flows() || self.ink.strokes.iter().all(|k| k.stroke.space.is_some()) {
+            return;
+        }
+        let pages: Vec<(usize, Rect)> = self.sheets().unwrap_or_default().into_iter().map(|(at, rect)| (at.0, rect)).collect();
+        let is_old = |k: &Kept| k.stroke.space.is_none() && pages.iter().any(|p| p.0 == k.section);
+        if pages.len() > 1 && pages[0].0 != pages[1].0 && self.ink.strokes.iter().any(is_old) && merge::split(&mut self.open.config().booknotes, self.at.0, &pages, page_cfi) {
+            self.unsaved = true;
+            self.ink.read = false;
+            self.read_ink();
         }
     }
 
@@ -280,6 +427,7 @@ impl<P: Clone> Reader<'_, P> {
 
     pub(super) fn untie_ink(&mut self) {
         self.ink.tied.clear();
+        self.ink.margins.clear();
         self.ink.last = None;
     }
 
@@ -292,20 +440,39 @@ impl<P: Clone> Reader<'_, P> {
                 here.tiles.push((tile, place));
                 continue;
             }
-            let (across, down) = if self.flows() { (0.0, self.section(i)?.strip().1 * tile as f32) } else { (Geometry::new(&self.style).tile * tile as f32, 0.0) };
+            let (across, down) = self.section(i)?.in_chapter(tile, 0.0, 0.0);
             out.push(Here { section: i, off: (place.x - across, place.y - down), tiles: vec![(tile, place)] });
         }
         Ok(out)
     }
 
-    /// The pages of a PDF on the screen, and where each has its ink: on itself, or, of two side by
-    /// side, over both, as in Readest.
-    fn sheets(&mut self) -> Result<Vec<(usize, Rect)>> {
+    /// The pages of a PDF on the screen, or halves of them, and where all of each is: ink is given in parts of that.
+    fn sheets(&mut self) -> Result<Vec<(At, Rect)>> {
         let screen = self.screen(self.at)?;
         let places = self.places(&screen);
-        let both = places.iter().map(|p| p.0).reduce(ink::union);
-        let flows = self.flows();
-        Ok(screen.iter().zip(places).map(|(at, (place, _))| (at.0, both.filter(|_| !flows).unwrap_or(place))).collect())
+        Ok(screen.into_iter().zip(places).map(|(at, (place, _))| (at, place)).collect())
+    }
+
+    /// Where the pen is on the page, and by the width of which it is broad: a book's window, or the pages of a PDF there are.
+    pub(super) fn board(&mut self) -> Result<Rect> {
+        let window = Rect { x: 0.0, y: 0.0, width: self.style.width, height: self.style.height };
+        if self.flows() || !matches!(self.doc, Doc::Pdf { .. }) {
+            return Ok(window);
+        }
+        Ok(self.sheets()?.into_iter().map(|s| s.1).reduce(ink::union).unwrap_or(window))
+    }
+
+    /// Whether a stroke is on this half of a wide page that is shown as two.
+    fn on_half(&self, (page, half): At, dots: &[Dot]) -> bool {
+        let Doc::Pdf { pdf, .. } = &self.doc else { return true };
+        if !self.halved(page) {
+            return true;
+        }
+        let b = ink::bounds(dots);
+        let x = (b.x + b.width / 2.0) * pdf.size(page).0;
+        let off = |half| { let part = self.crop((page, half)); (x - part.x - part.width / 2.0).abs() };
+        let (own, other) = (off(half), off(1 - half));
+        own < other || own == other && half == 0
     }
 
     /// Where every stroke on the screen is now.
@@ -318,27 +485,30 @@ impl<P: Clone> Reader<'_, P> {
     }
 
     /// The strokes on a page of a PDF that is so large.
-    fn traces_on(&self, page: usize, rect: Rect) -> Vec<Trace> {
+    fn traces_on(&self, at: At, rect: Rect) -> Vec<Trace> {
         let size = Rect { x: 0.0, y: 0.0, ..rect };
-        self.ink.strokes.iter().filter(|k| k.section == page).map(|k| line(&k.stroke, rect.width, on(size, &k.stroke.points))).collect()
+        self.ink.strokes.iter().filter(|k| k.section == at.0 && self.on_half(at, &k.stroke.points)).map(|k| line(&k.stroke, rect.width, on(size, &k.stroke.points))).collect()
     }
 
     /// The strokes on the screen by what they move with: where that is, and they from there.
     fn sheets_of_ink(&mut self) -> Result<Vec<((f32, f32), Vec<Trace>)>> {
         self.read_ink();
+        self.part_spreads();
         if self.ink.strokes.is_empty() {
+            self.ink.margins.clear();
             return Ok(Vec::new());
         }
         if matches!(self.doc, Doc::Pdf { .. }) {
             let sheets = self.sheets()?;
-            return Ok(sheets.into_iter().map(|(page, rect)| ((rect.x, rect.y), self.traces_on(page, rect))).collect());
+            return Ok(sheets.into_iter().map(|(at, rect)| ((rect.x, rect.y), self.traces_on(at, rect))).collect());
         }
         let page = Rect { x: 0.0, y: 0.0, width: self.style.width, height: self.style.height };
-        let (mut out, mut loose) = (Vec::new(), Vec::new());
+        let (mut out, mut loose, g) = (Vec::new(), Vec::new(), Geometry::new(&self.style));
         for here in self.sections_here()? {
             let mut tied = Vec::new();
-            let strokes: Vec<Stroke> = self.ink.strokes.iter().filter(|k| k.section == here.section).map(|k| k.stroke.clone()).collect();
-            for s in strokes {
+            let mut notes: Vec<margin::Note> = Vec::new();
+            let strokes: Vec<(String, Stroke)> = self.ink.strokes.iter().filter(|k| k.section == here.section).map(|k| (k.note.clone(), k.stroke.clone())).collect();
+            for (drawing, s) in strokes {
                 let Some(anchor) = &s.anchor else {
                     // Tied to nothing, it stays where it was drawn; a strip has no such place.
                     if !self.flows() {
@@ -348,17 +518,49 @@ impl<P: Clone> Reader<'_, P> {
                 };
                 if !self.ink.tied.contains_key(anchor) {
                     let section = self.section(here.section)?;
-                    let to = section.find(anchor).map(|(a, b)| (ink::lines(&section.boxes(a, b)), section.is_letter((a, b)))).filter(|t| !t.0.is_empty());
+                    let to = section.find(anchor).and_then(|(a, b)| {
+                        let boxes = section.boxes(a, b);
+                        Some((ink::lines(&boxes), section.is_letter((a, b)), *boxes.last()?))
+                    }).filter(|t| !t.0.is_empty());
                     self.ink.tied.insert(anchor.clone(), to);
                 }
-                let Some((lines, by_letter)) = self.ink.tied[anchor].clone() else { continue };
-                let Some(room) = ink::whole(&lines) else { continue };
+                let Some((lines, by_letter, letter)) = self.ink.tied[anchor].clone() else { continue };
+                let Some(room) = Some(letter).filter(|_| s.is_note()).or(ink::whole(&lines)) else { continue };
                 let tile = self.section(here.section)?.tile_of((room.x + room.width / 2.0, room.y + room.height / 2.0));
-                if !self.flows() && !here.tiles.iter().any(|t| t.0 == tile) {
+                let shows = if self.flows() { here.tiles.first() } else { here.tiles.iter().find(|t| t.0 == tile) };
+                let Some((_, place)) = shows else { continue };
+                if s.is_note() && letter.height > 0.0 {
+                    if let Some(note) = notes.iter_mut().find(|n| n.id == drawing) {
+                        note.strokes.push(s);
+                        continue;
+                    }
+                    let (column, off) = (column(&g, page.width, place), here.off);
+                    let left = s.shape.as_deref() == Some("noteL");
+                    let (edge, limit) = if left { (column.left, column.start) } else { (column.right, column.end) };
+                    let frame = margin::Frame {
+                        left, column: if self.flows() { 0 } else { tile }, edge: (edge - off.0).into(), limit: (limit - off.0).into(), top: letter.y.into(), unit: letter.height.into(),
+                        page: (!self.flows()).then_some((g.text_top.into(), (g.text_top + g.text_height).into())),
+                    };
+                    let wrap = self.ink.draft.as_ref().filter(|d| d.0 == drawing).map(|d| d.1).or(self.ink.wraps.get(&drawing).copied());
+                    notes.push(margin::Note { id: drawing, strokes: vec![s], frame, wrap });
                     continue;
                 }
                 let parts = Shape::read(s.shape.as_deref(), by_letter).place(&s.points, &lines);
                 tied.extend(parts.into_iter().filter(|p| !p.is_empty()).map(|p| line(&s, page.width, p)));
+            }
+            if !notes.is_empty() || self.ink.margins.contains_key(&here.section) {
+                let by_words = self.section(here.section)?.wraps_by_words();
+                let Drawing { margins, strokes, on, .. } = &mut self.ink;
+                let known: HashSet<&str> = strokes.iter().map(|k| &*k.note).collect();
+                let margin = margins.entry(here.section).or_default();
+                margin.place(notes, *on, by_words, |id| known.contains(id));
+                for note in margin.placed() {
+                    if note.folded {
+                        let color = note.strokes[0].color.clone();
+                        tied.push(Trace { id: note.id.clone(), color, width: 2.0, marker: false, dots: margin::scribble(&note.room) });
+                    }
+                    tied.extend(note.strokes.iter().zip(&note.lines).map(|(s, dots)| { let t = line(s, page.width, dots.clone()); Trace { width: t.width * note.scale, ..t } }));
+                }
             }
             out.push((here.off, tied));
         }
@@ -384,8 +586,59 @@ impl<P: Clone> Reader<'_, P> {
             room,
             color: Some(picked[0].color.clone()).filter(|c| picked.iter().all(|t| t.color == *c)),
             marker: picked.iter().all(|t| t.marker),
+            width: self.picked_note().map(|n| Width { left: n.frame.left, now: n.room.width, most: (n.frame.room() as f32).max(NARROWEST) }),
         });
         Ok((out, picked))
+    }
+
+    fn margin_notes(&self) -> impl Iterator<Item = &margin::Placed> {
+        self.ink.margins.values().flat_map(|m| m.placed())
+    }
+
+    fn folded(&self, id: &str) -> Option<&margin::Placed> {
+        self.margin_notes().find(|n| n.folded && n.id == id)
+    }
+
+    /// The note in the margin whose strokes are those picked.
+    fn picked_note(&self) -> Option<&margin::Placed> {
+        let picked = &self.ink.picked;
+        self.margin_notes().find(|n| !n.folded && n.strokes.len() == picked.len() && n.strokes.iter().all(|s| picked.contains(&s.id)))
+    }
+
+    /// Makes that note as wide, and keeps it so once `done`.
+    pub(super) fn widen_note(&mut self, px: f32, done: bool) -> Result<()> {
+        let Some(note) = self.picked_note() else { return Ok(()) };
+        let most = (note.frame.room() as f32).max(NARROWEST);
+        let (id, width) = (note.id.clone(), f64::from(px.clamp(NARROWEST, most)) / note.frame.unit);
+        self.ink.draft = (!done).then(|| (id.clone(), width));
+        if !done {
+            return self.show();
+        }
+        if let Some(note) = self.open.config().booknotes.iter_mut().find(|n| n.id == id) {
+            note.touch();
+            let meta = merge::Meta { wrap: Some(((width * 100.0).round() / 100.0, note.updated_at)), ..merge::Meta::of(note) };
+            note.rest.insert(merge::META.into(), meta.write());
+        }
+        self.noted()
+    }
+
+    /// The ink that a tap here is on: a note that is folded, opened, or any other.
+    pub(super) fn tap_ink(&mut self, x: f32, y: f32) -> Result<Option<Option<Unfolded<P>>>> {
+        let at = Rect { x, y, width: 0.0, height: 0.0 };
+        let hit = self.sheets_of_ink()?.into_iter().find_map(|((dx, dy), traces)| {
+            traces.into_iter().find(|t| t.is_in(moved(&at, (-dx, -dy)), TAP.into())).map(|t| (t.id, (dx, dy)))
+        });
+        Ok(hit.map(|(id, off)| self.folded(&id).map(|n| (n.strokes.clone(), moved(&n.room, off), n.frame.left)).and_then(|(strokes, mark, left)| {
+            let (image, size) = ink::preview(&strokes, None, self.style.scale)?;
+            Some(Unfolded { picture: (self.picture)(image), size, mark, left })
+        })))
+    }
+
+    /// Opens a note that is folded, or takes up the pen.
+    pub(super) fn tapped_ink(&mut self, x: f32, y: f32) -> Result<bool> {
+        let Some(hit) = self.tap_ink(x, y)? else { return Ok(false) };
+        (self.tell)(Tell::Ink(hit.map(Box::new)));
+        Ok(true)
     }
 
     /// That of all pages there are while fingers zoom them.
@@ -394,9 +647,9 @@ impl<P: Clone> Reader<'_, P> {
         // ponytail: of a page zoomed far in it is less sharp until they are gone; all of it at that size takes too long.
         let by = (2.0 / self.zoom).min(1.0);
         let mut out = Vec::new();
-        for (page, rect) in self.sheets()? {
+        for (at, rect) in self.sheets()? {
             let all = Rect { x: 0.0, y: 0.0, width: rect.width * by, height: rect.height * by };
-            let traces = self.traces_on(page, all);
+            let traces = self.traces_on(at, all);
             let ink = self.wet(traces, all, usize::MAX).0;
             out.extend(ink.into_iter().map(|(p, r)| (p, Rect { x: rect.x + r.x / by, y: rect.y + r.y / by, width: r.width / by, height: r.height / by })));
         }
@@ -452,55 +705,84 @@ impl<P: Clone> Reader<'_, P> {
             let rect = self.places(&[at])[0].0;
             // As much of a page zoomed far in as is about to show.
             let seen = Rect { x: 0.0, y: 0.0, width: self.style.width, height: self.style.height };
-            self.wet(self.traces_on(at.0, rect), seen, 1).1 > 0
+            self.wet(self.traces_on(at, rect), seen, 1).1 > 0
         })
     }
 
-    pub(super) fn draw(&mut self, dots: Vec<Dot>, marker: bool, color: String, width: f64) -> Result<()> {
+    /// The mark on text that this line touches: it goes with that.
+    fn drawing_at(&mut self, dots: &[Dot]) -> Result<Option<String>> {
+        const JOINS: f64 = 2.0;
+        let touched: HashSet<String> = self.traces()?.into_iter().filter(|t| t.touches(dots, JOINS)).map(|t| t.id).collect();
+        Ok(self.ink.strokes.iter().rfind(|k| touched.contains(&k.stroke.id) && !k.stroke.is_note()).map(|k| k.note.clone()))
+    }
+
+    /// A line was drawn, so many px broad.
+    pub(super) fn draw(&mut self, dots: Vec<Dot>, marker: bool, color: String, broad: f64) -> Result<()> {
         self.ink.drawn += 1;
         self.read_ink();
         if dots.is_empty() {
             return self.show();
         }
+        let board = self.board()?;
+        let far = |v: f64, from: f32, size: f32| v.clamp(from.into(), (from + size).into());
+        let dots: Vec<Dot> = dots.iter().map(|d| Dot { x: far(d.x, board.x, board.width), y: far(d.y, board.y, board.height), ..*d }).collect();
+        let (wide, high) = (f64::from(board.width), f64::from(board.height));
+        let parts = |dots: &[Dot], by: Rect| -> Vec<Dot> { dots.iter().map(|d| Dot { x: (d.x - f64::from(by.x)) / f64::from(by.width), y: (d.y - f64::from(by.y)) / f64::from(by.height), ..*d }).collect() };
+        // As few as do, by how large all there is to draw on is.
+        let few = ink::simplify(&parts(&dots, board));
+        let dots: Vec<Dot> = few.iter().map(|d| Dot { x: f64::from(board.x) + d.x * wide, y: f64::from(board.y) + d.y * high, ..*d }).collect();
         let b = ink::bounds(&dots);
-        let middle = (b.x + b.width / 2.0, b.y + b.height / 2.0);
-        let is_pdf = matches!(self.doc, Doc::Pdf { .. });
-        let (section, page) = if is_pdf {
-            let far = |r: &Rect| (r.x - middle.0).max(middle.0 - r.x - r.width).max(0.0) + (r.y - middle.1).max(middle.1 - r.y - r.height).max(0.0);
-            let Some(nearest) = self.sheets()?.into_iter().min_by(|a, b| far(&a.1).total_cmp(&far(&b.1))) else { return self.show() };
-            nearest
+        let Some((at, ..)) = self.tile_at(b.x + b.width / 2.0, b.y + b.height / 2.0)? else { return self.show() };
+        let section = at.0;
+        let mut stroke = Stroke { id: new_id("s"), color, tool: marker.then(|| "marker".into()), t: Some(now()), ..Stroke::default() };
+        let drawing;
+        if matches!(self.doc, Doc::Pdf { .. }) {
+            let Some((_, page)) = self.sheets()?.into_iter().find(|s| s.0 == at) else { return self.show() };
+            (stroke.page, stroke.space) = (Some(section), Some("page".into()));
+            (stroke.points, stroke.width) = (parts(&dots, page), broad / f64::from(page.width));
+            // The same on every device, so that what two of them draw on a page is one drawing.
+            drawing = format!("ink-p{section}");
         } else {
-            let Some(((i, _), ..)) = self.tile_at(middle.0, middle.1)? else { return self.show() };
-            (i, Rect { x: 0.0, y: 0.0, width: self.style.width, height: self.style.height })
-        };
-        let (left, top, wide, high) = (f64::from(page.x), f64::from(page.y), f64::from(page.width), f64::from(page.height));
-        let on_page: Vec<Dot> = dots.iter().map(|d| Dot { x: ((d.x - left) / wide).clamp(0.0, 1.0), y: ((d.y - top) / high).clamp(0.0, 1.0), ..*d }).collect();
-        let on_page = ink::simplify(&on_page);
-        let (mut anchor, mut shape, mut points) = (None, None, on_page.clone());
-        if !is_pdf && let Some(here) = self.sections_here()?.into_iter().find(|h| h.section == section) {
-            let small = ink::bounds(&on_page);
+            let window = Rect { x: 0.0, y: 0.0, width: self.style.width, height: self.style.height };
+            let small = ink::bounds(&few);
             let gap = |r: &Rect| (small.x - r.x - r.width).max(r.x - small.x - small.width).max(small.y - r.y - r.height).max(r.y - small.y - small.height).max(0.0);
-            let before = self.ink.last.as_ref().filter(|l| l.1 == section && l.2.elapsed() < BURST && gap(&l.3) < BURST_GAP).map(|l| l.0);
-            let flows = self.flows();
-            let of = self.section(section)?;
-            let order = of.reading_order();
-            let on_screen: Vec<Dot> = on_page.iter().map(|d| Dot { x: d.x * wide, y: d.y * high, ..*d }).collect();
-            let mut finder = Finder { section: of, here, flows, order };
-            let tied = finder.tie(&on_screen, (page.width / 2.0, page.height / 2.0), before);
-            if let Some((span, how, tied)) = tied && let Some(cfi) = finder.section.cfi(span.0, span.1) {
-                (anchor, shape, points) = (Some(cfi), how.name(), tied);
-                self.ink.last = Some((span, section, Instant::now(), small));
+            let burst = self.ink.last.take().filter(|l| l.section == section && l.at.elapsed() < BURST && gap(&l.room) < BURST_GAP);
+            let mut notes = self.ink.margins.remove(&section).unwrap_or_default();
+            let pinned = match self.sections_here()?.into_iter().find(|h| h.section == section) {
+                Some(here) => {
+                    let (flows, g) = (self.flows(), Geometry::new(&self.style));
+                    let of = self.section(section)?;
+                    let order = of.reading_order();
+                    let mut finder = Finder { section: of, here, flows, order, g, width: window.width, notes: &mut notes };
+                    let pinned = finder.tie(&dots, (window.width / 2.0, window.height / 2.0), burst.as_ref().and_then(|l| l.span));
+                    pinned.and_then(|p| Some(match p.to {
+                        To::Text(span) => (finder.section.cfi(span.0, span.1)?, Some(span), None, Pinned { to: To::Text(span), ..p }),
+                        To::Note { ref anchor, ref drawing, scale } => (anchor.clone(), None, Some((drawing.clone(), scale)), p),
+                    }))
+                }
+                None => None,
+            };
+            self.ink.margins.insert(section, notes);
+            (stroke.points, stroke.width) = (few, broad / f64::from(window.width));
+            let (mut span, mut joins) = (None, None);
+            if let Some((anchor, at, joined, p)) = pinned {
+                (stroke.anchor, stroke.shape, stroke.edge, stroke.points) = (Some(anchor), p.shape, p.edge, p.dots);
+                (span, joins) = (at, joined);
             }
+            stroke.width /= joins.as_ref().map_or(1.0, |j| j.1);
+            drawing = match joins {
+                Some((drawing, _)) => drawing,
+                None if stroke.is_note() => new_id("ink-"),
+                None => match burst {
+                    Some(last) => last.drawing,
+                    None => self.drawing_at(&dots)?.unwrap_or_else(|| new_id("ink-")),
+                },
+            };
+            // A note in the margin is gone on with by where it is, not by when.
+            self.ink.last = (!stroke.is_note()).then(|| Last { span, section, at: Instant::now(), room: small, drawing: drawing.clone() });
         }
-        if self.ink.note.is_empty() {
-            self.ink.note = new_id("ink-");
-        }
-        let stroke = Stroke {
-            id: new_id("s"), color, width: ink::width_on(wide, width, marker), tool: marker.then(|| "marker".into()), anchor, shape,
-            page: is_pdf.then_some(section), points: ink::round(points), rest: Default::default(),
-        };
-        let is = Some(Kept { note: self.ink.note.clone(), section, stroke });
-        self.act(vec![Change { at: self.ink.strokes.len(), was: None, is }])
+        stroke.points = ink::round(stroke.points);
+        self.act(vec![Change { at: self.ink.strokes.len(), was: None, is: Some(Kept { note: drawing, section, stroke }) }])
     }
 
     /// Does something to the strokes that can be undone.
@@ -509,9 +791,10 @@ impl<P: Clone> Reader<'_, P> {
             return self.show();
         }
         self.apply(&changes, true);
+        self.keep_ink(&changes, true)?;
         self.ink.undo.push(changes);
         self.ink.redo.clear();
-        self.keep_ink()
+        self.noted()
     }
 
     fn apply(&mut self, changes: &[Change], forward: bool) {
@@ -532,14 +815,19 @@ impl<P: Clone> Reader<'_, P> {
 
     /// Undoes what was done last to the pages that show, or does it again.
     pub(super) fn redo_ink(&mut self, again: bool) -> Result<()> {
-        let screen = self.screen(self.at)?;
-        let from = if again { &mut self.ink.redo } else { &mut self.ink.undo };
-        let shows = |c: &Change| c.was.iter().chain(&c.is).any(|k| screen.iter().any(|at| at.0 == k.section));
-        let Some(i) = from.iter().rposition(|changes| changes.iter().any(shows)) else { return Ok(()) };
-        let changes = from.remove(i);
+        let Some(i) = self.next_change(again)? else { return Ok(()) };
+        let changes = if again { &mut self.ink.redo } else { &mut self.ink.undo }.remove(i);
         self.apply(&changes, again);
+        self.keep_ink(&changes, again)?;
         if again { self.ink.undo.push(changes) } else { self.ink.redo.push(changes) }
-        self.keep_ink()
+        self.noted()
+    }
+
+    /// What Undo would take back, or Redo do again, on the pages that show.
+    pub(super) fn next_change(&mut self, again: bool) -> Result<Option<usize>> {
+        let screen = self.screen(self.at)?;
+        let shows = |c: &Change| c.was.iter().chain(&c.is).any(|k| screen.iter().any(|at| at.0 == k.section));
+        Ok(if again { &self.ink.redo } else { &self.ink.undo }.iter().rposition(|changes| changes.iter().any(shows)))
     }
 
     fn take_out(&mut self, ids: &HashSet<String>) -> Result<()> {
@@ -549,16 +837,27 @@ impl<P: Clone> Reader<'_, P> {
     }
 
     pub(super) fn erase(&mut self, way: &[Dot], radius: f64) -> Result<()> {
-        let hit: HashSet<String> = self.traces()?.iter().filter(|t| t.touches(way, radius)).map(|t| t.id.clone()).collect();
+        let hit: HashSet<String> = self.traces()?.iter().filter(|t| t.touches(way, radius) && self.folded(&t.id).is_none()).map(|t| t.id.clone()).collect();
         if hit.is_empty() { Ok(()) } else { self.take_out(&hit) }
     }
 
     pub(super) fn pick_ink(&mut self, room: Option<Rect>) -> Result<()> {
-        let traces = self.traces()?;
-        self.ink.picked = room.map_or(Vec::new(), |room| {
-            let reach = if room.width.max(room.height) < TAP { f64::from(TAP) } else { 0.0 };
-            traces.iter().filter(|t| t.is_in(room, reach)).map(|t| t.id.clone()).collect()
-        });
+        self.ink.draft = None;
+        self.ink.picked = match room {
+            None => Vec::new(),
+            // A tap: on a note in the margin it is all of that.
+            Some(room) if room.width.max(room.height) < TAP => {
+                let all = self.traces()?;
+                let hit = all.iter().rfind(|t| t.is_in(room, TAP.into())).map(|t| t.id.clone());
+                if hit.as_ref().is_some_and(|id| self.folded(id).is_some()) {
+                    self.tapped_ink(room.x, room.y)?;
+                    return self.show();
+                }
+                let note = hit.as_ref().and_then(|id| self.margin_notes().find(|n| n.strokes.iter().any(|s| s.id == *id)));
+                note.map_or(hit.into_iter().collect(), |n| n.strokes.iter().map(|s| s.id.clone()).collect())
+            }
+            Some(room) => self.traces()?.iter().filter(|t| t.is_in(room, 0.0) && self.folded(&t.id).is_none()).map(|t| t.id.clone()).collect(),
+        };
         self.show()
     }
 
@@ -576,58 +875,99 @@ impl<P: Clone> Reader<'_, P> {
         self.act(changes)
     }
 
-    /// What is drawn from here on is a note of its own.
-    pub(super) fn new_drawing(&mut self) {
-        self.ink.note.clear();
-        self.ink.last = None;
+    /// The pen is taken up, or put down: then the notes beside the text are laid out anew.
+    pub(super) fn take_pen(&mut self, on: bool) -> Result<()> {
+        (self.ink.on, self.ink.last, self.ink.draft) = (on, None, None);
+        self.ink.picked.clear();
+        self.show()
     }
 
-    /// Writes the strokes into the notes they are of.
-    fn keep_ink(&mut self) -> Result<()> {
-        let mut notes: Vec<(String, Vec<Kept>)> = Vec::new();
-        for k in &self.ink.strokes {
-            match notes.iter_mut().find(|n| n.0 == k.note) {
-                Some(n) => n.1.push(k.clone()),
-                None => notes.push((k.note.clone(), vec![k.clone()])),
-            }
-        }
+    /// Writes what changed into the notes, as changes: what another device drew meanwhile stays.
+    fn keep_ink(&mut self, changes: &[Change], forward: bool) -> Result<()> {
+        let (section_cfi, at) = (|this: &Self, section: usize| match &this.doc {
+            Doc::Epub(book) => format!("epubcfi({})", book.spine[section].cfi),
+            Doc::Pdf { .. } => page_cfi(section),
+        }, now());
         let is_pdf = matches!(self.doc, Doc::Pdf { .. });
-        let mut words = HashMap::new();
-        for (id, strokes) in &notes {
-            let first = &strokes[0];
-            let cfi = match (&first.stroke.anchor, &self.doc) {
-                (Some(anchor), _) => anchor.clone(),
-                (None, Doc::Epub(book)) => format!("epubcfi({})", book.spine[first.section].cfi),
-                (None, Doc::Pdf { .. }) => page_cfi(first.section),
-            };
-            let known = self.open.config().booknotes.iter().any(|n| n.id == *id && n.cfi == cfi && n.text.is_some());
-            if !known && first.stroke.anchor.is_some() && !is_pdf {
-                let section = self.section(first.section)?;
-                let text = section.find(&cfi).map(|(a, b)| section.text_of(a, b)).unwrap_or_default();
-                words.insert(id.clone(), text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect::<String>());
+        let ratios: Vec<(usize, f64)> = if is_pdf { self.sheets()?.iter().map(|(at, r)| (at.0, (f64::from(r.height / r.width) * 1e4).round() / 1e4)).collect() } else { Vec::new() };
+        let mut unread: Vec<(String, String)> = Vec::new();
+        let mut config = self.open.config();
+        let mut drawings: Vec<&str> = changes.iter().flat_map(|c| c.was.iter().chain(&c.is)).map(|k| &*k.note).collect();
+        drawings.sort_unstable();
+        drawings.dedup();
+        for id in drawings {
+            let known = config.booknotes.iter().position(|n| n.id == id);
+            let new = || Note { id: id.into(), created_at: at, updated_at: at, ..Note::new(merge::INK, String::new(), String::new()) };
+            let mut note = known.map_or_else(new, |i| config.booknotes.remove(i));
+            let mut meta = merge::Meta::of(&note);
+            let mut ink = note.rest.remove(merge::INK).and_then(|i| if let serde_json::Value::Array(all) = i { Some(all) } else { None }).unwrap_or_default();
+            if let Some(gone) = note.deleted_at.filter(|_| !ink.is_empty()) {
+                // Deleted from a list, it still has them.
+                (meta.cleared, ink) = (gone, Vec::new());
             }
-            let mut config = self.open.config();
-            let ink: Vec<Stroke> = strokes.iter().map(|k| k.stroke.clone()).collect();
-            let old = config.booknotes.iter().position(|n| n.id == *id);
-            let as_it_was = |n: &Note| n.is_shown() && n.rest.get("ink").and_then(|i| <Vec<Stroke> as serde::Deserialize>::deserialize(i).ok()).as_ref() == Some(&ink);
-            if old.is_some_and(|i| as_it_was(&config.booknotes[i])) {
-                continue;
+            let time = |s: Option<&serde_json::Value>| s.and_then(|s| s["t"].as_u64()).unwrap_or(0);
+            for change in changes.iter().filter(|c| c.was.iter().chain(&c.is).any(|k| k.note == id)) {
+                let (gone, new) = if forward { (&change.was, &change.is) } else { (&change.is, &change.was) };
+                let Some(stroke) = new.as_ref().or(gone.as_ref()).map(|k| &k.stroke) else { continue };
+                let there = ink.iter().position(|s| s["id"] == *stroke.id);
+                let before = time(there.map(|i| &ink[i]));
+                if new.is_none() {
+                    there.map(|i| ink.remove(i));
+                    meta.erased.insert(stroke.id.clone(), at.max(before + 1));
+                    continue;
+                }
+                // Later than what it was, by a clock that may be ahead of this one.
+                let last = before.max(meta.erased.remove(&stroke.id).unwrap_or(0)).max(meta.cleared);
+                let stroke = Stroke { t: Some(at.max(last + 1)), ..stroke.clone() };
+                let value = serde_json::json!(stroke);
+                match there {
+                    Some(i) => ink[i] = value,
+                    None => ink.push(value),
+                }
+                if let Some(k) = self.ink.strokes.iter_mut().find(|k| k.stroke.id == stroke.id) {
+                    k.stroke = stroke;
+                }
             }
-            let mut note = old.map_or_else(|| Note { id: id.clone(), ..Note::new("ink", String::new(), String::new()) }, |i| config.booknotes.remove(i));
-            note.touch();
-            note.deleted_at = None;
-            note.page = is_pdf.then_some(first.section as f64 + 1.0);
-            note.cfi = cfi;
-            note.text = words.remove(id).or(note.text);
-            note.rest.insert("ink".into(), serde_json::json!(ink));
-            config.booknotes.push(note);
+            let first = ink.first().and_then(|s| {
+                let anchor = s["anchor"].as_str().filter(|_| !is_pdf);
+                let section = s["page"].as_u64().map(|p| p as usize).or_else(|| cfi::section(anchor.unwrap_or(&note.cfi)));
+                let section = section.or_else(|| self.ink.strokes.iter().find(|k| s["id"] == *k.stroke.id).map(|k| k.section))?;
+                Some((section, anchor.map_or_else(|| section_cfi(self, section), str::to_owned)))
+            });
+            if known.is_some() {
+                note.touch();
+            }
+            match first {
+                Some((section, cfi)) => {
+                    note.deleted_at = None;
+                    if is_pdf {
+                        note.page = Some(section as f64 + 1.0);
+                        meta.ratio = ratios.iter().find(|r| r.0 == section).map(|r| r.1).or(meta.ratio);
+                    }
+                    if note.cfi != cfi || note.text.as_deref().is_none_or(str::is_empty) {
+                        note.text = Some(String::new());
+                        unread.extend((!is_pdf && cfi.contains('!')).then(|| (note.id.clone(), cfi.clone())));
+                    }
+                    note.cfi = cfi;
+                }
+                None => note.deleted_at = Some(note.updated_at),
+            }
+            note.rest.insert(merge::INK.into(), ink.into());
+            note.rest.insert(merge::META.into(), meta.write());
+            // Where it was in the list; a new one is last.
+            let i = known.unwrap_or(config.booknotes.len());
+            config.booknotes.insert(i, note);
         }
-        for note in self.open.config().booknotes.iter_mut().filter(|n| n.kind == "ink" && n.is_shown()) {
-            if !notes.iter().any(|n| n.0 == note.id) {
-                note.rest.insert("ink".into(), Vec::<()>::new().into());
-                note.delete();
+        drop(config);
+        for (id, cfi) in unread {
+            let Some(i) = cfi::section(&cfi) else { continue };
+            let section = self.section(i)?;
+            let text = section.find(&cfi).map(|(a, b)| section.text_of(a, b)).unwrap_or_default();
+            let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+            if let Some(note) = self.open.config().booknotes.iter_mut().find(|n| n.id == id && n.cfi == cfi) {
+                note.text = Some(text);
             }
         }
-        self.noted()
+        Ok(())
     }
 }

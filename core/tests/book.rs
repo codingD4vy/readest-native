@@ -403,7 +403,9 @@ fn a_drawing_stays_with_its_words() {
         assert!(ink.x < at.x + 8.0 && ink.x + ink.width > at.x + at.width - 8.0, "{at:?} {ink:?}");
         assert!(ink.y < at.y + at.height + 4.0 && ink.y + ink.height > at.y + at.height - 6.0, "{at:?} {ink:?}");
     };
-    close(&ui.ask(Ask::Draw(line.clone(), false, "#ff0000".into(), 0.005)));
+    let page = ui.ask(Ask::Draw(line.clone(), false, "#ff0000".into(), 3.0));
+    close(&page);
+    assert_eq!(page.undoes, (true, false));
 
     let mut large = style();
     large.settings.default_font_size *= 1.5;
@@ -421,12 +423,91 @@ fn a_drawing_stays_with_its_words() {
     let notes = shelf.open_book(&hash).unwrap().config().booknotes.clone();
     let ink = notes.iter().find(|n| n.kind == "ink").unwrap();
     let stroke = &ink.rest["ink"][0];
-    assert_eq!((stroke["shape"].as_str(), stroke["color"].as_str()), (Some("flow"), Some("#ff0000")));
+    assert_eq!((stroke["shape"].as_str(), stroke["color"].as_str(), stroke["width"].as_f64()), (Some("flow"), Some("#ff0000"), Some(0.005)));
+    assert!(ink.text.as_deref().is_some_and(|t| !t.is_empty()) && stroke["t"].as_u64() > Some(0), "{ink:?}");
+    // Brought back, it is newer than it was erased.
+    assert!(ink.rest["inkMeta"].get("erased").is_none());
     let ui = open(&mut shelf, &hash, style());
     close(&ui.page());
     assert!(ui.ask(Ask::Erase(vec![line[0].clone(), line[10].clone()], 6.0)).ink.is_empty());
     ui.close();
-    assert!(shelf.open_book(&hash).unwrap().config().booknotes.iter().filter(|n| n.kind == "ink").all(|n| !n.is_shown()));
+    let gone = shelf.open_book(&hash).unwrap().config().booknotes.iter().find(|n| n.kind == "ink").cloned().unwrap();
+    assert!(!gone.is_shown() && gone.rest["ink"] == json!([]) && gone.rest["inkMeta"]["erased"].as_object().unwrap().len() == 1);
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Some letters by hand, each a line down and up again.
+fn letters(at: (f64, f64), n: usize) -> Vec<Vec<Dot>> {
+    (0..n).map(|i| {
+        let x = at.0 + (i * 9 + i / 4 * 14) as f64;
+        (0..12).map(|k| Dot::new(x + k as f64 * 0.5, at.1 + if k % 2 == 0 { 0.0 } else { 12.0 })).collect()
+    }).collect()
+}
+
+#[test]
+fn notes_are_written_in_the_margin() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let mut wide = PageStyle { width: 1500.0, ..style() };
+    wide.settings.max_column_count = 1;
+    let ui = open(&mut shelf, &hash, wide.clone());
+    ui.page();
+    ui.ask(Ask::Contents(4));
+    ui.ask(Ask::Turn(1));
+    ui.ask(Ask::Pen(true));
+    let mut page = None;
+    for dots in letters((1180.0, 300.0), 16) {
+        page = Some(ui.ask(Ask::Draw(dots, false, "#1a1a1a".into(), 3.0)));
+    }
+    let drawn = page.unwrap().ink[0].1;
+    assert!((drawn.x - 1180.0).abs() < 6.0 && (drawn.y - 300.0).abs() < 6.0, "{drawn:?}");
+    let note = |shelf: &mut Library| {
+        let all: Vec<_> = shelf.open_book(&hash).unwrap().config().booknotes.iter().filter(|n| n.kind == "ink").cloned().collect();
+        assert_eq!(all.len(), 1, "one note");
+        all[0].clone()
+    };
+    let one = note(&mut shelf);
+    let ink = one.rest["ink"].as_array().unwrap().clone();
+    assert!(ink.len() == 16 && ink.iter().all(|s| s["shape"] == "noteR" && s["anchor"] == ink[0]["anchor"] && s["edge"].as_f64() > Some(1.0)));
+
+    // What another device draws on it meanwhile stays when this one goes on.
+    let open_book = shelf.open_book(&hash).unwrap();
+    let mut theirs = one.clone();
+    let mut stroke = ink[0].clone();
+    stroke["id"] = "theirs".into();
+    theirs.rest["ink"].as_array_mut().unwrap().push(stroke);
+    theirs.touch();
+    open_book.config().merge_notes(vec![theirs]);
+    ui.ask(Ask::UndoInk);
+    let both = note(&mut shelf);
+    let ids: Vec<_> = both.rest["ink"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_owned()).collect();
+    assert!(ids.len() == 16 && ids.contains(&"theirs".to_owned()));
+    assert_eq!(both.rest["inkMeta"]["erased"].as_object().unwrap().len(), 1);
+
+    // A tap takes it whole, and it can be made narrower: its words go on to more lines.
+    let before = ui.ask(Ask::Pen(true)).ink[0].1;
+    let at = Rect { x: before.x + 6.0, y: before.y + 8.0, width: 0.0, height: 0.0 };
+    let picked = ui.ask(Ask::PickInk(Some(at))).picked.unwrap();
+    let width = picked.width.unwrap();
+    assert!(!width.left && (width.now - picked.room.width).abs() < 8.0 && width.most > 200.0, "{width:?}");
+    ui.ask(Ask::WidenNote(100.0, false));
+    let narrow = ui.ask(Ask::WidenNote(100.0, true));
+    ui.ask(Ask::Pen(false));
+    assert!(narrow.picked.unwrap().room.height > picked.room.height * 1.5);
+    assert!(note(&mut shelf).rest["inkMeta"]["wrap"]["width"].as_f64() > Some(3.0));
+
+    // With hardly any margin it folds to a mark, that opens.
+    let mut slim = wide;
+    slim.width = 600.0;
+    let page = ui.ask(Ask::Style(Box::new(slim)));
+    let mark = page.ink.iter().map(|i| i.1).find(|r| r.width < 24.0).expect("a mark");
+    ui.0.send(Ask::Tap(mark.x + mark.width / 2.0, mark.y + mark.height / 2.0)).unwrap();
+    let open = ui.until(|t| if let Tell::Ink(i) = t { Some(i) } else { None }).expect("a note");
+    assert!(open.size.0 > 100.0 && !open.left, "{:?}", open.size);
+    ui.close();
     drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
 }

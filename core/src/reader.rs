@@ -41,7 +41,7 @@ mod spread;
 mod timed;
 pub use alone::{Alone, Flash, Flashes, From as FlashFrom};
 pub use aloud::{Aloud, Heard, Timer, Voicing};
-pub use ink::Picked;
+pub use ink::{NARROWEST, Picked, Unfolded, Width};
 pub use media::{Look, Picture, Table};
 pub use note::Popup;
 
@@ -134,17 +134,18 @@ pub enum Ask {
     Recolor(Vec<String>, String),
     /// Bookmarks the page, or takes its bookmark off.
     Bookmark,
-    /// A line drawn on the page: its dots, whether a marker drew it, in which color, and how broad
-    /// that is set, as a part of the page's width.
+    /// The pen is taken up, or put down.
+    Pen(bool),
+    /// A line drawn on the page: its dots, whether a marker drew it, in which color, and how many px broad.
     Draw(Vec<Dot>, bool, String, f64),
     /// Takes away the lines that this way comes within so many px of.
     Erase(Vec<Dot>, f64),
     UndoInk,
     RedoInk,
-    /// What is drawn from now on is a note of its own.
-    NewDrawing,
     /// Picks the lines in a box, or none; and gives them a color, or takes them away.
     PickInk(Option<Rect>),
+    /// How wide the note in the margin is to be that is picked, and whether that is the end of it.
+    WidenNote(f32, bool),
     ColorInk(String),
     RemoveInk,
     /// Read Aloud: begins it, or changes how it goes on.
@@ -188,6 +189,8 @@ pub enum Tell<P> {
     /// A picture or a table is to be seen by itself.
     Picture(Box<Picture<P>>),
     Table(Table<P>),
+    /// A tap on what is drawn: a note that is folded opens, and anything else can be drawn on.
+    Ink(Option<Box<Unfolded<P>>>),
     /// The file of the picture at a point.
     PictureFile { file: Arc<Vec<u8>>, kind: &'static str, at: (f32, f32) },
     /// A click on a picture that takes up the page: in the middle it opens that, and at the sides it turns the page.
@@ -265,6 +268,9 @@ pub struct Page<P> {
     pub picked: Option<Picked>,
     /// How many lines were drawn since the book was opened.
     pub drawn: u32,
+    /// Where there is something to draw on, and whether what was drawn there can be undone, or done again.
+    pub board: Rect,
+    pub undoes: (bool, bool),
     pub bookmarked: bool,
     /// The notes of any kind that are for something on the screen, by their ids.
     pub noted: HashSet<String>,
@@ -882,10 +888,8 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Erase(way, radius) => self.erase(&way, radius),
             Ask::UndoInk => self.redo_ink(false),
             Ask::RedoInk => self.redo_ink(true),
-            Ask::NewDrawing => {
-                self.new_drawing();
-                Ok(())
-            }
+            Ask::Pen(on) => self.take_pen(on),
+            Ask::WidenNote(px, done) => self.widen_note(px, done),
             Ask::PickInk(room) => self.pick_ink(room),
             Ask::ColorInk(color) => self.color_picked(&color),
             Ask::Aloud(ask) => self.aloud(ask),
@@ -2456,7 +2460,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             None => {}
         }
         let Doc::Epub(book) = &self.doc else {
-            (self.tell)(Tell::Blank(x));
+            if !self.tapped_ink(x, y)? {
+                (self.tell)(Tell::Blank(x));
+            }
             return Ok(());
         };
         let book = book.clone();
@@ -2476,7 +2482,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             if let Some((text, by)) = section.written_at(tile, across, down) {
                 let by = self.on_page((i, tile), by)?;
                 self.open_note(vec![Noted::Text(text)], by)?;
-            } else {
+            } else if !self.tapped_ink(x, y)? {
                 (self.tell)(Tell::Blank(x));
             }
             return Ok(());
@@ -2657,7 +2663,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         };
         Ok(Page {
             selected,
-            ink, picked, drawn: self.ink.drawn, tiles, number, numbers, printed, left, progress, found, results, reached, spoken, ahead, columns, back,
+            ink, picked, drawn: self.ink.drawn, board: self.board()?, undoes: (self.next_change(false)?.is_some(), self.next_change(true)?.is_some()), tiles, number, numbers, printed, left, progress, found, results, reached, spoken, ahead, columns, back,
             note: self.popup(),
             contents,
             highlights: self.shown.iter().cloned().chain(ended).collect(),
