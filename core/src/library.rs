@@ -886,6 +886,8 @@ enum Save {
     Settings(Settings),
     Config(Open),
     Words,
+    /// Nothing: this is let go of once all before it is on disk.
+    Settled(#[expect(dead_code)] mpsc::Sender<()>),
 }
 
 /// The library as the app's threads share it.
@@ -964,12 +966,14 @@ impl Library {
         let writer = thread::spawn(move || {
             while let Ok(save) = saves.recv() {
                 let (mut books, mut settings, mut configs, mut said) = (None, None, Vec::<Open>::new(), false);
+                let mut waiting = Vec::new();
                 for save in [save].into_iter().chain(saves.try_iter()) {
                     match save {
                         Save::Books(b) => books = Some(b),
                         Save::Settings(s) => settings = Some(s),
                         Save::Config(open) => configs.push(open),
                         Save::Words => said = true,
+                        waits @ Save::Settled(_) => waiting.push(waits),
                     }
                 }
                 configs.dedup_by(|a, b| a.hash == b.hash);
@@ -1463,6 +1467,10 @@ impl Library {
     pub fn purge(&mut self, hash: &str) -> Result<()> {
         self.delete(hash)?;
         self.open.remove(hash);
+        // What is still to be written there would come back, or be in the way.
+        let (told, settled) = mpsc::channel();
+        self.save(Save::Settled(told));
+        let _ = settled.recv();
         match fs::remove_dir_all(self.book_dir(hash)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Can't delete the book: {e}")),
             _ => {}
