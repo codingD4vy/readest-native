@@ -105,7 +105,7 @@ impl Readest {
             .lined(&t)
             .cursor_pointer()
             .hover(move |s| s.bg(t.base300)).fades(t)
-            .child(div().truncate().when(self.faces, |el| el.font_family(face)).child(shown))
+            .child(div().truncate().text_size(px(14.)).when(self.faces, |el| el.font_family(face)).child(shown))
             .child(icon("FiChevronUp", ui::big(16.), t.text))
     }
 

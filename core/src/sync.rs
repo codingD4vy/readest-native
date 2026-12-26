@@ -50,6 +50,9 @@ pub enum Do {
     Cover(String),
     /// Takes a book out of the cloud: its file, and its row if the book was deleted.
     Remove(String),
+    /// Deletes a book here and in the cloud with all that was read of it and noted in it: in the cloud first, so that
+    /// nothing is lost here if that fails.
+    Purge(String),
     /// What was read on other devices, now.
     Stats,
     /// The reader's passphrase for sign-ins: the first of the account, or the one another device has.
@@ -367,6 +370,19 @@ impl Worker {
             }
             // `Sync::ask` sees to them.
             Do::Upload(_) | Do::Download(_) => {}
+            Do::Purge(hash) => {
+                let Some(book) = lock(&self.library).book(&hash).cloned() else { return };
+                // With a hash of its own only: the notes of other editions stay.
+                let of = Of { hash: &book.hash, meta_hash: None };
+                let done = self.cloud.purge(of).map_err(|e| e.to_string()).and_then(|()| lock(&self.library).purge(&hash));
+                match done {
+                    Ok(()) => {
+                        (self.tell)(News::Shelf);
+                        self.answer(Do::Remove(hash));
+                    }
+                    Err(e) => (self.tell)(News::Failed(format!("Failed to purge book data: {}. {e}", book.title))),
+                }
+            }
             Do::Remove(hash) => {
                 let book = lock(&self.library).book(&hash).cloned();
                 if let Some(book) = book {

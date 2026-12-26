@@ -335,6 +335,7 @@ impl Readest {
             going: None,
         };
         this.measure(window);
+        this.listen_to_driver(window, cx);
         Self::hear_phone(window, cx);
         let last = || this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty() && cx.windows().len() < 2);
         match book.or_else(last) {

@@ -1401,6 +1401,23 @@ impl Library {
         Ok(())
     }
 
+    /// Deletes a book with all that was read of it and noted in it, and not only its file.
+    pub fn purge(&mut self, hash: &str) -> Result<()> {
+        self.delete(hash)?;
+        self.open.remove(hash);
+        match fs::remove_dir_all(self.book_dir(hash)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Can't delete the book: {e}")),
+            _ => {}
+        }
+        self.update(hash, |b| {
+            // The status has a clock of its own: without a later time the cloud gives it back.
+            let at = b.reading_status_updated_at.map_or(now(), |t| now().max(t + 1));
+            (b.progress, b.reading_status, b.reading_status_updated_at) = (None, None, Some(at));
+            b.unsynced = false;
+        });
+        Ok(())
+    }
+
     /// Takes in rows from the cloud. Returns the books whose cover is there and not here, or newer.
     pub fn merge_books(&mut self, cloud: Vec<Book>) -> Vec<String> {
         let mut covers = Vec::new();
@@ -1439,8 +1456,9 @@ impl Drop for Library {
     }
 }
 
+/// The hash may come from a cloud or a backup: whatever it says, this is a folder in `Books`.
 fn book_dir(library: &Path, hash: &str) -> PathBuf {
-    library.join("Books").join(hash)
+    library.join("Books").join(Path::new(hash).file_name().unwrap_or("none".as_ref()))
 }
 
 /// Version 0.1 kept the shelf and settings in one file, and highlights in notes.json.

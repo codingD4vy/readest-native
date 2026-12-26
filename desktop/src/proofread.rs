@@ -190,7 +190,7 @@ impl Readest {
     // All rules.
 
     pub fn show_rules(&mut self, cx: &mut Context<Self>) {
-        let fields = [cx.new(|cx| Field::new("Find...", cx)), cx.new(|cx| Field::new("Replace with...", cx))];
+        let fields = [cx.new(|cx| Field::new("Find...", cx).at_end()), cx.new(|cx| Field::new("Replace with...", cx).at_end())];
         Field::ring(&fields, cx);
         let _typed = fields.iter().map(|f| cx.subscribe(f, |this, _, typed: &Typed, cx| match typed {
             Typed::Enter => this.add_typed_rule(cx),
@@ -268,7 +268,7 @@ impl Readest {
                 cx.notify();
             }))
         };
-        let typed = |f: &Entity<Field>| div().w(px(260.)).h_5().child(f.clone());
+        let typed = |f: &Entity<Field>| div().map(|el| if self.slim { el.w(px(180.)) } else { el.w(px(260.)) }).flex_none().h_5().child(f.clone());
         let scope = self.value(true, "Scope", &new.scope, options([("book", "Book"), ("library", "Library")]), cx, |this, v, _| if let Some(r) = &mut this.ruling { r.new.0.scope = v });
         let ready = !fields[0].read(cx).text().trim().is_empty();
         let adds = div().child(heading("Add Rule", &t).mt_0()).child(card([
@@ -279,7 +279,7 @@ impl Readest {
             ui::row("Case sensitive", set(new.case_sensitive, |r, on| r.case_sensitive = on, "Case sensitive", cx)),
             ui::noted("Only for TTS", "Changes the spoken text only", set(new.only_for_tts, |r, on| r.only_for_tts = on, "Only for TTS", cx), &t),
         ], &t).border_1().border_color(t.base200)).child(
-            div().mt_3().flex().justify_end().child(ui::plate("Add Rule", t.text, t.base100, &t).px_5().when(!ready, |el| el.opacity(0.4)).on_click(cx.listener(|this, _, _, cx| this.add_typed_rule(cx)))),
+            div().mt_3().flex().justify_end().child(ui::plate("Add Rule", if ready { t.text } else { t.text.opacity(0.4) }, t.base100, &t).px_5().on_click(cx.listener(|this, _, _, cx| this.add_typed_rule(cx)))),
         );
         let list = |title: &'static str, none: &'static str, rules: Vec<&Rule>, cx: &mut Context<Self>| {
             let order: Vec<String> = rules.iter().map(|r| r.id.clone()).collect();
@@ -288,13 +288,13 @@ impl Readest {
                 None => self.render_replacement(rule, order.clone(), cx),
             }).collect();
             div().child(heading(title, &t)).map(|el| match rows.is_empty() {
-                true => el.child(div().p_6().rounded_lg().border_1().border_dashed().border_color(t.base300).bg(t.base200.opacity(0.3)).text_center().text_xs().text_color(t.faint(0.65)).child(none)),
+                true => el.child(div().p_6().rounded_lg().border_1().border_dashed().border_color(t.base300).bg(t.base200.opacity(0.3)).text_center().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.85))).text_color(t.faint(0.65)).child(none)),
                 false => el.child(div().flex().flex_col().gap_2().children(rows)),
             })
         };
         let (here, all): (Vec<&Rule>, Vec<&Rule>) = r.rules.iter().partition(|r| r.scope == "selection");
-        let body = div().px_6().pb_6()
-            .child(div().mb_6().text_sm().text_color(t.faint(0.7)).child("Replace text automatically as you read or listen, in this book or your library."))
+        let body = div().map(|el| if self.slim { el.p_4() } else { el.p_6() })
+            .child(div().mb_6().text_size(px(ui::em(14.))).line_height(px(ui::em(22.75))).text_color(t.faint(0.7)).child("Replace text automatically as you read or listen, in this book or your library."))
             .child(adds)
             .child(list("Selected Text Rules", "No selected text replacement rules", here, cx))
             .child(list("Book Specific Rules", "No book-level replacement rules", all, cx));

@@ -230,18 +230,22 @@ impl Readest {
     pub fn trail_to(&self, from: &'static str, title: &'static str, cx: &mut Context<Self>, back: impl Fn(&mut Self) + 'static) -> Div {
         let t = self.theme;
         let name = |text: &'static str| div().line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(ui::tight(text, 18.));
+        // The parent's name gives way first, down to its first letter.
+        let mut parent = div().min_w(px(27.));
+        parent.style().flex_shrink = Some(1000.);
         div()
             .mb_4()
             .px_4()
             .flex()
             .items_center()
             .gap_2()
-            .child(div().id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().hover(move |s| s.text_color(t.primary)).fades_in(t, 150.).child(name(from)).on_click(cx.listener(move |this, _, _, cx| {
+            .child(parent.id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().hover(move |s| s.text_color(t.primary)).fades_in(t, 150.).child(name(from)).on_click(cx.listener(move |this, _, _, cx| {
                 back(this);
                 cx.notify();
             })))
             .child(icon("MdChevronRight", 20., t.faint(0.4)))
-            .child(div().flex_1().child(name(title).text_color(t.faint(0.7))))
+            .child(div().min_w_0().child(name(title).text_color(t.faint(0.7))))
+            .child(div().flex_1())
     }
 
     /// What such a page is for, under its name.
@@ -425,7 +429,7 @@ impl Readest {
         };
         let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + self.joining.as_ref().map_or(0, Joining::long) * 10 } else { 0 });
         let foot = self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx));
-        let page = ui::scrolls(div().flex_1(), div().id(id).px(px(self.side())).pt_4().pb_6().child(page)).pages();
+        let page = ui::scrolls(div().flex_1(), div().id(id).px(px(self.side())).pt(px(if self.slim { 24. } else { 16. })).pb_6().child(page)).pages();
         if self.slim {
             return self.sheet_dialog(part, t.base200, div().flex_1().min_h_0().flex().flex_col().child(bar).child(page).children(foot), cx);
         }

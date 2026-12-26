@@ -1,6 +1,11 @@
 //! READEST_NATIVE_TIMES=1 prints how long the shelf and each page took to be drawn after they were asked for.
+//! READEST_NATIVE_DRIVE is a file that the app reads what to open from, one name at a time, and says how long
+//! that took: so every dialog can be looked at and timed by a script.
 
-use std::{cell::Cell, sync::LazyLock, time::Instant};
+use crate::{Menu, Readest, aloud::View, dialogs::Dialog, keep::{Keep, Pin, PinFor, State}, settings::{Sub, TABS, Tab as SettingsTab}, sidebar::Tab};
+use gpui::{Context, Window};
+use readest_core::library::lock;
+use std::{cell::Cell, sync::LazyLock, time::{Duration, Instant}};
 
 static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("READEST_NATIVE_TIMES").is_some());
 
@@ -26,5 +31,95 @@ pub fn shown() {
         && let Some(at) = ASKED.take()
     {
         eprintln!("drawn after {:.1} ms", at.elapsed().as_secs_f64() * 1000.);
+    }
+}
+
+impl Readest {
+    pub fn listen_to_driver(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = std::env::var_os("READEST_NATIVE_DRIVE") else { return };
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(20)).await;
+            let Ok(said) = std::fs::read_to_string(&file) else { continue };
+            let _ = std::fs::remove_file(&file);
+            let done = this.update_in(cx, |this, window, cx| {
+                let at = Instant::now();
+                for name in said.lines() {
+                    this.drive(name.trim(), window, cx);
+                }
+                cx.notify();
+                window.on_next_frame(move |_, _| eprintln!("{}: {:.1} ms", said.trim(), at.elapsed().as_secs_f64() * 1000.));
+            });
+            if done.is_err() {
+                break;
+            }
+        }).detach();
+    }
+
+    fn drive(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let first: Vec<String> = lock(&self.library).books().take(1).map(|b| b.hash.clone()).collect();
+        let book = first.first().cloned().unwrap_or_default();
+        let keep = |this: &mut Self, keep: Keep, cx: &mut Context<Self>| {
+            this.dialog = Some(Dialog::Keep(Box::new(keep)));
+            this.begin_keep(cx);
+        };
+        let (name, more) = name.split_once(' ').unwrap_or((name, ""));
+        match name {
+            "close" => {
+                (self.dialog, self.menu, self.sub) = (None, None, None);
+                self.end_solo(cx);
+            }
+            "open" => self.open_book(if more.is_empty() { &book } else { more }, window, cx),
+            "library" => self.leave_book(true, window, cx),
+            "about" => self.dialog = Some(Dialog::About),
+            "transfers" => self.dialog = Some(Dialog::Transfers),
+            "stats" => self.open_stats(None, cx),
+            "backup" => keep(self, Keep::Backup { state: State::Idle, restores: false, books: true, settings: true, keys: false }, cx),
+            "cache" => keep(self, Keep::Cache { state: State::Idle, files: None, deleted: false, asks: false }, cx),
+            "move" => keep(self, Keep::Move { state: State::Idle, size: None, to: None }, cx),
+            "pin" => keep(self, Keep::Pin(Pin::new(PinFor::Set)), cx),
+            "bookshelves" => self.open_bookshelves(cx),
+            "catalogs" => self.show_catalogs(),
+            "signin" => self.sign_in(window, cx),
+            "sync" => self.show_sync(),
+            "tags" => self.tag_books(first, cx),
+            "groups" => self.group_books(first, window, cx),
+            "status" => self.dialog = Some(Dialog::Status(first)),
+            "delete" => self.dialog = Some(Dialog::Delete(first, crate::dialogs::Way::All)),
+            "share" => self.share_book(&book, window, cx),
+            "details" => self.show_details(&book, cx),
+            "palette" => self.toggle_palette(window, cx),
+            "export" => self.show_export(cx),
+            "import" => self.dialog = Some(Dialog::Import),
+            "rules" => self.show_rules(cx),
+            "shortcuts" => self.dialog = Some(Dialog::Shortcuts),
+            "speed" => self.speed_read(cx),
+            "clear" => self.dialog = Some(Dialog::Clear(3)),
+            "web" => self.dialog = Some(Dialog::Web("https://example.com/".into())),
+            "syncinfo" => self.show_sync_info(cx),
+            "listen" => self.dialog = Some(Dialog::Listen(View::Main)),
+            "contents" => self.show_tab(Tab::Contents, cx),
+            "notes" => self.show_tab(Tab::Notes, cx),
+            "bookmarks" => self.show_tab(Tab::Bookmarks, cx),
+            "menu" => self.menu = [("import", Menu::Import(false)), ("view", Menu::View), ("app", Menu::App), ("page", Menu::Page), ("book", Menu::Book)].into_iter().find(|m| m.0 == more).map(|m| m.1),
+            "settings" => {
+                self.open_settings(cx);
+                self.tab = TABS.iter().find(|t| t.2 == more).map_or(self.tab, |t| t.0);
+                self.dialog = Some(Dialog::Settings(self.tab));
+                self.sub = [("fonts", Sub::Fonts(false)), ("voices", Sub::Voices), ("dictionaries", Sub::Dictionaries(crate::lookup::Editing::No)), ("shortcuts", Sub::Shortcuts), ("toolbar", Sub::Toolbar), ("kosync", Sub::Kosync), ("readwise", Sub::Readwise), ("catalogs", Sub::Catalogs)].into_iter().find(|s| s.0 == more).map(|s| s.1);
+                self.tab = match self.sub {
+                    None => self.tab,
+                    Some(Sub::Voices) => SettingsTab::Voice,
+                    Some(Sub::Dictionaries(_)) => SettingsTab::Language,
+                    Some(Sub::Shortcuts | Sub::Toolbar) => SettingsTab::Behavior,
+                    Some(Sub::Fonts(_)) => SettingsTab::Font,
+                    Some(_) => SettingsTab::Integrations,
+                };
+                self.dialog = Some(Dialog::Settings(self.tab));
+                if let Some(to @ (Sub::Kosync | Sub::Readwise)) = self.sub {
+                    self.join(to, cx);
+                }
+            }
+            _ => eprintln!("there is no {name}"),
+        }
     }
 }

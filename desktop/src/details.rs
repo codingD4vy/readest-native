@@ -219,12 +219,21 @@ impl Readest {
         let get = |key: &str| Some(edits::text_of(key, meta)).filter(|v| !v.trim().is_empty());
         let or = |s: Option<String>| s.unwrap_or_else(|| "Unknown".into());
         let bold = |name: &'static str| div().font_weight(FontWeight::BOLD).child(name);
-        let cell = |name: SharedString, value: String| div().w(relative(0.333)).pr_4().mb_4().overflow_hidden().child(div().font_weight(FontWeight::BOLD).child(name)).child(div().text_color(t.quiet).child(value));
+        // Two in a row on a phone, the second at its end; three else.
+        let slim = self.slim;
+        let small = |el: Div| el.text_size(px(14.)).line_height(px(20.)).text_color(t.quiet);
+        let cell = |i: usize, name: SharedString, value: String| {
+            div().overflow_hidden().mb_4().map(|el| if slim { el.w_1_2() } else { el.w(relative(0.333)) }).map(|el| match i % 2 {
+                1 if slim => el.pl_2().pr_1().text_right(),
+                _ if slim => el.pr_2(),
+                _ => el.pr_4(),
+            }).child(div().font_weight(FontWeight::BOLD).child(name)).child(small(div()).mt(px(2.)).child(value))
+        };
         let (here, there) = (book.downloaded_at.is_some(), book.uploaded_at.is_some());
         let hash = book.hash.clone();
-        let removal = |label: &'static str, on: bool, device: bool, cx: &mut Context<Self>| {
+        let removal = |label: &'static str, on: bool, way: crate::dialogs::Way, cx: &mut Context<Self>| {
             let hash = hash.clone();
-            if on { self.pick(label, "", cx, move |this, _, _| this.dialog = Some(Dialog::Delete(vec![hash.clone()], device))) } else { ui::item(label, "", &t).opacity(0.4).cursor_default() }
+            if on { self.pick(label, "", cx, move |this, _, _| this.dialog = Some(Dialog::Delete(vec![hash.clone()], way))) } else { ui::item(label, "", &t).opacity(0.4).cursor_default() }
         };
         let (delete, more) = (self.menu == Some(Menu::Delete), self.menu == Some(Menu::More));
         // In the reader, there is only what is done to the metadata.
@@ -252,7 +261,7 @@ impl Readest {
                         cx.notify();
                     })))
                     .when(delete, |el| {
-                        let menu = ui::menu(&t).bg(t.base200).child(removal("Remove from Cloud & Device", true, false, cx)).child(removal("Remove from Device Only", here && there, true, cx));
+                        let menu = ui::menu(&t).bg(t.base200).child(removal("Remove from Cloud & Device", true, crate::dialogs::Way::All, cx)).child(removal("Remove from Device Only", here && there, crate::dialogs::Way::Device, cx));
                         el.child(ui::drop_down(gpui::Anchor::TopCenter, menu))
                     }),
             ))
@@ -277,7 +286,7 @@ impl Readest {
                     }),
             );
         let cover = book.clone();
-        let head = div().h(px(128.)).mb_6().mr_4().flex().gap_10()
+        let head = div().h(px(128.)).mb_6().map(|el| if self.slim { el.gap_6() } else { el.mr_4().gap_10() }).flex()
             .child(div().id("View Book Cover").role(gpui::Role::Button).aria_label("View Book Cover").cursor_pointer().child(self.render_cover(book, 87.4)).on_click(cx.listener(move |this, _, window, cx| this.view_cover(&cover, window, cx))))
             .child(
                 div().flex_1().min_w_0().flex().flex_col()
@@ -302,16 +311,16 @@ impl Readest {
         let some = subjects.into_iter().take(if all { usize::MAX } else { 3 }).collect();
         let wide = || div().w_full().mb_4().overflow_hidden();
         let others = div().flex().flex_wrap()
-            .child(cell("Publisher".into(), or(get("publisher"))))
-            .child(cell("Published".into(), or(get("published").map(|p| published(&p)))))
-            .child(cell("Updated".into(), date(book.updated_at)))
-            .child(cell("Added".into(), date(book.created_at)))
-            .child(cell("Language".into(), or(Some(edits::all_of(meta.get("language")).iter().map(|l| language(l)).collect::<Vec<_>>().join(", ")).filter(|l| !l.is_empty()))))
-            .child(cell("Format".into(), book.format.clone()))
-            .child(cell("File Size".into(), or(d.size.map(bytes))))
-            .child(cell("Pages".into(), or(shelf::pages(book).map(|n| n.to_string()))))
-            .child(div().w(relative(0.333)).pr_4().mb_4().overflow_hidden().child(bold("Identifier")).child(div().truncate().text_color(t.quiet).child(or(get("identifier")))))
-            .children(meta.get("calibreColumns").and_then(|c| c.as_array()).into_iter().flatten().map(|c| cell(c["name"].as_str().unwrap_or_default().to_owned().into(), edits::column(c, published))))
+            .child(cell(0, "Publisher".into(), or(get("publisher"))))
+            .child(cell(1, "Published".into(), or(get("published").map(|p| published(&p)))))
+            .child(cell(2, "Updated".into(), date(book.updated_at)))
+            .child(cell(3, "Added".into(), date(book.created_at)))
+            .child(cell(4, "Language".into(), or(Some(edits::all_of(meta.get("language")).iter().map(|l| language(l)).collect::<Vec<_>>().join(", ")).filter(|l| !l.is_empty()))))
+            .child(cell(5, "Format".into(), book.format.clone()))
+            .child(cell(6, "File Size".into(), or(d.size.map(bytes))))
+            .child(cell(7, "Pages".into(), or(shelf::pages(book).map(|n| n.to_string()))))
+            .child(div().map(|el| if slim { el.w_full() } else { el.w(relative(0.333)).pr_4() }).mb_4().overflow_hidden().child(bold("Identifier")).child(small(div()).mt(px(2.)).truncate().child(or(get("identifier")))))
+            .children(meta.get("calibreColumns").and_then(|c| c.as_array()).into_iter().flatten().enumerate().map(|(i, c)| cell(i, c["name"].as_str().unwrap_or_default().to_owned().into(), edits::column(c, published))))
             .child(wide().child(bold(if authors.len() > 1 { "Authors" } else { "Author" })).child(self.chips("author", authors, cx)))
             .child(wide().child(div().flex().items_center().gap_1().child(bold("Subjects")).when(many, |el| el.child(div().id("All Subjects").role(gpui::Role::Button).aria_label("Subjects").cursor_pointer().child(icon(if all { "MdExpandLess" } else { "MdExpandMore" }, 16., t.text)).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(d) = &mut this.details {
@@ -323,7 +332,7 @@ impl Readest {
         let (series, place) = book.series().map_or((None, None), |(s, n)| (Some(s), n));
         let total = meta.get("seriesTotal").and_then(|n| n.as_f64()).filter(|n| *n > 0.);
         let place = place.map(|p| total.map_or(p.clone(), |n| format!("{p} / {n}")));
-        let series = div().flex().child(div().w(relative(0.667)).pr_4().child(bold("Series")).child(div().text_color(t.quiet).child(or(series)))).child(div().flex_1().text_right().child(bold("Series Index")).child(div().text_color(t.quiet).child(or(place)))).mb_4();
+        let series = div().flex().child(div().map(|el| if slim { el.w_1_2() } else { el.w(relative(0.667)) }).pr_4().child(bold("Series")).child(small(div()).mt(px(2.)).child(or(series)))).child(div().flex_1().pr_1().text_right().child(bold("Series Index")).child(small(div()).mt(px(2.)).child(or(place)))).mb_4();
         let s = &self.settings;
         div().child(head)
             .child(part("Metadata", s.metadata_others_collapsed, cx, |s, v| s.metadata_others_collapsed = v, others))

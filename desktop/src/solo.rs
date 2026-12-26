@@ -604,6 +604,9 @@ impl Readest {
         let wide = f32::from(window.viewport_size().width);
         let high = f32::from(window.viewport_size().height);
         let rate = self.settings.tts_rate;
+        // Tailwind's `md`: from here on there is more room for all of it.
+        let md = |more: f32, less: f32| if wide >= 768. { more } else { less };
+        let round = |name: &'static str, across: f32, size: f32, label: &'static str, t: &theme::Theme| round(name, across, size / ui::big(1.), label, t);
         let heard = self.listens().map(|h| h.playing);
         let (chapters, speeds) = (self.menu == Some(Menu::Choice("chapters".into())), self.menu == Some(Menu::Choice("speeds".into())));
         let follows = self.follows(true, cx);
@@ -637,7 +640,7 @@ impl Readest {
                         cx.notify();
                     }))
             }).collect();
-            ui::drop_down(Anchor::TopLeft, list(&t).w(px(wide - 260.)).px_2().child(ui::scrolls(div().max_h(px(256.)), div().id("chapter list").py_1().children(lines))))
+            ui::drop_down(Anchor::TopLeft, list(&t).w(px(wide - md(260., 190.))).px_2().child(ui::scrolls(div().max_h(px(256.)), div().id("chapter list").py_1().children(lines))))
         });
         let pace = pill("speeds").map(|el| match heard {
             Some(_) => el.aria_label("Audio pace").tooltip(ui::tip("Speed follows audio", &t)).child(icon("IoLockClosed", 14., t.faint(0.7))).child(div().font_weight(FontWeight::MEDIUM).child("Audio pace")),
@@ -678,15 +681,15 @@ impl Readest {
             });
             ui::drop_down(Anchor::TopRight, list(&t).min_w(px(130.)).children(entry).child(ui::scrolls(div().max_h(px(256.)), div().id("speed list").children(lines))))
         });
-        let head = div().flex_none().flex().items_center().gap_3().px_5().py_3()
+        let head = div().flex_none().flex().items_center().gap(px(md(12., 8.))).px(px(md(20., 12.))).py(px(md(12., 8.)))
             .child(round("IoClose", 36., 20., "Close Speed Reading", &t).on_click(cx.listener(|this, _, _, cx| this.end_solo(cx))))
             .child(div().relative().flex_1().min_w_0().child(chapter).children(chapter_list))
             .child(div().relative().flex_none().child(pace).children(pace_list));
 
         // The words around it.
-        let context = div().mx_4().flex_none().overflow_hidden().rounded_xl().border_1().border_color(gray(0.2)).bg(gray(0.1)).child(
-            div().id("context").role(Role::Button).aria_label(if s.no_context { "Show context" } else { "Hide context" }).flex().items_center().gap_2().px_4().py_3().text_xs().font_weight(FontWeight::SEMIBOLD)
-                .opacity(0.6).hover(|s| s.opacity(1.)).cursor_pointer().child(icon("Context", 16., t.text)).child(div().flex_1().child("CONTEXT"))
+        let context = div().mx(px(md(16., 12.))).flex_none().overflow_hidden().rounded(px(md(12., 8.))).border_1().border_color(gray(0.2)).bg(gray(0.1)).child(
+            div().id("context").role(Role::Button).aria_label(if s.no_context { "Show context" } else { "Hide context" }).flex().items_center().gap_2().px(px(md(16., 12.))).py(px(md(12., 8.))).text_xs().font_weight(FontWeight::SEMIBOLD)
+                .opacity(0.6).hover(|s| s.opacity(1.)).cursor_pointer().child(icon("Context", md(16., 14.), t.text)).child(div().flex_1().child("CONTEXT"))
                 .child(ui::turns("fold", ui::icon("IoChevronDown", 14., t.text), if s.no_context { 0. } else { 0.5 }, &t))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set(|s| s.flashing.no_context = !s.flashing.no_context);
@@ -728,10 +731,10 @@ impl Readest {
             window.request_animation_frame();
             let turn = (window_seconds() % 2.) / 2.;
             let k = 1. - 0.5 * curve((0.4, 0., 0.6, 1.), if turn < 0.5 { turn * 2. } else { 2. - turn * 2. });
-            div().mb_2().text_size(px(72.)).line_height(px(72.)).font_weight(FontWeight::BOLD).text_color(accent).opacity(if t.eink { 1. } else { k }).child(n.to_string())
+            div().mb_2().text_size(px(md(72., if wide >= 640. { 60. } else { 48. }))).line_height(px(md(72., if wide >= 640. { 60. } else { 48. }))).font_weight(FontWeight::BOLD).text_color(accent).opacity(if t.eink { 1. } else { k }).child(n.to_string())
         });
         // As wide as the window, so that the letter to look at stays in its middle.
-        let middle = div().flex_1().min_h_0().w_full().py_6().flex().flex_col().items_center().child(guide()).children(beat).child(word).child(guide());
+        let middle = div().flex_1().min_h_0().w_full().py(px(md(24., 16.))).flex().flex_col().items_center().child(guide()).children(beat).child(word).child(guide());
 
         let done = if all.is_empty() { 0. } else { at as f32 / all.len() as f32 };
         let left = if all.is_empty() { String::new() } else { format!(" · {} left", flash::left(all.len() - at, speed)) };
@@ -754,36 +757,36 @@ impl Readest {
         };
         let skip = |name: &'static str, tip: &'static str, back: bool| {
             let number = div().text_xs().font_weight(FontWeight::SEMIBOLD).opacity(0.8).child("15");
-            let el = div().id(tip).role(Role::Button).aria_label(tip).tooltip(ui::tip(tip, &t)).flex().flex_none().items_center().gap(px(2.)).rounded_full().p(px(6.)).cursor_pointer().hover(|s| s.bg(gray(0.2))).fades_in(t, 150.);
-            if back { el.child(number).child(icon(name, 24., t.text)) } else { el.child(icon(name, 24., t.text)).child(number) }
+            let el = div().id(tip).role(Role::Button).aria_label(tip).tooltip(ui::tip(tip, &t)).flex().flex_none().items_center().gap(px(2.)).rounded_full().py(px(6.)).px(px(md(8., 6.))).cursor_pointer().hover(|s| s.bg(gray(0.2))).fades_in(t, 150.);
+            if back { el.child(number).child(icon(name, md(24., 20.), t.text)) } else { el.child(icon(name, md(24., 20.), t.text)).child(number) }
         };
-        let voice = if heard.is_some() { round("IoVolumeHigh", 32., 20., "Pause audio", &t).bg(accent.opacity(0.18)) } else { round("IoVolumeMediumOutline", 32., 20., "Play audio", &t) };
-        let transport = div().flex().items_center().justify_center().gap_2()
+        let voice = if heard.is_some() { round("IoVolumeHigh", md(36., 32.), md(20., 16.), "Pause audio", &t).bg(accent.opacity(0.18)) } else { round("IoVolumeMediumOutline", md(36., 32.), md(20., 16.), "Play audio", &t) };
+        let transport = div().flex().items_center().map(|el| if wide >= 768. { el.justify_center().gap_2() } else { el.justify_between() })
             .child(act(voice, cx, |this, cx| this.solo_voice(cx)))
             .child(act(skip("IoPlaySkipBack", "Back 15 words (Shift+Left)", true), cx, |this, _| this.flash_by(-15)))
-            .child(act(round("IoRemove", 32., 20., "Slower (Left/Down)", &t), cx, |this, _| {
+            .child(act(round("IoRemove", md(36., 32.), md(20., 16.), "Slower (Left/Down)", &t), cx, |this, _| {
                 let speed = this.words().map_or(flash::SPEED, |w| w.speed);
                 this.flash_speed(speed.saturating_sub(flash::STEP));
             }))
-            .child(act(round("IoCaretBack", 32., 20., "Previous word (,)", &t), cx, |this, _| this.flash_step(false)))
-            .child(act(round(if plays { "IoPause" } else { "IoPlay" }, 56., 32., if plays { "Pause (Space)" } else { "Play (Space)" }, &t).bg(gray(0.15)).when(!plays, |el| el.pl_1()), cx, |this, cx| this.flash_toggle(cx)))
-            .child(act(round("IoCaretForward", 32., 20., "Next word (.)", &t), cx, |this, _| this.flash_step(true)))
-            .child(act(round("IoAdd", 32., 20., "Faster (Right/Up)", &t), cx, |this, _| {
+            .child(act(round("IoCaretBack", md(36., 32.), md(20., 16.), "Previous word (,)", &t), cx, |this, _| this.flash_step(false)))
+            .child(act(round(if plays { "IoPause" } else { "IoPlay" }, md(64., 56.), md(32., 28.), if plays { "Pause (Space)" } else { "Play (Space)" }, &t).bg(gray(0.15)).when(!plays, |el| el.pl_1()), cx, |this, cx| this.flash_toggle(cx)))
+            .child(act(round("IoCaretForward", md(36., 32.), md(20., 16.), "Next word (.)", &t), cx, |this, _| this.flash_step(true)))
+            .child(act(round("IoAdd", md(36., 32.), md(20., 16.), "Faster (Right/Up)", &t), cx, |this, _| {
                 let speed = this.words().map_or(flash::SPEED, |w| w.speed);
                 this.flash_speed(speed + flash::STEP);
             }))
             .child(act(skip("IoPlaySkipForward", "Forward 15 words (Shift+Right)", false), cx, |this, _| this.flash_by(15)))
-            .child(act(round("IoSettingsSharp", 32., 20., "Settings", &t).when(open, |el| el.bg(gray(0.15))), cx, |this, _| {
+            .child(act(round("IoSettingsSharp", md(36., 32.), md(20., 16.), "Settings", &t).when(open, |el| el.bg(gray(0.15))), cx, |this, _| {
                 if let Some(w) = this.words() {
                     w.shows_settings = !w.shows_settings;
                 }
             }));
         let settings = open.then(|| self.flash_settings(&s, pause, unspaced, heard.is_some(), cx));
-        let foot = div().flex_none().px_4().pt_4().pb_8()
+        let foot = div().flex_none().px(px(md(16., 12.))).pt(px(md(16., 12.))).pb(px(md(32., 24.)))
             .child(
-                div().mb_4().flex().flex_col().gap_2()
+                div().mb(px(md(16., 12.))).flex().flex_col().gap(px(md(8., 6.)))
                     .child(
-                        div().flex().items_center().justify_between().text_xs()
+                        div().flex().map(|el| if wide >= 640. { el.items_center().justify_between() } else { el.flex_col().gap_1() }).text_xs()
                             .child(div().font_weight(FontWeight::SEMIBOLD).opacity(0.7).child("CHAPTER PROGRESS"))
                             .child(div().opacity(0.6).child(format!("{} / {} words{left}", thousands((at + 1).min(all.len())), thousands(all.len())))),
                     )
@@ -873,6 +876,7 @@ impl Readest {
     #[allow(clippy::too_many_arguments)]
     fn render_context(&mut self, all: &Arc<Vec<Flash>>, shown: &[usize], accent: Hsla, face: SharedString, high: f32, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
+        let roomy = window.viewport_size().width >= px(768.);
         let Some(w) = self.words() else { return div().id("around") };
         let at = shown.first().copied().unwrap_or(0);
         let chunk = at / CHUNK * CHUNK;
@@ -912,7 +916,7 @@ impl Readest {
         let written = StyledText::new(text).with_highlights(marks);
         w.layout = Some(written.layout().clone());
         let scroll = w.scroll.clone();
-        div().id("around").max_h(px(high * 0.2)).overflow_y_scroll().track_scroll(&scroll).px_4().pb_4().font_family(face).text_size(px(18.)).line_height(px(29.25)).text_color(t.faint(0.7)).cursor_pointer().child(written)
+        div().id("around").max_h(px(high * 0.2)).overflow_y_scroll().track_scroll(&scroll).map(|el| if roomy { el.px_4().pb_4().text_size(px(18.)).line_height(px(29.25)) } else { el.px_3().pb_3().text_size(px(16.)).line_height(px(26.)) }).font_family(face).text_color(t.faint(0.7)).cursor_pointer().child(written)
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 let first = range.start;
                 let Some(w) = this.words() else { return };

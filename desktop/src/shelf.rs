@@ -1445,7 +1445,7 @@ impl Readest {
                     el.child(self.pick(label, "", cx, move |this, window, cx| this.transfer(&moved, window, cx)).py(px(6.)))
                 })
                 .child(rule(&t))
-                .child(line("Delete", cx, Box::new(|this, hash, _, _| this.dialog = Some(Dialog::Delete(vec![hash.into()], false))))),
+                .child(line("Delete", cx, Box::new(|this, hash, _, _| this.dialog = Some(Dialog::Delete(vec![hash.into()], crate::dialogs::Way::All))))),
         )
     }
 
@@ -1455,7 +1455,7 @@ impl Readest {
             .min_w(px(200.))
             .child(self.pick("Select Group", "", cx, move |this, _, _| this.pick_books(&pick)).py(px(6.)))
             .child(self.pick("Group Books", "", cx, move |this, window, cx| this.group_books(group.clone(), window, cx)).py(px(6.)))
-            .child(self.pick("Delete", "", cx, move |this, _, _| this.dialog = Some(Dialog::Delete(books.clone(), false))).py(px(6.)))
+            .child(self.pick("Delete", "", cx, move |this, _, _| this.dialog = Some(Dialog::Delete(books.clone(), crate::dialogs::Way::All))).py(px(6.)))
     }
 
     /// What can be done with the books picked.
@@ -1511,7 +1511,7 @@ impl Readest {
                     this.pick_mode(false);
                 }))
                 .when(crate::phone(), |el| el.child(act("IoShareSocialOutline", "Send", one, cx, |this, picked, _, cx| this.send_book(&picked[0], cx))))
-                .child(act("MdDelete", "Delete", any, cx, |this, picked, _, _| this.dialog = Some(Dialog::Delete(picked, false))))
+                .child(act("MdDelete", "Delete", any, cx, |this, picked, _, _| this.dialog = Some(Dialog::Delete(picked, crate::dialogs::Way::All))))
                 .child(act("MdOutlineCancel", "Cancel", true, cx, |this, _, _, _| this.pick_mode(false))),
         )
     }

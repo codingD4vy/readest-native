@@ -40,8 +40,8 @@ pub enum State {
 }
 
 pub enum Keep {
-    /// Whether a restore, and whether the library and the settings go in.
-    Backup { state: State, restores: bool, books: bool, settings: bool },
+    /// Whether a restore, and whether the library, the settings and what the reader signs in to services with go in.
+    Backup { state: State, restores: bool, books: bool, settings: bool, keys: bool },
     /// What is there to delete, once that is known; whether that of deleted books counts; and whether the reader is asked.
     Cache { state: State, files: Option<Vec<Leftover>>, deleted: bool, asks: bool },
     /// How many files the library has, and how large they are; and where to.
@@ -97,7 +97,7 @@ impl Readest {
                 this.begin_keep(cx);
             })
         };
-        let backup = || Keep::Backup { state: State::Idle, restores: false, books: true, settings: true };
+        let backup = || Keep::Backup { state: State::Idle, restores: false, books: true, settings: true, keys: false };
         let locked = self.settings.pin_code_enabled;
         let refreshing = self.refreshing.clone();
         let refresh = ui::item("Refresh Metadata", "", &t)
@@ -128,7 +128,7 @@ impl Readest {
     }
 
     /// Finds out what a dialog that was just opened tells.
-    fn begin_keep(&mut self, cx: &mut Context<Self>) {
+    pub fn begin_keep(&mut self, cx: &mut Context<Self>) {
         let library = self.library.clone();
         match self.keep() {
             Some(Keep::Cache { deleted, files, asks, .. }) => {
@@ -206,9 +206,9 @@ impl Readest {
     }
 
     fn back_up(&mut self, cx: &mut Context<Self>) {
-        let Some(Keep::Backup { restores, books, settings, .. }) = self.keep() else { return };
+        let Some(Keep::Backup { restores, books, settings, keys, .. }) = self.keep() else { return };
         *restores = false;
-        let (books, settings) = (*books, *settings);
+        let (books, settings, keys) = (*books, *settings, *settings && *keys);
         let name = format!("readest-backup-{}.zip", jiff::Zoned::now().strftime("%Y-%m-%d"));
         let to = crate::device::save_path(cx, dirs::document_dir(), &name);
         cx.spawn(async move |this, cx| {
@@ -217,7 +217,7 @@ impl Readest {
                 Ok(Some(to)) => {
                     this.at_work((0, 0, String::new()));
                     let library = this.library.clone();
-                    this.work(cx, move |told| keep::back_up(&library, &to, books, settings, told).and_then(|()| crate::device::put(&to)), Self::at_work, |this, done, _| {
+                    this.work(cx, move |told| keep::back_up(&library, &to, books, settings, keys, told).and_then(|()| crate::device::put(&to)), Self::at_work, |this, done, _| {
                         this.keep_is(match done {
                             Ok(()) => State::Done("Your backup has been saved to the selected location.".into()),
                             Err(e) => State::Failed(format!("Backup failed: {e}")),
@@ -337,7 +337,7 @@ impl Readest {
 
     pub fn render_keep(&self, keep: &Keep, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match keep {
-            Keep::Backup { state, restores, books, settings } => self.render_backup(state, *restores, *books, *settings, window, cx),
+            Keep::Backup { state, restores, books, settings, keys } => self.render_backup(state, *restores, [*books, *settings, *keys], window, cx),
             Keep::Cache { state, files, deleted, asks } => self.render_cache(state, files.as_deref(), *deleted, *asks, window, cx),
             Keep::Move { state, size, to } => self.render_move(state, *size, to.as_ref(), window, cx),
             Keep::Pin(pin) => self.render_pin_dialog(pin, window, cx),
@@ -347,7 +347,7 @@ impl Readest {
     fn outlined(&self, label: &'static str, name: &'static str, on: bool) -> Stateful<Div> {
         let t = self.theme;
         let clear = t.base100.opacity(0.);
-        let el = ui::plate(label, clear, t.text, &t).border_1().border_color(t.text.opacity(if on { 0.8 } else { 0.2 }));
+        let el = ui::plate(label, clear, t.text, &t).when(self.slim, |el| el.h_12()).border_1().border_color(t.text.opacity(if on { 0.8 } else { 0.2 }));
         // The picture goes before the words.
         el.when(!name.is_empty(), |el| el.flex_row_reverse().child(icon(name, 20., t.text))).when(!on, |el| el.opacity(0.4).cursor_default())
     }
@@ -393,10 +393,10 @@ impl Readest {
         }))
     }
 
-    fn render_backup(&self, state: &State, restores: bool, books: bool, settings: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_backup(&self, state: &State, restores: bool, [books, settings, keys]: [bool; 3], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let tick = |label: &'static str, on: bool, flip: fn(&mut Keep), cx: &mut Context<Self>| {
-            ui::checkbox(label, on, &t).on_click(cx.listener(move |this, _, _, cx| {
+            ui::checkbox(label, on, &t).items_start().text_size(px(14.)).line_height(px(20.)).on_click(cx.listener(move |this, _, _, cx| {
                 this.keep().map(flip);
                 cx.notify();
             }))
@@ -406,11 +406,12 @@ impl Readest {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(div().text_color(t.faint(0.7)).child("Create a backup of your library and settings or restore from a previous backup. Restoring will merge with your current library."))
+                .child(div().text_size(px(14.)).line_height(px(20.)).text_color(t.faint(0.7)).child("Create a backup of your library and settings or restore from a previous backup. Restoring will merge with your current library."))
                 .child(
                     div().flex().flex_col().gap_2()
                         .child(tick("Library", books, |k| if let Keep::Backup { books, .. } = k { *books = !*books }, cx))
-                        .child(tick("Settings", settings, |k| if let Keep::Backup { settings, .. } = k { *settings = !*settings }, cx)),
+                        .child(tick("Settings", settings, |k| if let Keep::Backup { settings, .. } = k { *settings = !*settings }, cx))
+                        .when(settings, |el| el.child(tick("Include account credentials (sync tokens, passwords). The backup file is not encrypted.", keys, |k| if let Keep::Backup { keys, .. } = k { *keys = !*keys }, cx).ml_6().text_color(t.faint(0.7)))),
                 )
                 .child({
                     let on = books || settings;
@@ -432,7 +433,7 @@ impl Readest {
                 })))
             }),
         };
-        self.panel_of(if readest_core::phone() { 0.65 } else { 1. }, "Backup & Restore", 520., div().px_6().py_4().flex().flex_col().gap_6().child(inside).child(buttons), cx)
+        self.panel_of(if readest_core::phone() { 0.65 } else { 1. }, "Backup & Restore", 520., div().map(|el| if self.slim { el.px_12() } else { el.px_6() }).py_4().flex().flex_col().gap_6().child(inside).child(buttons), cx)
     }
 
     fn render_cache(&self, state: &State, files: Option<&[Leftover]>, deleted: bool, asks: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -754,8 +755,8 @@ impl Readest {
         }).collect();
         let inside = ui::dialog_box(448., &t)
             .p_6()
-            .child(div().mb_1().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().mb_6().text_color(t.faint(0.7)).line_height(px(23.)).child(about))
+            .child(div().mb(px(6.)).text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().mb_6().text_color(t.faint(0.7)).text_size(px(14.)).line_height(px(22.75)).child(about))
             .child(
                 div().flex().flex_col().gap_5().children(fields).child(self.pin_error(pin)).child(
                     div().flex().justify_end().gap_3()

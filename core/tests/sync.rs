@@ -494,6 +494,19 @@ fn two_devices_keep_the_same_library() {
     b.synced();
     assert_eq!(lock(&b.library).books().count(), 1);
 
+    // Purged on one, its notes are gone where the other opens it again.
+    let shown = |d: &Device| lock(&d.library).open_book(&hash).unwrap().config().booknotes.iter().filter(|n| n.is_shown()).count();
+    assert!(shown(&b) > 0);
+    a.sync.ask(Do::Purge(hash.clone()));
+    eventually("the purge to be sent", || !lock(&a.library).book_dir(&hash).exists() && !lock(&a.library).book(&hash).unwrap().needs_push());
+    b.synced();
+    assert_eq!(lock(&b.library).books().count(), 0);
+    b.add(ALICE);
+    let on_b = b.open(&hash);
+    on_b.page();
+    eventually("the notes to go", || shown(&b) == 0);
+    on_b.close();
+
     a.sync.ask(Do::SignOut);
     a.until("the end of the account", |n| matches!(n, News::Account(None)).then_some(()));
     assert!(!a.dir.join("account.json").exists());

@@ -703,6 +703,7 @@ impl Readest {
             "onTranslateSelection" if any => self.translate_selection(cx),
             "onDictionarySelection" if any => self.look_up_selection(None, window, cx),
             "onReadAloudSelection" if some => self.speak(true, cx),
+            "onProofreadSelection" if some => self.proofread_selection(window, cx),
             "onAdjustTextSelection" if some => r.ask(Ask::Extend { back: pressed.ends_with("Left"), word: pressed.contains("ctrl") || pressed.contains("alt") }),
             "onCloseWindow" => {
                 if !held {

@@ -25,12 +25,11 @@ const fn action(id: &'static str, keys: &'static [&'static str], label: &'static
 const SECTIONS: [&str; 7] = ["General", "Navigation", "Text to Speech", "Selection", "Zoom", "Window", "Notes"];
 
 /// In the order they are asked: the first that has something to do does it.
-pub const ACTIONS: [Action; 54] = [
+pub const ACTIONS: [Action; 55] = [
     action("onSwitchSideBar", &["ctrl+Tab", "alt+Tab"], "Switch Sidebar Tab", "General"),
     action("onToggleSideBar", &["s"], "Toggle Sidebar", "General"),
     action("onOpenTableOfContents", &[], "Toggle Table of Contents", "General"),
     action("onToggleNotebook", &["n"], "Toggle Notebook", "General"),
-    action("onReloadPage", &["shift+r"], "Reload Page", "General"),
     action("onShowSearchBar", &["ctrl+f"], "Search in Book", "General"),
     action("onToggleScrollMode", &["shift+j"], "Toggle Scroll Mode", "General"),
     action("onToggleSelectMode", &["shift+s"], "Toggle Select Mode", "General"),
@@ -43,8 +42,8 @@ pub const ACTIONS: [Action; 54] = [
     action("onTTSGoPreviousParagraph", &["ctrl+shift+{"], "Previous Paragraph", "Text to Speech"),
     action("onTTSHighlightSentence", &["shift+m"], "Highlight Current Sentence", "Text to Speech"),
     action("onTTSHighlightParagraph", &[], "Highlight Current Paragraph", "Text to Speech"),
-    action("onToggleAutoScroll", &["shift+a"], "Toggle Auto Scroll", "General"),
     action("onToggleParagraphMode", &["shift+p"], "Toggle Paragraph Mode", "General"),
+    action("onToggleAutoScroll", &["shift+a"], "Toggle Auto Scroll", "General"),
     action("onStartRSVP", &["shift+v"], "Speed Reading Mode", "General"),
     action("onToggleToolbar", &["Enter"], "Toggle Toolbar", "General"),
     action("onHighlightSelection", &["ctrl+h"], "Highlight Selection", "Selection"),
@@ -55,11 +54,13 @@ pub const ACTIONS: [Action; 54] = [
     action("onTranslateSelection", &["ctrl+t"], "Translate Selection", "Selection"),
     action("onDictionarySelection", &["ctrl+d"], "Dictionary Lookup", "Selection"),
     action("onReadAloudSelection", &["ctrl+r"], "Read Aloud Selection", "Selection"),
+    action("onProofreadSelection", &["ctrl+p", "alt+p"], "Proofread Selection", "Selection"),
     action("onAdjustTextSelection", &["shift+ArrowLeft", "shift+ArrowRight", "ctrl+shift+ArrowLeft", "ctrl+shift+ArrowRight"], "Adjust Text Selection", "Selection"),
     action("onOpenFontLayoutSettings", &["shift+f", "ctrl+,"], "Open Settings", "General"),
     action("onOpenCommandPalette", &["ctrl+shift+p", "cmd+shift+p"], "Open Command Palette", "General"),
     action("onOpenShortcutsHelp", &["shift+?"], "Show Keyboard Shortcuts", "General"),
     action("onOpenBooks", &["ctrl+o"], "Open Books", "General"),
+    action("onReloadPage", &["shift+r"], "Reload Page", "General"),
     action("onToggleFullscreen", &["F11"], "Toggle Fullscreen", "Window"),
     action("onCloseWindow", &["ctrl+w"], "Close Window", "Window"),
     action("onQuitApp", &["ctrl+q"], "Quit App", "Window"),
@@ -544,7 +545,9 @@ impl Readest {
             let items = ACTIONS.iter().filter(|a| a.section == section).map(|a| (a.label, keys_of(a, chosen))).filter(|i| !i.1.is_empty()).collect::<Vec<_>>();
             (section, items)
         }).filter(|s| !s.1.is_empty()).collect();
-        let half = sections.iter().map(|s| s.1.len() + 1).sum::<usize>() as f32 / 2.;
+        // One column where there is no room for two.
+        let two = f32::from(self.room.width) >= 768.;
+        let half = if two { sections.iter().map(|s| s.1.len() + 1).sum::<usize>() as f32 / 2. } else { f32::MAX };
         let (mut left, mut right, mut count) = (Vec::new(), Vec::new(), 0);
         for (section, items) in sections {
             let many = items.len() + 1;
@@ -560,8 +563,13 @@ impl Readest {
                 right.push(block);
             }
         }
-        let body = ui::scrolls(div().max_h(px(560.)), div().id("shortcuts").px_6().pb_4().max_h(px(560.)).child(div().flex().gap_6().child(div().flex_1().min_w_0().children(left)).child(div().flex_1().min_w_0().children(right))));
-        self.panel("Keyboard Shortcuts", 780., body, cx)
+        let columns = div().flex().gap_6().child(div().flex_1().min_w_0().children(left)).when(two, |el| el.child(div().flex_1().min_w_0().children(right)));
+        let more = div().mt_2().pt_3().border_t_1().border_color(t.base200).flex().justify_center().child(
+            div().id("more").role(gpui::Role::Link).text_sm().text_color(t.primary).underline().cursor_pointer().child("View all keyboard shortcuts").on_click(|_, _, cx| cx.open_url("https://github.com/readest/readest/wiki/Keyboard-Shortcuts-Reference-Guide")),
+        );
+        let body = div().id("shortcuts").px_6().pb_6().child(columns).child(more);
+        let body = if self.slim { body.into_any_element() } else { ui::scrolls(div().max_h(px(560.)), body.max_h(px(560.))).into_any_element() };
+        self.panel("Keyboard Shortcuts", if two { 780. } else { 560. }, body, cx)
     }
 
     /// The row that leads to them, in Settings.

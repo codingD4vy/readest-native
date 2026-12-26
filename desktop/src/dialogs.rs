@@ -21,7 +21,7 @@ pub enum Dialog {
     Tags(Box<crate::tags::Tagging>),
     Status(Vec<String>),
     /// These books, and whether only from this device.
-    Delete(Vec<String>, bool),
+    Delete(Vec<String>, Way),
     Transfers,
     About,
     /// What syncs; the passphrase for sign-ins, and whether it is to be forgotten.
@@ -61,6 +61,17 @@ pub enum Dialog {
     Palette(Box<crate::palette::Palette>),
     /// A text as a code to be photographed.
     Code(std::sync::Arc<gpui::RenderImage>),
+}
+
+/// What is deleted of a book.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Way {
+    /// It, wherever it is: what was read and noted stays for when it comes back.
+    All,
+    /// That too.
+    Purge,
+    /// Its file on this device.
+    Device,
 }
 
 /// The text of a description that may have HTML in it.
@@ -105,7 +116,9 @@ pub fn when(ms: u64) -> String {
 /// A date from a book's metadata, or what is there of it.
 pub fn published(text: &str) -> String {
     let day = text.get(..10).and_then(|d| d.parse::<jiff::civil::Date>().ok());
-    day.map(|d| d.strftime("%B %-d, %Y").to_string()).unwrap_or_else(|| text.to_owned())
+    // A year alone is its first day, as JavaScript has it.
+    let year = Some(text.trim()).filter(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit())).map(|y| format!("January 1, {}", y.trim_start_matches('0')));
+    day.map(|d| d.strftime("%B %-d, %Y").to_string()).or(year).unwrap_or_else(|| text.to_owned())
 }
 
 pub fn bytes(n: u64) -> String {
@@ -128,22 +141,35 @@ pub fn language(code: &str) -> String {
 }
 
 impl Readest {
-    fn delete_books(&mut self, books: &[String], device_only: bool, cx: &mut Context<Self>) {
+    fn delete_books(&mut self, books: &[String], way: Way, cx: &mut Context<Self>) {
         for hash in books {
             let mut library = lock(&self.library);
-            let cloud = library.book(hash).is_some_and(|b| b.uploaded_at.is_some());
-            let done = if device_only { library.delete_file(hash) } else { library.delete(hash) };
+            let Some((title, cloud)) = library.book(hash).map(|b| (b.title.clone(), b.uploaded_at.is_some())) else { continue };
+            // What the cloud has of it goes first, or it would come back.
+            if way == Way::Purge && self.account.is_some() {
+                self.sync.ask(Do::Purge(hash.clone()));
+                continue;
+            }
+            if way == Way::Purge {
+                let _ = std::fs::remove_dir_all(cx.global::<crate::windows::Common>().root.join("Cache").join("tts").join(hash));
+            }
+            let done = match way {
+                Way::All => library.delete(hash),
+                Way::Purge => library.purge(hash),
+                Way::Device => library.delete_file(hash),
+            };
             drop(library);
             match done {
-                Ok(()) if !device_only && cloud && self.account.is_some() => self.sync.ask(Do::Remove(hash.clone())),
-                Ok(()) => self.sync.ask(Do::Changed),
+                Ok(()) => {
+                    self.sync.ask(if way != Way::Device && cloud && self.account.is_some() { Do::Remove(hash.clone()) } else { Do::Changed });
+                    let what = match way { Way::All => "Book deleted", Way::Purge => "Purged book data", Way::Device => "Deleted local copy of the book" };
+                    self.say(format!("{what}: {title}"), false, cx);
+                }
                 Err(e) => self.say(e, true, cx),
             }
         }
         self.shelf.changed(&self.library, cx);
         self.pick_mode(false);
-        let what = if device_only { "Removed from this device" } else { "Deleted" };
-        self.say(if books.len() == 1 { format!("{what}: 1 book") } else { format!("{what}: {} books", books.len()) }, false, cx);
     }
 
     pub fn render_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -154,7 +180,7 @@ impl Readest {
             Dialog::Tags(g) => self.render_tags(g, cx),
             Dialog::Groups(g) => self.render_groups(g, cx),
             Dialog::Status(books) => self.render_set_status(books, cx),
-            Dialog::Delete(books, device_only) => self.render_delete(books, *device_only, cx),
+            Dialog::Delete(books, way) => self.render_delete(books, *way, cx),
             Dialog::Transfers => self.render_transfers(cx),
             Dialog::About => self.render_about(cx),
             Dialog::Palette(p) => self.render_palette(p, cx),
@@ -261,53 +287,68 @@ impl Readest {
         self.shade(cx).flex().items_center().justify_center().p_4().child(ui::alert(title, Some(message.into()), [], [no, yes], &t)).into_any_element()
     }
 
-    fn render_delete(&self, books: &[String], device_only: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_delete(&self, books: &[String], way: Way, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        let device_only = way == Way::Device;
         let (n, again) = {
             let library = lock(&self.library);
-            let again = books.iter().filter_map(|h| library.book(h)).filter(|b| b.downloaded_at.is_some() && b.uploaded_at.is_some()).count();
-            (books.len(), again)
+            (books.len(), books.iter().filter_map(|h| library.book(h)).filter(|b| b.downloaded_at.is_some() && b.uploaded_at.is_some()).count())
         };
-        let of = |n: usize| if n == 1 { "1 book".to_owned() } else { format!("{n} books") };
-        let option = |label: &'static str, about: String, device: bool, cx: &mut Context<Self>| {
-            let (on, books) = (device == device_only, books.to_vec());
-            div()
-                .id(label)
-                .p_3()
-                .flex()
-                .items_center()
-                .gap_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(t.faint(0.1))
-                .bg(t.base100.opacity(0.6))
-                .cursor_pointer()
-                .child(div().flex_1().child(div().font_weight(FontWeight::MEDIUM).child(label)).child(div().text_xs().text_color(t.quiet).child(about)))
-                .child(div().size_5().rounded_full().border_1().border_color(t.faint(0.5)).flex().items_center().justify_center().when(on, |el| {
-                    el.child(div().size(px(10.)).rounded_full().bg(t.text))
-                }))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.dialog = Some(Dialog::Delete(books.clone(), device));
-                    cx.notify();
-                }))
-        };
-        let message = format!("Are you sure to delete {}? Reading progress and notes come back if you add it again.", if n == 1 { "this book".into() } else { of(n) });
+        // From its details it is only this one.
+        let own = self.details.as_ref().is_some_and(|d| books == [d.book.hash.clone()]);
         let books = books.to_vec();
-        let options = [
-            option("Remove from Cloud & Device", "Delete from your library, on every device and in the cloud.".into(), false, cx).into_any_element(),
-            option("Remove from Device Only", format!("Remove the downloaded file of {} and keep it in the cloud.", of(again)), true, cx).into_any_element(),
-        ];
+        let leads = |el: gpui::Stateful<Div>, way: Way, cx: &mut Context<Self>| {
+            let books = books.clone();
+            el.on_click(cx.listener(move |this, _, _, cx| {
+                this.dialog = Some(Dialog::Delete(books.clone(), way));
+                cx.notify();
+            })).into_any_element()
+        };
+        let row = |label: &'static str, about: String, danger: bool| {
+            let (line, back, ink) = if danger && !t.eink { (t.error().opacity(0.4), t.error().opacity(0.1), t.error()) } else { (if t.eink { t.text } else { t.faint(0.1) }, t.base100.opacity(0.6), t.text) };
+            div().id(label).p_3().flex().items_center().gap_3().rounded_lg().border_1().border_color(line).bg(back).cursor_pointer()
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().font_weight(FontWeight::MEDIUM).text_color(ink).child(label)).child(div().text_xs().line_height(px(16.)).text_color(t.quiet).child(about)))
+        };
+        let option = |label: &'static str, about: String, is: Way, cx: &mut Context<Self>| {
+            leads(row(label, about, false).child(div().size_5().flex_none().rounded_full().border_1().border_color(t.faint(0.5)).flex().items_center().justify_center().when(device_only == (is == Way::Device), |el| {
+                el.child(div().size(px(10.)).rounded_full().bg(t.text))
+            })), is, cx)
+        };
+        let file = if again == 1 { "Remove the downloaded file of 1 book and keep it in the cloud.".into() } else { format!("Remove the downloaded files of {again} books and keep them in the cloud.") };
+        let scope = (again > 0 && !own).then(|| {
+            div().flex().flex_col().gap_2()
+                .child(option("Remove from Cloud & Device", "Delete the selected books from your library, including any cloud copies.".into(), Way::All, cx))
+                .child(option("Remove from Device Only", file, Way::Device, cx)).into_any_element()
+        });
+        let purge = (!device_only).then(|| {
+            let on = way == Way::Purge;
+            let about = if on { "This permanently erases reading progress, notes, and bookmarks. This cannot be undone." } else { "Also erase reading progress, notes, and bookmarks." };
+            let red = if on && !t.eink { crate::theme::Theme { text: t.error(), ..t } } else { t };
+            leads(row("Purge all reading data", about.into(), on).child(ui::switch_if(true, true, "Purge", on, &red)), if on { Way::All } else { Way::Purge }, cx)
+        });
+        let message = match way {
+            Way::Device if own => "Are you sure to delete the local copy of the selected book?".into(),
+            _ if own => "Are you sure to delete the selected book?".into(),
+            _ if n == 1 => "Are you sure to delete 1 selected book?".into(),
+            _ => format!("Are you sure to delete {n} selected books?"),
+        };
         let no = ui::cancel(&t).on_click(cx.listener(|this, _, window, cx| {
             this.close_dialog(window, cx);
             cx.notify();
         }));
-        let yes = ui::answer(if device_only { "Remove" } else { "Delete" }, theme::WARNING.map(theme::hsla), &t).on_click(cx.listener(move |this, _, window, cx| {
+        let of_scope = device_only && scope.is_some();
+        let (label, color) = match way {
+            Way::Purge => ("Purge & Delete", [t.error(), theme::hsla(0x4d0218)]),
+            Way::Device if of_scope => ("Remove", theme::WARNING.map(theme::hsla)),
+            _ => ("Delete", theme::WARNING.map(theme::hsla)),
+        };
+        let yes = ui::answer(label, color, &t).on_click(cx.listener(move |this, _, window, cx| {
             this.close_dialog(window, cx);
-            this.delete_books(&books, device_only, cx);
+            this.delete_books(&books, way, cx);
             cx.notify();
         }));
-        let title = if device_only { "Confirm Removal" } else { "Confirm Deletion" };
-        let inside = ui::alert(title, (!device_only).then(|| message.into()), options.into_iter().filter(|_| again > 0), [no, yes], &t);
+        let title = if of_scope { "Confirm Removal" } else { "Confirm Deletion" };
+        let inside = ui::alert(title, (!of_scope).then(|| gpui::SharedString::from(message)), scope.into_iter().chain(purge), [no, yes], &t);
         self.low(inside, cx)
     }
 
@@ -387,20 +428,26 @@ impl Readest {
     }
 
     fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {
+        const VERSION: &str = concat!("Readest native ", env!("CARGO_PKG_VERSION"), " (nightly c22a4fe3)");
         let t = self.theme;
-        let body = div()
-            .px_8()
-            .pb_8()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_3()
-            .text_center()
-            .child(div().text_size(px(24.)).line_height(px(32.)).font_weight(FontWeight::BOLD).child("Readest"))
-            .child(div().text_color(t.quiet).child(concat!("Native version ", env!("CARGO_PKG_VERSION"))))
-            .child(div().text_color(t.quiet).child("An unofficial build with no browser in it, after Readest's nightly of December 2026 (f1a5861)."))
-            .child(div().text_color(t.quiet).child("Free software under the AGPL-3.0, as Readest is."))
-            .child(ui::link("github.com/readest/readest", t.primary).on_click(|_, _, cx| cx.open_url("https://github.com/readest/readest")));
+        let blue = theme::hsla(0x3b82f6);
+        let link = |label: &'static str, to: &'static str| ui::link(label, blue).underline().on_click(move |_, _, cx| cx.open_url(to));
+        let small = || div().text_size(px(12.)).line_height(px(16.)).text_color(t.quiet);
+        let row = || small().flex().flex_wrap().justify_center().gap_x_1();
+        let body = div().px_6().pb_10().flex().flex_col().items_center().text_center()
+            .child(div().mt_8().text_size(px(24.)).line_height(px(32.)).font_weight(FontWeight::BOLD).child("Readest"))
+            .child(div().id("version").role(gpui::Role::Button).aria_label("Copy").mt_2().text_sm().text_color(t.quiet).cursor_pointer().child(VERSION).on_click(cx.listener(|this, _, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(VERSION.into()));
+                this.say("Copied to clipboard", false, cx);
+            })))
+            .child(div().mt_2().text_sm().text_color(t.quiet).child("An unofficial build with no browser in it"))
+            .child(div().w_full().h(px(1.)).my(px(if self.slim { 48. } else { 16. })).bg(t.base300))
+            .child(div().px_4().flex().flex_col().items_center().gap_2()
+                .child(div().text_sm().text_color(t.quiet).child("Readest is © 2026 Bilingify LLC"))
+                .child(small().child("This software is licensed under the GNU Affero General Public License v3.0. You are free to use, modify, and distribute this software under the terms of the AGPL v3 license. Please see the license for more details."))
+                .child(row().child(link("The license", "https://www.gnu.org/licenses/agpl-3.0.html")).child("·").child(link("Source code of this build", "https://github.com/codingD4vy/readest-native")).child("·").child(link("Readest on GitHub", "https://github.com/readest/readest")))
+                .child(div().my_2().flex().flex_wrap().justify_center().gap_4().text_size(px(if self.slim { 14. } else { 12. })).line_height(px(20.))
+                    .child(link("Terms of Service", "https://readest.com/terms-of-service")).child(link("Privacy Policy", "https://readest.com/privacy-policy"))));
         self.panel("About Readest", 480., body, cx)
     }
 }

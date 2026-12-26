@@ -521,6 +521,28 @@ impl Cloud {
         Ok(answer["configs"].as_array().into_iter().flatten().filter_map(|r| position(parse(r)?)).collect())
     }
 
+    /// Has the cloud forget where the reader is in a book and what they noted in it, and the other devices with it: by
+    /// later rows that say so, as theirs would come back otherwise.
+    pub fn purge(&self, of: Of) -> Answer<()> {
+        let (notes, _) = self.notes(of, 0)?;
+        let notes: Vec<Note> = notes.into_iter().filter(Note::is_shown).map(|mut n| {
+            n.touch();
+            n.deleted_at = Some(n.updated_at);
+            n
+        }).collect();
+        if !notes.is_empty() {
+            self.push_notes(of, &notes)?;
+        }
+        if let Some((_, config)) = self.positions(of)?.into_iter().find(|p| p.0 == of.hash) {
+            let row = json!({
+                "bookHash": of.hash, "metaHash": of.meta_hash, "location": null, "xpointer": null, "progress": null, "rsvpPosition": null, "searchConfig": null, "viewSettings": null,
+                "updatedAt": now().max(config.updated_at + 1),
+            });
+            self.call("POST", "sync", Some(&json!({ "books": [], "configs": [row], "notes": [] })))?;
+        }
+        Ok(())
+    }
+
     pub fn push_notes(&self, of: Of, notes: &[Note]) -> Answer<Vec<Note>> {
         let mut kept = Vec::new();
         for batch in notes.chunks(BATCH) {

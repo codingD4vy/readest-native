@@ -2,7 +2,7 @@
 //! again, and the PIN before it. A backup is Readest's (its services/backupService.ts), and goes both ways.
 
 use crate::{
-    formats, ink::merge,
+    formats, ink::merge, kosync::Kosync, opds::Catalog, readwise::Readwise,
     Result,
     cloud::safe_name,
     library::{Book, Config, Library, Note, Settings, Shared, VIEW_KEYS, about, load, lock, now, save_cover, store},
@@ -33,8 +33,8 @@ const READ: &[&str] = &[
 const VIEW_TOO: &[&str] = &["ttsRate", "ttsSentenceGap", "ttsParagraphGap", "ttsPauseAfterSentence"];
 /// Only this app has these where it has them.
 const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryThemeColor", "ttsPreferredVoices", "ttsFavoriteVoices", "syncBooks", "paragraphFontScale", "flashing"];
-/// This device's: neither saved nor taken from a backup. Fonts and pictures have files, which a backup hasn't; services have keys, which
-/// are not to lie about in one.
+/// This device's: neither saved nor taken from a backup. Fonts and pictures have files, which a backup hasn't; and services have keys, which
+/// see to themselves.
 const DEVICE: &[&str] = &[
     "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "kosync", "readwise", "opdsCatalogs",
 ];
@@ -44,7 +44,8 @@ fn fields(settings: &Settings) -> Map<String, Value> {
 }
 
 /// The settings as Readest's settings.json has them.
-fn outward(settings: &Settings) -> Value {
+/// `keys`: with what the reader signs in to services by. Without it, those services aren't in it at all.
+fn outward(settings: &Settings, keys: bool) -> Value {
     let (mut top, mut view, mut read, mut ours) = (Map::new(), Map::new(), Map::new(), Map::new());
     for (key, value) in fields(settings) {
         let key_is = |list: &[&str]| list.contains(&&*key);
@@ -56,6 +57,18 @@ fn outward(settings: &Settings) -> Value {
     }
     view.insert("ttsHighlightOptions".into(), json!({ "style": settings.tts_highlight_style, "color": settings.tts_highlight_color }));
     read.insert("customThemes".into(), json!(settings.replicas.themes()));
+    if keys {
+        top.extend([("kosync".to_owned(), json!(settings.kosync)), ("readwise".to_owned(), json!(settings.readwise))]);
+    }
+    let catalogs = settings.opds_catalogs.iter().map(|c| {
+        let mut c = c.clone();
+        if !keys {
+            (c.username, c.password, c.custom_headers) = (None, None, Default::default());
+            c.rest.remove("accessToken");
+        }
+        c
+    });
+    top.insert("opdsCatalogs".into(), json!(catalogs.collect::<Vec<_>>()));
     top.extend([("globalViewSettings".to_owned(), view.into()), ("globalReadSettings".to_owned(), read.into()), ("readestNative".to_owned(), ours.into())]);
     top.into()
 }
@@ -80,6 +93,21 @@ fn inward(current: &Settings, backup: &Value) -> Settings {
         }
     }
     settings.replicas = current.replicas.clone();
+    // An account is replaced as a whole, by one that can sign in: keys never go to another server than their own.
+    let has = |of: &Value, key: &str| of[key].as_str().is_some_and(|k| !k.is_empty());
+    if let Some(theirs) = Some(&backup["kosync"]).filter(|k| has(k, "userkey")).and_then(|k| Kosync::deserialize(k).ok()) {
+        settings.kosync = theirs;
+    }
+    if let Some(theirs) = Some(&backup["readwise"]).filter(|k| has(k, "accessToken")).and_then(|k| Readwise::deserialize(k).ok()) {
+        settings.readwise = theirs;
+    }
+    for theirs in backup["opdsCatalogs"].as_array().into_iter().flatten().filter_map(|c| Catalog::deserialize(c).ok()).filter(|c| !c.url.is_empty()) {
+        match settings.opds_catalogs.iter_mut().find(|c| c.url == theirs.url) {
+            Some(own) if theirs.password.is_some() => *own = theirs,
+            Some(_) => {}
+            None => settings.opds_catalogs.push(theirs.named()),
+        }
+    }
     for theme in backup["globalReadSettings"]["customThemes"].as_array().into_iter().flatten() {
         if let Ok(theme) = CustomTheme::deserialize(theme) {
             settings.replicas.set_theme(&theme, true);
@@ -89,23 +117,23 @@ fn inward(current: &Settings, backup: &Value) -> Settings {
 }
 
 /// Saves the library, the settings, or both to a zip file.
-pub fn back_up(library: &Shared, to: &Path, books: bool, settings: bool, told: Told) -> Result<()> {
+pub fn back_up(library: &Shared, to: &Path, books: bool, settings: bool, keys: bool, told: Told) -> Result<()> {
     let part = to.with_extension("zip.part");
-    let made = write_backup(library, &part, books, settings, told).and_then(|()| fs::rename(&part, to).map_err(|e| e.to_string()));
+    let made = write_backup(library, &part, books, settings, keys, told).and_then(|()| fs::rename(&part, to).map_err(|e| e.to_string()));
     if made.is_err() {
         let _ = fs::remove_file(&part);
     }
     made
 }
 
-fn write_backup(library: &Shared, to: &Path, books: bool, settings: bool, told: Told) -> Result<()> {
+fn write_backup(library: &Shared, to: &Path, books: bool, settings: bool, keys: bool, told: Told) -> Result<()> {
     let text = |e: std::io::Error| e.to_string();
     let failed = |e: zip::result::ZipError| e.to_string();
     let mut zip = ZipWriter::new(BufWriter::new(File::create(to).map_err(text)?));
     let small = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let (rows, own, open) = {
         let library = lock(library);
-        (library.rows().to_vec(), outward(library.settings()), library.open_configs())
+        (library.rows().to_vec(), outward(library.settings(), keys), library.open_configs())
     };
     if books {
         let rows: Vec<Value> = rows.iter().map(|b| {
@@ -545,5 +573,21 @@ mod tests {
     fn a_pin_is_kept_as_readest_keeps_it() {
         // Node's crypto.pbkdf2Sync gives this.
         assert_eq!(super::hash_pin("1234", "000102030405060708090a0b0c0d0e0f"), "869e6c8350c5beb0acc399fbaac3b60d220433896b26a647734d0d8f1586e1fa");
+    }
+
+    #[test]
+    fn keys_are_in_a_backup_only_where_asked() {
+        let mut mine = super::Settings::default();
+        (mine.kosync.userkey, mine.readwise.access_token) = ("k-secret".into(), "r-secret".into());
+        let catalog = serde_json::json!({ "id": "c", "name": "C", "url": "https://c.example/opds", "username": "u-secret", "password": "p-secret", "customHeaders": { "X": "h-secret" }, "accessToken": "a-secret" });
+        mine.opds_catalogs = vec![serde_json::from_value(catalog).unwrap()];
+        let without = super::outward(&mine, false);
+        assert!(!without.to_string().contains("secret"), "{without}");
+        let with = super::outward(&mine, true);
+        let back = super::inward(&super::Settings::default(), &with);
+        assert_eq!((&*back.kosync.userkey, &*back.readwise.access_token, back.opds_catalogs[0].password.as_deref()), ("k-secret", "r-secret", Some("p-secret")));
+        // One without them leaves the keys that are here.
+        let kept = super::inward(&mine, &without);
+        assert_eq!((&*kept.kosync.userkey, kept.opds_catalogs[0].password.as_deref(), kept.opds_catalogs.len()), ("k-secret", Some("p-secret"), 1));
     }
 }

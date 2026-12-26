@@ -27,6 +27,8 @@ pub struct Field {
     /// Shown as dots, and not copied.
     secret: bool,
     lines: bool,
+    /// What is in it is at its right end.
+    at_end: bool,
     /// The caret is kept in view, until the wheel is turned.
     follows: bool,
     /// In a form: the fields before and after it, where Tab goes. Escape is for the form then.
@@ -55,7 +57,7 @@ impl Focusable for Field {
 impl Field {
     pub fn new(hint: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
-            focus: cx.focus_handle(), text: String::new(), hint: hint.into(), hints: Default::default(), pale: None, secret: false, lines: false, follows: true, ring: None, selected: 0..0,
+            focus: cx.focus_handle(), text: String::new(), hint: hint.into(), hints: Default::default(), pale: None, secret: false, lines: false, at_end: false, follows: true, ring: None, selected: 0..0,
             reversed: false, marked: None, dragging: false, over: Point::default(), laid: Vec::new(), bounds: Bounds::default(),
             line_height: px(20.),
         }
@@ -68,6 +70,11 @@ impl Field {
 
     pub fn lines(mut self) -> Self {
         self.lines = true;
+        self
+    }
+
+    pub fn at_end(mut self) -> Self {
+        self.at_end = true;
         self
     }
 
@@ -372,6 +379,11 @@ impl Field {
         let caret = if empty { Point::default() } else { self.position(self.to_shown(self.caret())) };
         let keep = |over: Pixels, at: Pixels, length: Pixels, room: Pixels| over.min(at).max(at + length - room).max(px(0.));
         self.over.x = if self.lines { px(0.) } else { keep(self.over.x, caret.x, px(2.), bounds.size.width) };
+        if self.at_end {
+            // With room for the caret after it.
+            let spare = bounds.size.width - self.laid.first().map_or(px(0.), |l| l.width()) - px(2.);
+            self.over.x = if spare > px(0.) { -spare } else { self.over.x };
+        }
         let high = self.laid.iter().fold(px(0.), |sum, l| sum + l.size(line_height).height);
         self.over.y = match (self.lines, self.follows) {
             (false, _) => px(0.),

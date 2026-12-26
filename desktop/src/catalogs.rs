@@ -167,7 +167,7 @@ impl Readest {
         let head = div().mb_8().child(div().mb(px(6.)).text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("OPDS Catalogs"))
             .child(div().text_sm().line_height(px(22.)).text_color(t.faint(0.7)).child("Browse and download books from online catalogs"));
         let all = div().px_6().pb_6().child(head).child(self.catalogs(cx));
-        self.panel("Online Library", 640., ui::tall(560.).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("catalogs").pt_4().child(all)).pages()), cx)
+        self.panel("Online Library", 640., ui::tall(560.).flex().flex_col().child(ui::scrolls(div().flex_1(), div().id("catalogs").when(!self.slim, |el| el.pt_4()).child(all)).pages()), cx)
     }
 
     fn keep_catalog(&mut self, mut catalog: Catalog) {

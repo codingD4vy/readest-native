@@ -1357,6 +1357,24 @@ fn a_pdf_loses_its_margins_and_goes_sideways_and_is_painted_in_parts() {
 }
 
 #[test]
+fn a_purged_book_leaves_nothing() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    shelf.open_book(&hash).unwrap().config().booknotes = vec![Note { id: "a".into(), ..Note::default() }];
+    assert!(shelf.book_dir(&hash).exists());
+    shelf.purge(&hash).unwrap();
+    let row = shelf.book(&hash).unwrap();
+    assert!(!shelf.book_dir(&hash).exists() && row.deleted_at.is_some() && row.reading_status.is_none() && row.progress.is_none());
+    // A row from elsewhere names no folder outside the library's own.
+    for bad in ["..", "../..", "/etc", "", "a/../.."] {
+        assert_eq!(shelf.book_dir(bad).parent().unwrap(), dir.join("Books"), "{bad}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_library_is_backed_up_moved_and_cleaned() {
     let (dir, shelf) = library();
     let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
@@ -1373,7 +1391,7 @@ fn a_library_is_backed_up_moved_and_cleaned() {
         config.booknotes = vec![note("a", 5), note("b", 5)];
     }
     let zip = dir.join("backup.zip");
-    keep::back_up(&shelf, &zip, true, true, &mut |_, _, _| ()).unwrap();
+    keep::back_up(&shelf, &zip, true, true, false, &mut |_, _, _| ()).unwrap();
     // As Readest names what is in it.
     let mut file = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
     let mut names: Vec<_> = file.file_names().map(|n| n.unwrap().into_owned()).collect();

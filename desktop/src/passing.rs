@@ -324,19 +324,19 @@ impl Readest {
         let row = |picture: &'static str, title: &'static str, status: &'static str, from: From| {
             div().id(title).role(gpui::Role::Button).aria_label(title).w_full().py_4().pr_4().flex().items_center().gap_3().cursor_pointer()
                 .child(div().size_9().flex_none().flex().items_center().justify_center().rounded_full().bg(t.base200).lined(&t).child(icon(picture, 20., t.faint(0.7))))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).child(div().truncate().text_size(px(11.9)).line_height(px(17.)).text_color(t.faint(0.65)).child(status)))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).child(div().truncate().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.85))).text_color(t.faint(0.65)).child(status)))
                 .child(icon("MdChevronRight", 20., t.faint(0.5)))
                 .on_click(cx.listener(move |this, _, window, cx| this.import_notes(from, window, cx)))
                 .into_any_element()
         };
         let body = div().px_6().pb_6()
-            .child(ui::heading("Import From", &t))
+            .child(ui::heading("Import From", &t).mt_0())
             .child(ui::card([
                 row("MdDataObject", "Readest", "Readest annotations file (.json)", From::Readest),
                 row("MdNightlightRound", "Moon+ Reader", "Moon+ Reader export file (.mrexpt)", From::Moon),
                 row("MdMenuBook", "ReadEra", "ReadEra backup file (.bak)", From::ReadEra),
             ], &t))
-            .child(div().mt_1().mb_2().pl_4().text_size(px(11.2)).line_height(px(18.)).text_color(t.faint(0.65)).child("Import highlights and notes exported from Readest or another reading app."));
+            .child(div().mt_1().mb_2().pl_4().text_size(px(ui::em(11.2))).line_height(px(ui::em(18.2))).text_color(t.faint(0.65)).child("Import highlights and notes exported from Readest or another reading app."));
         self.panel("Import Annotations", 420., body, cx)
     }
 

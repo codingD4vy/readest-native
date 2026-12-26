@@ -248,7 +248,7 @@ pub fn ticked(label: impl Into<SharedString>, on: bool, dot: Option<Div>, t: &Th
         .cursor_pointer()
         .child(tick(on, t))
         .children(dot)
-        .child(label)
+        .child(div().min_w_0().child(label))
 }
 
 /// How far something that goes on and on is: a part of its time, in seconds. On ink it stands still.
@@ -537,15 +537,25 @@ pub fn tight(text: &'static str, size: f32) -> Div {
     let closer = px(size * 0.025);
     let letters = canvas(|_, _, _| (), move |b, _, window, _| {
         let style = window.text_style();
-        let line = window.text_system().shape_line(text.into(), px(size), &[style.to_run(text.len())], None);
+        let shape = |text: SharedString| window.text_system().shape_line(text.clone(), px(size), &[style.to_run(text.len())], None);
+        let (line, dots) = (shape(text.into()), shape("…".into()));
         let foot = b.center().y + (line.ascent - line.descent) / 2.;
-        for run in &line.runs {
-            for (i, glyph) in run.glyphs.iter().enumerate() {
-                let _ = window.paint_glyph(point(b.origin.x + glyph.position.x - closer * i as f32, foot), run.font_id, glyph.id, px(size), style.color);
+        // Cut where there is no room for all of it.
+        let room = b.size.width - closer * text.len() as f32;
+        let end = if line.width() > b.size.width + px(0.5) { room - dots.width() } else { line.width() };
+        let mut rest = line.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (r.font_id, g))).enumerate().map(|(i, (font, g))| (font, g.id, g.position.x - closer * i as f32)).peekable();
+        while let Some((font, id, x)) = rest.next() {
+            // The first stays in any case, as in browsers.
+            if x > px(0.) && rest.peek().map_or(line.width() - closer * text.len() as f32, |n| n.2) > end {
+                if let Some((font, g)) = dots.runs.first().and_then(|r| Some((r.font_id, r.glyphs.first()?))) {
+                    let _ = window.paint_glyph(point(b.origin.x + x, foot), font, g.id, px(size), style.color);
+                }
+                break;
             }
+            let _ = window.paint_glyph(point(b.origin.x + x, foot), font, id, px(size), style.color);
         }
     });
-    div().relative().flex_none().mr(-closer * text.len() as f32).text_size(px(size)).child(div().invisible().child(text)).child(letters.absolute().inset_0())
+    div().relative().flex_none().whitespace_nowrap().mr(-closer * text.len() as f32).text_size(px(size)).child(div().invisible().child(text)).child(letters.absolute().inset_0())
 }
 
 /// A box to type in.
