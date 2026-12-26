@@ -2360,6 +2360,27 @@ impl<'a, P: Clone> Reader<'a, P> {
             marks.extend(mark);
         }
         self.marks.insert(i, marks);
+        self.number_notes(i)
+    }
+
+    /// Gives the notes in a chapter their page that came without one, as KOReader's and drawings do.
+    // ponytail: only once the chapter was seen; Readest goes through all of the book some seconds after it was opened.
+    fn number_notes(&mut self, i: usize) -> Result<()> {
+        let Doc::Epub(book) = &self.doc else { return Ok(()) };
+        let book = book.clone();
+        let bare: Vec<(String, String)> = self.open.config().booknotes.iter().filter(|n| n.is_shown() && n.page.is_none() && cfi::section(&n.cfi) == Some(i)).map(|n| (n.id.clone(), n.cfi.clone())).collect();
+        if bare.is_empty() {
+            return Ok(());
+        }
+        let tiles = self.tiles(i)? as f64;
+        for (id, cfi) in bare {
+            let section = self.section(i)?;
+            let tile = section.find(&cfi).and_then(|(a, _)| section.tile_of_place(a)).unwrap_or(0) as f64;
+            if let Some(note) = self.open.config().booknotes.iter_mut().find(|n| n.id == id && n.cfi == cfi) {
+                note.page = Some(book.location(i, tile / tiles) as f64);
+            }
+        }
+        self.tell_notes();
         Ok(())
     }
 

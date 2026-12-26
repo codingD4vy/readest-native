@@ -424,7 +424,7 @@ fn a_drawing_stays_with_its_words() {
     let ink = notes.iter().find(|n| n.kind == "ink").unwrap();
     let stroke = &ink.rest["ink"][0];
     assert_eq!((stroke["shape"].as_str(), stroke["color"].as_str(), stroke["width"].as_f64()), (Some("flow"), Some("#ff0000"), Some(0.005)));
-    assert!(ink.text.as_deref().is_some_and(|t| !t.is_empty()) && stroke["t"].as_u64() > Some(0), "{ink:?}");
+    assert!(ink.text.as_deref().is_some_and(|t| !t.is_empty()) && ink.page > Some(1.0) && stroke["t"].as_u64() > Some(0), "{ink:?}");
     // Brought back, it is newer than it was erased.
     assert!(ink.rest["inkMeta"].get("erased").is_none());
     let ui = open(&mut shelf, &hash, style());

@@ -2,7 +2,7 @@
 
 **Unofficial.** This is not made or supported by the makers of [Readest](https://github.com/readest/readest), so please don't take its bugs to them. It is early: keep a backup of a library you care about.
 
-Readest without a browser, in Rust: its library, reader, settings and sync, for EPUB, PDF, MOBI, AZW3, FB2, CBZ, TXT and Markdown, with shelves, custom themes, drawing on pages, dictionaries, translation, statistics and Read Aloud. The apps are drawn by GPUI. Pages of EPUBs are laid out by Blitz and painted by vello_cpu, pages of PDFs are painted by hayro. No webview, no JavaScript. The screens, words, icons and colors follow Readest's nightly (`f1a5861`).
+Readest without a browser, in Rust: its library, reader, settings and sync, for EPUB, PDF, MOBI, AZW3, FB2, CBZ, TXT and Markdown, with shelves, custom themes, drawing on pages, dictionaries, translation, statistics and Read Aloud. The apps are drawn by GPUI. Pages of EPUBs are laid out by Blitz and painted by vello_cpu, pages of PDFs are painted by hayro. No webview, no JavaScript. The screens, words, icons and colors follow Readest's nightly (`c22a4fe3`).
 
 | | |
 | --- | --- |
