@@ -119,6 +119,13 @@ impl Readest {
             "folder" => self.choose_folder(cx),
             "paste" => self.paste_book(window, cx),
             "quote" => self.make_quote(cx),
+            "clip" => self.open_link(more.into(), window, cx),
+            "feed" => {
+                self.ask_for_feed(window, cx);
+                if !more.is_empty() {
+                    self.subscribe_to(Some(more), cx);
+                }
+            }
             "rules" => self.show_rules(cx),
             "shortcuts" => self.dialog = Some(Dialog::Shortcuts),
             "number" => self.ask(readest_core::reader::Ask::Number(more.parse().unwrap_or(1))),
@@ -132,7 +139,7 @@ impl Readest {
             "contents" => self.show_tab(Tab::Contents, cx),
             "notes" => self.show_tab(Tab::Notes, cx),
             "bookmarks" => self.show_tab(Tab::Bookmarks, cx),
-            "menu" => self.menu = [("import", Menu::Import(false)), ("view", Menu::View), ("app", Menu::App), ("page", Menu::Page), ("book", Menu::Book)].into_iter().find(|m| m.0 == more).map(|m| m.1),
+            "menu" => self.menu = [("import", Menu::Import(false)), ("view", Menu::View), ("app", Menu::App), ("page", Menu::Page), ("book", Menu::Book), ("more", Menu::More)].into_iter().find(|m| m.0 == more).map(|m| m.1),
             "settings" => {
                 self.open_settings(cx);
                 self.tab = TABS.iter().find(|t| t.2 == more).map_or(self.tab, |t| t.0);

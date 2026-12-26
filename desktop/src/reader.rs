@@ -283,7 +283,6 @@ impl Reader {
         self._news = Task::ready(());
     }
 
-    /// Whether there is more of the page than the window shows, for a hand to drag into view.
     /// A link to what is selected or marked, for the app, or to Readest's site.
     pub fn link(&self, web: bool) -> Option<String> {
         use readest_core::{library::Note, readwise};
@@ -298,6 +297,7 @@ impl Reader {
         self.press.is_some_and(|p| p.1) || self.stretch.is_some()
     }
 
+    /// Whether there is more of the page than the window shows, for a hand to drag into view.
     fn roams(&self) -> bool {
         let Some(page) = self.page.as_ref().filter(|_| self.note().is_none()) else { return false };
         page.strip.is_some() || page.beyond.0 > 1. || page.beyond.1 > 1.

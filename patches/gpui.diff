@@ -1659,7 +1659,7 @@
      /// Updates the global element offset relative to the current offset. This is used to implement
      /// scrolling. This method should only be called during the prepaint phase of element drawing.
      pub fn with_element_offset<R>(
-@@ -5036,6 +5146,92 @@
+@@ -5036,6 +5146,98 @@
          result
      }
  
@@ -1689,8 +1689,14 @@
 +        })
 +    }
 +
-+    /// Paints once more what was painted in the last frame `with_leave` of this id, and what leaves within it. False if there was none.
-+    pub fn paint_again(&mut self, id: &GlobalElementId) -> bool {
++    /// Keeps what is painted, by a name of the window's own: it takes no part in the ids of what is in it.
++    pub fn keep<R>(&mut self, name: &'static str, f: impl FnOnce(&mut Self) -> R) -> R {
++        self.with_leave(&GlobalElementId::new(&[name.into()]), Motion::default(), Rc::new(|| None), f)
++    }
++
++    /// Paints once more what was kept by this name in the last frame, and what leaves within it. False if there was none.
++    pub fn paint_again(&mut self, name: &'static str) -> bool {
++        let id = &GlobalElementId::new(&[name.into()]);
 +        let was = &self.rendered_frame;
 +        let Some(l) = was.leavers.iter().find(|l| l.id == *id) else { return false };
 +        let (painted, images) = (l.painted.clone(), l.images.clone());
@@ -1752,7 +1758,7 @@
      /// Perform prepaint on child elements in a "retryable" manner, so that any side effects
      /// of prepaints can be discarded before prepainting again. This is used to support autoscroll
      /// where we need to prepaint children to detect the autoscroll bounds, then adjust the
-@@ -5377,7 +5573,8 @@
+@@ -5377,7 +5579,8 @@
              if shape_bounds.is_empty() {
                  continue;
              }
@@ -1762,7 +1768,7 @@
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
                  blur_radius,
-@@ -5426,7 +5623,7 @@
+@@ -5426,7 +5629,7 @@
              };
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
@@ -1771,7 +1777,7 @@
                  bounds: element_bounds,
                  content_mask,
                  corner_radii: element_corner_radii,
-@@ -5938,6 +6135,24 @@
+@@ -5938,6 +6141,24 @@
              frame_index,
          };
          let frame_size = data.size(frame_index);
@@ -1796,7 +1802,7 @@
          let tile_bytes = (frame_size.width.0.max(0) as usize)
              .saturating_mul(frame_size.height.0.max(0) as usize)
              .saturating_mul(4);
-@@ -6028,6 +6243,115 @@
+@@ -6028,6 +6249,115 @@
          Ok(())
      }
  
@@ -1912,7 +1918,7 @@
      /// Paint a surface into the scene for the next frame at the current z-index.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -6047,10 +6371,29 @@
+@@ -6047,10 +6377,29 @@
              order: 0,
              bounds,
              content_mask,
@@ -1942,7 +1948,7 @@
      /// Removes an image from the sprite atlas.
      pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
          self.image_atlas_cache.request_drop(
-@@ -6287,10 +6630,11 @@
+@@ -6287,10 +6636,11 @@
          let content_mask = self.content_mask();
          let id = self.next_hitbox_id;
          self.next_hitbox_id = self.next_hitbox_id.next();
@@ -1956,7 +1962,7 @@
              behavior,
          };
          self.next_frame.hitboxes.push(hitbox.clone());
-@@ -6820,6 +7164,12 @@
+@@ -6820,6 +7170,12 @@
          self.touch_prediction_enabled = enabled;
      }
  
@@ -1969,7 +1975,7 @@
      /// Runs the portable gesture recognizer over a raw touch event and
      /// dispatches whatever it resolves (scroll steps, synthesized taps)
      /// through the ordinary mouse-event path.
-@@ -6828,6 +7178,16 @@
+@@ -6828,6 +7184,16 @@
          if !self.touch_prediction_enabled {
              event.predicted_position = None;
          }
@@ -1986,7 +1992,7 @@
          let recognized_gestures = self.touch_gestures.handle_event(&event);
          if event.phase == crate::TouchPhase::Started
              && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
-@@ -6867,7 +7227,13 @@
+@@ -6867,7 +7233,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -2000,7 +2006,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +7241,7 @@
+@@ -6875,6 +7247,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -2008,7 +2014,7 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +7282,24 @@
+@@ -6915,6 +7288,24 @@
          }
      }
  
@@ -2033,7 +2039,7 @@
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
-@@ -6940,7 +7325,7 @@
+@@ -6940,7 +7331,7 @@
  
      fn schedule_touch_momentum_tick(&mut self) {
          self.on_next_frame(|window, cx| {
@@ -2042,7 +2048,7 @@
                  window.dispatch_recognized_touch_gesture(gesture, cx);
              }
              if window.touch_gestures.has_momentum() {
-@@ -12431,3 +12816,79 @@
+@@ -12431,3 +12822,79 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }

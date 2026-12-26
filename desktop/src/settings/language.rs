@@ -51,6 +51,18 @@ impl Readest {
             .child(heading("Dictionaries", &t).mt_0())
             .child(card([self.leads("Manage Dictionaries", "", cx, Sub::Dictionaries(Editing::No))], &t))
             .children(self.translation_cards(cx))
+            .children(self.chinese_cards(cx).into_iter().flatten())
+    }
+
+    /// For who reads Chinese, Japanese or Korean, or has a book in one of them open.
+    fn chinese_cards(&self, cx: &mut Context<Self>) -> Option<[Div; 4]> {
+        let (t, s) = (self.theme, &self.settings);
+        let cjk = |lang: &str| ["zh", "ja", "ko"].iter().any(|l| lang.to_lowercase().starts_with(l));
+        (cjk(&crate::lookup::own_lang()) || self.reader.as_ref().and_then(|r| r.languages.first()).is_some_and(|l| cjk(l))).then(|| {
+            let marks = self.toggle_noted(true, "Replace Quotation Marks", "Enabled only in vertical layout.", s.replace_quotation_marks, cx, |s, on| s.replace_quotation_marks = on);
+            let way = self.choice("Convert Mode", &s.convert_chinese_variant, options(readest_core::chinese::WAYS), cx, |s, v| s.convert_chinese_variant = v);
+            [heading("Punctuation", &t), card([marks], &t), heading("Convert Simplified and Traditional Chinese", &t), card([way], &t)]
+        })
     }
 
     /// The book beside its translation, and how that looks.

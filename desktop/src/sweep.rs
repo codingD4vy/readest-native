@@ -128,5 +128,15 @@ pub async fn step(app: &WeakEntity<Readest>, line: &str, cx: &mut AsyncWindowCon
         task.map_or(0., |t| ms(t.poll_duration())), task.map_or(String::new(), |t| format!("{}:{}", t.location.file().rsplit('/').next().unwrap_or_default(), t.location.line())),
         ms(drawn.iter().map(|d| d.draw_duration()).sum::<Duration>() + tasks.iter().map(|t| t.poll_duration()).sum()),
     ));
+    // Each of them: when it was begun and shown, and what it took.
+    if std::env::var_os("READEST_NATIVE_FRAMES").is_some() {
+        for d in &drawn {
+            let sent = shown.iter().find(|p| p.present_end >= d.draw_end);
+            say(&format!("      {:7.1} to {:7.1}: {:5.1} render {:5.1} layout {:5.1} paint, sent in {:5.1}", ms(d.draw_start - began), when(sent), ms(d.phases.request_layout), ms(d.phases.prepaint), ms(d.phases.paint), sent.map_or(0., |p| ms(p.present_duration()))));
+        }
+        for t in tasks.iter().filter(|t| ms(t.poll_duration()) > 0.5) {
+            say(&format!("      {:7.1} task {:5.1} {}:{}", ms(t.start - began), ms(t.poll_duration()), t.location.file(), t.location.line()));
+        }
+    }
     Ok(())
 }

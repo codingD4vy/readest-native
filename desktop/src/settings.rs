@@ -95,7 +95,8 @@ impl Tab {
                 disable_swipe disable_pull_down_to_bookmark disable_double_click show_pagination_buttons stable_page_numbers enable_annotation_quick_actions show_instant_draw_button copy_to_notebook copy_with_citation
                 is_eink),
             Tab::Language => back!(translation_enabled translation_provider translation_target_lang show_translate_source tts_read_aloud_text translation_font
-                translation_font_style translation_font_size translation_color translation_opacity hide_embedded_translation),
+                translation_font_style translation_font_size translation_color translation_opacity hide_embedded_translation
+                convert_chinese_variant replace_quotation_marks),
             Tab::Integrations => {}
             Tab::Voice => back!(tts_player_style tts_media_metadata tts_hide_text_ahead tts_highlight_granularity tts_highlight_style tts_highlight_color),
             Tab::Custom => back!(user_stylesheet),

@@ -780,7 +780,8 @@ impl Readest {
         let Some(r) = &mut self.reader else { return };
         let text = r.selection.as_ref().map(|s| s.text.clone()).or(r.shown().map(|h| h.text.clone())).unwrap_or_default();
         r.close_popups();
-        self.search_for(text.lines().next().unwrap_or_default(), window, cx);
+        let text = readest_core::chinese::unconverted(text.lines().next().unwrap_or_default(), &self.settings.convert_chinese_variant);
+        self.search_for(&text, window, cx);
     }
 
     /// Where a note is written, and what ends that.

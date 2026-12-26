@@ -85,8 +85,24 @@ impl Readest {
             Some(Link::Book { hash, cfi }) => self.open_at(hash, cfi, window, cx),
             Some(Link::Share(_)) if self.account.is_none() => self.say("Sign in to import shared books", false, cx),
             Some(Link::Share(token)) => self.take_share(token, window, cx),
-            None => self.say("Only links to books in Readest can be opened here yet.", true, cx),
+            None => match links::page(&link) {
+                Some(url) => self.clip(url, window, cx),
+                None => self.say("Only links to books in Readest can be opened here yet.", true, cx),
+            }
         }
+    }
+
+    /// The article of a web page becomes a book.
+    pub fn clip(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.say("Saving article from share…", false, cx);
+        let work = apart(move || readest_core::feeds::clip(&url));
+        cx.spawn_in(window, async move |this, cx| {
+            let made = work.await.unwrap_or_else(|_| Err("Could not fetch this page".into()));
+            let _ = this.update_in(cx, |this, window, cx| match made {
+                Ok(file) => this.add(vec![file], false, window, cx),
+                Err(e) => this.say(e, true, cx),
+            });
+        }).detach();
     }
 
     pub fn open_at(&mut self, hash: String, cfi: Option<String>, window: &mut Window, cx: &mut Context<Self>) {

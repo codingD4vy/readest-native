@@ -284,7 +284,7 @@ impl<P: Clone> Reader<'_, P> {
             From::Next => (self.alone.words.as_ref().map_or(here.0, |w| w.0) + 1, None),
             From::Saved => {
                 let cfi = self.open.config().rest.get(SAVED).and_then(|v| v["cfi"].as_str().map(str::to_owned));
-                let there = cfi.filter(|c| cfi::section(c) == Some(here.0));
+                let there = cfi.filter(|c| self.doc.section_of(c) == Some(here.0));
                 let place = match (&self.doc, there) {
                     (Doc::Epub(_), Some(cfi)) => self.section(here.0)?.find(&cfi).map(|p| In::Epub(p.0)),
                     _ => None,

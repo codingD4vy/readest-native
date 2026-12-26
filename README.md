@@ -65,6 +65,14 @@ The voices are Readest's online ones, asked for through its own server, so they 
 
 The button in a book's header puts a translation under each paragraph, or in its place. It is DeepL's, asked for through Readest's own server, so it needs a sign-in. What was translated is kept in the library's folder (`Cache/translations`) and is not asked for again. Its font, size, color and strength are in Settings, Language, and Read Aloud can read the book, the translation or both.
 
+Simplified Chinese can be read as traditional and the other way around, with OpenCC's dictionaries. That setting is there for who has a system or a book in Chinese, Japanese or Korean.
+
+## Feeds and web pages
+
+**From Feed URL** makes a book of an RSS, Atom or JSON feed, or of the one that a page names, with a chapter for each article. New ones are fetched when it is opened and are there the next time. An article that the feed has only the beginning of is taken from its page. Pictures are kept with it, so it can be read without a connection. As in Readest, there is no file of it: the cloud keeps its address, and every device makes the book itself.
+
+On Android, a page that is shared with the app from a browser becomes a book with its article.
+
 ## Folders
 
 **From Folder** takes in the books of a folder, by format and size, with its folders as groups if you want. They can be read where they are, without a copy: then deleting a book from the library leaves its file alone. Folders can be watched for new books, which are looked for when the app starts and when it comes back to the front.
@@ -87,8 +95,8 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## Not there yet
 
-- Word Lens, Chinese conversion
-- Feeds, and books from the web
+- Word Lens
+- Web novels, folders of pictures as comics
 - Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
 - Other languages for the app itself
 - Voices without a connection on computers, Vim's keys to find something on a page
@@ -98,4 +106,4 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 `READEST_NATIVE_TIMES=1` prints how long the shelf and each page took to be drawn; `READEST_NATIVE_HOME` moves the library. With `--features profiler`, `READEST_NATIVE_DRIVE=FILE` does what the lines of a file say and prints how long each held the window up; `desktop/sweep` has such files, and `home.py`, which makes a library of 3,000 books for them. `cargo run -p readest-core --example screen -- BOOK OUT.png` paints a screen of a book to a file.
 
-AGPL-3.0, as Readest. The fonts are under the Open Font License and, Roboto Slab, the Apache License (`core/fonts/OFL.txt`), the background pictures are Readest's, the icons under the licenses in `desktop/assets/icons/README.md`, the glass is from Morphe under the GPL-3.0 with the terms in `licenses/MORPHE-NOTICE.txt`.
+AGPL-3.0, as Readest. The fonts are under the Open Font License and, Roboto Slab, the Apache License (`core/fonts/OFL.txt`), the background pictures are Readest's, the Chinese dictionaries (`core/data/chinese.gz`) OpenCC's under the Apache License 2.0, the icons under the licenses in `desktop/assets/icons/README.md`, the glass is from Morphe under the GPL-3.0 with the terms in `licenses/MORPHE-NOTICE.txt`.

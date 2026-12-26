@@ -102,7 +102,15 @@ impl Book {
         self.synced != self.changed_at()
     }
 
+    /// A feed has no file, here or in the cloud: every device makes the book itself.
+    pub fn is_feed(&self) -> bool {
+        crate::feeds::address(self).is_some()
+    }
+
     pub fn file_name(&self) -> String {
+        if self.is_feed() {
+            return crate::feeds::FILE.into();
+        }
         format!("book.{}", formats::ending(&self.format))
     }
 
@@ -768,6 +776,9 @@ settings! {
     translation_opacity: f32 = 1.0,
     /// Those a bilingual book has of its own.
     hide_embedded_translation: bool = false,
+    /// One of `chinese::WAYS`.
+    convert_chinese_variant: String = "none".into(),
+    replace_quotation_marks: bool = true,
     /// The tools for what is selected, in order; `separator` is a line between two.
     annotation_toolbar_items: Vec<String> = ["copy", "highlight", "annotate", "search", "dictionary", "translate", "tts", "proofread"].map(Into::into).into(),
     /// Keys the reader chose, by Readest's names of what they do.
@@ -881,6 +892,7 @@ const VIEW: &[&str] = &[
     "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
     "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC", "showTOCThumbnails", "noteExportConfig",
     "translationProvider", "translationTargetLang", "showTranslateSource", "ttsReadAloudText", "translationFont", "translationFontStyle", "translationFontSize", "translationColor", "translationOpacity", "hideEmbeddedTranslation",
+    "convertChineseVariant", "replaceQuotationMarks",
 ];
 
 /// Those that are only ever the book's.
@@ -1438,7 +1450,11 @@ impl Library {
         if let Some(open) = self.open.get(hash) {
             return Ok(open.clone());
         }
-        let path = self.book_dir(hash).join("config.json");
+        let dir = self.book_dir(hash);
+        if let Some(book) = self.book(hash) {
+            crate::feeds::begin(&dir, book)?;
+        }
+        let path = dir.join("config.json");
         let config = load(&path)?.unwrap_or_default();
         let open = Open { hash: hash.into(), path, config: Arc::new(Mutex::new(config)), saving: Arc::default() };
         self.open.insert(hash.into(), open.clone());
@@ -1492,7 +1508,7 @@ impl Library {
             _ => {}
         }
         let _ = fs::remove_file(self.book_dir(hash).join(crate::search::TEXTS));
-        self.update(hash, |b| b.downloaded_at = None);
+        self.update(hash, |b| b.downloaded_at = b.is_feed().then(now));
         Ok(())
     }
 
@@ -1546,10 +1562,10 @@ impl Library {
                     *here = here.merged(row);
                 }
                 // One that never was in the cloud can't be read here: it isn't shown, as in Readest.
-                None if row.uploaded_at.is_some() && row.deleted_at.is_none() => {
+                None if (row.uploaded_at.is_some() || row.is_feed()) && row.deleted_at.is_none() => {
                     covers.push(row.hash.clone());
                     let synced = row.changed_at();
-                    self.books.push(Book { synced, downloaded_at: None, unsynced: false, ..row }.into());
+                    self.books.push(Book { synced, downloaded_at: row.is_feed().then(now), unsynced: false, ..row }.into());
                 }
                 None => {}
             }

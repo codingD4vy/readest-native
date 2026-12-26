@@ -154,11 +154,11 @@ pub(crate) fn merge(ours: &[Rule], theirs: Vec<Rule>) -> Vec<Rule> {
 }
 
 /// Changes the texts of a chapter before it is laid out.
-pub fn apply(doc: &mut HtmlDocument, rules: &[Rule], section: usize) {
+pub fn apply(doc: &mut HtmlDocument, rules: &[Rule], is_here: impl Fn(&str) -> bool) {
     for rule in in_turn(rules, false) {
         let Some(regex) = rule.regex() else { continue };
         if rule.scope == "selection" {
-            let Some(own) = rule.cfi.as_deref().filter(|c| cfi::section(c) == Some(section)) else { continue };
+            let Some(own) = rule.cfi.as_deref().filter(|c| is_here(c)) else { continue };
             let Some((a, b)) = cfi::find(doc, own).filter(|(a, b)| a.node == b.node && a.offset <= b.offset) else { continue };
             let text = Dom(doc).texts(a.node).into_iter().find(|t| t.0 == a.node).map(|t| t.1.to_owned());
             if let Some(text) = text && text.get(a.offset..b.offset).is_some_and(|t| t == rule.pattern) {
@@ -291,11 +291,11 @@ mod tests {
         let html = "<html><head><title>One</title></head><body><p>One and One.</p></body></html>";
         let mut doc = HtmlDocument::from_html(html, DocumentConfig::default());
         let one = Rule { scope: "selection".into(), cfi: Some("epubcfi(/6/4!/4/2,/1:8,/1:11)".into()), ..rule("One", "Two") };
-        apply(&mut doc, &[one.clone()], 0);
+        apply(&mut doc, &[one.clone()], |c| cfi::section(c) == Some(0));
         assert!(Dom(&doc).text(doc.root_element().id).ends_with("One and One."));
-        apply(&mut doc, &[one, Rule { enabled: false, ..rule("and", "or") }], 1);
+        apply(&mut doc, &[one, Rule { enabled: false, ..rule("and", "or") }], |c| cfi::section(c) == Some(1));
         assert!(Dom(&doc).text(doc.root_element().id).ends_with("One and Two."));
-        apply(&mut doc, &[rule("One", "Three")], 1);
+        apply(&mut doc, &[rule("One", "Three")], |c| cfi::section(c) == Some(1));
         assert!(Dom(&doc).text(doc.root_element().id).ends_with("Three and Two."));
     }
 }

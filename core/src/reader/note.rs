@@ -215,7 +215,7 @@ impl<P: Clone> Reader<'_, P> {
     pub(super) fn popup(&mut self) -> Option<Popup<P>> {
         let over = self.over_page.as_mut()?;
         let notes: Vec<Note> = self.open.config().booknotes.iter()
-            .filter(|n| n.is_shown() && n.kind == "annotation" && cfi::section(&n.cfi) == Some(over.section.index)).cloned().collect();
+            .filter(|n| n.is_shown() && n.kind == "annotation" && self.doc.section_of(&n.cfi) == Some(over.section.index)).cloned().collect();
         over.shown = notes.into_iter().filter_map(|note| {
             let (a, b) = over.section.find(&note.cfi)?;
             Shown::of(&note, over.rects(a, b, false))

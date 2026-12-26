@@ -25,6 +25,8 @@ pub struct Book {
     pub kind: Kind,
     /// Whether its pages go from right to left, if it says so.
     pub rtl: Option<bool>,
+    /// What its places call each of its chapters, if not by where that is in the book.
+    slots: Vec<usize>,
     files: Files,
 }
 
@@ -67,7 +69,7 @@ impl From<Made> for Book {
         // foliate-js numbers sections without a CFI of their own.
         let spine = made.spine.into_iter().enumerate().map(|(i, s)| SpineItem { path: s.path, xhtml: s.xhtml, cfi: format!("/6/{}", (i + 1) * 2), size: s.size }).collect();
         let author = list_names(&made.metadata.authors, made.metadata.languages.first().map_or("en", |l| l));
-        Self { title: made.metadata.title.clone(), author, metadata: made.metadata, spine, toc: made.toc, pages: Vec::new(), cover: made.cover, kind: made.kind, rtl: None, files: Files::Made(made.read) }
+        Self { title: made.metadata.title.clone(), author, metadata: made.metadata, spine, toc: made.toc, pages: Vec::new(), cover: made.cover, kind: made.kind, rtl: None, slots: Vec::new(), files: Files::Made(made.read) }
     }
 }
 
@@ -172,7 +174,23 @@ struct ManifestItem {
 }
 
 impl Book {
+    /// Its places call its chapters by these numbers.
+    pub fn numbered(mut self, slots: Vec<usize>) -> Self {
+        self.spine.iter_mut().zip(&slots).for_each(|(item, slot)| item.cfi = format!("/6/{}", (slot + 1) * 2));
+        self.slots = slots;
+        self
+    }
+
+    /// The chapter that a place is in.
+    pub fn section_of(&self, cfi: &str) -> Option<usize> {
+        let slot = crate::cfi::section(cfi)?;
+        if self.slots.is_empty() { Some(slot) } else { self.slots.iter().position(|s| *s == slot) }
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
+        if path.ends_with(crate::feeds::FILE) {
+            return crate::feeds::open(path);
+        }
         let format = formats::format(path)?;
         if let Some(made) = formats::open(path, format, None)? {
             return Ok(made.into());
@@ -217,7 +235,7 @@ impl Book {
         let (spine, metadata, cover) = book;
         let title = metadata.title.clone();
         let author = list_names(&metadata.authors, metadata.languages.first().map_or("en", |l| l));
-        Ok(Self { title, author, metadata, spine, toc, pages, cover, kind: Kind::Epub, rtl, files: Files::Zip(Box::new(Mutex::new(zip))) })
+        Ok(Self { title, author, metadata, spine, toc, pages, cover, kind: Kind::Epub, rtl, slots: Vec::new(), files: Files::Zip(Box::new(Mutex::new(zip))) })
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {

@@ -39,8 +39,25 @@ pub fn read(link: &str) -> Option<Link> {
     }
 }
 
+/// The web page in what was shared: some apps put its title before its address. Readest's own pages are none, but for the one
+/// that names another.
+pub fn page(shared: &str) -> Option<String> {
+    let is_web = |t: &&str| ["http://", "https://"].iter().any(|s| t.get(..s.len()).is_some_and(|h| h.eq_ignore_ascii_case(s)));
+    let own = shared.split_whitespace().find(|t| is_web(t) || t.starts_with("readest://clip"))?;
+    let rest = own.split_once("://")?.1;
+    if own.starts_with("readest://") || rest.starts_with("web.readest.com") {
+        let (path, query) = rest.split_once('?')?;
+        let named = query.split('&').find_map(|q| q.strip_prefix("url=")).filter(|_| path.trim_end_matches('/').ends_with("clip"))?;
+        return Some(percent_decode_str(named).decode_utf8_lossy().into_owned()).filter(|u| is_web(&u.as_str()));
+    }
+    Some(own.to_owned())
+}
+
 #[test]
 fn links_are_read() {
+    assert_eq!(page("A title https://a.example/x?y=1").as_deref(), Some("https://a.example/x?y=1"));
+    assert_eq!(page("https://web.readest.com/clip?url=https%3A%2F%2Fa.example%2F").as_deref(), Some("https://a.example/"));
+    assert!(["words", "https://web.readest.com/link?code=1", "readest://clip?url=file%3A%2F%2Fx"].iter().all(|t| page(t).is_none()));
     let book = |hash: &str, cfi: Option<&str>| Some(Link::Book { hash: hash.into(), cfi: cfi.map(Into::into) });
     assert_eq!(read("readest://book/h1"), book("h1", None));
     assert_eq!(read("readest://book/h1/annotation/n?cfi=epubcfi(%2F6%2F4!%2F4)"), book("h1", Some("epubcfi(/6/4!/4)")));

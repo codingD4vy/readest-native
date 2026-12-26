@@ -3,7 +3,7 @@
 
 pub mod comic;
 mod fb2;
-mod html;
+pub(crate) mod html;
 mod markdown;
 mod mobi;
 pub mod plain;

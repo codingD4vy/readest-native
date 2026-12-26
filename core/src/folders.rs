@@ -187,15 +187,25 @@ pub fn forget(file: &Path) {
 
 /// A file with this text, which is a book once it is added (utils/txt.ts, `createTextBookFile`). It is in a folder of its own.
 pub fn pasted(text: &str, title: &str) -> std::io::Result<PathBuf> {
+    let name = if title.trim().is_empty() { title_of(text) } else { title.trim().to_owned() };
+    written(&format!("{}.txt", safe(&name).unwrap_or("Pasted Text".into())), text.as_bytes())
+}
+
+/// What a file can be called for a title.
+pub(crate) fn safe(name: &str) -> Option<String> {
     // "Briefing: today" is "Briefing - today": not every system can have all signs in a file's name.
     static SIGNS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\s*[<>:"/\\|?*\x00-\x1f]+\s*"#).expect("a pattern"));
-    let name = if title.trim().is_empty() { title_of(text) } else { title.trim().to_owned() };
-    let name: String = SIGNS.replace_all(&name, " - ").chars().take(80).collect();
+    let name: String = SIGNS.replace_all(name, " - ").chars().take(80).collect();
     let name = name.trim_start_matches(|c: char| c.is_whitespace() || c == '-').trim_end_matches(|c: char| c.is_whitespace() || "-.".contains(c));
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// A file in a folder of its own, which is only there until it is a book.
+pub(crate) fn written(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let folder = std::env::temp_dir().join(format!("{PASTED}{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&folder)?;
-    let file = folder.join(format!("{}.txt", if name.is_empty() { "Pasted Text" } else { name }));
-    fs::write(&file, text)?;
+    let file = folder.join(name);
+    fs::write(&file, bytes)?;
     Ok(file)
 }
 

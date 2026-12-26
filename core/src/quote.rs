@@ -525,11 +525,12 @@ mod tests {
             }
         }
         // A long one makes the card that fits it higher, and is cut only on the others.
-        let card = Card { text: long.repeat(3), ..card };
+        let mut card = Card { text: long.repeat(3), ..card };
         (looks.layout, looks.shape) = ("classic".into(), "fit".into());
         let (image, cut) = draw(&card, &looks, &fonts);
         assert!(!cut && image.height > 1350);
-        looks.shape = "wide".into();
+        // However narrow this system's letters are.
+        (looks.shape, card.text) = ("wide".into(), long.repeat(12));
         assert!(draw(&card, &looks, &fonts).1);
         assert!(is_rtl("«שלום» a") && !is_rtl("12 a שלום") && png(&image).is_some());
     }

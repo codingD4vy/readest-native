@@ -61,6 +61,8 @@ pub enum Dialog {
     Folder(Box<crate::folders::Importing>),
     /// A passage as a picture.
     Quote(Box<crate::quote::Quoting>),
+    /// The address of a feed.
+    Feed(crate::folders::Feeding),
     /// A text to make a book of.
     Paste(crate::folders::Pasting),
     Share(Box<crate::share::Sharing>),
@@ -228,6 +230,7 @@ impl Readest {
             Dialog::Import => self.render_import(cx),
             Dialog::Folder(i) => self.render_folder(i, cx),
             Dialog::Paste(p) => self.render_paste(p, cx),
+            Dialog::Feed(f) => self.render_add_feed(f, cx),
             Dialog::Quote(q) => self.render_quote(q, window, cx),
             Dialog::Catalogs => self.render_catalogs(cx),
             Dialog::Catalog => self.render_catalog_form(cx)?,
@@ -373,7 +376,7 @@ impl Readest {
         let t = self.theme;
         let (up, down): (Vec<_>, Vec<_>) = {
             let library = lock(&self.library);
-            let pick = |up: bool| library.books().filter(|b| (b.downloaded_at.is_some(), b.uploaded_at.is_some()) == (up, !up)).map(|b| b.hash.clone()).collect();
+            let pick = |up: bool| library.books().filter(|b| !b.is_feed() && (b.downloaded_at.is_some(), b.uploaded_at.is_some()) == (up, !up)).map(|b| b.hash.clone()).collect();
             (pick(true), pick(false))
         };
         let signed_in = self.account.is_some();

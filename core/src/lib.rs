@@ -3,11 +3,13 @@
 pub mod bilingual;
 pub mod bookshelves;
 pub mod cfi;
+pub mod chinese;
 pub mod cloud;
 pub mod dictionary;
 mod dom;
 pub mod edits;
 pub mod epub;
+pub mod feeds;
 pub mod flash;
 pub mod folders;
 pub mod fonts;

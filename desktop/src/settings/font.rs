@@ -67,6 +67,8 @@ impl Readest {
         });
         cx.spawn(async move |this, cx| {
             let read = read.await;
+            // The first letters in them take longer than a frame: not while the settings are still coming in.
+            cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
             let _ = this.update(cx, |this, cx| {
                 // One the interface can't use is written in its own font.
                 let _ = cx.text_system().add_fonts(read);

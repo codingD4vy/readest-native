@@ -235,6 +235,8 @@ pub struct Readest {
     pub sheet: motion::Sheet,
     /// Between the shelf and a book.
     pass: Option<motion::Pass>,
+    /// How large the window was in the last frame, if that was one screen alone.
+    seen: Option<Size<Pixels>>,
     /// Since when the dialog is there, and the one that is going.
     came: Option<(std::mem::Discriminant<Dialog>, motion::Moment)>,
     going: Option<(Dialog, motion::Moment)>,
@@ -352,7 +354,7 @@ impl Readest {
             label: None,
             pull: None,
             slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(), playing: None,
-            pass: None,
+            pass: None, seen: None,
             came: None,
             going: None,
             scene: [false; 4],
@@ -943,8 +945,13 @@ impl Readest {
             }
         };
         let Some((mut pass, shows)) = pass else {
-            return render(self);
+            let screen = render(self);
+            // With a menu it isn't what is to be seen later: that goes on its own.
+            self.seen = self.menu.is_none().then_some(self.room);
+            return ui::kept("screen", Some(screen));
         };
+        // What was there is still in the window: it needn't be drawn even once.
+        pass.drawn = pass.drawn.or(self.seen.take());
         let new = render(self);
         // What was, is there again for as long as that takes to draw.
         let mut trade = |this: &mut Self| {
@@ -960,7 +967,7 @@ impl Readest {
             old
         });
         window.request_animation_frame();
-        let old = ui::kept("as it was", old);
+        let old = ui::kept("screen", old);
         let place = |screen| div().absolute().inset_0().child(screen);
         if let Some(grows) = &pass.grows {
             let screen = div().size_full().relative().child(place(old).id("was")).child(place(new).occlude()).child(self.growing_cover(grows));

@@ -1432,7 +1432,7 @@ impl Element for Aside {
     }
 }
 
-/// Something that fills its place, drawn once: while there is no `child` its last picture is painted again.
+/// Something that fills its place, and whose picture is kept: while there is no `child`, that of the last frame is painted again.
 pub struct Kept(&'static str, Option<AnyElement>);
 
 pub fn kept(id: &'static str, child: Option<AnyElement>) -> AnyElement {
@@ -1443,8 +1443,9 @@ impl Element for Kept {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
+    // What is in it is the same with it and without.
     fn id(&self) -> Option<ElementId> {
-        Some(self.0.into())
+        None
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -1465,11 +1466,10 @@ impl Element for Kept {
         }
     }
 
-    fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
-        let Some(id) = id else { return };
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
         match &mut self.1 {
-            Some(child) => window.with_leave(id, gpui::Motion::default(), Rc::new(|| None), |window| child.paint(window, cx)),
-            None => drop(window.paint_again(id)),
+            Some(child) => window.keep(self.0, |window| child.paint(window, cx)),
+            None => drop(window.paint_again(self.0)),
         }
     }
 }

@@ -9,7 +9,7 @@ use blitz_html::HtmlDocument;
 use regex::{Captures, Regex, bytes};
 use std::{collections::{HashMap, HashSet}, sync::LazyLock};
 
-const STYLE: &str = r"
+pub const STYLE: &str = r"
 img { max-width: 100%; height: auto; }
 pre { white-space: pre-wrap; overflow-wrap: break-word; }
 pre, code { font-family: monospace; }
@@ -228,6 +228,30 @@ pub fn file_as_id(name: &str) -> Vec<Identifier> {
     vec![Identifier { scheme: None, value: name.to_owned() }]
 }
 
+/// A page as it can be read again. What was hidden when it was saved stays so; scripts say nothing here.
+fn written(dom: Dom, title: &str) -> String {
+    let mut whole = format!("<html><head><title>{}</title></head><body>", escape(title));
+    for &n in body(dom).into_iter().flat_map(|b| dom.nodes(b)) {
+        write(dom, n, false, &HashMap::new(), &mut whole);
+    }
+    whole + "</body></html>"
+}
+
+/// The article of a page, without what is around it: its title, who wrote it, and the article.
+fn article(whole: &str, url: Option<&str>) -> Option<(String, Option<String>, String)> {
+    let found = dom_smoothie::Readability::new(whole, url, Some(dom_smoothie::Config::default())).ok()?.parse().ok()?;
+    let by = found.byline.map(|b| b.trim().to_owned()).filter(|b| !b.is_empty());
+    Some((found.title.trim().to_owned(), by, found.content.to_string()))
+}
+
+/// The same of a page as it came from the web.
+pub fn readable(page: &str, url: Option<&str>) -> Option<(String, Option<String>, String)> {
+    let doc = parse(page);
+    let dom = Dom(&doc);
+    let title = dom.inside(doc.root_element().id).into_iter().find(|&n| dom.tag(n) == "title").map(|n| dom.text(n).trim().to_owned()).unwrap_or_default();
+    article(&written(dom, &title), url).filter(|a| !a.2.trim().is_empty())
+}
+
 pub fn open(bytes: &[u8], name: &str) -> Result<Made> {
     let saved = Saved::read(bytes)?;
     let html = saved.as_ref().map_or_else(|| crate::epub::decode(bytes), |s| s.html.clone());
@@ -238,16 +262,9 @@ pub fn open(bytes: &[u8], name: &str) -> Result<Made> {
     let title = all.iter().find(|&&n| dom.tag(n) == "title").map(|&n| dom.text(n).trim().to_owned()).unwrap_or_default();
     let of = |name| dom.attr(root, name).filter(|v| !v.trim().is_empty()).map(|v| v.trim().to_lowercase());
     let rtl = of("dir").or_else(|| dom.attr(body(dom)?, "dir").map(str::to_lowercase)).as_deref() == Some("rtl");
-    // The article, without what is around it. A page that has none is shown whole.
-    let config = dom_smoothie::Config::default();
-    // What was hidden when it was saved stays so; scripts say nothing here.
-    let mut whole = format!("<html><head><title>{}</title></head><body>", escape(&title));
-    for &n in body(dom).into_iter().flat_map(|b| dom.nodes(b)) {
-        write(dom, n, false, &HashMap::new(), &mut whole);
-    }
-    whole += "</body></html>";
-    let article = dom_smoothie::Readability::new(&*whole, None, Some(config)).ok().and_then(|mut r| r.parse().ok());
-    let (found, content) = article.map(|a| (a.title.trim().to_owned(), a.content.to_string())).unwrap_or_default();
+    // A page that has no article is shown whole.
+    let whole = written(dom, &title);
+    let (found, _, content) = article(&whole, None).unwrap_or_default();
     let mut safe = sanitized(if content.trim().is_empty() { &whole } else { &content });
     if let Some(saved) = &saved {
         safe = saved.put_pictures_in(&safe);

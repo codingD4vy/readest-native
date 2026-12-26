@@ -393,7 +393,7 @@ impl<P: Clone> Reader<'_, P> {
             self.ink.wraps.extend(merge::Meta::of(note).wrap.map(|w| (note.id.clone(), w.0)));
             let ink = note.rest.get("ink").and_then(|i| i.as_array()).into_iter().flatten();
             for stroke in ink.filter_map(|s| <Stroke as serde::Deserialize>::deserialize(s).ok()) {
-                let of = |cfi: &str| cfi::section(cfi);
+                let of = |cfi: &str| self.doc.section_of(cfi);
                 let section = if is_pdf { stroke.page.or(of(&note.cfi)) } else { of(stroke.anchor.as_deref().unwrap_or(&note.cfi)) };
                 strokes.extend(section.map(|section| Kept { note: note.id.clone(), section, stroke }));
             }
@@ -930,7 +930,7 @@ impl<P: Clone> Reader<'_, P> {
             }
             let first = ink.first().and_then(|s| {
                 let anchor = s["anchor"].as_str().filter(|_| !is_pdf);
-                let section = s["page"].as_u64().map(|p| p as usize).or_else(|| cfi::section(anchor.unwrap_or(&note.cfi)));
+                let section = s["page"].as_u64().map(|p| p as usize).or_else(|| self.doc.section_of(anchor.unwrap_or(&note.cfi)));
                 let section = section.or_else(|| self.ink.strokes.iter().find(|k| s["id"] == *k.stroke.id).map(|k| k.section))?;
                 Some((section, anchor.map_or_else(|| section_cfi(self, section), str::to_owned)))
             });
@@ -960,7 +960,7 @@ impl<P: Clone> Reader<'_, P> {
         }
         drop(config);
         for (id, cfi) in unread {
-            let Some(i) = cfi::section(&cfi) else { continue };
+            let Some(i) = self.doc.section_of(&cfi) else { continue };
             let section = self.section(i)?;
             let text = section.find(&cfi).map(|(a, b)| section.text_of(a, b)).unwrap_or_default();
             let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();

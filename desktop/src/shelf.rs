@@ -581,7 +581,8 @@ impl Readest {
             .child(self.pick("From Local File", "IoFileTray", cx, |this, window, cx| this.choose_files(false, window, cx)))
             .child(self.pick("From Directory", "IoFileTray", cx, |this, window, cx| this.choose_files(true, window, cx)))
             .child(self.pick("From Pasted Text", "MdContentPaste", cx, |this, window, cx| this.paste_book(window, cx)))
-            .when(!crate::mods::hides("Online Library"), |el| el.child(ui::rule(&self.theme)))
+            .child(ui::rule(&self.theme))
+            .child(self.pick("From Feed URL", "MdRssFeed", cx, |this, window, cx| this.ask_for_feed(window, cx)))
             .child(self.pick("Online Library", "LuLibrary", cx, |this, _, _| this.show_catalogs()))
     }
 
@@ -1369,6 +1370,7 @@ impl Readest {
     /// Where the file of a book isn't, and what brings it there.
     fn cloud(book: &Book) -> Option<(&'static str, &'static str)> {
         match (book.uploaded_at.is_some(), book.downloaded_at.is_some()) {
+            _ if book.is_feed() => None,
             (false, true) => Some(("LiaCloudUploadAltSolid", "Upload Book")),
             (true, false) => Some(("LiaCloudDownloadAltSolid", "Download Book")),
             _ => None,
@@ -1528,7 +1530,7 @@ impl Readest {
                 .child(line("Show Book Details", cx, Box::new(|this, hash, _, cx| this.show_details(hash, cx))))
                 .child(self.pick(reveal, "", cx, move |_, _, cx| cx.reveal_path(&folder)).py(px(6.)))
                 .child(self.pick("Search on Goodreads", "", cx, move |_, _, cx| cx.open_url(&crate::dialogs::goodreads(&asked))).py(px(6.)))
-                .when(book.uploaded_at.is_none() || book.downloaded_at.is_none(), |el| {
+                .when(!book.is_feed() && (book.uploaded_at.is_none() || book.downloaded_at.is_none()), |el| {
                     let label = if book.downloaded_at.is_some() { "Upload Book" } else { "Download Book" };
                     el.child(self.pick(label, "", cx, move |this, window, cx| this.transfer(&moved, window, cx)).py(px(6.)))
                 })

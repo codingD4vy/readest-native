@@ -3,7 +3,7 @@
 
 use crate::{Readest, dialogs::Dialog, field::{Field, Typed}, settings::options, ui::{self, Fades, Raised, icon}};
 use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, Role, SharedString, Window, div, prelude::*, px};
-use readest_core::folders::{self, Choice, FORMATS, Found};
+use readest_core::{folders::{self, Choice, FORMATS, Found}, library::lock, sync::Do};
 use std::{collections::HashSet, path::{Path, PathBuf}, time::Duration};
 
 /// The dialog as it is filled in.
@@ -19,6 +19,13 @@ pub struct Importing {
 pub struct Pasting {
     title: Entity<Field>,
     text: Entity<Field>,
+}
+
+/// The feed that is asked for.
+pub struct Feeding {
+    url: Entity<Field>,
+    failed: Option<String>,
+    busy: bool,
 }
 
 /// How the watched folders are looked through.
@@ -285,6 +292,69 @@ impl Readest {
             }
             Err(e) => self.say(format!("Failed to import book. {e}"), true, cx),
         }
+    }
+
+    /// Readest's AddFeedModal.
+    pub fn ask_for_feed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = cx.new(|cx| Field::new("https://example.com/feed.xml", cx));
+        cx.subscribe_in(&url, window, |this, _, typed: &Typed, _, cx| match typed {
+            Typed::Enter => this.subscribe_to(None, cx),
+            _ => cx.notify(),
+        }).detach();
+        url.focus_handle(cx).focus(window, cx);
+        self.dialog = Some(Dialog::Feed(Feeding { url, failed: None, busy: false }));
+        cx.notify();
+    }
+
+    pub fn render_add_feed(&self, f: &Feeding, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let ready = !f.busy && !f.url.read(cx).text().trim().is_empty();
+        let body = div().px_6().pt_2().pb_6().flex().flex_col().gap_4().text_sm()
+            .child(div().text_color(t.faint(0.6)).child("Paste an RSS, Atom, or JSON Feed URL to subscribe."))
+            .child(ui::input(&f.url, &t))
+            .children(f.failed.clone().map(|e| div().text_color(t.error()).child(e)))
+            .child(div().flex().justify_end().gap_2()
+                .child(ui::plate("Cancel", gpui::transparent_black(), t.text, &t).on_click(cx.listener(|this, _, window, cx| {
+                    this.close_dialog(window, cx);
+                    cx.notify();
+                })))
+                .child(ui::plate("Subscribe", t.text, t.base100, &t).when(!ready, |el| el.opacity(0.4)).when(ready, |el| el.on_click(cx.listener(|this, _, _, cx| this.subscribe_to(None, cx))))));
+        self.panel("Add Feed", 480., body, cx)
+    }
+
+    pub fn subscribe_to(&mut self, url: Option<&str>, cx: &mut Context<Self>) {
+        let Some(Dialog::Feed(f)) = &mut self.dialog else { return };
+        let url = url.unwrap_or(f.url.read(cx).text()).trim().to_owned();
+        if f.busy || url.is_empty() {
+            return;
+        }
+        if !["http://", "https://"].iter().any(|s| url.to_lowercase().starts_with(s)) {
+            f.failed = Some("Enter a URL starting with http:// or https://".into());
+            return cx.notify();
+        }
+        (f.busy, f.failed) = (true, None);
+        let got = cx.background_spawn(async move { readest_core::feeds::subscribe(&url) });
+        cx.spawn(async move |this, cx| {
+            let got = got.await;
+            let _ = this.update(cx, |this, cx| {
+                match (got, &mut this.dialog) {
+                    (Ok(book), dialog) => {
+                        if matches!(dialog, Some(Dialog::Feed(_))) {
+                            *dialog = None;
+                        }
+                        let said = format!("Subscribed to \"{}\"", book.title);
+                        lock(&this.library).add(book);
+                        this.shelf.changed(&this.library);
+                        this.sync.ask(Do::Changed);
+                        this.say(said, false, cx);
+                    }
+                    (Err(e), Some(Dialog::Feed(f))) => (f.busy, f.failed) = (false, Some(e)),
+                    (Err(e), _) => this.say(e, true, cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
     }
 
     /// Looks for new books in the watched folders, a moment after the window came to the front.

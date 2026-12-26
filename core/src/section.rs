@@ -378,7 +378,8 @@ impl Section {
         files.unpack();
         doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(&style::frame(g)));
         embed_pictures(&mut doc, book);
-        crate::proofread::apply(&mut doc, &style.settings.proofread_rules, index);
+        crate::chinese::apply(&mut doc, &style.settings);
+        crate::proofread::apply(&mut doc, &style.settings.proofread_rules, |cfi| book.section_of(cfi) == Some(index));
         crate::bilingual::insert(&mut doc, &style.settings);
         crate::marked::mark(&mut doc, style);
         crate::prepare::prepare(&mut doc, style, g.text_width, g.text_height);

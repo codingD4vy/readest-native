@@ -468,6 +468,16 @@ enum Doc<'a> {
     Pdf { pdf: &'a Pdf, texts: HashMap<usize, Text> },
 }
 
+impl Doc<'_> {
+    /// The chapter or page that a place is in.
+    fn section_of(&self, cfi: &str) -> Option<usize> {
+        match self {
+            Self::Epub(book) => book.section_of(cfi),
+            Self::Pdf { .. } => cfi::section(cfi),
+        }
+    }
+}
+
 /// Part of the text.
 #[derive(Clone, Debug, PartialEq)]
 enum Part {
@@ -582,10 +592,7 @@ struct Reader<'a, P> {
 
 impl<'a, P: Clone> Reader<'a, P> {
     fn new(doc: Doc<'a>, painting: painting::Painting<P>, open: Open, style: PageStyle, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
-        tell(match &doc {
-            Doc::Epub(book) => Tell::Opened { contents: book.toc.clone(), sheets: None, printed: !book.pages.is_empty(), languages: book.metadata.languages.clone() },
-            Doc::Pdf { pdf, .. } => Tell::Opened { contents: pdf.toc.clone(), sheets: Some(Sheets::of(pdf)), printed: true, languages: Vec::new() },
-        });
+        tell(Self::opened(&doc, &style));
         let look = Self::look(&doc, &style);
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
@@ -599,6 +606,18 @@ impl<'a, P: Clone> Reader<'a, P> {
         shown?;
         reader.tell_notes();
         Ok(reader)
+    }
+
+    fn opened(doc: &Doc, style: &PageStyle) -> Tell<P> {
+        match doc {
+            Doc::Epub(book) => {
+                let mut contents = book.toc.clone();
+                let way = &style.settings.convert_chinese_variant;
+                contents.iter_mut().filter(|_| way != "none").for_each(|t| t.label = crate::chinese::convert(&t.label, way));
+                Tell::Opened { contents, sheets: None, printed: !book.pages.is_empty(), languages: book.metadata.languages.clone() }
+            }
+            Doc::Pdf { pdf, .. } => Tell::Opened { contents: pdf.toc.clone(), sheets: Some(Sheets::of(pdf)), printed: true, languages: Vec::new() },
+        }
     }
 
     fn run(&mut self, asks: mpsc::Receiver<Ask>) {
@@ -964,7 +983,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 // What its pictures are drawn with is in no sheet.
                 let colors = (style.paper, style.ink, s.invert_img_color_in_dark, s.override_color, s.transparent_image_background, s.remove_blank_lines, &s.ignore_publisher_fonts);
                 let rules: Vec<_> = s.proofread_rules.iter().filter(|r| r.enabled && !r.only_for_tts).collect();
-                let beside = s.translation_enabled.then_some(&s.translation_target_lang);
+                let beside = (s.translation_enabled.then_some(&s.translation_target_lang), &s.convert_chinese_variant, s.replace_quotation_marks);
                 (format!("{g:?} {beside:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size), String::new())
             }
             Doc::Pdf { .. } => (
@@ -980,6 +999,9 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn restyle(&mut self, style: PageStyle) -> Result<()> {
         let look = Self::look(&self.doc, &style);
         self.numbered &= self.style.settings.stable_page_numbers == style.settings.stable_page_numbers;
+        if self.style.settings.convert_chinese_variant != style.settings.convert_chinese_variant {
+            (self.tell)(Self::opened(&self.doc, &style));
+        }
         self.style = style;
         if self.look == look {
             self.over_page = None;
@@ -1584,7 +1606,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn go_to_cfi(&mut self, cfi: &str) -> Result<()> {
-        let section = cfi::section(cfi).filter(|&i| i < self.sections_of_book()).unwrap_or(0);
+        let section = self.doc.section_of(cfi).filter(|&i| i < self.sections_of_book()).unwrap_or(0);
         let place = match &self.doc {
             Doc::Epub(_) => self.section(section)?.find(cfi).map(|found| found.0),
             Doc::Pdf { .. } => None,
@@ -2294,7 +2316,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 note
             }
         };
-        if let Some(i) = cfi::section(&highlight.cfi).filter(|_| !matches!(part, Part::Pdf(..) | Part::Pages(..))) {
+        if let Some(i) = self.doc.section_of(&highlight.cfi).filter(|_| !matches!(part, Part::Pdf(..) | Part::Pages(..))) {
             let tiles = self.tiles(i)? as f64;
             let section = self.section(i)?;
             let tile = section.find(&highlight.cfi).and_then(|(a, _)| section.tile_of_place(a)).unwrap_or(0) as f64;
@@ -2381,7 +2403,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let is_pdf = matches!(self.doc, Doc::Pdf { .. });
         let notes: Vec<Note> = self.open.config().booknotes.iter()
             .filter(|n| n.is_shown() && matches!(n.kind.as_str(), "annotation" | "bookmark"))
-            .filter(|n| if is_pdf { page_of(n) == Some(i) } else { cfi::section(&n.cfi) == Some(i) })
+            .filter(|n| if is_pdf { page_of(n) == Some(i) } else { self.doc.section_of(&n.cfi) == Some(i) })
             .cloned().collect();
         let mut marks = Vec::new();
         for note in notes {
@@ -2413,7 +2435,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn number_notes(&mut self, i: usize) -> Result<()> {
         let Doc::Epub(book) = &self.doc else { return Ok(()) };
         let book = book.clone();
-        let bare: Vec<(String, String)> = self.open.config().booknotes.iter().filter(|n| n.is_shown() && n.page.is_none() && cfi::section(&n.cfi) == Some(i)).map(|n| (n.id.clone(), n.cfi.clone())).collect();
+        let bare: Vec<(String, String)> = self.open.config().booknotes.iter().filter(|n| n.is_shown() && n.page.is_none() && book.section_of(&n.cfi) == Some(i)).map(|n| (n.id.clone(), n.cfi.clone())).collect();
         if bare.is_empty() {
             return Ok(());
         }
@@ -2716,7 +2738,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             Doc::Pdf { pdf, .. } => (i + 1) as f64 / pdf.pages() as f64,
         };
         let back = self.back.last().cloned().map(|cfi| {
-            let section = cfi::section(&cfi).unwrap_or(0);
+            let section = self.doc.section_of(&cfi).unwrap_or(0);
             self.toc().iter().rposition(|t| t.section <= section)
         });
         let (ink, picked) = self.inked()?;
