@@ -2,7 +2,7 @@
 //! them (its services/vocabulary): what is kept of each, how two devices' copies become one, and what is
 //! exported.
 
-use crate::{Result, library::{now, store}, shelf::fold};
+use crate::{Result, library::{lock, now, store_text}, shelf::fold};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -178,6 +178,13 @@ struct Kept {
     cursor: Option<Cursor>,
 }
 
+/// Writes them if they changed. Nobody has to wait for the file.
+pub fn save(words: &std::sync::Mutex<Words>) -> Result<()> {
+    let (path, text) = { let mut words = lock(words); (words.path.clone(), words.unsaved()) };
+    let Some(text) = text else { return Ok(()) };
+    store_text(&path, &text).inspect_err(|_| lock(words).unsaved = true)
+}
+
 /// All words of the library. They are read when they are first needed.
 pub struct Words {
     path: PathBuf,
@@ -223,14 +230,19 @@ impl Words {
         self.unsaved = true;
     }
 
-    pub fn save(&mut self) -> Result<()> {
+    /// What is to be written, if anything changed.
+    fn unsaved(&mut self) -> Option<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Keeps<'a> {
+            version: u32,
+            entries: Vec<&'a Entry>,
+            cursor: Option<Cursor>,
+        }
         if !std::mem::take(&mut self.unsaved) {
-            return Ok(());
+            return None;
         }
         let cursor = self.cursor.clone();
-        let entries: Vec<&Entry> = self.all().values().collect();
-        let kept = json!({ "version": 1, "entries": entries, "cursor": cursor });
-        store(&self.path, &kept).inspect_err(|_| self.unsaved = true)
+        serde_json::to_vec(&Keeps { version: 1, entries: self.all().values().collect(), cursor }).ok()
     }
 
     /// What a backup has: Readest's file.
@@ -406,38 +418,40 @@ pub struct Source {
 }
 
 pub fn books<'a>(all: impl Iterator<Item = &'a Entry>) -> Vec<Source> {
-    let text = |t: &Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
-    let (mut order, mut found) = (Vec::new(), HashMap::<String, (String, Option<String>)>::new());
+    fn text(t: &Option<String>) -> Option<&str> {
+        t.as_deref().map(str::trim).filter(|t| !t.is_empty())
+    }
+    let (mut order, mut found) = (Vec::new(), HashMap::<&str, (&str, Option<&str>)>::new());
     for o in all.filter(|e| e.is_here()).flat_map(|e| &e.occurrences) {
-        let Some(hash) = o.book_hash.clone().filter(|h| !h.is_empty()) else { continue };
+        let Some(hash) = o.book_hash.as_deref().filter(|h| !h.is_empty()) else { continue };
         let (title, author) = (text(&o.book_title), text(&o.book_author));
-        let known = found.get(&hash);
+        let known = found.get(hash);
         if known.is_some_and(|k| k.1.is_some() || title.is_none() || author.is_none()) {
             continue;
         }
         if known.is_none() {
-            order.push(hash.clone());
+            order.push(hash);
         }
-        let author = author.filter(|_| title.is_some());
-        found.insert(hash.clone(), (title.unwrap_or(hash), author));
+        found.insert(hash, (title.unwrap_or(hash), author.filter(|_| title.is_some())));
     }
-    order.sort_by_cached_key(|h| by_name(&found[h].0));
+    order.sort_by_cached_key(|h| by_name(found[h].0));
     let plain = |t: &str| t.nfc().collect::<String>().to_lowercase();
-    let mut groups: Vec<(Source, String, Option<String>)> = Vec::new();
+    let (mut groups, mut at, mut titled) = (Vec::<(Source, String, Option<&str>)>::new(), HashMap::new(), HashMap::<String, usize>::new());
     for hash in order {
-        let (title, author) = found[&hash].clone();
-        let id = author.as_ref().map_or(hash.clone(), |a| json!([plain(&title), plain(a)]).to_string());
-        match groups.iter_mut().find(|g| g.0.id == id) {
-            Some(g) => drop(g.0.hashes.insert(hash)),
-            None => groups.push((Source { id, label: String::new(), hashes: HashSet::from([hash]) }, title, author)),
-        }
+        let (title, author) = found[hash];
+        let name = plain(title);
+        let id = author.map_or(hash.to_owned(), |a| json!([name, plain(a)]).to_string());
+        let k = *at.entry(id.clone()).or_insert_with(|| {
+            *titled.entry(name.clone()).or_default() += 1;
+            groups.push((Source { id, label: title.to_owned(), hashes: HashSet::new() }, name, author));
+            groups.len() - 1
+        });
+        groups[k].0.hashes.insert(hash.to_owned());
     }
-    let many = |title: &str| groups.iter().filter(|g| plain(&g.1) == plain(title)).count() > 1;
-    let labels: Vec<String> = groups.iter().map(|(_, title, author)| match author {
-        Some(author) if many(title) => format!("{title} · {author}"),
-        _ => title.clone(),
-    }).collect();
-    groups.into_iter().zip(labels).map(|((source, ..), label)| Source { label, ..source }).collect()
+    groups.into_iter().map(|(source, name, author)| match author {
+        Some(author) if titled[&name] > 1 => Source { label: format!("{} · {author}", source.label), ..source },
+        _ => source,
+    }).collect()
 }
 
 /// Where a word is in a sentence, in whichever letters.
@@ -598,7 +612,9 @@ mod tests {
         words.edit("whale", "en", |e| e.state = State::Mastered);
         words.pushed(&sent);
         assert_eq!(words.to_push().len(), 1);
-        words.save().unwrap();
+        let words = std::sync::Mutex::new(words);
+        save(&words).unwrap();
+        let mut words = words.into_inner().unwrap();
         let mut again = Words::at(path.clone());
         assert_eq!(again.all(), words.all());
         // Another device's row, older: it only adds its sentence.

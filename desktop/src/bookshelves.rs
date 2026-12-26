@@ -133,7 +133,7 @@ impl Readest {
         typed(&shelf.definition.filters, &Path::new(), &mut fields);
         let shown = {
             let library = lock(&self.library);
-            shelf::preview(library.books(), &self.settings, &shelf.definition, &self.shelf.pace)
+            shelf::preview(library.on_shelf(), &self.settings, &shelf.definition, &self.shelf.pace)
         };
         let mut old = std::mem::take(&mut self.manager().expect("the dialog").typed);
         let mut new = HashMap::new();

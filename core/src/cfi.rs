@@ -207,31 +207,43 @@ pub fn section(cfi: &str) -> Option<usize> {
 
 /// Which place comes first in the book; for ranges, by their starts and then their ends.
 pub fn compare(a: &str, b: &str) -> Ordering {
-    let ends = |cfi: &str| {
+    Ends::of(a).compare(&Ends::of(b))
+}
+
+/// Where a CFI is, to be compared with many others.
+pub struct Ends {
+    start: Vec<Vec<Step>>,
+    end: Vec<Vec<Step>>,
+}
+
+impl Ends {
+    pub fn of(cfi: &str) -> Self {
         let parts = split(inner(cfi), ',');
         let whole = |end: Option<&&str>| {
             let cfi = format!("{}{}", parts[0], end.unwrap_or(&""));
             split(&cfi, '!').into_iter().map(parse_steps).collect::<Vec<_>>()
         };
-        (whole(parts.get(1)), whole(parts.get(2).or(parts.get(1))))
-    };
-    let order = |a: &[Vec<Step>], b: &[Vec<Step>]| {
-        for i in 0..a.len().max(b.len()) {
-            let (a, b) = (a.get(i).map_or(&[][..], |s| s), b.get(i).map_or(&[][..], |s| s));
-            let indexes = |s: &[Step]| s.iter().map(|s| s.index).collect::<Vec<_>>();
-            let by_offset = match (a.last().and_then(|s| s.offset), b.last().and_then(|s| s.offset)) {
-                (Some(a), Some(b)) => a.cmp(&b),
-                _ => Ordering::Equal,
-            };
-            let order = indexes(a).cmp(&indexes(b)).then(by_offset);
-            if order.is_ne() {
-                return order;
-            }
+        Self { start: whole(parts.get(1)), end: whole(parts.get(2).or(parts.get(1))) }
+    }
+
+    pub fn compare(&self, other: &Self) -> Ordering {
+        order(&self.start, &other.start).then_with(|| order(&self.end, &other.end))
+    }
+}
+
+fn order(a: &[Vec<Step>], b: &[Vec<Step>]) -> Ordering {
+    for i in 0..a.len().max(b.len()) {
+        let (a, b) = (a.get(i).map_or(&[][..], |s| s), b.get(i).map_or(&[][..], |s| s));
+        let by_offset = match (a.last().and_then(|s| s.offset), b.last().and_then(|s| s.offset)) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            _ => Ordering::Equal,
+        };
+        let order = a.iter().map(|s| s.index).cmp(b.iter().map(|s| s.index)).then(by_offset);
+        if order.is_ne() {
+            return order;
         }
-        Ordering::Equal
-    };
-    let (a, b) = (ends(a), ends(b));
-    order(&a.0, &b.0).then_with(|| order(&a.1, &b.1))
+    }
+    Ordering::Equal
 }
 
 /// Where a range starts.

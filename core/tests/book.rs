@@ -232,7 +232,7 @@ fn what_two_devices_did_becomes_one() {
     assert_eq!((book.group_name.as_deref(), book.progress, book.updated_at), (Some("G"), Some((5.0, 10.0)), read));
     assert!(book.needs_push());
     // The cloud has it now: nothing is left to send.
-    let mut sent = book.clone();
+    let mut sent = (**book).clone();
     sent.downloaded_at = None;
     shelf.merge_books(vec![sent]);
     assert!(!shelf.rows()[0].needs_push());

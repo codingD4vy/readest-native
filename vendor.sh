@@ -31,4 +31,8 @@ mkdir vendor/gpui-mobile; for f in src Cargo.toml README.md LICENSE-AGPL; do cp 
 curl -sSfL https://static.crates.io/crates/vello_common/vello_common-0.4.0.crate -o "$T/vello.crate"
 echo "6d9447018538224861c1bd825471dcc67ffa973c97de666bf6296b72dbb2f166  $T/vello.crate" | sha256sum -c --quiet -
 tar xzf "$T/vello.crate" -C "$T"; mkdir vendor/vello_common; for f in src Cargo.toml README.md LICENSE-APACHE LICENSE-MIT; do cp -R "$T/vello_common-0.4.0/$f" vendor/vello_common/; done
-for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+# What shapes the text of the screens: it read every font file there is for each weight of a font that was new.
+curl -sSfL https://static.crates.io/crates/cosmic-text/cosmic-text-0.19.0.crate -o "$T/cosmic.crate"
+echo "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73  $T/cosmic.crate" | sha256sum -c --quiet -
+tar xzf "$T/cosmic.crate" -C "$T"; mkdir vendor/cosmic-text; for f in src Cargo.toml README.md LICENSE-APACHE LICENSE-MIT; do cp -R "$T/cosmic-text-0.19.0/$f" vendor/cosmic-text/; done
+for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

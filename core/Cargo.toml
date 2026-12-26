@@ -6,6 +6,10 @@ license = "AGPL-3.0-only"
 publish = false
 description = "Opens, lays out, paints and annotates EPUBs and PDFs with no browser, and syncs with Readest. No UI: the desktop and Android apps share it."
 
+[features]
+# Says which thread waits for which: see ../desktop/src/sweep.rs.
+profiler = []
+
 [dependencies]
 minijinja = { version = "2", default-features = false, features = ["builtins", "macros", "serde"] }
 blitz-dom = { path = "../vendor/blitz/packages/blitz-dom", default-features = false, features = ["floats", "svg", "woff", "system-fonts", "parallel-construct"] }
@@ -35,7 +39,7 @@ rayon = "1"
 regex = "1"
 fancy-regex = "0.14"
 roxmltree = "0.21"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "pcm", "wav"] }
 unicode-normalization = "0.1"

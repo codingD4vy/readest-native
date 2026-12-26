@@ -270,7 +270,7 @@ impl Readest {
                 let above = {
                     let library = lock(&self.library);
                     let open = Some((&*carry.on, parent)).filter(|_| !parent.is_empty());
-                    shelf::sections(library.books(), &self.settings, "", open, &self.shelf.pace).into_iter().find(|s| s.shelf.id == carry.on)
+                    shelf::sections(library.on_shelf(), &self.settings, "", open, &self.shelf.pace).into_iter().find(|s| s.shelf.id == carry.on)
                 };
                 let to = bookshelves::moved_up(item, &open, &folders);
                 self.set(|s| bookshelves::reorder_moved_up(s, section, above.as_ref().map_or(&[], |a| &a.items), &open, item, to.as_deref(), &folders));

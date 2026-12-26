@@ -76,6 +76,6 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## For developers
 
-`READEST_NATIVE_TIMES=1` prints how long the shelf and each page took to be drawn; `READEST_NATIVE_HOME` moves the library. `cargo run -p readest-core --example screen -- BOOK OUT.png` paints a screen of a book to a file.
+`READEST_NATIVE_TIMES=1` prints how long the shelf and each page took to be drawn; `READEST_NATIVE_HOME` moves the library. With `--features profiler`, `READEST_NATIVE_DRIVE=FILE` does what the lines of a file say and prints how long each held the window up; `desktop/sweep` has such files, and `home.py`, which makes a library of 3,000 books for them. `cargo run -p readest-core --example screen -- BOOK OUT.png` paints a screen of a book to a file.
 
 AGPL-3.0, as Readest. The fonts are under the Open Font License and, Roboto Slab, the Apache License (`core/fonts/OFL.txt`), the background pictures are Readest's, the icons under the licenses in `desktop/assets/icons/README.md`.

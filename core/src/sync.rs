@@ -565,7 +565,7 @@ impl Worker {
         if self.cloud.account().is_none() {
             return Ok(());
         }
-        let unsynced: Vec<Book> = lock(&self.library).rows().iter().filter(|b| b.unsynced).cloned().collect();
+        let unsynced: Vec<Book> = lock(&self.library).rows().iter().filter(|b| b.unsynced).map(|b| (**b).clone()).collect();
         for book in unsynced {
             self.book(&book)?;
         }
@@ -574,14 +574,11 @@ impl Worker {
         let books: Vec<Book> = lock(&self.library).rows().iter()
             .filter(|_| books_too)
             .filter(|b| b.needs_push() && !self.open.iter().any(|o| o.hash == b.hash))
-            .cloned().collect();
+            .map(|b| (**b).clone()).collect();
         if !books.is_empty() {
             let kept = self.cloud.push_books(&books)?;
             let mut library = lock(&self.library);
-            for book in &books {
-                let sent = book.changed_at();
-                library.update(&book.hash, |b| b.synced = sent);
-            }
+            library.sent(&books);
             library.merge_books(kept);
         }
         if lock(&self.library).settings().sync_stats {

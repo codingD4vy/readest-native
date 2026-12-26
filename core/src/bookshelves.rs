@@ -407,6 +407,9 @@ fn read(book: &Book, field: &str, kind: &str) -> Has {
 }
 
 fn folded(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     text.nfkc().flat_map(char::to_lowercase).collect()
 }
 
@@ -629,11 +632,11 @@ pub struct Found {
     pub matching: usize,
 }
 
-/// Shares the books out. What is found is by shelf, in the order given.
+/// Shares the books out. What is found is by shelf, in the order given; nothing for one that is off.
 pub fn share(books: &[Arc<Book>], shelves: &[Definition]) -> Vec<Found> {
     let today = jiff::Timestamp::from_millisecond(now() as i64).unwrap_or_default().to_zoned(TimeZone::UTC).date();
     let matches: Vec<Vec<Arc<Book>>> = shelves.iter()
-        .map(|d| if d.problem().is_some() { Vec::new() } else { books.iter().filter(|b| d.filters.hold(b, today)).cloned().collect() })
+        .map(|d| if !d.enabled || d.problem().is_some() { Vec::new() } else { books.iter().filter(|b| d.filters.hold(b, today)).cloned().collect() })
         .collect();
     let mut owners: HashMap<&str, usize> = HashMap::new();
     for (i, d) in shelves.iter().enumerate().filter(|(_, d)| d.enabled && d.exclusive) {
@@ -834,6 +837,7 @@ pub fn suggestions<'a>(books: impl Iterator<Item = &'a Book>, field: &str) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shelf::tests::shared;
     use crate::shelf::{Pace, sections};
 
     fn book(title: &str, status: &str, progress: Option<(f64, f64)>, tags: &[&str], updated_at: u64) -> Book {
@@ -860,10 +864,10 @@ mod tests {
             book("Solaris", "", None, &["scifi"], 1000),
         ];
         let mut s = Settings { library_group_by: "none".into(), ..Settings::default() };
-        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new())), ["-: Dune Emma Solaris"]);
+        assert_eq!(show(&sections(shared(&books).iter(), &s, "", None, &Pace::new())), ["-: Dune Emma Solaris"]);
         let recent = Definition { enabled: true, ..defaults(&s)[0].clone() };
         save(&mut s.replicas, &recent, false);
-        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new())), ["Recently read: Dune", "-: Dune Emma Solaris"]);
+        assert_eq!(show(&sections(shared(&books).iter(), &s, "", None, &Pace::new())), ["Recently read: Dune", "-: Dune Emma Solaris"]);
 
         // One of the reader's own, second; its books are nowhere else but on shelves that take them.
         let id = add(&mut s);
@@ -873,14 +877,14 @@ mod tests {
         mine.filters.children = vec![rule("tags", "contains", json!("SCIFI"))];
         mine.exclusive = true;
         save(&mut s.replicas, &mine, false);
-        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new())), ["Recently read: Dune", "Space: Dune Solaris", "-: Emma"]);
+        assert_eq!(show(&sections(shared(&books).iter(), &s, "", None, &Pace::new())), ["Recently read: Dune", "Space: Dune Solaris", "-: Emma"]);
 
         // Finished books go to the shelf of that name first of all.
         let finished = Definition { enabled: true, ..defaults(&s)[4].clone() };
         save(&mut s.replicas, &finished, false);
         mine.filters = Filters { children: vec![rule("tags", "contains", json!("loved"))], ..Filters::new("any") };
         save(&mut s.replicas, &mine, false);
-        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new())), ["Recently read: Dune", "Space: Dune", "-: Solaris", "Finished books: Emma"]);
+        assert_eq!(show(&sections(shared(&books).iter(), &s, "", None, &Pace::new())), ["Recently read: Dune", "Space: Dune", "-: Solaris", "Finished books: Emma"]);
 
         // Its own sorting and grouping.
         (mine.exclusive, mine.use_global_grouping, mine.group_by) = (false, Some(false), Some("tag".into()));
@@ -891,11 +895,11 @@ mod tests {
         r.unit = Some("months".into());
         mine.include_exclusive_books = true;
         save(&mut s.replicas, &mine, false);
-        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new()))[1], "Space: Loved(2) SciFi(1)");
-        assert_eq!(show(&sections(books.iter(), &s, "", Some((&id, "Loved")), &Pace::new())), ["Space: Dune Emma"]);
+        assert_eq!(show(&sections(shared(&books).iter(), &s, "", None, &Pace::new()))[1], "Space: Loved(2) SciFi(1)");
+        assert_eq!(show(&sections(shared(&books).iter(), &s, "", Some((&id, "Loved")), &Pace::new())), ["Space: Dune Emma"]);
 
         put(&mut s, &id, 0);
-        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new()))[0], "Space: Loved(2) SciFi(1)");
+        assert_eq!(show(&sections(shared(&books).iter(), &s, "", None, &Pace::new()))[0], "Space: Loved(2) SciFi(1)");
         put(&mut s, &id, 4);
         assert_eq!(shelves(&s).iter().map(|s| s.definition.title().to_owned()).collect::<Vec<_>>(), ["Recently read", "Audiobooks", "Podcasts", "Default", "Space", "Finished books"]);
         delete(&mut s.replicas, &id);
@@ -930,13 +934,13 @@ mod tests {
             row(&row_id(order), "itemOrder", &json!({ "shelfId": id, "scope": "none:", "chunk": 0, "chunks": 1, "ids": ["b:C", "b:A"], "orderedAt": 50 })),
         ]);
         let books = [book("A", "", None, &[], 9), book("B", "", None, &[], 60), book("C", "", None, &[], 3)];
-        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new()))[0], "Mine: B C A");
+        assert_eq!(show(&sections(shared(&books).iter(), &s, "", None, &Pace::new()))[0], "Mine: B C A");
         let mut mine = shelves(&s).iter().find(|s| s.definition.id == id).unwrap().definition.clone();
         mine.enabled = true;
         save(&mut s.replicas, &mine, true);
         assert!(shelves(&s).iter().any(|s| s.by_hand));
         save(&mut s.replicas, &mine, false);
-        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new()))[0], "Mine: B A C");
+        assert_eq!(show(&sections(shared(&books).iter(), &s, "", None, &Pace::new()))[0], "Mine: B A C");
     }
 
     #[test]
@@ -944,7 +948,7 @@ mod tests {
         let mut books: Vec<Book> = ["A", "B", "C", "D"].iter().enumerate().map(|(i, t)| book(t, "", None, &[], 100 - i as u64)).collect();
         books[3].group_name = Some("Math".into());
         let mut s = Settings { library_sort_custom: true, ..Settings::default() };
-        let one = |books: &[Book], s: &Settings, open: &str| sections(books.iter(), s, "", Some(open).filter(|o| !o.is_empty()).map(|o| (DEFAULT, o)), &Pace::new()).into_iter().find(|s| s.shelf.id == DEFAULT).unwrap();
+        let one = |books: &[Book], s: &Settings, open: &str| sections(shared(&books).iter(), s, "", Some(open).filter(|o| !o.is_empty()).map(|o| (DEFAULT, o)), &Pace::new()).into_iter().find(|s| s.shelf.id == DEFAULT).unwrap();
         let shown = |books: &[Book], s: &Settings, open: &str| show(&[one(books, s, open)]).remove(0);
         assert_eq!(shown(&books, &s, ""), "-: A B C Math(1)");
         let math = format!("g:{}", group_id("Math"));

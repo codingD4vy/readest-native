@@ -69,7 +69,7 @@ impl Readest {
                 let _ = this.update(cx, |this, _| this.media_key(key));
             }
         });
-        let cover = self.shelf.covers.get(&r.book.hash).map(|p| if cfg!(windows) { format!("file://{}", p.display()) } else if cfg!(target_os = "android") { p.display().to_string() } else { file_url(p) });
+        let cover = self.shelf.covers.get(&r.book.hash).map(|p| if cfg!(windows) { format!("file://{}", p.display()) } else if cfg!(target_os = "android") { p.display().to_string() } else { file_url(&p) });
         Some(Media {
             of: cx.entity_id(), controls, title: r.book.title.clone(), artist: r.book.author.clone(), album: r.book.title.clone(), cover, label: None,
             line: usize::MAX, seconds: 0., playing: false, _keys: keys,

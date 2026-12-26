@@ -161,7 +161,7 @@ fn write_backup(library: &Shared, to: &Path, books: bool, settings: bool, keys: 
             zip.start_file("vocabulary.json", small).map_err(failed)?;
             zip.write_all(&serde_json::to_vec(&words).unwrap_or_default()).map_err(text)?;
         }
-        let live: Vec<&Book> = rows.iter().filter(|b| b.deleted_at.is_none()).collect();
+        let live: Vec<&Book> = rows.iter().map(|b| &**b).filter(|b| b.deleted_at.is_none()).collect();
         let files: Vec<(PathBuf, String)> = live.iter().flat_map(|b| {
             let library = lock(library);
             let name = format!("{}.{}", safe_name(b.source_title.as_deref().unwrap_or(&b.title)), formats::ending(&b.format));

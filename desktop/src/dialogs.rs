@@ -175,7 +175,7 @@ impl Readest {
                 Err(e) => self.say(e, true, cx),
             }
         }
-        self.shelf.changed(&self.library, cx);
+        self.shelf.changed(&self.library);
         self.pick_mode(false);
     }
 

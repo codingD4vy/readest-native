@@ -9,7 +9,7 @@ use crate::{
     carry::{Carry, Places},
     motion::{EASE, Fade, Glide},
     theme::{self, Theme},
-    stream::{Look, On, cover_in, edge, spine},
+    stream::{Look, On, Row, cover_in, edge, spine},
     ui::{self, Fades, Raised, Scroll, icon, item, rule},
 };
 use gpui::{
@@ -25,6 +25,7 @@ use readest_core::{
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -74,7 +75,11 @@ pub struct Shelf {
     pub stale: bool,
     /// The books picked, in select mode.
     pub picked: Option<HashSet<String>>,
-    pub covers: HashMap<String, PathBuf>,
+    pub covers: Covers,
+    /// The rows of these sections, for as many columns of this width in a window of this one.
+    rows: std::cell::RefCell<Option<KeptRows>>,
+    /// How wide each letter is in the font of titles, for a size of 1.
+    letters: std::cell::OnceCell<[f32; 128]>,
     /// How high they are by their width.
     shapes: std::cell::RefCell<HashMap<PathBuf, f32>>,
     count: usize,
@@ -97,6 +102,35 @@ pub struct Shelf {
     lines: std::cell::RefCell<HashMap<(String, u32, u32), usize>>,
 }
 
+type KeptRows = (Arc<Vec<Section>>, (usize, u32, u32, bool), Rc<Vec<Row>>);
+
+/// Which books have a cover, looked for when each is first shown: a library can have thousands.
+#[derive(Default)]
+pub struct Covers {
+    library: PathBuf,
+    known: std::cell::RefCell<HashMap<String, Option<PathBuf>>>,
+}
+
+impl Covers {
+    pub fn get(&self, hash: &str) -> Option<PathBuf> {
+        if let Some(known) = self.known.borrow().get(hash) {
+            return known.clone();
+        }
+        let path = Some(readest_core::library::cover_path(&self.library, hash)).filter(|p| p.exists());
+        self.known.borrow_mut().insert(hash.to_owned(), path.clone());
+        path
+    }
+
+    /// Those that weren't there may have come.
+    pub fn look_again(&mut self) {
+        self.known.get_mut().retain(|_, path| path.is_some());
+    }
+}
+
+fn title_font() -> gpui::Font {
+    gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font("Inter") }
+}
+
 /// What a book's progress is shown as.
 pub fn percent(book: &Book) -> Option<String> {
     let (_, of) = book.progress.filter(|p| p.1 > 0.)?;
@@ -109,7 +143,7 @@ impl Shelf {
         cx.subscribe_in(&search, window, |this, _, typed: &Typed, window, cx| this.typed_for_books(typed, window, cx))
         .detach();
         Self {
-            search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: HashMap::new(), shapes: Default::default(), count: 0, shown: 0,
+            search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: Covers::default(), rows: Default::default(), letters: Default::default(), shapes: Default::default(), count: 0, shown: 0,
             scroll: ScrollHandle::new(), at: Default::default(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
             pace: Default::default(), timed: false, sorting: None, carry: None, places: Default::default(),
         }
@@ -135,19 +169,12 @@ impl Shelf {
     }
 
     /// Books came, went or changed. A cover may be new.
-    pub fn changed(&mut self, library: &Shared, cx: &mut App) {
+    pub fn changed(&mut self, library: &Shared) {
         self.stale = true;
         let library = lock(library);
         self.count = library.books().count();
-        for book in library.books() {
-            let path = library.cover_path(&book.hash);
-            if !self.covers.contains_key(&book.hash) && path.exists() {
-                // It may have been looked for before it was there.
-                crate::covers::forget(&path, cx);
-                self.shapes.borrow_mut().remove(&path);
-                self.covers.insert(book.hash.clone(), path);
-            }
-        }
+        self.covers.library = library.dir().to_owned();
+        self.covers.look_again();
     }
 
     /// A cover came, or another one than there was.
@@ -155,15 +182,12 @@ impl Shelf {
         let path = lock(library).cover_path(&hash);
         self.shapes.borrow_mut().remove(&path);
         crate::covers::forget(&path, cx);
-        self.covers.insert(hash, path);
+        self.covers.known.get_mut().insert(hash, Some(path));
+        *self.rows.get_mut() = None;
     }
 
     pub fn shown_books(&self) -> Vec<String> {
-        let of = |i: &Item| match i {
-            Item::Book(b) => vec![b.hash.clone()],
-            Item::Group { books, .. } => hashes(books),
-        };
-        let mut all: Vec<_> = self.items().flat_map(of).collect();
+        let mut all: Vec<_> = self.items().flat_map(|i| hashes(i.books())).collect();
         all.sort();
         all.dedup();
         all
@@ -241,7 +265,7 @@ impl Shelf {
         let query = if self.all.on { "" } else { self.search.read(cx).text() };
         self.sections = Arc::new(loop {
             let open = self.open.as_ref().map(|o| (&*o.shelf, &*o.name));
-            let sections = shelf::sections(library.books(), settings, query, open, &self.pace);
+            let sections = shelf::sections(library.on_shelf(), settings, query, open, &self.pace);
             if !sections.is_empty() || self.open.is_none() || !query.is_empty() {
                 break sections;
             }
@@ -249,7 +273,7 @@ impl Shelf {
             self.leave();
         });
         self.stale = false;
-        self.shown = self.shown_books().len();
+        self.shown = self.items().flat_map(Item::books).map(|b| &*b.hash).collect::<HashSet<_>>().len();
         for s in self.sections.iter() {
             self.along.entry(s.shelf.id.clone()).or_default();
         }
@@ -371,7 +395,7 @@ impl Readest {
         window.on_next_frame(|_, _| crate::times::shown());
         let t = self.theme;
         let (high, cell, columns) = self.cells(window);
-        let rows = self.rows(&self.shelf.sections, (cell, columns), true, window);
+        let rows = self.shelf_rows((cell, columns), window);
         let scroll = self.shelf.scroll.clone();
         let empty = self.shelf.count == 0;
         let texts = self.searches_books();
@@ -1158,7 +1182,7 @@ impl Readest {
     /// Its picture, or what stands for it.
     pub fn face(&self, book: &Book, (width, high): (f32, f32), round: f32, look: Look) -> AnyElement {
         let instead = fallback(book, width, (look.hide || look.plain).then_some(self.theme), &self.theme);
-        let Some(path) = self.shelf.covers.get(&book.hash).filter(|_| !look.hide).cloned() else { return instead.draw() };
+        let Some(path) = self.shelf.covers.get(&book.hash).filter(|_| !look.hide) else { return instead.draw() };
         crate::covers::picture(&path, width, high).size_full().rounded(px(round)).object_fit(ObjectFit::Cover).with_fallback(move || instead.clone().draw()).into_any_element()
     }
 
@@ -1166,7 +1190,7 @@ impl Readest {
     // ponytail: the pictures' sizes are read as they are first needed, about 20 µs each; on a thread of its own for libraries of many thousands
     fn shape(&self, book: &Book, look: Look) -> Option<f32> {
         let path = self.shelf.covers.get(&book.hash).filter(|_| !look.hide)?;
-        Some(*self.shelf.shapes.borrow_mut().entry(path.clone()).or_insert_with(|| {
+        Some(*self.shelf.shapes.borrow_mut().entry(path.clone()).or_insert_with(move || {
             image::image_dimensions(path).ok().filter(|s| s.0 > 0 && s.1 > 0).map_or(COVER, |(w, h)| h as f32 / w as f32)
         }))
     }
@@ -1178,7 +1202,8 @@ impl Readest {
 
     /// How large its picture is in a place for it: all of that, or as much as it takes to be seen whole.
     fn picture_in(&self, book: &Book, (wide, high): (f32, f32), look: Look) -> (f32, f32) {
-        match self.shape(book, look).filter(|_| look.fit && !look.own) {
+        // Its file is only read where that counts.
+        match (look.fit && !look.own).then(|| self.shape(book, look)).flatten() {
             Some(shape) if wide * shape > high => (high / shape, high),
             Some(shape) => (wide, wide * shape),
             None => (wide, high),
@@ -1195,7 +1220,7 @@ impl Readest {
         let round = if width < 40. || look.inside { 2. } else { 4. };
         let radius = px(round);
         let moving = self.transfers.iter().find(|t| t.hash == book.hash && t.done < 1. && t.failed.is_none() && !look.inside).map(|t| t.done);
-        let has_one = !look.hide && self.shelf.covers.contains_key(&book.hash);
+        let has_one = !look.hide && self.shelf.covers.get(&book.hash).is_some();
         let picture = self.picture_in(book, place, look);
         // On a grid all that belongs to a cover is on its picture; elsewhere that has a place of the same size as the others'.
         let (whole, loose) = (look.fit && has_one, look.row || look.inside);
@@ -1256,16 +1281,60 @@ impl Readest {
             .into_any_element()
     }
 
-    /// How many lines a title takes.
-    pub fn lines_of(&self, title: &str, letters: f32, width: f32, window: &Window) -> usize {
+    /// The rows of the shelf, which stay the same while it is scrolled.
+    pub fn shelf_rows(&self, (cell, columns): (f32, usize), window: &Window) -> Rc<Vec<Row>> {
+        let of = (columns, cell.to_bits(), ui::wide().to_bits(), self.steps());
+        if let Some((sections, by, rows)) = &*self.shelf.rows.borrow() && Arc::ptr_eq(sections, &self.shelf.sections) && *by == of {
+            return rows.clone();
+        }
+        let rows = Rc::new(self.rows(&self.shelf.sections, (cell, columns), true, window));
+        *self.shelf.rows.borrow_mut() = Some((self.shelf.sections.clone(), of, rows.clone()));
+        rows
+    }
+
+    /// How many lines a title takes, but no more than `most`.
+    pub fn lines_of(&self, title: &str, letters: f32, width: f32, most: usize, window: &Window) -> usize {
+        self.lines_by_letters(title, letters, width, window).unwrap_or_else(|| self.lines_shaped(title, letters, width, window)).min(most)
+    }
+
+    /// As how wide its letters are has it, if that leaves no doubt: shaping takes a while for thousands of titles, and
+    /// kerning changes the width by no more than a hundredth or two.
+    pub fn lines_by_letters(&self, title: &str, letters: f32, width: f32, window: &Window) -> Option<usize> {
+        // Words are cut at their spaces here, so one with a dash or a slash may be cut elsewhere.
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b" .,:;'!?()".contains(&b);
+        if !title.bytes().all(plain) {
+            return None;
+        }
+        let each = self.shelf.letters.get_or_init(|| {
+            let font = window.text_system().resolve_font(&title_font());
+            std::array::from_fn(|c| window.text_system().advance(font, px(100.), c as u8 as char).map_or(0., |a| f32::from(a.width) / 100.))
+        });
+        // How many there are if every letter were a bit wider than that, or narrower.
+        let lines = |by: f32| {
+            let wide = |word: &str| word.bytes().map(|b| each[b as usize]).sum::<f32>() * letters * by;
+            let (mut lines, mut at) = (1, 0f32);
+            for word in title.trim_end().split(' ').map(wide) {
+                if word > width {
+                    return None;
+                }
+                if at > 0. && at + word > width {
+                    (lines, at) = (lines + 1, 0.);
+                }
+                at += word + each[b' ' as usize] * letters * by;
+            }
+            Some(lines)
+        };
+        lines(1.03).filter(|many| lines(0.97) == Some(*many))
+    }
+
+    pub fn lines_shaped(&self, title: &str, letters: f32, width: f32, window: &Window) -> usize {
         let key = (title.to_owned(), letters as u32, width as u32);
         if let Some(known) = self.shelf.lines.borrow().get(&key) {
             return *known;
         }
-        let text = SharedString::from(title.replace(['\n', '\r'], " "));
-        let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font("Inter") };
-        let run = gpui::TextRun { len: text.len(), font, color: self.theme.text, background_color: None, underline: None, strikethrough: None };
-        let lines = window.text_system().shape_text(text, px(letters), &[run], Some(px(width)), None).map_or(1, |l| l.iter().map(|l| l.wrap_boundaries().len() + 1).sum());
+        let title = SharedString::from(title.replace(['\n', '\r'], " "));
+        let run = gpui::TextRun { len: title.len(), font: title_font(), color: self.theme.text, background_color: None, underline: None, strikethrough: None };
+        let lines = window.text_system().shape_text(title, px(letters), &[run], Some(px(width)), None).map_or(1, |l| l.iter().map(|l| l.wrap_boundaries().len() + 1).sum());
         self.shelf.lines.borrow_mut().insert(key, lines);
         lines
     }

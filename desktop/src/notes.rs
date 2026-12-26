@@ -215,9 +215,10 @@ impl Readest {
             true => n.page.unwrap_or(0.) <= r.page.as_ref().map_or(0., |p| p.number as f64),
             false => !r.place.is_empty() && cfi::compare(&n.cfi, &r.place).is_le(),
         };
-        let mut notes = lines.iter().enumerate().filter_map(|(k, l)| if let Line::Note(i) = l { Some((k, &r.notes[*i])) } else { None }).filter(|n| r.fixed || !n.1.cfi.is_empty());
-        let first = notes.clone().next()?.0;
-        Some(notes.rfind(|n| before(n.1)).map_or(first, |n| n.0))
+        let notes: Vec<_> = lines.iter().enumerate().filter_map(|(k, l)| if let Line::Note(i) = l { Some((k, &r.notes[*i])) } else { None }).filter(|n| r.fixed || !n.1.cfi.is_empty()).collect();
+        // They are in the book's order.
+        let after = notes.partition_point(|n| before(n.1));
+        Some(notes.get(after.saturating_sub(1))?.0)
     }
 
     /// The list of a tab, with what is above it.

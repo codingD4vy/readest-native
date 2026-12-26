@@ -26,6 +26,7 @@ taffy = { path = "vendor/taffy" }
 parley = { path = "vendor/parley" }
 gpui = { path = "vendor/gpui" }
 vello_common = { path = "vendor/vello_common" }
+cosmic-text = { path = "vendor/cosmic-text" }
 
 [patch."https://github.com/itsbalamurali/gpui-mobile"]
 gpui-mobile = { path = "vendor/gpui-mobile" }

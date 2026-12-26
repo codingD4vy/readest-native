@@ -1,0 +1,92 @@
+# The shelf of home.py's library, in a window of 1280 x 800
+wait 1500
+wheel 640 400 120 150
+wheel 640 400 -120 150
+move 100 100 1200 700 100
+menu view
+close
+menu app
+close
+menu import
+close
+click 300 22
+type the
+press backspace 3
+press escape
+set libraryViewMode list
+wheel 640 400 120 100
+wheel 640 400 -120 100
+set libraryViewMode grid
+set libraryGroupBy author
+wheel 640 400 120 100
+set libraryGroupBy series
+set libraryGroupBy tag
+set libraryGroupBy none
+set librarySortBy title
+set librarySortBy author
+set libraryGroupBy group
+set librarySortBy updated
+size 1000 700
+size 700 700
+size 420 800
+size 1280 800
+about
+close
+transfers
+close
+backup
+close
+cache
+close
+pin
+close
+bookshelves
+close
+catalogs
+close
+signin
+close
+sync
+close
+tags
+close
+groups
+close
+status
+close
+delete
+close
+details
+close
+palette
+type sett
+press backspace 4
+close
+shortcuts
+close
+settings Font
+settings Layout
+settings Theme
+settings Behavior
+settings Language
+settings TTS
+settings Integrations
+settings Custom
+settings fonts
+settings voices
+settings dictionaries
+settings shortcuts
+settings toolbar
+close
+stats
+wheel 640 500 120 60
+close
+vocabulary
+wheel 400 500 120 100
+click 400 400
+click 500 132
+type wor
+press backspace 3
+click 330 224
+click 420 224
+close

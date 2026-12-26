@@ -13,7 +13,7 @@ use readest_core::{
     library::lock,
     vocabulary::{self, Entry, Filter, Occurrence, SORTS, Source, State, found_in},
 };
-use std::{ops::Range, rc::Rc};
+use std::ops::Range;
 
 /// How wide the box is, and from which width of it on a word stands beside the list.
 const WIDE: f32 = 760.;
@@ -23,7 +23,7 @@ const STATES: [(Option<State>, &str); 4] = [(None, "All"), (Some(State::None), "
 /// What is shown of them, by what was asked for and how the words were then.
 struct Listed {
     by: (u64, Filter, String),
-    words: Vec<Rc<Entry>>,
+    words: Vec<String>,
     /// How many there are of each state, whichever is chosen.
     counts: [usize; 4],
     /// The languages, by their names, with how many words each has.
@@ -178,16 +178,21 @@ impl Readest {
             return;
         }
         let all = words.all();
-        let here = || all.values().filter(|e| e.is_here());
-        let mut langs: Vec<(String, SharedString, usize)> = Vec::new();
-        for e in here() {
-            match langs.iter_mut().find(|l| l.0 == e.lang) {
-                Some(l) => l.2 += 1,
-                None => langs.push((e.lang.clone(), lang_name(&e.lang), 1)),
+        // These stay as they are while the reader only looks for something.
+        let (langs, books) = match v.listed.take() {
+            Some(l) if l.by.0 == by.0 => (l.langs, l.books),
+            _ => {
+                let mut langs: Vec<(String, SharedString, usize)> = Vec::new();
+                for e in all.values().filter(|e| e.is_here()) {
+                    match langs.iter_mut().find(|l| l.0 == e.lang) {
+                        Some(l) => l.2 += 1,
+                        None => langs.push((e.lang.clone(), lang_name(&e.lang), 1)),
+                    }
+                }
+                langs.sort_by(|a, b| a.1.cmp(&b.1));
+                (langs, vocabulary::books(all.values()))
             }
-        }
-        langs.sort_by(|a, b| a.1.cmp(&b.1));
-        let books = vocabulary::books(all.values());
+        };
         // What was chosen may be gone: with its last word, or as another edition's.
         if !v.filter.lang.is_empty() && !langs.iter().any(|l| l.0 == v.filter.lang) {
             v.filter.lang.clear();
@@ -198,7 +203,7 @@ impl Readest {
         }
         let every = vocabulary::filter(all.values(), &Filter { state: None, ..v.filter.clone() }, &v.sort);
         let counts = STATES.map(|(s, _)| every.iter().filter(|e| s.is_none_or(|s| s == e.state)).count());
-        let shown = every.into_iter().filter(|e| v.filter.state.is_none_or(|s| s == e.state)).map(|e| Rc::new(e.clone())).collect();
+        let shown = every.into_iter().filter(|e| v.filter.state.is_none_or(|s| s == e.state)).map(|e| e.id.clone()).collect();
         let any = !langs.is_empty();
         v.listed = Some(Listed { by: (words.version, v.filter.clone(), v.sort.clone()), words: shown, counts, langs, books, any });
         cx.notify();
@@ -327,7 +332,10 @@ impl Readest {
             return self.say("Export to Anki is a Premium feature of Readest.", true, cx);
         }
         let Some(l) = self.vocabulary.as_ref().and_then(|v| v.listed.as_ref()) else { return };
-        let all: Vec<&Entry> = l.words.iter().map(|w| &**w).collect();
+        let words = lock(&self.library).words.clone();
+        let mut words = lock(&words);
+        let kept = words.all();
+        let all: Vec<&Entry> = l.words.iter().filter_map(|id| kept.get(id)).collect();
         let (name, text) = if anki { ("readest-vocabulary-anki.txt", vocabulary::to_anki(&all)) } else { ("readest-vocabulary.csv", vocabulary::to_csv(&all)) };
         let to = crate::device::save_path(cx, dirs::download_dir(), name);
         cx.spawn(async move |this, cx| {
@@ -420,8 +428,11 @@ impl Readest {
                 let t = this.theme;
                 let Some(l) = this.vocabulary.as_ref().and_then(|v| v.listed.as_ref()) else { return Vec::new() };
                 let chosen = this.vocabulary.as_ref().and_then(|v| v.chosen.clone());
+                let words = lock(&this.library).words.clone();
+                let mut words = lock(&words);
+                let kept = words.all();
                 range.filter_map(|i| {
-                    let e = l.words.get(i)?.clone();
+                    let e = kept.get(l.words.get(i)?)?;
                     let (id, on) = (e.id.clone(), chosen.as_ref() == Some(&e.id));
                     let tag = (e.state != State::None).then(|| {
                         let learns = e.state == State::Learning;

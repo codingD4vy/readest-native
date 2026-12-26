@@ -316,9 +316,10 @@ impl Side {
     /// The notes in the book's order: which of the reader's each is.
     pub fn in_order(r: &Reader) -> Vec<usize> {
         let mut order: Vec<usize> = (0..r.notes.len()).collect();
-        order.sort_by(|&a, &b| match (&r.notes[a], &r.notes[b]) {
-            (a, b) if !r.fixed && !a.cfi.is_empty() && !b.cfi.is_empty() => cfi::compare(&a.cfi, &b.cfi),
-            (a, b) => a.page.unwrap_or(0.).total_cmp(&b.page.unwrap_or(0.)),
+        let ends: Vec<_> = r.notes.iter().map(|n| (!r.fixed && !n.cfi.is_empty()).then(|| cfi::Ends::of(&n.cfi))).collect();
+        order.sort_by(|&a, &b| match (&ends[a], &ends[b]) {
+            (Some(a), Some(b)) => a.compare(b),
+            _ => r.notes[a].page.unwrap_or(0.).total_cmp(&r.notes[b].page.unwrap_or(0.)),
         });
         order
     }

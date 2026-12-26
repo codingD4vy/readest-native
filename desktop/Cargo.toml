@@ -6,6 +6,10 @@ license = "AGPL-3.0-only"
 publish = false
 description = "Readest's native desktop app for Windows and Linux"
 
+[features]
+# To measure what everything costs: see src/sweep.rs.
+profiler = ["gpui/profiler", "readest-core/profiler"]
+
 [dependencies]
 readest-core = { path = "../core" }
 gpui = "0.3"

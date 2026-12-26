@@ -869,7 +869,8 @@ pub(crate) fn fields(settings: &Settings) -> Map<String, Value> {
 /// before the app ends.
 pub struct Library {
     dir: PathBuf,
-    books: Vec<Book>,
+    /// Whoever shows or saves them all shares them with the library.
+    books: Vec<Arc<Book>>,
     settings: Settings,
     open: HashMap<String, Open>,
     writer: Option<(mpsc::Sender<Save>, JoinHandle<()>)>,
@@ -881,21 +882,41 @@ pub struct Library {
 }
 
 enum Save {
-    Books(Vec<Book>),
+    Books(Vec<Arc<Book>>),
     Settings(Settings),
     Config(Open),
     Words,
 }
 
-fn lock_words(words: &Mutex<crate::vocabulary::Words>) -> MutexGuard<'_, crate::vocabulary::Words> {
-    words.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// The library as the app's threads share it.
 pub type Shared = Arc<Mutex<Library>>;
 
+#[cfg(not(feature = "profiler"))]
 pub fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Says who waited for whom.
+#[cfg(feature = "profiler")]
+#[track_caller]
+pub fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    static HELD: Mutex<Vec<(usize, &std::panic::Location<'static>)>> = Mutex::new(Vec::new());
+    let (here, id) = (std::panic::Location::caller(), std::ptr::from_ref(of) as usize);
+    let held = || HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let got = of.try_lock().unwrap_or_else(|_| {
+        let (by, at) = (held().iter().find(|h| h.0 == id).map(|h| h.1), std::time::Instant::now());
+        let got = of.lock().unwrap_or_else(|e| e.into_inner());
+        let ms = at.elapsed().as_secs_f64() * 1000.;
+        if ms > 1. {
+            eprintln!("   {here} waited {ms:.1} ms for {}", by.map_or(String::new(), |b| b.to_string()));
+        }
+        got
+    });
+    let mut all = held();
+    all.retain(|h| h.0 != id);
+    all.push((id, here));
+    drop(all);
+    got
 }
 
 pub fn now() -> u64 {
@@ -955,12 +976,12 @@ impl Library {
                 let saved = books.map_or(Ok(()), |b| store(&books_path, &b))
                     .and(settings.map_or(Ok(()), |s| store(&settings_path, &s)))
                     .and(configs.iter().try_for_each(Open::save))
-                    .and(if said { lock_words(&kept).save() } else { Ok(()) });
+                    .and(if said { crate::vocabulary::save(&kept) } else { Ok(()) });
                 *failure.lock().unwrap() = saved.err();
             }
         });
         let stats = Arc::new(Mutex::new(crate::stats::Stats::at(dir.join("statistics.jsonl"))));
-        Ok(Self { dir, books, settings, open: HashMap::new(), writer: Some((sender, writer)), failed, stats, words })
+        Ok(Self { dir, books: books.into_iter().map(Arc::new).collect(), settings, open: HashMap::new(), writer: Some((sender, writer)), failed, stats, words })
     }
 
     pub fn shared(self) -> Shared {
@@ -997,15 +1018,23 @@ impl Library {
 
     /// Everything on the shelf: books that were deleted are gone from it, but not from `rows`.
     pub fn books(&self) -> impl Iterator<Item = &Book> {
+        self.on_shelf().map(|b| &**b)
+    }
+
+    pub fn on_shelf(&self) -> impl Iterator<Item = &Arc<Book>> {
         self.books.iter().filter(|b| b.deleted_at.is_none())
     }
 
-    pub fn rows(&self) -> &[Book] {
+    pub fn rows(&self) -> &[Arc<Book>] {
         &self.books
     }
 
+    fn row(&mut self, hash: &str) -> Option<&mut Book> {
+        self.books.iter_mut().find(|b| b.hash == hash).map(Arc::make_mut)
+    }
+
     pub fn book(&self, hash: &str) -> Option<&Book> {
-        self.books.iter().find(|b| b.hash == hash)
+        self.books.iter().find(|b| b.hash == hash).map(|b| &**b)
     }
 
     pub fn settings(&self) -> &Settings {
@@ -1200,15 +1229,26 @@ impl Library {
     }
 
     pub fn cover_path(&self, hash: &str) -> PathBuf {
-        self.book_dir(hash).join("cover.jpg")
+        cover_path(&self.dir, hash)
     }
 
     /// Changes a book's row.
     pub fn update(&mut self, hash: &str, change: impl FnOnce(&mut Book)) {
-        if let Some(b) = self.books.iter_mut().find(|b| b.hash == hash) {
+        if let Some(b) = self.row(hash) {
             change(b);
             self.save_books();
         }
+    }
+
+    /// The cloud has these now, as they are here.
+    pub fn sent(&mut self, books: &[Book]) {
+        let sent: HashMap<&str, u64> = books.iter().map(|b| (&*b.hash, b.changed_at())).collect();
+        for book in &mut self.books {
+            if let Some(at) = sent.get(&*book.hash) {
+                Arc::make_mut(book).synced = *at;
+            }
+        }
+        self.save_books();
     }
 
     /// Puts a book `copy_in` copied on the shelf; one that was there stays as it is, but has its file.
@@ -1217,8 +1257,8 @@ impl Library {
     pub fn add(&mut self, mut book: Book) -> Vec<String> {
         let mut left = Vec::new();
         let known = told_apart(&book);
-        let is_same = |b: &&Book| b.hash != book.hash && b.deleted_at.is_none() && b.format == book.format && (b.meta_hash.is_some() && b.meta_hash == book.meta_hash || known.is_some() && told_apart(b) == known);
-        let others: Vec<Book> = self.books.iter().filter(is_same).cloned().collect();
+        let is_same = |b: &&Arc<Book>| b.hash != book.hash && b.deleted_at.is_none() && b.format == book.format && (b.meta_hash.is_some() && b.meta_hash == book.meta_hash || known.is_some() && told_apart(b) == known);
+        let others: Vec<Book> = self.books.iter().filter(is_same).map(|b| (**b).clone()).collect();
         // With a place or notes that can't be read, both stay.
         if !others.is_empty() && self.carry_over(&others, &book.hash).is_ok() {
             if !self.books.iter().any(|b| b.hash == book.hash) {
@@ -1231,7 +1271,7 @@ impl Library {
                 }
             }
         }
-        match self.books.iter_mut().find(|b| b.hash == book.hash) {
+        match self.row(&book.hash) {
             Some(here) => {
                 here.downloaded_at = book.downloaded_at;
                 here.page_count = here.page_count.or(book.page_count);
@@ -1243,7 +1283,7 @@ impl Library {
             }
             None => {
                 book.synced = 0;
-                self.books.push(book);
+                self.books.push(book.into());
             }
         }
         self.save_books();
@@ -1296,18 +1336,18 @@ impl Library {
             row.cover_hash = old.cover_hash.clone();
         }
         row.created_at = new.created_at;
-        self.books.push(row);
+        self.books.push(row.into());
     }
 
     /// Puts a book there to be read, but in no library, as Readest does with a file that is only opened.
     pub fn add_passing(&mut self, mut book: Book) {
         // One that is there stays as it is, in the library or not.
-        if let Some(here) = self.books.iter_mut().find(|b| b.hash == book.hash) {
+        if let Some(here) = self.row(&book.hash) {
             here.downloaded_at = book.downloaded_at;
         } else {
             book.deleted_at = Some(now());
             book.synced = book.changed_at();
-            self.books.push(book);
+            self.books.push(book.into());
         }
         self.save_books();
     }
@@ -1315,10 +1355,10 @@ impl Library {
     /// Takes a book in from a backup, by Readest's rules. Whether it is new here.
     pub(crate) fn put_back(&mut self, mut backup: Book) -> bool {
         backup.unsynced = true;
-        let new = match self.books.iter_mut().find(|b| b.hash == backup.hash) {
+        let new = match self.row(&backup.hash) {
             None => {
                 backup.synced = 0;
-                self.books.push(backup);
+                self.books.push(backup.into());
                 true
             }
             Some(here) => {
@@ -1439,26 +1479,24 @@ impl Library {
     /// Takes in rows from the cloud. Returns the books whose cover is there and not here, or newer.
     pub fn merge_books(&mut self, cloud: Vec<Book>) -> Vec<String> {
         let mut covers = Vec::new();
+        let known: HashMap<String, usize> = self.books.iter().enumerate().map(|(i, b)| (b.hash.clone(), i)).collect();
         for row in cloud {
             if row.hash.is_empty() {
                 continue;
             }
-            let has_cover = self.book_dir(&row.hash).join("cover.jpg").exists();
-            match self.books.iter_mut().find(|b| b.hash == row.hash) {
+            match known.get(&row.hash).map(|&i| Arc::make_mut(&mut self.books[i])) {
                 Some(here) => {
                     let newer = row.cover_updated_at > here.cover_updated_at && row.cover_hash != here.cover_hash;
-                    if row.deleted_at.is_none() && row.uploaded_at.is_some() && (!has_cover || newer) {
+                    if row.deleted_at.is_none() && row.uploaded_at.is_some() && newer {
                         covers.push(row.hash.clone());
                     }
                     *here = here.merged(row);
                 }
                 // One that never was in the cloud can't be read here: it isn't shown, as in Readest.
                 None if row.uploaded_at.is_some() && row.deleted_at.is_none() => {
-                    if !has_cover {
-                        covers.push(row.hash.clone());
-                    }
+                    covers.push(row.hash.clone());
                     let synced = row.changed_at();
-                    self.books.push(Book { synced, downloaded_at: None, unsynced: false, ..row });
+                    self.books.push(Book { synced, downloaded_at: None, unsynced: false, ..row }.into());
                 }
                 None => {}
             }
@@ -1472,6 +1510,11 @@ impl Drop for Library {
     fn drop(&mut self) {
         self.flush();
     }
+}
+
+/// For whoever knows where the library is and doesn't need the rest of it.
+pub fn cover_path(library: &Path, hash: &str) -> PathBuf {
+    book_dir(library, hash).join("cover.jpg")
 }
 
 /// The hash may come from a cloud or a backup: whatever it says, this is a folder in `Books`.
@@ -1637,15 +1680,19 @@ pub(crate) fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 
 /// Through a synced temporary file, so that a crash leaves the old file or the new one.
 pub(crate) fn store(path: &Path, value: &impl Serialize) -> Result<()> {
+    store_text(path, &serde_json::to_vec_pretty(value).map_err(|e| format!("Can't save {}: {e}", path.display()))?)
+}
+
+pub(crate) fn store_text(path: &Path, text: &[u8]) -> Result<()> {
     let part = path.with_extension("part");
     let write = || {
         fs::create_dir_all(path.parent().unwrap_or(path))?;
         let mut file = File::create(&part)?;
-        file.write_all(&serde_json::to_vec_pretty(value)?)?;
+        file.write_all(text)?;
         file.sync_all()?;
         fs::rename(&part, path)
     };
-    write().map_err(|e| format!("Can't save {}: {e}", path.display()))
+    write().map_err(|e: std::io::Error| format!("Can't save {}: {e}", path.display()))
 }
 
 fn thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {

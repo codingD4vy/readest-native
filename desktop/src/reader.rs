@@ -604,7 +604,7 @@ impl Readest {
                     self.focus.focus(window, cx);
                     // There is a shelf in this window, too, for what else to do.
                     if std::mem::take(&mut self.alone) {
-                        self.shelf.changed(&self.library, cx);
+                        self.shelf.changed(&self.library);
                     }
                 }
                 self.say(e, true, cx);

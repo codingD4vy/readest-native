@@ -11,7 +11,7 @@ use crate::{
     theme,
     ui::{self, Raised, icon},
 };
-use gpui::{AnyElement, ClipboardItem, Context, Div, Entity, FontWeight, PathPromptOptions, RenderImage, SharedString, Stateful, Subscription, Window, div, img, prelude::*, px, relative};
+use gpui::{AnyElement, ClipboardItem, Context, Div, Entity, FontWeight, PathPromptOptions, RenderImage, SharedString, Stateful, Subscription, Task, Window, div, img, prelude::*, px, relative};
 use readest_core::{
     cloud::safe_name,
     dictionary::Look,
@@ -24,20 +24,24 @@ use readest_core::{
 use std::{collections::HashMap, sync::Arc};
 
 pub struct Exporting {
-    all: Vec<Group>,
+    all: Arc<Vec<Group>>,
     advanced: bool,
     source: bool,
     template: Entity<Field>,
     _typed: Subscription,
     /// The sentences around the notes, once they were asked for and are there.
-    contexts: Option<HashMap<String, String>>,
+    contexts: Option<Arc<HashMap<String, String>>>,
     reads: bool,
     /// Something was changed since the rest was made.
     stale: bool,
-    /// The file, whether it has anything in it, and how it looks.
+    /// The file, whether it has anything in it, and how it looks: by its first lines, or as pictures.
     out: Arc<str>,
     some: bool,
+    // ponytail: the first thousand; all of a long file would be laid out in every frame.
+    lines: SharedString,
     look: Vec<Arc<RenderImage>>,
+    /// It is being made.
+    works: Option<Task<()>>,
     scale: f32,
 }
 
@@ -103,7 +107,7 @@ impl Readest {
             }
         });
         self.menu = None;
-        self.dialog = Some(Dialog::Export(Box::new(Exporting { all: all.into_iter().map(|(_, g)| g).collect(), advanced: false, source: false, template, _typed, contexts: None, reads: false, stale: true, out: "".into(), some: false, look: Vec::new(), scale: 1. })));
+        self.dialog = Some(Dialog::Export(Box::new(Exporting { works: None, lines: "".into(), all: Arc::new(all.into_iter().map(|(_, g)| g).collect()), advanced: false, source: false, template, _typed, contexts: None, reads: false, stale: true, out: "".into(), some: false, look: Vec::new(), scale: 1. })));
         cx.notify();
     }
 
@@ -144,23 +148,35 @@ impl Readest {
                 let contexts = read.await.unwrap_or_default();
                 let _ = this.update(cx, |this, cx| {
                     if let Some(e) = this.exporting() {
-                        e.contexts = Some(contexts);
+                        e.contexts = Some(contexts.into());
                     }
                     this.exported_anew(cx);
                 });
             })
             .detach();
         }
-        let groups = export.chosen(&e.all);
-        e.some = !groups.is_empty();
-        let config = readest_core::library::lock(&self.library).open_book(&r.book.hash).map(|o| o.config().clone()).unwrap_or_default();
-        e.out = export.render(&r.book, &groups, e.contexts.as_ref().unwrap_or(&HashMap::new()), &config).into();
-        (e.look, e.scale) = (Vec::new(), scale);
-        if !export.is_json() && !export.is_text() && !e.source {
-            let color = |c| crate::color::hex(theme::number(c));
-            let look = Look { width: wide(window).1 - 32., scale, dark: t.dark, text: color(t.text), primary: color(t.primary), size: 0.875 };
-            e.look = look.page(&sheet::markdown(&e.out), &fonts::of(&Settings::default())).parts.into_iter().map(picture).collect();
-        }
+        let color = |c| crate::color::hex(theme::number(c));
+        let look = Look { width: wide(window).1 - 32., scale, dark: t.dark, text: color(t.text), primary: color(t.primary), size: 0.875 };
+        let looks = !export.is_json() && !export.is_text() && !e.source;
+        let (all, book, contexts, library) = (e.all.clone(), r.book.clone(), e.contexts.clone().unwrap_or_default(), self.library.clone());
+        // Of thousands of notes that takes a while.
+        let made = apart(move || {
+            let groups = export.chosen(&all);
+            let config = readest_core::library::lock(&library).open_book(&book.hash).map(|o| o.config().clone()).unwrap_or_default();
+            let out = export.render(&book, &groups, &contexts, &config);
+            let lines = if out.is_empty() { "No content to preview".into() } else { out.lines().take(1000).collect::<Vec<_>>().join("\n") };
+            let look = if looks { look.page(&sheet::markdown(&out), &fonts::of(&Settings::default())).parts.into_iter().map(picture).collect() } else { Vec::new() };
+            (!groups.is_empty(), Arc::<str>::from(out), SharedString::from(lines), look)
+        });
+        e.works = Some(cx.spawn(async move |this, cx| {
+            let Ok((some, out, lines, look)) = made.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(e) = this.exporting() {
+                    (e.some, e.out, e.lines, e.look, e.scale, e.works) = (some, out, lines, look, scale, None);
+                }
+                cx.notify();
+            });
+        }));
     }
 
     pub fn render_export(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -238,9 +254,7 @@ impl Readest {
         let (sheet, height) = (div().id("export-preview").p_4(), f32::from(window.viewport_size().height));
         let sheet = if plain || e.look.is_empty() {
             let mono = json || e.source;
-            // ponytail: a line of its own for each, and the first thousand; all of a long file would be laid out in every frame.
-            let lines = if e.out.is_empty() { "No content to preview" } else { &e.out }.lines().take(1000).map(|l| div().min_h(px(16.)).child(SharedString::from(l.to_owned())));
-            sheet.text_xs().line_height(px(16.)).when(mono, |el| el.font_family(ui::MONO)).children(lines)
+            sheet.text_xs().line_height(px(16.)).when(mono, |el| el.font_family(ui::MONO)).child(e.lines.clone())
         } else {
             sheet.children(e.look.iter().map(|p| img(p.clone()).w(px(i32::from(p.size(0).width) as f32 / e.scale)).h(px(i32::from(p.size(0).height) as f32 / e.scale)).flex_none()))
         };
@@ -255,7 +269,7 @@ impl Readest {
                 })))))
                 .child(ui::scrolls(div().rounded_lg().bg(t.base200).lined(&t).max_h(px(height * 0.4)), sheet)),
         );
-        let ready = e.some && (!export.wants_context() || e.contexts.is_some());
+        let ready = e.some && e.works.is_none() && (!export.wants_context() || e.contexts.is_some());
         let small = |el: Stateful<Div>| el.h_8().px_3();
         let foot = div().mt_4().flex().justify_end().gap_4()
             .child(small(ui::plate("Cancel", t.base100, t.text, &t)).on_click(cx.listener(|this, _, window, cx| {

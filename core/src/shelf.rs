@@ -15,6 +15,15 @@ pub enum Item {
     Group { name: String, label: String, books: Vec<Arc<Book>> },
 }
 
+impl Item {
+    pub fn books(&self) -> &[Arc<Book>] {
+        match self {
+            Item::Book(b) => std::slice::from_ref(b),
+            Item::Group { books, .. } => books,
+        }
+    }
+}
+
 /// What books can be sorted by, in Readest's order, and whether each goes up by itself.
 pub const SORTS: [(&str, &str, bool); 10] = [
     ("title", "Title", true),
@@ -114,17 +123,22 @@ enum Key {
 pub(crate) fn fold(text: &str) -> String {
     let mut out = String::new();
     let mut digits = String::new();
-    for c in text.trim().nfkd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).chain(['\0']) {
+    let mut add = |c: char| {
         if c.is_ascii_digit() {
-            digits.push(c);
-            continue;
+            return digits.push(c);
         }
         if !digits.is_empty() {
             out += &format!("{:0>12}", digits.trim_start_matches('0'));
             digits.clear();
         }
         out.push(c);
+    };
+    let text = text.trim();
+    match text.is_ascii() {
+        true => text.chars().map(|c| c.to_ascii_lowercase()).for_each(&mut add),
+        false => text.nfkd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).for_each(&mut add),
     }
+    add('\0');
     out.pop();
     out
 }
@@ -244,16 +258,36 @@ impl<'a> View<'a> {
     }
 }
 
-fn compare_books(a: &Book, b: &Book, sorts: &[(&str, bool)], pace: &Pace) -> Ordering {
-    let by = |&(by, up): &(&str, bool)| {
-        let order = compare(&key(a, by, pace), &key(b, by, pace), up);
-        if by != "series" || order.is_ne() {
-            return order;
+/// What a book or a group goes by when it is sorted, worked out once.
+struct Keys {
+    all: Vec<Key>,
+    /// Where a book is in its series.
+    place: Option<f64>,
+}
+
+impl Keys {
+    fn of(book: &Book, sorts: &[(&str, bool)], pace: &Pace) -> Self {
+        Self { all: sorts.iter().map(|s| key(book, s.0, pace)).collect(), place: place_in_series(book) }
+    }
+
+    /// `same` tells apart what is equal by its series.
+    fn compare(&self, other: &Self, sorts: &[(&str, bool)], same: impl Fn() -> Ordering) -> Ordering {
+        for (i, &(by, up)) in sorts.iter().enumerate() {
+            let order = compare(&self.all[i], &other.all[i], up);
+            if order.is_ne() {
+                return order;
+            }
+            let order = if by == "series" { same() } else { order };
+            if order.is_ne() {
+                return if up { order } else { order.reverse() };
+            }
         }
-        let order = place_in_series(a).unwrap_or(0.0).total_cmp(&place_in_series(b).unwrap_or(0.0));
-        if up { order } else { order.reverse() }
-    };
-    sorts.iter().map(by).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
+        Ordering::Equal
+    }
+
+    fn compare_books(&self, other: &Self, sorts: &[(&str, bool)]) -> Ordering {
+        self.compare(other, sorts, || self.place.unwrap_or(0.0).total_cmp(&other.place.unwrap_or(0.0)))
+    }
 }
 
 fn group_key(label: &str, books: &[Arc<Book>], by: &str, group_by: &str, pace: &Pace) -> Key {
@@ -339,47 +373,42 @@ fn arrange(books: Vec<Arc<Book>>, view: &View, group: &str) -> Vec<Item> {
     }
 
     let sorts = &view.sorts;
-    let in_group = |a: &Arc<Book>, b: &Arc<Book>| match (group_by, place_in_series(a), place_in_series(b)) {
-        ("series", Some(a), Some(b)) => a.total_cmp(&b),
-        ("series", Some(_), None) => Ordering::Less,
-        ("series", None, Some(_)) => Ordering::Greater,
-        _ => compare_books(a, b, &view.inside, view.pace),
+    let in_group = |books: Vec<Arc<Book>>| -> Vec<Arc<Book>> {
+        let mut all: Vec<_> = books.into_iter().map(|b| (Keys::of(&b, &view.inside, view.pace), b)).collect();
+        all.sort_by(|(a, _), (b, _)| match (group_by, a.place, b.place) {
+            ("series", Some(a), Some(b)) => a.total_cmp(&b),
+            ("series", Some(_), None) => Ordering::Less,
+            ("series", None, Some(_)) => Ordering::Greater,
+            _ => a.compare_books(b, &view.inside),
+        });
+        all.into_iter().map(|(_, b)| b).collect()
     };
     if !group.is_empty() && group_by == "series" {
-        single.sort_by(in_group);
-        return single.into_iter().map(Item::Book).collect();
+        return in_group(single).into_iter().map(Item::Book).collect();
     }
     let mut items: Vec<Item> = single.into_iter().map(Item::Book).collect();
-    for (name, (label, mut books)) in groups {
-        books.sort_by(in_group);
-        items.push(Item::Group { name, label, books });
-    }
-    let value = |item: &Item, by: &str| match item {
-        Item::Book(b) => key(b, by, view.pace),
-        Item::Group { label, books, .. } => group_key(label, books, by, group_by, view.pace),
-    };
-    items.sort_by(|a, b| {
-        if let (Item::Book(a), Item::Book(b)) = (a, b) {
-            return compare_books(a, b, sorts, view.pace);
+    items.extend(groups.into_iter().map(|(name, (label, books))| Item::Group { name, label, books: in_group(books) }));
+    let mut all: Vec<(Keys, bool, Item)> = items.into_iter().map(|item| match &item {
+        Item::Book(b) => (Keys::of(b, sorts, view.pace), true, item),
+        Item::Group { label, books, .. } => {
+            let keys = sorts.iter().map(|s| group_key(label, books, s.0, group_by, view.pace)).collect();
+            (Keys { all: keys, place: None }, false, item)
         }
-        let is_book = |i: &Item| matches!(i, Item::Book(_));
+    }).collect();
+    let timed = sorts.first().is_some_and(|s| s.0 == "timeRemaining");
+    all.sort_by(|(a, a_book, a_item), (b, b_book, b_item)| {
+        if *a_book && *b_book {
+            return a.compare_books(b, sorts);
+        }
         // A group says nothing of the time it takes, so where that counts first it comes after the books that do.
         let says = |i: &Item| matches!(i, Item::Book(b) if time_left(b, None).is_some());
-        if sorts.first().is_some_and(|s| s.0 == "timeRemaining") && says(a) != says(b) {
-            return says(b).cmp(&says(a));
+        if timed && says(a_item) != says(b_item) {
+            return says(b_item).cmp(&says(a_item));
         }
-        let by = |&(by, up): &(&str, bool)| {
-            let order = compare(&value(a, by), &value(b, by), up);
-            if by != "series" || order.is_ne() {
-                return order;
-            }
-            // A series comes before its books.
-            let order = is_book(a).cmp(&is_book(b));
-            if up { order } else { order.reverse() }
-        };
-        sorts.iter().map(by).find(|o| o.is_ne()).unwrap_or(is_book(a).cmp(&is_book(b)))
+        // A series comes before its books.
+        a.compare(b, sorts, || a_book.cmp(b_book)).then(a_book.cmp(b_book))
     });
-    items
+    all.into_iter().map(|i| i.2).collect()
 }
 
 /// A part of the library as it is shown: a shelf, or what was looked for.
@@ -397,10 +426,10 @@ pub struct Section {
 
 /// What the library shows: every shelf that has books; or one, with the `group` that is open on
 /// it; or all that `query` finds.
-pub fn sections<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, query: &str, open: Option<(&str, &str)>, pace: &Pace) -> Vec<Section> {
+pub fn sections<'a>(books: impl Iterator<Item = &'a Arc<Book>>, settings: &Settings, query: &str, open: Option<(&str, &str)>, pace: &Pace) -> Vec<Section> {
     let shelves = bookshelves::shelves(settings);
     let mode = &settings.library_view_mode;
-    let mut books: Vec<_> = books.map(|b| Arc::new(b.clone())).collect();
+    let mut books: Vec<_> = books.cloned().collect();
     // What is the same by every sort: the one read last comes first.
     books.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.hash.cmp(&b.hash)));
     if !query.trim().is_empty() {
@@ -445,8 +474,8 @@ fn section(shelf: &Shelf, definition: Definition, found: Found, settings: &Setti
 
 /// How one shelf looks with these settings, whether it is on or not: what is on it, how many
 /// books that is, and how many match.
-pub fn preview<'a>(books: impl Iterator<Item = &'a Book>, settings: &Settings, of: &Definition, pace: &Pace) -> (Section, usize, usize) {
-    let mut books: Vec<_> = books.map(|b| Arc::new(b.clone())).collect();
+pub fn preview<'a>(books: impl Iterator<Item = &'a Arc<Book>>, settings: &Settings, of: &Definition, pace: &Pace) -> (Section, usize, usize) {
+    let mut books: Vec<_> = books.cloned().collect();
     books.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.hash.cmp(&b.hash)));
     let shelves = bookshelves::shelves(settings);
     let at = shelves.iter().position(|s| s.definition.id == of.id).unwrap_or(0);
@@ -541,13 +570,17 @@ impl Library {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
     fn book(title: &str, author: &str, group: &str, updated_at: u64) -> Book {
         let group_name = (!group.is_empty()).then(|| group.to_owned());
         Book { hash: title.into(), title: title.into(), author: author.into(), group_name, updated_at, format: "EPUB".into(), ..Default::default() }
+    }
+
+    pub(crate) fn shared(books: &[Book]) -> Vec<Arc<Book>> {
+        books.iter().cloned().map(Arc::new).collect()
     }
 
     fn names(items: &[Item]) -> Vec<&str> {
@@ -610,7 +643,7 @@ mod tests {
         let mut s = Settings { library_group_by: "none".into(), ..Settings::default() };
         let show = |s: &Settings, pace: &[(&str, f64)]| {
             let pace = pace.iter().map(|p| (p.0.to_owned(), p.1)).collect();
-            sections(books.iter(), s, "", None, &pace).iter().find(|s| s.shelf.id == bookshelves::DEFAULT).map(|s| names(&s.items).join(" ")).unwrap()
+            sections(shared(&books).iter(), s, "", None, &pace).iter().find(|s| s.shelf.id == bookshelves::DEFAULT).map(|s| names(&s.items).join(" ")).unwrap()
         };
         let by = |all: &[(&str, bool)]| all.iter().map(|&(by, ascending)| Criterion { by: by.into(), ascending }).collect();
         // The list starts with what is in use, and holds everything.

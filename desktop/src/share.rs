@@ -134,7 +134,7 @@ impl Readest {
                 Ok((taken, new)) => {
                     if let Some(book) = new {
                         let left = lock(&this.library).add(book);
-                        this.shelf.changed(&this.library, cx);
+                        this.shelf.changed(&this.library);
                         this.sync.ask(Do::Changed);
                         left.into_iter().for_each(|old| this.sync.ask(Do::Remove(old)));
                     }
@@ -179,7 +179,7 @@ impl Readest {
             let made = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.sync.ask(Do::Changed);
-                this.shelf.changed(&this.library, cx);
+                this.shelf.changed(&this.library);
                 let Some(s) = this.sharing() else { return };
                 (s.busy, s.sent) = (false, None);
                 match made {

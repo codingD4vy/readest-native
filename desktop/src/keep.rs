@@ -253,7 +253,7 @@ impl Readest {
                             Err(e) => State::Failed(format!("Restore failed: {e}")),
                         });
                         this.reset();
-                        this.shelf.changed(&this.library, cx);
+                        this.shelf.changed(&this.library);
                         cx.defer(|cx| each(cx, |this, _, cx| {
                             this.reset();
                             cx.notify();
@@ -319,7 +319,7 @@ impl Readest {
         let at = |this: &mut Self, (at, of, _): Work| this.refreshing = Some(format!("{at} / {of}").into());
         self.work(cx, move |told| keep::refresh(&library, told), at, |this, read, cx| {
             this.refreshing = Some(if read == 1 { "1 book refreshed".into() } else { format!("{read} books refreshed").into() });
-            this.shelf.changed(&this.library, cx);
+            this.shelf.changed(&this.library);
             if this.account.is_some() {
                 this.sync.ask(Do::Library);
             }

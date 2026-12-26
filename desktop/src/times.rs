@@ -41,6 +41,15 @@ impl Readest {
             cx.background_executor().timer(Duration::from_millis(20)).await;
             let Ok(said) = std::fs::read_to_string(&file) else { continue };
             let _ = std::fs::remove_file(&file);
+            #[cfg(feature = "profiler")]
+            for line in said.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+                if crate::sweep::step(&this, line, cx).await.is_err() {
+                    return;
+                }
+            }
+            #[cfg(feature = "profiler")]
+            eprintln!("all done");
+            #[cfg(not(feature = "profiler"))]
             let done = this.update_in(cx, |this, window, cx| {
                 let at = Instant::now();
                 for name in said.lines() {
@@ -49,13 +58,14 @@ impl Readest {
                 cx.notify();
                 window.on_next_frame(move |_, _| eprintln!("{}: {:.1} ms", said.trim(), at.elapsed().as_secs_f64() * 1000.));
             });
+            #[cfg(not(feature = "profiler"))]
             if done.is_err() {
                 break;
             }
         }).detach();
     }
 
-    fn drive(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn drive(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let first: Vec<String> = lock(&self.library).books().take(1).map(|b| b.hash.clone()).collect();
         let book = first.first().cloned().unwrap_or_default();
         let keep = |this: &mut Self, keep: Keep, cx: &mut Context<Self>| {
@@ -68,7 +78,14 @@ impl Readest {
                 (self.dialog, self.menu, self.sub) = (None, None, None);
                 self.end_solo(cx);
             }
-            "open" => self.open_book(if more.is_empty() { &book } else { more }, window, cx),
+            // A book by its hash, or as `@PDF` the first there is of these.
+            "open" => {
+                let of = |kind: &str| lock(&self.library).books().find(|b| b.format == kind).map(|b| b.hash.clone());
+                let hash = if more.is_empty() { Some(book) } else if let Some(kind) = more.strip_prefix('@') { of(kind) } else { Some(more.to_owned()) };
+                if let Some(hash) = hash {
+                    self.open_book(&hash, window, cx);
+                }
+            }
             "library" => self.leave_book(true, window, cx),
             "about" => self.dialog = Some(Dialog::About),
             "transfers" => self.dialog = Some(Dialog::Transfers),
@@ -122,6 +139,34 @@ impl Readest {
                     self.join(to, cx);
                 }
             }
+            // For a server of one's own with made-up accounts, named by a `server.json`.
+            "as" => if let Some((email, password)) = more.split_once(' ') {
+                self.sync.ask(readest_core::sync::Do::SignIn { email: email.into(), password: password.into() });
+            },
+            // Whether titles take the lines they are said to.
+            "lines" => {
+                let titles: Vec<String> = lock(&self.library).books().map(|b| b.title.clone()).collect();
+                let (mut said, mut wrong) = (0, 0);
+                for (title, (letters, width)) in titles.iter().flat_map(|t| [(12., 103.), (12., 164.), (16., 284.)].map(|by| (t, by))) {
+                    let Some(lines) = self.lines_by_letters(title, letters, width, window) else { continue };
+                    (said, wrong) = (said + 1, wrong + usize::from(lines != self.lines_shaped(title, letters, width, window)));
+                }
+                eprintln!("   lines: {wrong} of {said} wrong, {} not said", titles.len() * 3 - said);
+            }
+            // How long a text takes to be shaped, which other fonts than the screens' own may be needed for.
+            "shape" => {
+                let run = gpui::TextRun { len: more.len(), font: gpui::Font { weight: gpui::FontWeight(if self.slim { 400. } else { 600. }), ..gpui::font("Inter") }, color: self.theme.text, background_color: None, underline: None, strikethrough: None };
+                let _ = window.text_system().shape_text(more.to_owned().into(), gpui::px(14.), &[run], None, None);
+            }
+            // Any setting, by the name it is saved under.
+            "set" => if let Some((key, value)) = more.split_once(' ') {
+                let value = serde_json::from_str(value).unwrap_or_else(|_| value.into());
+                self.set(|s| {
+                    let mut all = serde_json::to_value(&*s).unwrap_or_default();
+                    all[key] = value;
+                    match serde_json::from_value(all) { Ok(all) => *s = all, Err(e) => eprintln!("{key}: {e}") }
+                });
+            },
             _ => eprintln!("there is no {name}"),
         }
     }

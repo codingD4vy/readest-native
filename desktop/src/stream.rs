@@ -224,12 +224,12 @@ impl Readest {
                 // On a phone a title takes the lines it needs.
                 Item::Book(b) if slim() => {
                     let more = b.series().is_some() as u8 as f32 * 24.;
-                    self.lines_of(&b.title, 16., crate::ui::wide() - 128., window) as f32 * 24. + 24. + more + 24. + 4. + big(15.)
+                    self.lines_of(&b.title, 16., crate::ui::wide() - 128., usize::MAX, window) as f32 * 24. + 24. + more + 24. + 4. + big(15.)
                 }
                 _ => 0.,
             },
             _ if look.only => 0.,
-            Item::Book(b) if slim() => 8. + 16. * self.lines_of(&b.title, 12., cover, window).min(2) as f32 + if self.says_progress(b, look) { big(15.) } else { 0. },
+            Item::Book(b) if slim() => 8. + 16. * self.lines_of(&b.title, 12., cover, 2, window) as f32 + if self.says_progress(b, look) { big(15.) } else { 0. },
             _ => 24. + big(15.),
         }
     }
@@ -355,7 +355,7 @@ impl Readest {
     }
 
     /// The buttons that turn the library's pages on ink, where scrolling smears.
-    pub fn render_turns(&self, rows: Vec<Row>, room: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn render_turns(&self, rows: std::rc::Rc<Vec<Row>>, room: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let at = -f32::from(self.shelf.scroll.offset().y);
         let length = length(&rows);
@@ -382,7 +382,7 @@ impl Readest {
     /// Turns a page of the library, by key.
     pub fn turn_shelf(&mut self, forward: bool, window: &Window) {
         let (scroll, (_, cell, columns)) = (self.shelf.scroll.clone(), self.cells(window));
-        let rows = self.rows(&self.shelf.sections, (cell, columns), true, window);
+        let rows = self.shelf_rows((cell, columns), window);
         let to = page(&rows, -f32::from(scroll.offset().y), f32::from(scroll.bounds().size.height), forward);
         scroll.set_offset(point(px(0.), px(-to.min(f32::from(scroll.max_offset().y)))));
     }

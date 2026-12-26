@@ -371,7 +371,7 @@ impl Readest {
     /// After its details were: on the shelf, here and in the cloud.
     fn book_changed(&mut self, hash: &str, upload: bool, cx: &mut Context<Self>) {
         self.shelf.cover(&self.library, hash.to_owned(), cx);
-        self.shelf.changed(&self.library, cx);
+        self.shelf.changed(&self.library);
         self.details_again(hash);
         if let Some(book) = lock(&self.library).book(hash).cloned() && let Some(r) = self.reader.as_mut().filter(|r| r.book.hash == hash) {
             r.book = book;

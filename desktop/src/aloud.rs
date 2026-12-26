@@ -366,7 +366,7 @@ impl Readest {
         let heard = r.listening.heard.as_deref()?;
         let hash = r.book.hash.clone();
         let cover = match self.shelf.covers.get(&hash) {
-            Some(path) => crate::covers::picture(path, 40., 40.).size_10().flex_none().rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
+            Some(path) => crate::covers::picture(&path, 40., 40.).size_10().flex_none().rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
             None => div().size_10().flex_none().rounded_full().lined(&t).bg(t.base200).flex().items_center().justify_center().child(icon("MdMenuBook", ui::big(20.), t.faint(0.4))).into_any_element(),
         };
         let (name, label) = if heard.playing { ("MdPauseCircleFilled", "Pause") } else { ("MdPlayCircleFilled", "Play") };
@@ -392,7 +392,7 @@ impl Readest {
 
     fn small_cover(&self, width: f32, height: f32, radius: f32) -> AnyElement {
         let t = self.theme;
-        let path = self.reader.as_ref().and_then(|r| self.shelf.covers.get(&r.book.hash)).cloned();
+        let path = self.reader.as_ref().and_then(|r| self.shelf.covers.get(&r.book.hash));
         let box_ = div().flex_none().w(px(width)).h(px(height)).rounded(px(radius)).overflow_hidden();
         match path {
             Some(path) => box_.child(crate::covers::picture(&path, width, height).size_full().rounded(px(radius)).object_fit(ObjectFit::Cover)).into_any_element(),

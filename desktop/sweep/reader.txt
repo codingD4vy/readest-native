@@ -1,0 +1,100 @@
+# home.py's long novel, its PDF and its comic
+wait 1500
+open ffc192e6802b099e24cc3df7bb5ae48a
+wait 1500
+set isSideBarVisible false
+press right 10
+press left 5
+press pagedown 3
+bars
+bars
+menu page
+close
+menu book
+close
+contents
+wheel 120 500 120 60
+notes
+wheel 120 500 120 100
+bookmarks
+wheel 120 500 120 40
+contents
+set isSideBarVisible false
+click 640 400
+drag 200 300 1000 500 60
+press escape
+number 400
+number 800
+number 5
+set defaultFontSize 20
+set defaultFontSize 16
+set lineHeight 1.8
+set lineHeight 1.5
+set serifFont "Literata"
+set themeMode dark
+set themeMode light
+set maxColumnCount 1
+set maxColumnCount 2
+set scrolled true
+wheel 640 400 120 200
+wheel 640 400 -120 200
+number 600
+wheel 640 400 400 100
+size 1000 700
+size 1280 800
+set scrolled false
+settings Font
+close
+settings Layout
+close
+settings Theme
+close
+export
+close
+rules
+close
+stats
+close
+speed
+close
+library
+wait 1000
+open @PDF
+wait 1500
+press right 10
+number 100
+number 20
+contents
+wheel 120 500 120 60
+notes
+contents
+set isSideBarVisible false
+set scrolled true
+wheel 640 400 120 200
+wheel 640 400 -120 200
+number 120
+wheel 640 400 500 100
+set zoomLevel 200
+wheel 640 400 120 100
+set zoomLevel 100
+drag 200 300 1000 500 60
+press escape
+size 1000 700
+size 1280 800
+set themeMode dark
+wheel 640 400 120 100
+set themeMode light
+set scrolled false
+library
+wait 1000
+open @CBZ
+wait 1500
+press right 10
+number 150
+contents
+wheel 120 500 120 60
+set isSideBarVisible false
+set scrolled true
+wheel 640 400 200 150
+set scrolled false
+library

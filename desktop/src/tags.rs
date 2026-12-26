@@ -91,7 +91,7 @@ impl Readest {
         }
         drop(library);
         self.sync.ask(Do::Changed);
-        self.shelf.changed(&self.library, cx);
+        self.shelf.changed(&self.library);
         if let Some(d) = &self.details {
             let hash = d.book.hash.clone();
             self.details_again(&hash);

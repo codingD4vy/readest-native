@@ -1,0 +1,18 @@
+wait 1500
+shape Plain words
+shape 吾輩は猫である
+shape 三体 黑暗森林
+shape Война и мир
+shape Ἰλιάς
+shape ألف ليلة وليلة
+shape महाभारत
+shape 노인과 바다
+shape ספר הזוהר
+shape 🚀 To the Moon
+shape ປື້ມ
+shape ᚠᚢᚦ
+shape ⲁⲃⲅ
+shape 𝔉𝔯𝔞𝔨
+shape 𝔄𝔟𝔠
+shape 銀河鉄道の夜
+lines

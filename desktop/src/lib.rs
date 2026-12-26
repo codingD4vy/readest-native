@@ -56,6 +56,8 @@ mod times;
 mod turn;
 mod ui;
 mod viewer;
+#[cfg(feature = "profiler")]
+mod sweep;
 mod vocabulary;
 mod voices;
 mod windows;
@@ -291,7 +293,7 @@ impl Readest {
         .detach();
         let mut shelf = shelf::Shelf::new(window, cx);
         if book.is_none() {
-            shelf.changed(&library, cx);
+            shelf.changed(&library);
         }
         let prompt = cx.new(|cx| {
             let mut f = field::Field::new("Explain the selected text in {{targetLang}}. Focus on historical context and word origins. Skip examples and synonyms.", cx).lines();
@@ -340,6 +342,13 @@ impl Readest {
         };
         this.measure(window);
         this.listen_to_driver(window, cx);
+        // Long lists are read before they are asked for, so that nobody waits for that.
+        let (stats, words) = { let library = lock(&this.library); (library.stats.clone(), library.words.clone()) };
+        cx.background_spawn(async move {
+            lock(&stats).load();
+            lock(&words).all();
+        })
+        .detach();
         Self::hear_phone(window, cx);
         let last = || this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty() && cx.windows().len() < 2);
         match book.or_else(last) {
@@ -437,7 +446,7 @@ impl Readest {
             News::Words => {}
             News::Shelf => {
                 if !self.alone {
-                    self.shelf.changed(&self.library, cx);
+                    self.shelf.changed(&self.library);
                 }
                 self.rules_changed();
             }
@@ -456,7 +465,7 @@ impl Readest {
                 }
             },
             News::Downloaded(hash) => {
-                self.shelf.changed(&self.library, cx);
+                self.shelf.changed(&self.library);
                 if self.wanted.take_if(|w| *w == hash).is_some() && self.reader.is_none() {
                     self.open_book(&hash, window, cx);
                 } else {
@@ -523,7 +532,7 @@ impl Readest {
                                     library.set_group(std::slice::from_ref(&hash), folder.as_deref());
                                 }
                             }
-                            this.shelf.changed(&this.library, cx);
+                            this.shelf.changed(&this.library);
                             if this.account.is_some() && !passing {
                                 this.sync.ask(Do::Changed);
                                 if this.settings.sync_books {
@@ -621,9 +630,7 @@ impl Readest {
         }
         self.dialog = None;
         self.menu = None;
-        if (self.alone || !self.shelf.covers.contains_key(hash)) && lock(&self.library).cover_path(hash).exists() {
-            self.shelf.cover(&self.library, hash.to_owned(), cx);
-        }
+        self.shelf.covers.look_again();
         {
             // Its own settings come first.
             let mut library = lock(&self.library);
