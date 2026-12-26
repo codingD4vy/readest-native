@@ -12,7 +12,6 @@ use readest_core::{
     phone,
     reader::Ask,
     section,
-    style::Geometry,
     turn::{Flip, Sheet, curl, mirror},
 };
 use std::{collections::VecDeque, fmt::Write, sync::Arc, time::Instant};
@@ -484,21 +483,20 @@ impl Readest {
     // ponytail: without the ticks of the bar and the battery's outline, for the half second this is seen.
     fn around_as_html(&self, shot: &Shot) -> Option<String> {
         let (t, s) = (self.theme, &self.settings);
-        let r = self.reader.as_ref()?;
         let Said { title, left, clock, battery, place } = self.said(shot);
-        let (beside, size) = (if r.fixed { (24., 24.) } else { Geometry::new(&r.style).beside }, if s.header_footer_font_size > 0. { s.header_footer_font_size } else { 12. });
+        let size = if s.header_footer_font_size > 0. { s.header_footer_font_size } else { 12. };
+        let [above, below] = self.bands(size);
         let color = theme::written(self.around_color());
         let text = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
         let weight = if t.eink { 400 } else { 300 };
         let mut html = format!(
-            "<style>body{{margin:0}} div{{white-space:nowrap}} .l{{position:absolute;left:{}px;right:{}px;display:flex;align-items:center;gap:8px;font:{weight} {size}px/1.5 Inter;color:#{color:06x}}} .z{{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}}</style>",
-            beside.0, beside.1,
+            "<style>body{{margin:0}} div{{white-space:nowrap}} .l{{position:absolute;display:flex;align-items:center;gap:8px;font:{weight} {size}px/1.5 Inter;color:#{color:06x}}} .z{{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}}</style>",
         );
         if let Some(title) = title {
-            let _ = write!(html, "<div class=l style='top:0;height:{}px'><div class=z>{}</div></div>", s.margin_top_px.max(18.), text(&title));
+            let _ = write!(html, "<div class=l style='top:{}px;height:{}px;left:{}px;right:{}px'><div class=z>{}</div></div>", above.0, above.1, above.2, above.3, text(&title));
         }
         if s.show_footer {
-            let _ = write!(html, "<div class=l style='bottom:0;height:{}px'>", s.margin_bottom_px.max(18.));
+            let _ = write!(html, "<div class=l style='bottom:0;height:{}px;left:{}px;right:{}px'>", below.1, below.2, below.3);
             let zone = if s.show_sticky_progress_bar {
                 let _ = write!(html, "<div style='flex:1;height:6px;border:1px solid #{color:06x}66;border-radius:4px'><div style='width:{}%;height:6px;background:#{color:06x}80'></div></div>", shot.progress * 100.);
                 "<div>"

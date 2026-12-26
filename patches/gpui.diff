@@ -332,6 +332,20 @@
      fn catching_a_fling_takes_the_axis_from_the_new_touch() {
          let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
          let now = Instant::now();
+--- gpui/src/svg_renderer.rs
++++ gpui/src/svg_renderer.rs
+@@ -291,7 +291,10 @@
+         params: &RenderSvgParams,
+         bytes: Option<&[u8]>,
+     ) -> Result<Option<(Size<DevicePixels>, Vec<u8>)>> {
+-        anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
++        // Something that has only begun to grow: nothing to see, and nothing wrong.
++        if params.size.is_zero() {
++            return Ok(None);
++        }
+ 
+         let render_pixmap = |bytes| {
+             let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
 --- gpui/src/text_system/line_layout.rs
 +++ gpui/src/text_system/line_layout.rs
 @@ -448,7 +448,8 @@

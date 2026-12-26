@@ -273,7 +273,7 @@ impl Readest {
         }
         let s = &self.settings;
         let rest = if s.show_footer { s.margin_bottom_px.max(16.) } else { 16. };
-        let bottom = rest + (60. - rest) * bars;
+        let bottom = rest + (60. + f32::from(self.over_page().bottom) - rest) * bars;
         let r = self.reader.as_ref()?;
         let page = r.page.clone();
         let label = page.map(|p| r.chapter(p.contents)).unwrap_or_default();

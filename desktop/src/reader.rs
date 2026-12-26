@@ -1143,8 +1143,10 @@ impl Readest {
             .children(self.render_unfolded(cx))
             .children(self.reader.as_ref().and_then(|r| r.page.clone()).and_then(|p| self.render_bar(&p, cx)))
             .when(shown > 0., |el| {
-                let sky = div().absolute().top(-under).left_0().right_0().h(under).bg(t.base100);
-                el.child(div().absolute().inset_0().top(under).opacity(shown).when(under > px(0.), |el| el.child(sky)).child(self.render_header(window, cx)).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
+                let over = self.over_page();
+                let sky = div().absolute().top(-under).left(-over.left).right(-over.right).h(under + px(HEADER)).bg(t.base100);
+                let all = div().absolute().top(under).left(over.left).right(over.right).bottom(if self.phone { px(0.) } else { over.bottom });
+                el.child(all.opacity(shown).when(readest_core::phone(), |el| el.child(sky)).child(self.render_header(window, cx)).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
             })
             .children(self.render_back_to_voice(cx))
             .children(auto)
@@ -1160,9 +1162,14 @@ impl Readest {
                 .child(ui::finger())
         });
         // Beside the page, they begin under the system's bar.
-        let below = |el: AnyElement| if under > px(0.) && !self.slim { div().h_full().pt(under).bg(t.base200).child(el).into_any_element() } else { el };
-        let side = s.is_side_bar_visible.then(|| below(self.render_side(window, cx).into_any_element()));
-        let notebook = self.render_notebook(window, cx).map(below);
+        let below = |el: AnyElement, left: bool| if readest_core::phone() && !self.slim {
+            let over = self.over_page();
+            div().h_full().pt(under).pb(over.bottom).map(|el| if left { el.pl(over.left) } else { el.pr(over.right) }).bg(t.base200).child(el).into_any_element()
+        } else {
+            el
+        };
+        let side = s.is_side_bar_visible.then(|| below(self.render_side(window, cx).into_any_element(), true));
+        let notebook = self.render_notebook(window, cx).map(|el| below(el, false));
         let (fixed, over) = if s.is_notebook_pinned && !self.slim { (notebook, None) } else { (None, notebook) };
         div().size_full().relative().flex().bg(t.base100).map(|el| {
             if beside > 0. {
@@ -1238,20 +1245,36 @@ impl Readest {
         own.unwrap_or(if fixed && !(s.scrolled && s.footer_band()) { theme::hsla(0x808080) } else { t.text })
     }
 
+    /// Where the lines above and below the page are, from its top and its bottom: how far, how high, and the room
+    /// to their left and right, which keeps their letters clear of the camera and of a screen's round corners.
+    pub fn bands(&self, size: f32) -> [(f32, f32, f32, f32); 2] {
+        let (s, r, around) = (&self.settings, self.reader.as_ref().expect("an open book"), crate::device::around());
+        let (from, to) = if r.fixed { (24., 24.) } else { Geometry::new(&r.style).beside };
+        let least = if self.has_status() { around.cutout.top.max(around.status / 2.) } else { around.cutout.top };
+        let [upper, lower] = [s.margin_top_px.max(16.), s.margin_bottom_px.max(18.)];
+        let top = (f32::from(least) + (s.margin_top_px - 16.).min(0.)).max(0.);
+        let round = |edge: f32, high: f32| around.clearance(edge + (high - size) / 2.);
+        let inset = self.inset.map(|i| f32::from(*i));
+        let (above, below) = (round(top, upper), round(inset.bottom, lower));
+        [
+            (top - inset.top, upper, from.max(above - inset.left), to.max(above - inset.right)),
+            (0., lower, from.max(below - inset.left), to.max(below - inset.right)),
+        ]
+    }
+
     /// The chapter's title over the page, and under it where the reader is.
     pub fn render_around(&self, page: &Shot, hints: bool) -> Vec<AnyElement> {
         let (t, s) = (self.theme, &self.settings);
         let r = self.reader.as_ref().expect("an open book");
         let Said { title, left, clock, battery, place } = self.said(page);
-        let (from, to) = if r.fixed { (24., 24.) } else { Geometry::new(&r.style).beside };
         let size = if s.header_footer_font_size > 0. { s.header_footer_font_size } else { 12. };
         let color = self.around_color();
-        // It keeps clear of what the system's bar says, where no camera is.
-        let clear = if self.has_status() { (crate::device::around().status / 2. - self.inset.top).max(px(0.)) } else { px(0.) };
-        let line = |top: bool, height: f32| {
-            let line = div().absolute().left(px(from)).right(px(to)).h(px(height)).flex().items_center().text_size(px(size)).line_height(px(size * 1.5)).text_color(color);
+        let bands = self.bands(size);
+        let line = |top: bool| {
+            let (off, high, from, to) = bands[!top as usize];
+            let line = div().absolute().left(px(from)).right(px(to)).h(px(high)).flex().items_center().text_size(px(size)).line_height(px(size * 1.5)).text_color(color);
             let line = line.font_weight(if t.eink { FontWeight::NORMAL } else { FontWeight::LIGHT });
-            if top { line.top(clear) } else { line.bottom_0() }
+            if top { line.top(px(off)) } else { line.bottom_0() }
         };
         // Paper under each part: where it is over text, or where the reader wants it.
         let floats = s.scrolled && !s.footer_band();
@@ -1268,15 +1291,14 @@ impl Readest {
         let pill = |el: Div, back: Option<gpui::Hsla>| el.when_some(back, |el, back| el.px(px(6.)).rounded_md().bg(back).when(t.eink, |el| el.border_1().border_color(t.text)));
         let mut lines = Vec::new();
         if let Some(title) = title {
-            lines.push(line(true, s.margin_top_px.max(18.)).child(pill(div().min_w_0().truncate(), back).child(title)).into_any_element());
+            lines.push(line(true).child(pill(div().min_w_0().truncate(), back).child(title)).into_any_element());
         }
         if let Some((hint, _)) = r.hint.as_ref().filter(|_| hints) {
-            lines.push(line(true, s.margin_top_px.max(18.)).justify_end().child(div().px_2().rounded_md().bg(t.base100).child(hint.clone())).into_any_element());
+            lines.push(line(true).justify_end().child(div().px_2().rounded_md().bg(t.base100).child(hint.clone())).into_any_element());
         }
         if !s.show_footer {
             return lines;
         }
-        let high = s.margin_bottom_px.max(18.);
         let bar = s.show_sticky_progress_bar.then(|| {
             let (ticks, done) = (r.ticks.clone(), page.progress as f32);
             let (edge, fill, tick) = if t.eink { (color, color, color) } else { (color.opacity(0.4), color.opacity(0.5), color.opacity(0.4)) };
@@ -1290,7 +1312,7 @@ impl Readest {
         let status = (clock.is_some() || battery.is_some()).then(|| {
             pill(div().flex().flex_none().items_center().gap_2(), under).children(clock).children(battery.map(|level| self.battery(level, color, s.show_battery_percentage)))
         });
-        let line = line(false, high)
+        let line = line(false)
             .gap(px(if whole { 12. } else { 8. }))
             .children(bar)
             .when_some(left, |el, left| el.child(zone(div()).flex().child(pill(div().min_w_0().truncate(), under).child(left))))

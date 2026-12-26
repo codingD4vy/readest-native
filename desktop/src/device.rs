@@ -17,11 +17,21 @@ pub struct Around {
     /// The navigation bar's buttons, where the system has any.
     pub buttons: Edges<Pixels>,
     pub keyboard: Pixels,
+    /// How far the round corners of the screen reach.
+    pub corner: Pixels,
+}
+
+impl Around {
+    /// How far from the side a line in a corner is clear of it, whose letters are this far from the top or the bottom.
+    pub fn clearance(&self, edge: f32) -> f32 {
+        let (round, edge) = (f32::from(self.corner), edge.max(0.));
+        if edge >= round { 0. } else { round - (round * round - (round - edge) * (round - edge)).sqrt() + 4. }
+    }
 }
 
 type Word = (String, String);
 
-static AROUND: Mutex<Around> = Mutex::new(Around { cutout: Edges { top: px(0.), right: px(0.), bottom: px(0.), left: px(0.) }, status: px(0.), buttons: Edges { top: px(0.), right: px(0.), bottom: px(0.), left: px(0.) }, keyboard: px(0.) });
+static AROUND: Mutex<Around> = Mutex::new(Around { cutout: Edges { top: px(0.), right: px(0.), bottom: px(0.), left: px(0.) }, status: px(0.), buttons: Edges { top: px(0.), right: px(0.), bottom: px(0.), left: px(0.) }, keyboard: px(0.), corner: px(0.) });
 /// What the phone says waits here until there is a window to hear it.
 static WORDS: LazyLock<(UnboundedSender<Word>, Mutex<Option<UnboundedReceiver<Word>>>)> = LazyLock::new(|| {
     let (to, from) = unbounded();
@@ -35,12 +45,11 @@ pub fn around() -> Around {
 }
 
 /// From the activity: what happened, and to what.
-#[cfg(target_os = "android")]
 fn told(what: String, value: String) {
     if what == "around" {
         let n: Vec<_> = value.split(' ').filter_map(|n| n.parse().ok().map(px)).collect();
-        let &[left, top, right, bottom, status, first, last, under, keyboard] = &n[..] else { return };
-        *AROUND.lock().unwrap() = Around { cutout: Edges { top, right, bottom, left }, status, buttons: Edges { left: first, right: last, bottom: under, top: px(0.) }, keyboard };
+        let &[left, top, right, bottom, status, first, last, under, keyboard, corner] = &n[..] else { return };
+        *AROUND.lock().unwrap() = Around { cutout: Edges { top, right, bottom, left }, status, buttons: Edges { left: first, right: last, bottom: under, top: px(0.) }, keyboard, corner };
     }
     let _ = WORDS.0.unbounded_send((what, value));
 }
@@ -187,6 +196,13 @@ pub fn put(path: &Path) -> Result<(), String> {
     done.strip_prefix('!').map_or(Ok(()), |e| Err(e.to_owned()))
 }
 
+/// A picture as a file of its own, to be handed on. For one of these at a time.
+pub fn picture(file: &[u8], kind: &str) -> Result<PathBuf, String> {
+    let path = std::env::temp_dir().join(format!("image.{kind}"));
+    std::fs::write(&path, file).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
 /// The light of the screen that a finger sets.
 pub struct Light {
     /// Set in the book, where the system's own light is wanted otherwise: until the book is left.
@@ -219,6 +235,18 @@ impl Readest {
         if phone() { self.over_top() - self.inset.top } else { px(0.) }
     }
 
+    /// How far the system's buttons reach over a page, which is as large with them as without.
+    pub fn over_page(&self) -> Edges<Pixels> {
+        let (inset, buttons) = (self.inset, around().buttons);
+        let over = |buttons: Pixels, inset: Pixels| (buttons - inset).max(px(0.));
+        Edges { top: px(0.), right: over(buttons.right, inset.right), bottom: over(buttons.bottom, inset.bottom), left: over(buttons.left, inset.left) }
+    }
+
+    /// What a sheet has to keep free at its end.
+    pub fn under_sheet(&self) -> Pixels {
+        self.inset.bottom + if self.reader.as_ref().is_some_and(|r| r.bars) { self.over_page().bottom } else { px(0.) }
+    }
+
     /// Has the phone be as the settings and what is open want it.
     pub fn settle_phone(&mut self) {
         if !phone() {
@@ -239,6 +267,10 @@ impl Readest {
 
     /// Listens to the phone, from the first window on.
     pub fn hear_phone(window: &mut Window, cx: &mut Context<Self>) {
+        // A computer that is to be a phone may have a camera and buttons over its window, too.
+        if let Ok(around) = std::env::var("READEST_NATIVE_AROUND") {
+            told("around".into(), around);
+        }
         let Some(mut words) = WORDS.1.lock().unwrap().take() else { return };
         know_voices(cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -343,4 +375,19 @@ fn slid(from: f32, far: f32, high: f32) -> f32 {
 fn light_follows_a_finger() {
     assert_eq!(slid(0.25, -250., 1000.), 0.5625);
     assert_eq!((slid(0.25, 600., 1000.), slid(0.25, -600., 1000.), slid(-1., 0., 0.)), (0., 1., 0.));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_keep_clear_of_round_corners() {
+        let phone = Around { corner: px(40.), ..Default::default() };
+        // Readest's getCornerClearance gives these.
+        for (edge, clear) in [(0., 44.), (10., 17.5425), (40., 0.), (60., 0.)] {
+            assert!((phone.clearance(edge) - clear).abs() < 0.001, "{edge}: {}", phone.clearance(edge));
+        }
+        assert_eq!(Around::default().clearance(0.), 0.);
+    }
 }

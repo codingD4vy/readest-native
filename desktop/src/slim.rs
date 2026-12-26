@@ -49,7 +49,7 @@ impl Readest {
     /// The bar, as far as it has come up, with the panels behind it.
     pub fn render_bottom(&mut self, shown: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let below = f32::from(self.inset.bottom);
+        let below = f32::from(self.inset.bottom + self.over_page().bottom);
         let open = self.reader.as_ref().is_some_and(|r| r.bars).then_some(self.tray).flatten();
         let mut panels = Vec::new();
         for (i, tray) in [Tray::Color, Tray::Progress, Tray::Font].into_iter().enumerate() {
@@ -107,7 +107,7 @@ impl Readest {
                 }
                 this.speak(false, cx);
             })));
-        div().id("footer").absolute().left_0().right_0().bottom(px(-below - (1. - shown) * (BAR + below))).h(px(BAR + below)).children(panels).child(bar).into_any_element()
+        div().id("footer").absolute().left_0().right_0().bottom(-self.inset.bottom - px((1. - shown) * (BAR + below))).h(px(BAR + below)).children(panels).child(bar).into_any_element()
     }
 
     fn color_tray(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -328,7 +328,7 @@ impl Readest {
         let clear = f32::from(self.over_top()) * (1. - (top * all / 44.).min(1.));
         div().id("sheet").absolute().left_0().right_0().top(px(top * all)).bottom_0().occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .pt(px(clear)).pb(self.inset.bottom).rounded_t(px(16.)).overflow_hidden().bg(back).text_color(self.theme.text)
+            .pt(px(clear)).pb(self.under_sheet()).rounded_t(px(16.)).overflow_hidden().bg(back).text_color(self.theme.text)
             .when(self.theme.eink, |el| el.border_t_1().border_color(self.theme.text))
             .flex().flex_col().child(self.handle(part, cx)).child(inside)
     }

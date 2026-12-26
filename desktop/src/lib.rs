@@ -253,6 +253,8 @@ pub struct Readest {
 thread_local! {
     /// A book is open where the phone has one window.
     static READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How far a page reaches in beside the camera: its margin is smaller than the title's line, or there is none.
+    static LIFT: std::cell::Cell<Pixels> = const { std::cell::Cell::new(px(0.)) };
 }
 
 impl Readest {
@@ -355,6 +357,7 @@ impl Readest {
     /// Which of Readest's layouts the window has room for.
     fn measure(&mut self, window: &Window) {
         READS.set(self.reader.is_some());
+        LIFT.set(if self.settings.show_header { px((16. - self.settings.margin_top_px).max(0.)) } else { px(f32::MAX) });
         let room = Self::room(window);
         (self.tall, self.room) = (f32::from(window.viewport_size().height - device::around().keyboard), room);
         ui::fit(f32::from(room.width), f32::from(room.height + device::around().keyboard));
@@ -727,7 +730,7 @@ impl Readest {
             let (around, read) = (device::around(), READS.get());
             let (cutout, buttons) = (around.cutout, around.buttons);
             // A page is as large with the system's bars as without them.
-            return if read { cutout } else {
+            return if read { Edges { top: (cutout.top - LIFT.get()).max(px(0.)), ..cutout } } else {
                 Edges { top: cutout.top.max(around.status), right: cutout.right.max(buttons.right), bottom: cutout.bottom.max(buttons.bottom), left: cutout.left.max(buttons.left) }
             };
         }

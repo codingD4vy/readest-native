@@ -56,7 +56,7 @@ impl Geometry {
             let room = (all - left / 2.0 - right / 2.0 - gap).max(50.0);
             let text_width = room.min(s.max_inline_size.max(100.0));
             let text_left = (width - all) / 2.0 + left / 2.0 + gap / 2.0 + (room - text_width) / 2.0;
-            let text_height = (style.height - Self::band(s) - s.margin_top_px - s.margin_bottom_px).max(50.0);
+            let text_height = (style.height - Self::band(s) - s.margin_top_px.max(0.0) - s.margin_bottom_px).max(50.0);
             let beside = ((width - all) / 2.0 + left / 2.0 + gap / 2.0, (width - all) / 2.0 + right / 2.0 + gap / 2.0);
             return Self { scrolled: true, note: false, columns: 1, left: 0.0, tile: width, text_left, text_width, text_top: 0.0, text_height, beside };
         }

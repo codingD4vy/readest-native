@@ -495,7 +495,7 @@ pub fn defaults(settings: &Settings) -> [Definition; 5] {
     let new = |id: &str| Definition::new(id, "");
     [
         with_rule(
-            Definition { cover_fit: fit.clone(), include_exclusive_books: true, use_global_grouping: Some(false), group_by: Some("none".into()), ..new("recent") },
+            Definition { cover_fit: fit.clone(), include_exclusive_books: true, use_global_grouping: Some(false), group_by: Some("none".into()), enabled: false, ..new("recent") },
             "currentlyReading",
             json!(true),
         ),
@@ -860,6 +860,9 @@ mod tests {
             book("Solaris", "", None, &["scifi"], 1000),
         ];
         let mut s = Settings { library_group_by: "none".into(), ..Settings::default() };
+        assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new())), ["-: Dune Emma Solaris"]);
+        let recent = Definition { enabled: true, ..defaults(&s)[0].clone() };
+        save(&mut s.replicas, &recent, false);
         assert_eq!(show(&sections(books.iter(), &s, "", None, &Pace::new())), ["Recently read: Dune", "-: Dune Emma Solaris"]);
 
         // One of the reader's own, second; its books are nowhere else but on shelves that take them.

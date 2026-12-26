@@ -30,8 +30,12 @@ impl Readest {
             self.toggle_noted(reader.is_some_and(|r| !r.fixed), "Remove Blank Lines", "Hide empty lines between paragraphs in this book.", s.remove_blank_lines, cx, |s, on| s.remove_blank_lines = on),
         ]);
         // Beside a header or a footer the margin has to have room for it.
+        // Beside a camera there is room for the line already.
+        fn least(line: f32) -> f32 {
+            ((line - f32::from(crate::device::around().cutout.top)) / 4.).round().max(0.) * 4.
+        }
         let top = if s.show_header {
-            self.number("Top Margin (px)", s.margin_top_px, 4., (16., 144.), cx, |s, v| s.margin_top_px = v)
+            self.number("Top Margin (px)", s.margin_top_px, 4., (least(16.) - f32::from(crate::device::around().cutout.top), 144.), cx, |s, v| s.margin_top_px = v)
         } else {
             self.number("Top Margin (px)", s.compact_margin_top_px, 4., (0., 144.), cx, |s, v| s.compact_margin_top_px = v)
         };
@@ -57,7 +61,7 @@ impl Readest {
             self.toggle("Show Header", s.show_header, cx, |s, on| {
                 s.show_header = on;
                 // The line needs its room.
-                s.margin_top_px = if on { s.margin_top_px.max(44.) } else { s.margin_top_px };
+                s.margin_top_px = if on { s.margin_top_px.max(least(44.)) } else { s.margin_top_px };
             }),
             self.toggle("Show Footer", foot, cx, |s, on| {
                 s.show_footer = on;

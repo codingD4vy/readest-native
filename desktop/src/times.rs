@@ -92,6 +92,7 @@ impl Readest {
             "import" => self.dialog = Some(Dialog::Import),
             "rules" => self.show_rules(cx),
             "shortcuts" => self.dialog = Some(Dialog::Shortcuts),
+            "bars" => if let Some(r) = &mut self.reader { r.bars = !r.bars },
             "speed" => self.speed_read(cx),
             "clear" => self.dialog = Some(Dialog::Clear(3)),
             "web" => self.dialog = Some(Dialog::Web("https://example.com/".into())),

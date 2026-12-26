@@ -1,6 +1,7 @@
 package com.readest.native_app;
 
 import android.content.ClipData;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.database.Cursor;
@@ -10,11 +11,15 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.view.Display;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
@@ -32,8 +37,10 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
@@ -55,6 +62,12 @@ public class ReadestActivity extends GpuiInputActivity {
         now = this;
         // Those of earlier times are in the library by now.
         empty(new File(getCacheDir(), "taken"));
+        // Older systems leave it to the app where its temporary files go.
+        try {
+            Os.setenv("TMPDIR", getCacheDir().getPath(), true);
+        } catch (ErrnoException e) {
+            // Then only what makes such files doesn't work.
+        }
         super.onCreate(state);
         Window window = getWindow();
         if (Build.VERSION.SDK_INT >= 28) {
@@ -110,7 +123,7 @@ public class ReadestActivity extends GpuiInputActivity {
         return super.dispatchKeyEvent(event);
     }
 
-    /** What lies over the window: the cutout, the status bar's height, the buttons of the navigation bar, the keyboard. */
+    /** What lies over the window: the cutout, the status bar's height, the buttons of the navigation bar, the keyboard, how round its corners are. */
     @SuppressWarnings("deprecation")
     private void around(WindowInsets insets) {
         float dp = getResources().getDisplayMetrics().density;
@@ -134,8 +147,15 @@ public class ReadestActivity extends GpuiInputActivity {
         }
         int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
         float status = id > 0 ? getResources().getDimensionPixelSize(id) : 0;
-        tell("around", String.format(Locale.ROOT, "%f %f %f %f %f %f %f %f %f", cutout[0] / dp, cutout[1] / dp, cutout[2] / dp, cutout[3] / dp,
-                status / dp, buttons[0] / dp, buttons[2] / dp, buttons[3] / dp, keyboard / dp));
+        int corner = 0;
+        if (Build.VERSION.SDK_INT >= 31) {
+            for (int at = 0; at < 4; at++) {
+                android.view.RoundedCorner c = insets.getRoundedCorner(at);
+                if (c != null) corner = Math.max(corner, c.getRadius());
+            }
+        }
+        tell("around", String.format(Locale.ROOT, "%f %f %f %f %f %f %f %f %f %f", cutout[0] / dp, cutout[1] / dp, cutout[2] / dp, cutout[3] / dp,
+                status / dp, buttons[0] / dp, buttons[2] / dp, buttons[3] / dp, keyboard / dp, corner / dp));
     }
 
     /** Files that another app opens with this one or sends to it. */
@@ -223,6 +243,35 @@ public class ReadestActivity extends GpuiInputActivity {
             copy(in, out);
         }
         file.delete();
+    }
+
+    /** Puts a picture with the phone's others, as Readest does, under a name of its own. */
+    private void gallery(File file) throws Exception {
+        boolean scoped = Build.VERSION.SDK_INT >= 29;
+        String ending = file.getName().substring(file.getName().lastIndexOf('.') + 1);
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, new SimpleDateFormat("'readest-'yyyyMMdd-HHmmss-SSS", Locale.ROOT).format(new Date()) + "." + ending);
+        values.put(MediaStore.Images.Media.MIME_TYPE, String.valueOf(MimeTypeMap.getSingleton().getMimeTypeFromExtension(ending)));
+        if (scoped) {
+            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Readest");
+            values.put(MediaStore.Images.Media.IS_PENDING, 1);
+        }
+        Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) throw new Exception("The gallery doesn't take it");
+        try {
+            try (InputStream in = new FileInputStream(file); OutputStream out = getContentResolver().openOutputStream(uri)) {
+                copy(in, out);
+            }
+            if (scoped) {
+                values.clear();
+                values.put(MediaStore.Images.Media.IS_PENDING, 0);
+                getContentResolver().update(uri, values, null, null);
+            }
+        } catch (Exception e) {
+            // No empty picture stays.
+            getContentResolver().delete(uri, null, null);
+            throw e;
+        }
     }
 
     private static void copy(InputStream in, OutputStream out) throws Exception {
@@ -346,6 +395,7 @@ public class ReadestActivity extends GpuiInputActivity {
                     break;
                 }
                 case "put": it.put(new File(value)); break;
+                case "gallery": it.gallery(new File(value)); break;
                 case "folder":
                     endings = Arrays.asList(value.split(" "));
                     it.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), FOLDER);

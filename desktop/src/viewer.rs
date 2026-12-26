@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role, ScrollDelta, ScrollEvent, SharedString, Stateful, Task, Window,
     div, hsla, img, prelude::*, px,
 };
-use readest_core::reader::{Ask, Look, Picture, Table};
+use readest_core::{phone, reader::{Ask, Look, Picture, Table}};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -195,15 +195,36 @@ impl Readest {
         true
     }
 
+    /// On a phone it goes to the others in the gallery, or, where that takes none, to a file.
     pub fn save_picture(&mut self, file: Arc<Vec<u8>>, kind: &'static str, cx: &mut Context<Self>) {
-        let chosen = crate::device::save_path(cx, dirs::picture_dir(), &format!("image.{kind}"));
+        let own = file.clone();
+        let kept = cfg!(target_os = "android").then(|| crate::integrations::apart(move || crate::device::picture(&own, kind).map(|p| crate::device::ask("gallery", &p.to_string_lossy()))));
         cx.spawn(async move |this, cx| {
+            if let Some(kept) = kept && matches!(kept.await, Ok(Ok(e)) if e.is_empty()) {
+                let _ = this.update(cx, |this, cx| this.say("Image saved to gallery", false, cx));
+                return;
+            }
+            let Ok(chosen) = this.update(cx, |_, cx| crate::device::save_path(cx, dirs::picture_dir(), &format!("image.{kind}"))) else { return };
             let Ok(Some(path)) = chosen.await else { return };
             let saved = cx.background_spawn(async move { std::fs::write(&path, &*file).map_err(|e| e.to_string()).and_then(|()| crate::device::put(&path)) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.say(if saved.is_ok() { "Image saved successfully" } else { "Failed to save the image" }, saved.is_err(), cx);
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// The phone asks which app gets it.
+    fn share_picture(&mut self, file: Arc<Vec<u8>>, kind: &'static str, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let sent = match crate::device::picture(&file, kind) {
+                Ok(path) => crate::device::send(path, format!("image.{kind}")).await,
+                Err(e) => Err(e),
+            };
+            if sent.is_err() {
+                let _ = this.update(cx, |this, cx| this.say("Failed to share the image", true, cx));
+            }
         })
         .detach();
     }
@@ -232,7 +253,12 @@ impl Readest {
         let t = self.theme;
         let (file, kind, at) = self.reader.as_ref()?.file.clone().filter(|_| self.menu == Some(Menu::OnPicture))?;
         let (copied, saved) = (file.clone(), file);
-        let menu = ui::menu(&t).min_w(px(160.)).child(self.pick("Copy Image", "", cx, move |this, _, cx| this.copy_picture(copied.clone(), cx))).child(self.pick("Save Image", "", cx, move |this, _, cx| this.save_picture(saved.clone(), kind, cx)));
+        let menu = ui::menu(&t).min_w(px(160.));
+        let save = self.pick("Save Image", "", cx, move |this, _, cx| this.save_picture(saved.clone(), kind, cx));
+        let menu = match phone() {
+            true => menu.child(save).child(self.pick("Share Image", "", cx, move |this, _, cx| this.share_picture(copied.clone(), kind, cx))),
+            false => menu.child(self.pick("Copy Image", "", cx, move |this, _, cx| this.copy_picture(copied.clone(), cx))).child(save),
+        };
         Some(ui::menu_at(at, menu).into_any_element())
     }
 
