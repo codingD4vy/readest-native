@@ -3,10 +3,10 @@
 use super::{Zip, name_of, names_in, open_zip, read_in};
 use crate::{Result, epub::{Identifier, Metadata, TocItem}, pdf::Part, section::Rect};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images::{Image as Resized, ImageRef}};
-use image::{ImageReader, RgbaImage};
+use image::RgbaImage;
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{cmp::Ordering, collections::VecDeque, io::Cursor, path::Path, sync::{Arc, LazyLock, Mutex}};
+use std::{cmp::Ordering, collections::VecDeque, path::Path, sync::{Arc, LazyLock, Mutex}};
 
 const ENDINGS: [&str; 9] = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".jxl", ".avif"];
 /// Pages kept as pictures: the ones seen, and one to turn to.
@@ -120,7 +120,7 @@ impl Comic {
                 let small = drawn(&bytes)?;
                 return Some((small.width() as f32, small.height() as f32));
             }
-            let (w, h) = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+            let (w, h) = crate::picture_size(&bytes)?;
             Some((w as f32, h as f32))
         };
         let size = read().filter(|s| s.0 >= 1.0 && s.1 >= 1.0).unwrap_or((800.0, 1200.0));
@@ -133,7 +133,7 @@ impl Comic {
             return found.1.clone();
         }
         let bytes = read_in(&mut self.zip.lock().unwrap(), &self.pages[page]).unwrap_or_default();
-        let picture = if self.pages[page].to_lowercase().ends_with(".svg") { drawn(&bytes) } else { image::load_from_memory(&bytes).ok().map(|i| i.into_rgba8()) };
+        let picture = if self.pages[page].to_lowercase().ends_with(".svg") { drawn(&bytes) } else { crate::picture(&bytes).map(|i| i.into_rgba8()) };
         let picture = Arc::new(picture.unwrap_or_else(|| {
             let (w, h) = self.size(page);
             RgbaImage::from_pixel(w as u32, h as u32, image::Rgba([255; 4]))

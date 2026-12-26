@@ -39,6 +39,8 @@ struct Track {
     to: f32,
     step: f32,
     high: f32,
+    /// A tap on an end goes one step, not all the way.
+    steps: bool,
     ends: [AnyElement; 2],
     bubble: AnyElement,
 }
@@ -140,7 +142,7 @@ impl Readest {
             let level = self.lit();
             let sun = |size| icon("PiSun", size, t.text).into_any_element();
             // As evenly as the eye sees it.
-            let light = Track { label: "Screen Brightness", now: level.sqrt() * 100., from: 0., to: 100., step: 1., high: 44., ends: [sun(16.), sun(24.)], bubble: div().child(format!("{:.0}", level * 100.)).into_any_element() };
+            let light = Track { label: "Screen Brightness", now: level.sqrt() * 100., from: 0., to: 100., step: 1., high: 44., steps: false, ends: [sun(16.), sun(24.)], bubble: div().child(format!("{:.0}", level * 100.)).into_any_element() };
             self.track(light, cx, |this, to, done, _| this.light_up((to * to / 100.).round() / 100., done)).mb_8()
         });
         div().w_full()
@@ -157,7 +159,7 @@ impl Readest {
         let at = r.slide.unwrap_or(if numbers > 0 { number as f32 / numbers as f32 } else { 0. });
         let pill = div().rounded_full().bg(t.base100).lined(&t).px_2().py_1().text_size(px(16.)).line_height(px(24.)).child(self.page_number(true, cx));
         let slide = Track {
-            label: "Reading Progress", now: at * 100., from: 0., to: 100., step: 1., high: big(28.), ends: [div().into_any_element(), div().into_any_element()],
+            label: "Reading Progress", now: at * 100., from: 0., to: 100., step: 1., high: big(28.), steps: false, ends: [div().into_any_element(), div().into_any_element()],
             bubble: div().child(format!("{:.0}%", at * 100.)).into_any_element(),
         };
         let slide = self.track(slide, cx, |this, to, done, _| {
@@ -195,9 +197,9 @@ impl Readest {
         let words = |text: &'static str, size: f32| div().text_size(px(size)).line_height(px(if size < 13. { 16. } else if size < 15. { 20. } else { 24. })).child(text).into_any_element();
         let small = || [words("Small", 14.), words("Large", 14.)];
         let picture = |name: &'static str| icon(name, big(20.), t.text).into_any_element();
-        let letters = Track { label: "Font Size", now: s.default_font_size, from: 8., to: 30., step: 1., high: 44., ends: [words("A", 12.), words("A", 16.)], bubble: div().child(s.default_font_size.to_string()).into_any_element() };
-        let margin = Track { label: "Page Margin", now: (s.margin_top_px / 88. + s.gap_percent / 10.) * 50., from: 0., to: 100., step: 10., high: 44., ends: small(), bubble: picture("TbBoxMargin") };
-        let lines = Track { label: "Line Spacing", now: s.line_height * 10., from: 8., to: 24., step: 1., high: 44., ends: small(), bubble: picture("RxLineHeight") };
+        let letters = Track { label: "Font Size", now: s.default_font_size, from: 8., to: 30., step: 1., high: 44., steps: true, ends: [words("A", 12.), words("A", 16.)], bubble: div().child(s.default_font_size.to_string()).into_any_element() };
+        let margin = Track { label: "Page Margin", now: (s.margin_top_px / 88. + s.gap_percent / 10.) * 50., from: 0., to: 100., step: 10., high: 44., steps: true, ends: small(), bubble: picture("TbBoxMargin") };
+        let lines = Track { label: "Line Spacing", now: s.line_height * 10., from: 8., to: 24., step: 1., high: 44., steps: true, ends: small(), bubble: picture("RxLineHeight") };
         let more = div().id("More Settings").role(Role::Button).aria_label("More Settings").mt(px(-16.)).self_end().h_8().px_2().flex().items_center().gap(px(6.)).rounded_lg().cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.7))).fades(t)
             .text_size(px(14.)).line_height(px(21.)).text_color(t.faint(0.7)).child(icon("PiGear", 16., t.faint(0.7))).child("More Settings").on_click(cx.listener(|this, _, _, cx| {
                 if let Some(r) = &mut this.reader {
@@ -229,6 +231,19 @@ impl Readest {
         let (t, high) = (self.theme, track.high);
         let (now, from, to, step) = (track.now, track.from, track.to, track.step);
         let part = ((now - from) / (to - from)).clamp(0., 1.);
+        let set = std::rc::Rc::new(set);
+        // A tap at either end goes on by one step, not there. These are never over the bubble.
+        let ends = track.steps.then(|| [false, true].map(|up| {
+            let set = set.clone();
+            let end = div().id(if up { "more" } else { "less" }).occlude().absolute().top_0().bottom_0().max_w(px(high * 1.5)).w(gpui::relative(if up { 1. - part } else { part }));
+            let end = end.on_click(cx.listener(move |this, _, _, cx| {
+                let value = ((now + if up { step } else { -step }).clamp(from, to) / step).round() * step;
+                set(this, value, true, cx);
+                cx.notify();
+            }));
+            let room = div().absolute().top_0().bottom_0();
+            if up { room.left(px(high)).right_0().child(end.right_0()) } else { room.left_0().right(px(high)).child(end.left_0()) }
+        }));
         let this = cx.entity().downgrade();
         let under = canvas(
             |b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal),
@@ -256,6 +271,7 @@ impl Readest {
             .child(div().absolute().inset_0().px_6().flex().items_center().justify_between().child(first).child(last))
             // It goes as far as leaves it whole: the room for that is its box without its own width.
             .child(div().absolute().top_0().bottom_0().left_0().right(px(high)).child(div().absolute().left(gpui::relative(part)).child(bubble)))
+            .children(ends.into_iter().flatten())
     }
 
     /// The handle at a sheet's top. The sheet rests at this part of the window's height.

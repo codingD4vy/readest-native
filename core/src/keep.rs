@@ -139,11 +139,16 @@ fn write_backup(library: &Shared, to: &Path, books: bool, settings: bool, told: 
             if name.ends_with("/config.json") {
                 // One that is read right now is ahead of its file.
                 let config = match open.get(name.trim_end_matches("/config.json")) {
-                    Some(open) => open.config().clone(),
-                    None => load::<Config>(path).ok().flatten().unwrap_or_default(),
+                    Some(open) => Ok(open.config().clone()),
+                    None => load::<Config>(path).map(Option::unwrap_or_default),
                 };
                 zip.start_file(name, small).map_err(failed)?;
-                zip.write_all(&serde_json::to_vec(&Config { sync: Default::default(), ..config }).unwrap_or_default()).map_err(text)?;
+                // One that can't be read goes in as it is: it isn't nothing.
+                let bytes = match config {
+                    Ok(config) => serde_json::to_vec(&Config { sync: Default::default(), ..config }).unwrap_or_default(),
+                    Err(_) => fs::read(path).map_err(text)?,
+                };
+                zip.write_all(&bytes).map_err(text)?;
                 continue;
             }
             let mut file = File::open(path).map_err(text)?;
@@ -161,6 +166,8 @@ fn write_backup(library: &Shared, to: &Path, books: bool, settings: bool, told: 
 pub struct Restored {
     pub added: usize,
     pub updated: usize,
+    /// Files of books that are damaged in the backup.
+    pub damaged: usize,
     pub library: bool,
     pub settings: bool,
 }
@@ -231,18 +238,38 @@ fn restore_books(library: &Shared, zip: &mut ZipArchive<File>, backup: Vec<Book>
         for (i, name) in files.remove(&hash).unwrap_or_default() {
             at += 1;
             told(at, total, &format!("{hash}/{name}"));
-            let mut file = zip.by_index(i).map_err(|e| e.to_string())?;
+            let Ok(mut file) = zip.by_index(i) else {
+                done.damaged += 1;
+                continue;
+            };
             let kind = name.rsplit_once('.').map(|n| n.1.to_lowercase()).unwrap_or_default();
             fs::create_dir_all(&dir).map_err(text)?;
             match name.as_str() {
                 "config.json" | "cover.png" => {
                     let mut bytes = Vec::new();
-                    file.read_to_end(&mut bytes).map_err(text)?;
-                    if name == "cover.png" { drop(save_cover(&dir, &bytes)) } else { config = serde_json::from_slice::<Config>(&bytes).ok() }
+                    let whole = file.read_to_end(&mut bytes).is_ok();
+                    if name == "config.json" {
+                        config = serde_json::from_slice::<Config>(&bytes).ok().filter(|_| whole);
+                    } else if whole {
+                        save_cover(&dir, &bytes);
+                    }
+                    if !whole || name == "config.json" && config.is_none() {
+                        done.damaged += 1;
+                    }
                 }
                 _ if backup.as_ref().map_or(formats::NAMES.iter().any(|f| formats::ending(f) == kind), |b| formats::ending(&b.format) == kind) => {
                     let part = dir.join("restored.part");
-                    File::create(&part).and_then(|mut f| std::io::copy(&mut file, &mut f)).map_err(text)?;
+                    let mut to = File::create(&part).map_err(text)?;
+                    let whole = match std::io::copy(&mut file, &mut to) {
+                        // The archive's checksum isn't right, or it ends too early. Anything else is of this disk.
+                        Err(e) if matches!(e.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput | std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::Other) => false,
+                        other => other.map(|_| true).map_err(text)?,
+                    };
+                    if !whole {
+                        done.damaged += 1;
+                        let _ = fs::remove_file(&part);
+                        continue;
+                    }
                     fs::rename(&part, dir.join(format!("book.{kind}"))).map_err(text)?;
                     has_file = Some(kind);
                 }
@@ -280,7 +307,7 @@ fn restore_books(library: &Shared, zip: &mut ZipArchive<File>, backup: Vec<Book>
 }
 
 /// Readest's `mergeBookConfigs`: the place that is further on, and the notes of both.
-fn join(ours: &mut Config, theirs: Config) {
+pub(crate) fn join(ours: &mut Config, theirs: Config) {
     let page = |c: &Config| c.progress.map_or(0.0, |p| p.0);
     let mut notes: HashMap<String, Note> = ours.booknotes.drain(..).map(|n| (n.id.clone(), n)).collect();
     let mut order: Vec<String> = Vec::new();

@@ -211,7 +211,7 @@ impl Readest {
     pub fn copy_picture(&mut self, file: Arc<Vec<u8>>, cx: &mut Context<Self>) {
         let made = cx.background_spawn(async move {
             let mut out = std::io::Cursor::new(Vec::new());
-            image::load_from_memory(&file).ok()?.write_to(&mut out, image::ImageFormat::Png).ok()?;
+            readest_core::picture(&file)?.write_to(&mut out, image::ImageFormat::Png).ok()?;
             Some(out.into_inner())
         });
         cx.spawn(async move |this, cx| {

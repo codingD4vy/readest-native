@@ -4,6 +4,7 @@
 pub mod kept;
 pub mod player;
 mod sound;
+mod spoken;
 pub mod text;
 
 use std::{ops::Range, sync::{Arc, LazyLock, RwLock}};

@@ -69,3 +69,36 @@ pub fn begin() {
     // Those that share the work of a chapter are started now: later they would be by the thread that reads it.
     let _ = rayon::ThreadPoolBuilder::new().build_global();
 }
+
+/// How many pixels a picture has across and down, seen as `picture` gives it.
+pub fn picture_size(file: &[u8]) -> Option<(u32, u32)> {
+    use image::{ImageDecoder, metadata::Orientation::*};
+    let mut found = image::ImageReader::new(std::io::Cursor::new(file)).with_guessed_format().ok()?.into_decoder().ok()?;
+    let (w, h) = found.dimensions();
+    Some(if matches!(found.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH)) { (h, w) } else { (w, h) })
+}
+
+/// A picture, turned the way its EXIF says, as browsers do: a phone's photos lie on their side otherwise.
+pub fn picture(file: &[u8]) -> Option<image::DynamicImage> {
+    use image::ImageDecoder;
+    let mut found = image::ImageReader::new(std::io::Cursor::new(file)).with_guessed_format().ok()?.into_decoder().ok()?;
+    let way = found.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut picture = image::DynamicImage::from_decoder(found).ok()?;
+    picture.apply_orientation(way);
+    Some(picture)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_photo_on_its_side_is_seen_upright() {
+        let photo = image::RgbImage::from_fn(12, 8, |x, _| image::Rgb(if x < 6 { [220, 20, 20] } else { [20, 20, 220] }));
+        let mut file = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut file).encode_image(&photo).unwrap();
+        // "Turn me a quarter to the right."
+        file.splice(2..2, *b"\xff\xe1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0");
+        assert_eq!(super::picture_size(&file), Some((8, 12)));
+        let seen = super::picture(&file).unwrap().into_rgb8();
+        assert!(seen.dimensions() == (8, 12) && seen.get_pixel(4, 1)[0] > 150 && seen.get_pixel(4, 10)[2] > 150);
+    }
+}

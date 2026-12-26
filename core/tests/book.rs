@@ -171,7 +171,7 @@ fn the_library_keeps_books_and_never_writes_over_a_damaged_file() {
     shelf.add(book);
     shelf.add(library::copy_in(&dir, Path::new(ALICE)).unwrap());
     shelf.add(library::copy_in(&dir, Path::new(PAPER)).unwrap());
-    shelf.read(&hash, (28.0, 112.0));
+    shelf.read(&hash, (28.0, 112.0), false);
     shelf.set(|s| s.default_font_size = 20.0);
     drop(shelf);
 
@@ -225,7 +225,7 @@ fn what_two_devices_did_becomes_one() {
     assert!(shelf.rows().len() == 1 && !shelf.rows()[0].needs_push());
 
     // Read here; meanwhile put in a group elsewhere, before that. Both hold, and here's goes to the cloud.
-    shelf.read("a", (5.0, 10.0));
+    shelf.read("a", (5.0, 10.0), false);
     let read = shelf.rows()[0].updated_at;
     shelf.merge_books(vec![cloud(json!({ "groupName": "G", "groupUpdatedAt": 120, "updatedAt": 130 }))]);
     let book = &shelf.rows()[0];
@@ -1312,7 +1312,7 @@ fn a_library_is_backed_up_moved_and_cleaned() {
     let (other, theirs) = library();
     let theirs = theirs.shared();
     let done = keep::restore(&theirs, &zip, &mut |_, _, _| ()).unwrap();
-    assert_eq!(done, keep::Restored { added: 1, updated: 0, library: true, settings: true });
+    assert_eq!(done, keep::Restored { added: 1, updated: 0, damaged: 0, library: true, settings: true });
     {
         let mut theirs = lock(&theirs);
         let row = theirs.book(&hash).unwrap().clone();
@@ -1339,6 +1339,20 @@ fn a_library_is_backed_up_moved_and_cleaned() {
         notes.sort();
         assert_eq!((open.config().location.as_deref(), notes), (Some("epubcfi(/6/10)"), vec![("a".into(), 5), ("b".into(), 9), ("c".into(), 1)]));
     }
+
+    // One whose book went bad: the rest of it is taken in, and the book is said to be missing.
+    let mut bytes = std::fs::read(&zip).unwrap();
+    let book = std::fs::read(ALICE).unwrap();
+    let at = bytes.windows(64).position(|w| w == &book[..64]).unwrap();
+    bytes[at + book.len() / 2] ^= 255;
+    std::fs::write(&zip, bytes).unwrap();
+    let (third, bare) = library();
+    let bare = bare.shared();
+    let done = keep::restore(&bare, &zip, &mut |_, _, _| ()).unwrap();
+    assert_eq!((done.added, done.damaged), (1, 1));
+    assert!(lock(&bare).book(&hash).unwrap().downloaded_at.is_none() && !lock(&bare).book_dir(&hash).join("restored.part").exists());
+    drop(bare);
+    std::fs::remove_dir_all(third).unwrap();
 
     // Files nobody needs: of a book that isn't in the library, after a while; and of deleted ones, if asked.
     let stray = other.join("Books").join("0123456789abcdef0123456789abcdef");
@@ -1508,5 +1522,41 @@ fn fingers_that_zoom_find_all_of_the_pages_around() {
     let far = ui.ask(Ask::Zoom(0.5, None));
     assert!(there(&far) && far.tiles.iter().all(|t| t.of.is_none()));
     ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_newer_file_of_a_book_takes_its_place() {
+    let (dir, mut shelf) = library();
+    let file = |hash: &str, title: &str, uuid: &str| library::Book {
+        hash: hash.into(), format: "EPUB".into(), title: title.into(), author: "A".into(), created_at: 9,
+        meta_hash: Some(format!("{title}{uuid}")), source_title: Some(title.into()), downloaded_at: Some(9),
+        metadata: Some(json!({ "title": title, "author": "A", "identifier": uuid })), ..Default::default()
+    };
+    shelf.add(file("1", "T", "11111111-1111-1111-1111-111111111111"));
+    shelf.add(file("9", "Another", "99999999-9999-9999-9999-999999999999"));
+    shelf.update("1", |b| (b.group_name, b.progress, b.reading_status) = (Some("G".into()), Some((5.0, 10.0)), Some("finished".into())));
+    {
+        let open = shelf.open_book("1").unwrap();
+        let mut config = open.config();
+        (config.location, config.progress) = (Some("epubcfi(/6/2!/4)".into()), Some((5.0, 10.0)));
+        config.booknotes.push(Note { id: "n".into(), cfi: "epubcfi(/6/2!/4)".into(), updated_at: 5, ..Note::default() });
+        config.sync.notes.insert("n".into(), 5);
+    }
+    // The same story, exported once more: another id, and that is all that tells them apart.
+    shelf.add(file("2", "T", "22222222-2222-2222-2222-222222222222"));
+    let live: Vec<_> = shelf.books().map(|b| b.hash.as_str()).collect();
+    assert_eq!(live, ["9", "2"]);
+    let book = shelf.book("2").unwrap();
+    assert_eq!((book.group_name.as_deref(), book.progress, book.reading_status.as_deref()), (Some("G"), Some((5.0, 10.0)), Some("unread")));
+    assert!(shelf.book("1").unwrap().deleted_at.is_some());
+    let open = shelf.open_book("2").unwrap();
+    let config = open.config().clone();
+    assert_eq!((config.location.as_deref(), config.notes_to_push().len()), (Some("epubcfi(/6/2!/4)"), 1));
+    // And back to the first: it is the one again, with what was done since.
+    shelf.add(file("1", "T", "11111111-1111-1111-1111-111111111111"));
+    assert_eq!(shelf.books().filter(|b| b.title == "T").map(|b| b.hash.as_str()).collect::<Vec<_>>(), ["1"]);
+    assert_eq!(shelf.open_book("1").unwrap().config().booknotes.len(), 1);
+    drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
 }

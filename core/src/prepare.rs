@@ -17,6 +17,12 @@ fn says(dom: Dom, n: NodeId) -> bool {
     !dom.text(n).trim().is_empty()
 }
 
+/// Text that isn't shown, or not in the line, like a cover's label for screen readers.
+fn off_line(dom: Dom, n: NodeId) -> bool {
+    use style::values::specified::box_::PositionProperty::{Absolute, Fixed};
+    dom.0.get_node(n).and_then(|n| n.primary_styles()).is_none_or(|s| s.clone_display().is_none() || matches!(s.clone_position(), Absolute | Fixed))
+}
+
 /// Whether a node has text beside it, up to a line break.
 fn beside_text(dom: Dom, n: NodeId) -> bool {
     let Some((parent, at)) = dom.place(n) else { return false };
@@ -30,7 +36,7 @@ fn beside_text(dom: Dom, n: NodeId) -> bool {
                 }
             } else if tag == "br" || dom.inside(n).iter().any(|&n| dom.tag(n) == "br") {
                 return false;
-            } else if INLINE.contains(&tag) && says(dom, n) {
+            } else if INLINE.contains(&tag) && says(dom, n) && !off_line(dom, n) {
                 return true;
             }
         }

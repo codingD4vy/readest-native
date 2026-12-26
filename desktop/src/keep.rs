@@ -247,7 +247,8 @@ impl Readest {
                             Ok(done) => {
                                 let books = done.library.then(|| format!("{} books added, {} books updated.", done.added, done.updated));
                                 let settings = done.settings.then(|| "Settings have been restored.".to_owned());
-                                State::Done(books.into_iter().chain(settings).collect::<Vec<_>>().join(" "))
+                                let damaged = (done.damaged > 0).then(|| format!("Damaged files left out: {}", done.damaged));
+                                State::Done(books.into_iter().chain(settings).chain(damaged).collect::<Vec<_>>().join(" "))
                             }
                             Err(e) => State::Failed(format!("Restore failed: {e}")),
                         });

@@ -578,11 +578,11 @@ impl Readest {
                 self.notes_changed(cx);
                 self.read_notebook(cx);
             }
-            Tell::Moved(at, of, place) => {
+            Tell::Moved(at, of, place, last) => {
                 r.place = place;
                 let hash = r.book.hash.clone();
                 r.book.progress = Some((at, of));
-                lock(&self.library).read(&hash, (at, of));
+                lock(&self.library).read(&hash, (at, of), last);
                 self.shelf.stale = true;
                 self.sync.ask(Do::Changed);
                 self.place_moved();
@@ -1584,12 +1584,26 @@ impl Readest {
         fn own_fit(s: &readest_core::library::Settings) -> bool {
             s.scrolled && s.scrolled_direction != "horizontal" && !s.webtoon_mode
         }
+        // One that goes sideways or has no gaps has none; and only at 100% does a page fit.
+        let has_fit = !strip || own_fit(s);
         let fits = if own_fit(s) { &s.scrolled_zoom_mode } else { &s.zoom_mode }.clone();
+        let fits = if has_fit && (zoom * 100.).round() == 100. { fits } else { String::new() };
         let (contrast, webtoon, locked, auto) = (s.contrast, s.webtoon_mode, s.lock_horizontal_pan, r.auto.is_some());
         let toggled = |label: &'static str, on: bool| (label, ui::check(on));
         fn zoom_mode(s: &mut readest_core::library::Settings, to: &str) {
             if own_fit(s) { s.scrolled_zoom_mode = to.into() } else { s.zoom_mode = to.into() }
         }
+        let fit = |name, label, to: &'static str, cx: &mut Context<Self>| {
+            let button = round(name, label, fits == to);
+            if !has_fit {
+                return button.opacity(0.4).cursor_default();
+            }
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                this.set(|s| zoom_mode(s, to));
+                this.larger(0);
+                cx.notify();
+            }))
+        };
         ui::menu(&t)
             .bg(t.base200)
             .when(!self.slim, |el| el.min_w(px(266.)))
@@ -1635,9 +1649,9 @@ impl Readest {
                         .child(set("TbCarouselVertical", "Vertical Scrolling", strip && !across, cx, |s| (s.scrolled, s.scrolled_direction) = (true, "vertical".into())))
                         .child(set("TbCarouselHorizontal", "Horizontal Scrolling", across, cx, |s| (s.scrolled, s.scrolled_direction) = (true, "horizontal".into())))
                         .child(div().mx_2().w(px(1.)).h_6().bg(t.base300))
-                        .child(set("IoMdExpand", "Fit Page", fits == "fit-page", cx, |s| zoom_mode(s, "fit-page")))
-                        .child(set("TbArrowAutofitWidth", "Fit Width", fits == "fit-width", cx, |s| zoom_mode(s, "fit-width")))
-                        .when(!strip, |el| el.child(set("TbArrowAutofitHeight", "Fit Height", fits == "fit-height", cx, |s| zoom_mode(s, "fit-height")))),
+                        .child(fit("IoMdExpand", "Fit Page", "fit-page", cx))
+                        .child(fit("TbArrowAutofitWidth", "Fit Width", "fit-width", cx))
+                        .when(!strip, |el| el.child(fit("TbArrowAutofitHeight", "Fit Height", "fit-height", cx))),
                 )
                 .child(if two {
                     self.pick("Separate Cover Page", ui::check(cover), cx, move |this, _, _| this.set(|s| s.keep_cover_spread = !cover))

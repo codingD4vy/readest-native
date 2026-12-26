@@ -472,7 +472,13 @@ impl Readest {
             this.dialog = Some(Dialog::Listen(View::Main));
             cx.notify();
         }));
+        // The words that are read take more of the window.
+        let part = if view == View::Main { 0.8 } else { 0.65 };
         let head = (view != View::Main).then(|| {
+            // Only a sheet that has the whole window has an arrow.
+            if self.slim && self.sheet.rest(part) != 0. {
+                return self.trail_to("Read Aloud", title, cx, |this| this.dialog = Some(Dialog::Listen(View::Main)));
+            }
             div().relative().flex_none().h(px(44.)).px_1().flex().items_center()
                 .child(div().absolute().inset_0().flex().items_center().justify_center().font_weight(FontWeight::BOLD).child(title))
                 .child(back)
@@ -497,8 +503,6 @@ impl Readest {
             this.close_dialog(window, cx);
             cx.notify();
         }));
-        // The words that are read take more of the window.
-        let part = if view == View::Main { 0.8 } else { 0.65 };
         if self.slim {
             return self.sheet_dialog(part, t.base100, div().relative().flex_1().min_h_0().flex().flex_col().children(head).child(div().flex_1().min_h_0().px_4().flex().flex_col().child(body)), cx);
         }

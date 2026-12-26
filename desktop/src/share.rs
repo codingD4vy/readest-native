@@ -68,7 +68,7 @@ impl Readest {
             library.book(hash).map(|b| (library.book_path(b), format!("{}.{}", readest_core::cloud::safe_name(b.source_title.as_deref().unwrap_or(&b.title)), b.file_name().rsplit('.').next().unwrap_or_default())))
         }) else { return };
         if !path.exists() {
-            return self.say("Book file is not available locally", true, cx);
+            return self.say("Book file is not available locally", crate::Said::Warning, cx);
         }
         let sent = crate::device::send(path, name);
         cx.spawn(async move |this, cx| {
@@ -91,7 +91,7 @@ impl Readest {
 
     fn open_at(&mut self, hash: String, cfi: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if lock(&self.library).book(&hash).is_none_or(|b| b.deleted_at.is_some()) {
-            return self.say("Book not in your library", true, cx);
+            return self.say("Book not in your library", crate::Said::Warning, cx);
         }
         self.spot = cfi.map(|cfi| (hash.clone(), cfi));
         if self.reader.as_ref().is_some_and(|r| r.book.hash == hash) {
@@ -133,12 +133,13 @@ impl Readest {
             let _ = this.update_in(cx, |this, window, cx| match done {
                 Ok((taken, new)) => {
                     if let Some(book) = new {
-                        lock(&this.library).add(book);
+                        let left = lock(&this.library).add(book);
                         this.shelf.changed(&this.library, cx);
                         this.sync.ask(Do::Changed);
+                        left.into_iter().for_each(|old| this.sync.ask(Do::Remove(old)));
                     }
                     this.open_at(taken.book_hash, taken.cfi, window, cx);
-                    this.say(if taken.already_owned { "Already in your library" } else { "Added to your library" }, false, cx);
+                    this.say(if taken.already_owned { "Already in your library" } else { "Added to your library" }, crate::Said::Done, cx);
                 }
                 Err(e) => this.say(e, true, cx),
             });
@@ -205,7 +206,7 @@ impl Readest {
                 match done {
                     Ok(Ok(())) => {
                         this.close_dialog(window, cx);
-                        this.say("Share revoked", false, cx);
+                        this.say("Share revoked", crate::Said::Done, cx);
                     }
                     other => {
                         if let Some(s) = this.sharing() {
@@ -273,7 +274,7 @@ impl Readest {
                         if let Some(s) = this.sharing() {
                             s.copied = true;
                         }
-                        this.say("Link copied", false, cx);
+                        this.say("Link copied", crate::Said::Done, cx);
                         cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                             let _ = this.update(cx, |this, cx| {

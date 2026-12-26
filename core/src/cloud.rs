@@ -825,17 +825,17 @@ impl Cloud {
         Ok(())
     }
 
-    /// Takes a book's file and cover out of the cloud.
+    /// Takes a book's cover and file out of the cloud: the file last, as it is what is said to be there.
     pub fn delete_files(&self, book: &Book) -> Answer<()> {
-        [self.file(book), Self::cover(&book.hash)].iter().try_for_each(|name| self.delete(name))
+        [Self::cover(&book.hash), self.file(book)].iter().try_for_each(|name| self.delete(name))
     }
 
     fn delete(&self, name: &str) -> Answer<()> {
         let account = self.account().ok_or(Error::SignedOut)?;
         match self.call("DELETE", &format!("storage/delete?fileKey={}", encode(&format!("{}/{name}", account.id))), None) {
             // Not there: as asked.
-            Ok(_) | Err(Error::Other(_)) => Ok(()),
-            Err(e) => Err(e),
+            Err(Error::Other(e)) if e == "File not found" => Ok(()),
+            other => other.map(drop),
         }
     }
 }

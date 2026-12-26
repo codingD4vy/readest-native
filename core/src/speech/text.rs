@@ -5,6 +5,7 @@ use crate::{cfi::Place, dom::Dom, pdf::Text, section::Section};
 use blitz_dom::{NodeId, node::NodeData};
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
+use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
 const BLOCKS: &[&str] = &[
@@ -77,7 +78,7 @@ impl Gathered {
     /// The sentences in it. Of a book's paragraph each has that as its block, of a PDF each is one.
     fn lines(&self, section: usize, block: &mut usize, each: bool, lang: &str, out: &mut Vec<Line>) {
         let before = out.len();
-        for range in sentences(&self.text) {
+        for range in sentences(&self.text, lang) {
             let cut = &self.text[range.clone()];
             let (from, text) = (range.start + cut.len() - cut.trim_start().len(), cut.trim());
             // Only signs, like the stars between two scenes.
@@ -101,9 +102,32 @@ impl Gathered {
     }
 }
 
-/// Cuts text into sentences, but not after an abbreviation, and with CJK quotes where they open.
-pub fn sentences(text: &str) -> Vec<Range<usize>> {
+/// Whether a piece ends in an abbreviation, so that its sentence goes on in the next one.
+fn goes_on(piece: &str, next: &str, lang: &str) -> bool {
     static SHORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[\s.])(?:Mrs?|Ms|Dr|Prof|Rev|St|Mt|Jr|Sr|No|Vol|Ch|Fig|pp?|[A-Z])\.\s*$").unwrap());
+    // The same after an opening quote, bracket or dash. Only a number makes "No." one there: “No. I won't.” is two sentences.
+    static OPENED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?:^|[\s—–])[\p{Ps}\p{Pi}\p{Pf}"']*(?:Mrs?|Ms|Dr|Prof|Rev|St|Mt|Vol|Ch|Fig|pp?|[A-Z]|(No))\.\s*$"#).unwrap());
+    static LAST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[^\p{L}\p{N}])(\p{L}+)\.\s*$").unwrap());
+    static NUMBER: LazyLock<fancy_regex::Regex> = LazyLock::new(|| fancy_regex::Regex::new(r"^\(?(?:[0-9]|(?:[IVXL]|[IVXLCDM]{2,})(?![\p{L}\p{N}]))").unwrap());
+    if SHORT.is_match(piece) || OPENED.captures(piece).is_some_and(|c| c.get(1).is_none() || next.starts_with(|c: char| c.is_ascii_digit())) {
+        return true;
+    }
+    // To cover another language, its words go here; one in small letters is meant capitalized, too.
+    let is_romanian = matches!(lang.split(['-', '_']).next(), Some("ro" | "ron" | "rum"));
+    let Some(word) = LAST.captures(piece).filter(|_| is_romanian).map(|c| c[1].nfc().collect::<String>()) else { return false };
+    const ALWAYS: &str = "dl dna dra dr sf prof univ ing arh av col lt str bd jud com șos şos î d Gh Șt Şt Al Ed";
+    // Also words, or units after a number, which can end a sentence.
+    const BEFORE_NUMBER: &str = "nr pag pg cap vol fig art alin sec bl sc et ap";
+    // Pronouns that start one: I-a spus, L-am, I se.
+    static PRONOUN: LazyLock<fancy_regex::Regex> = LazyLock::new(|| fancy_regex::Regex::new(r"^(?:[ILV]-\p{Ll}|I\s+(?:(?:se|le|te)(?!\p{L})|[slmt]-))").unwrap());
+    let small: String = word.chars().next().into_iter().flat_map(char::to_lowercase).chain(word.chars().skip(1)).collect();
+    let among = |all: &str| all.split(' ').any(|w| w == word || w == small);
+    let is = |of: &fancy_regex::Regex| of.is_match(next).unwrap_or(false);
+    among(ALWAYS) || among(BEFORE_NUMBER) && is(&NUMBER) && !is(&PRONOUN)
+}
+
+/// Cuts text into sentences, but not after an abbreviation, and with CJK quotes where they open.
+pub fn sentences(text: &str, lang: &str) -> Vec<Range<usize>> {
     static OPENS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[。！？][\p{Pe}\p{Pf}]*([\p{Ps}\p{Pi}]+)$").unwrap());
     let mut ends: Vec<usize> = text.split_sentence_bound_indices().map(|(i, s)| i + s.len()).collect();
     let mut from = 0;
@@ -118,7 +142,7 @@ pub fn sentences(text: &str) -> Vec<Range<usize>> {
     for (i, &end) in ends.iter().enumerate() {
         // What was put together so far may end in one, too: only the last cut's text says.
         let last = if i == 0 { 0 } else { ends[i - 1] };
-        if i + 1 < ends.len() && SHORT.is_match(&text[last..end]) {
+        if i + 1 < ends.len() && goes_on(&text[last..end], &text[end..], lang) {
             continue;
         }
         out.push(from..end);
@@ -144,7 +168,7 @@ pub(crate) fn language_of(text: &str, said: &str) -> String {
 fn tidy(lang: &str) -> Option<String> {
     let mut parts = lang.split(['-', '_']);
     let base = parts.next().filter(|b| (2..=3).contains(&b.len()) && b.chars().all(|c| c.is_ascii_alphabetic()))?.to_lowercase();
-    let base = match &*base { "eng" => "en", "deu" | "ger" => "de", "fra" | "fre" => "fr", "spa" => "es", "ita" => "it", "jpn" => "ja", "zho" | "chi" | "cmn" => "zh", "kor" => "ko", "rus" => "ru", "por" => "pt", "nld" | "dut" => "nl", _ => &base }.to_owned();
+    let base = match &*base { "eng" => "en", "deu" | "ger" => "de", "fra" | "fre" => "fr", "spa" => "es", "ita" => "it", "jpn" => "ja", "zho" | "chi" | "cmn" => "zh", "kor" => "ko", "rus" => "ru", "por" => "pt", "ron" | "rum" => "ro", "nld" | "dut" => "nl", _ => &base }.to_owned();
     Some(match parts.next().filter(|r| r.len() == 2) {
         Some(region) => format!("{base}-{}", region.to_uppercase()),
         None => base,
@@ -249,11 +273,14 @@ mod tests {
 
     #[test]
     fn sentences_end_where_they_do() {
-        let cut = |s: &str| sentences(s).into_iter().map(|r| s[r].trim().to_owned()).collect::<Vec<_>>();
+        let cut = |s: &str| sentences(s, "en").into_iter().map(|r| s[r].trim().to_owned()).collect::<Vec<_>>();
         assert_eq!(cut("Dr. Who met J. R. R. Tolkien. “Really?” he asked. Yes!"), ["Dr. Who met J. R. R. Tolkien.", "“Really?”", "he asked.", "Yes!"]);
         assert_eq!(cut("See Fig. 3 on p. 7. Then go on..."), ["See Fig. 3 on p. 7.", "Then go on..."]);
         assert_eq!(cut("他摔。“臭小子。”"), ["他摔。", "“臭小子。”"]);
         assert_eq!(cut(""), Vec::<String>::new());
+        assert_eq!(cut("“Mr. Bennet!” she said. “No. I won't.” (No. 5) is mine."), ["“Mr. Bennet!”", "she said.", "“No.", "I won't.”", "(No. 5) is mine."]);
+        let romanian = |s: &str| sentences(s, "ro").into_iter().map(|r| s[r].trim().to_owned()).collect::<Vec<_>>();
+        assert_eq!(romanian("Vezi cap. XII. Dl. Popescu vine. Din cap. I-a spus."), ["Vezi cap. XII.", "Dl. Popescu vine.", "Din cap.", "I-a spus."]);
     }
 
     #[test]

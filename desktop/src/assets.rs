@@ -33,7 +33,7 @@ icons! {
     "MdCloudUpload" "MdCollectionsBookmark" "MdComment" "MdContentCopy" "MdContrast" "MdDataObject" "MdDelete"
     "MdDeleteOutline" "MdDragIndicator" "MdEdit" "MdError" "MdExpandLess" "MdExpandMore" "MdFavorite"
     "MdFavoriteBorder" "MdFilterList" "MdFormatBold" "MdFormatListBulleted" "MdFormatUnderlined" "MdHeadphones"
-    "MdHistory" "MdInfoOutline" "MdKeyboardArrowLeft" "MdKeyboardArrowRight" "MdKeyboardDoubleArrowLeft"
+    "MdHistory" "MdInfo" "MdInfoOutline" "MdKeyboardArrowLeft" "MdKeyboardArrowRight" "MdKeyboardDoubleArrowLeft"
     "MdKeyboardDoubleArrowRight" "MdLabelOff" "MdLabelOutline" "MdLanguage" "MdLibraryBooks" "MdLock" "MdLockOpen"
     "MdManageSearch" "MdMenu" "MdMenuBook" "MenuArrow" "MdNewLabel" "MdNightlightRound" "MdOpenInNew" "MdOutlineArrowOutward"
     "MdOutlineAutoMode" "MdOutlineCancel" "MdOutlineCheck" "MdOutlineCloudDownload" "MdOutlineCloudUpload"
@@ -41,7 +41,7 @@ icons! {
     "MdOutlinePause" "MdOutlinePushPin" "MdOutlineScreenRotation" "MdOutlineSearch" "MdOutlineSensors" "MdOutlineTextRotationNone"
     "MdPauseCircleFilled" "MdPlayArrow" "MdPlayCircleFilled" "MdPodcasts" "MdPushPin" "MdQrCode2" "MdRefresh"
     "MdRemove" "MdRestartAlt" "MdSearch" "MdSettings" "MdSkipNext" "MdSkipPrevious" "MdStop" "MdSync" "MdSyncProblem"
-    "MdTaskAlt" "MdTextDecrease" "MdTextIncrease" "MdVolumeUp" "MdZoomIn" "MdZoomOut" "PiBookmarkSimple" "PiBooks"
+    "MdTaskAlt" "MdTextDecrease" "MdTextIncrease" "MdVolumeUp" "MdWarning" "MdZoomIn" "MdZoomOut" "PiBookmarkSimple" "PiBooks"
     "PiCardsThree" "PiCaretDown" "PiChartBar" "PiDotsThreeCircle" "PiDotsThreeVerticalBold" "PiGear" "PiHighlighter"
     "PiHighlighterFill" "PiMagnifyingGlass" "PiMoon" "PiNotePencil" "PiPencilSimpleLine" "PiPlus" "PiRobot" "PiX"
     "PiScribbleLoop" "PiSelectionAll" "PiSelectionAllFill" "PiSparkle" "PiSpeakerHigh" "PiSpinner" "PiSun"
@@ -54,7 +54,7 @@ icons! {
     "RiRssLine" "RiSave3Line" "RiShareLine" "RiSparkling2Line" "RiTranslate2" "RiUploadCloud2Line" "RiVoiceAiFill"
     "RxLineHeight" "RxSlider" "SiDuckduckgo" "SiGoogle" "TbArrowAutofitHeight" "TbArrowAutofitWidth"
     "TbArrowBarToRight" "TbBoxMargin" "TbBrandBing" "TbCarouselHorizontal" "TbCarouselVertical" "RiArrowDownLine" "TbColumns1"
-    "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "TbTextDirectionRtl" "ToastError" "ToastInfo"
+    "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "TbTextDirectionRtl"
     "Triangle" "VscLibrary" "VscSymbolColor" "WinClose" "WinMax" "WinMin" "WinRestore"
 }
 

@@ -79,7 +79,6 @@ use std::{
     time::Duration,
 };
 use theme::Theme;
-use ui::Raised;
 
 /// Room around the window for its shadow, where this app draws its frame itself.
 const SHADOW: f32 = 10.;
@@ -124,9 +123,24 @@ pub enum Pull {
 }
 
 /// A message for a while.
+/// What a message is of: Readest shows each in a place and with a sign of its own.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Said {
+    Plain,
+    Done,
+    Warning,
+    Failed,
+}
+
+impl From<bool> for Said {
+    fn from(failed: bool) -> Self {
+        if failed { Said::Failed } else { Said::Plain }
+    }
+}
+
 struct Toast {
     message: SharedString,
-    failed: bool,
+    kind: Said,
     /// Its time is over.
     goes: bool,
     fade: motion::Fade,
@@ -373,8 +387,9 @@ impl Readest {
     }
 
     /// A message for a few seconds; a failure stays longer.
-    pub fn say(&mut self, message: impl Into<SharedString>, failed: bool, cx: &mut Context<Self>) {
-        let time = Duration::from_secs(if failed { 5 } else { 3 });
+    pub fn say(&mut self, message: impl Into<SharedString>, kind: impl Into<Said>, cx: &mut Context<Self>) {
+        let kind = kind.into();
+        let time = Duration::from_secs(if kind == Said::Plain { 3 } else { 5 });
         let gone = cx.spawn(async move |this, cx| {
             for (time, goes) in [(time, true), (Duration::from_millis(300), false)] {
                 cx.background_executor().timer(time).await;
@@ -387,7 +402,7 @@ impl Readest {
                 });
             }
         });
-        self.toast = Some(Toast { message: message.into(), failed, goes: false, fade: motion::Fade::new(300.), _gone: gone });
+        self.toast = Some(Toast { message: message.into(), kind, goes: false, fade: motion::Fade::new(300.), _gone: gone });
         cx.notify();
     }
 
@@ -488,9 +503,10 @@ impl Readest {
                     match book {
                         Ok(book) => {
                             let hash = book.hash.clone();
+                            let mut left = Vec::new();
                             {
                                 let mut library = lock(&this.library);
-                                if passing { library.add_passing(book) } else { library.add(book) }
+                                if passing { library.add_passing(book) } else { left = library.add(book) }
                                 if folder.is_some() {
                                     library.set_group(std::slice::from_ref(&hash), folder.as_deref());
                                 }
@@ -501,6 +517,7 @@ impl Readest {
                                 if this.settings.sync_books {
                                     this.sync.ask(Do::Upload(hash.clone()));
                                 }
+                                left.into_iter().for_each(|old| this.sync.ask(Do::Remove(old)));
                             }
                             (last, count) = (Some(hash), count + 1);
                         }
@@ -756,18 +773,32 @@ impl Readest {
     fn render_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (t, slim) = (self.theme, self.slim);
         let wide = f32::from(Self::room(window).width);
-        let said = self.toast.as_mut().map(|t| (t.message.clone(), t.failed, t.fade.show(!t.goes)));
-        let adding = || (self.adding > 0).then(|| (format!("Importing {} books…", self.adding).into(), false, (1., false)));
-        let wanted = || self.wanted.as_ref().map(|_| ("Downloading book…".into(), false, (1., false)));
-        let (message, failed, (shown, moves)): (SharedString, bool, (f32, bool)) = said.or_else(adding).or_else(wanted)?;
+        let said = self.toast.as_mut().map(|t| (t.message.clone(), t.kind, t.fade.show(!t.goes)));
+        let adding = || (self.adding > 0).then(|| (format!("Importing {} books…", self.adding).into(), Said::Plain, (1., false)));
+        let wanted = || self.wanted.as_ref().map(|_| ("Downloading book…".into(), Said::Plain, (1., false)));
+        let (message, kind, (shown, moves)): (SharedString, Said, (f32, bool)) = said.or_else(adding).or_else(wanted)?;
         if moves && !t.eink {
             window.request_animation_frame();
         }
-        let front = if failed && !t.eink { gpui::white() } else { t.text };
-        let words = div().map(|el| match (failed, slim) {
-            (false, _) => el.max_w(px(wide * if slim { 0.6 } else { 0.8 })).truncate(),
-            (true, true) => el.min_w(px(wide * 0.6)).max_w(px(wide * 0.8)),
-            (true, false) => el.min_w(px(160.)).max_w(px(320.)),
+        let plain = kind == Said::Plain;
+        let words = div().font_weight(FontWeight::MEDIUM).map(|el| match (plain, slim) {
+            (true, _) => el.max_w(px(wide * if slim { 0.6 } else { 0.8 })).truncate(),
+            (false, true) => el.min_w(px(wide * 0.6)).max_w(px(wide * 0.8)),
+            (false, false) => el.min_w(px(160.)).max_w(px(320.)),
+        });
+        let high = if slim { 24. } else { 20. };
+        // Shades that are told from the paper of every theme that comes with the app.
+        let (sign, tone) = match kind {
+            Said::Plain => ("MdInfo", t.text),
+            Said::Done => ("MdCheckCircle", theme::hsla(if t.dark { 0x05df72 } else { 0x008236 })),
+            Said::Warning => ("MdWarning", theme::hsla(if t.dark { 0xffb900 } else { 0xbb4d00 })),
+            Said::Failed => ("MdError", theme::hsla(if t.dark { 0xff6467 } else { 0xe7000b })),
+        };
+        let close = (!plain).then(|| {
+            ui::round("MdClose", 32., 18., "Dismiss", &t).flex_none().my(px(if slim { -4. } else { -6. })).mr(px(-6.)).on_click(cx.listener(|this, _, _, cx| {
+                this.toast = None;
+                cx.notify();
+            }))
         });
         let card = div()
             .id("toast")
@@ -775,31 +806,25 @@ impl Readest {
             .aria_label(message.clone())
             .occlude()
             .max_w(px((wide - 32.).min(640.)))
-            .px_5()
-            .py_4()
+            .px_4()
+            .py_3()
             .flex()
-            .items_center()
+            .items_start()
             .gap_3()
-            .rounded(px(16.))
-            .bg(if t.eink { t.base100 } else { t.base200 })
-            .when(failed && !t.eink, |el| el.bg(gpui::linear_gradient(90., gpui::linear_color_stop(theme::hsla(0xef4444), 0.), gpui::linear_color_stop(theme::hsla(0xf43f5e), 1.))))
-            .raised(&t, Styled::shadow_2xl)
-            .text_color(front)
-            .font_weight(FontWeight::MEDIUM)
-            .map(|el| if slim { el.text_size(px(16.)).line_height(px(22.)) } else { el.text_size(px(14.)).line_height(px(19.25)) })
-            .when(!t.eink, |el| el.opacity(shown))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toast = None;
-                cx.notify();
-            }))
-            .child(ui::icon(if failed { "ToastError" } else { "ToastInfo" }, 20., front))
-            .child(words.child(message));
-        let card = ui::zoomed(if t.eink { 1. } else { 0.95 + 0.05 * shown }, card);
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if t.eink { t.text } else { t.base300 })
+            .bg(t.base100)
+            .when(!t.eink, |el| el.shadow_lg().opacity(shown))
+            .text_size(px(if slim { 16. } else { 14. }))
+            .line_height(px(high))
+            .child(div().h(px(high)).flex_none().flex().items_center().child(ui::icon(sign, 20., if t.eink { t.text } else { tone })))
+            .child(words.child(message))
+            .children(close);
         let place = div().absolute().left_0().right_0().flex();
-        Some(match failed {
-            true => place.top(px(60.)).map(|el| if slim { el.justify_center() } else { el.pr_4().justify_end() }).child(card),
-            false => place.top_0().bottom_0().items_center().justify_center().child(card),
+        Some(match plain {
+            false => place.top(px(60.)).map(|el| if slim { el.justify_center() } else { el.pr_4().justify_end() }).child(card),
+            true => place.top_0().bottom_0().items_center().justify_center().child(card),
         })
     }
 }
@@ -932,7 +957,7 @@ impl Render for Readest {
         self.picked(cx);
         let t = self.theme;
         if let Some(e) = lock(&self.library).failure() {
-            self.toast = Some(Toast { message: e.into(), failed: true, goes: false, fade: motion::Fade::eased(0., true), _gone: Task::ready(()) });
+            self.toast = Some(Toast { message: e.into(), kind: Said::Failed, goes: false, fade: motion::Fade::eased(0., true), _gone: Task::ready(()) });
         }
         // While a book is open, if the reader wants that.
         if (self.settings.screen_wake_lock && self.reader.is_some()) != self.awake.is_some() {

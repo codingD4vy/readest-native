@@ -95,7 +95,7 @@ impl Readest {
 
 /// The picture in the size in which it covers so much, if it is larger.
 fn card(bytes: &[u8], w: u32, h: u32) -> Option<Arc<RenderImage>> {
-    let picture = image::load_from_memory(bytes).ok()?;
+    let picture = readest_core::picture(bytes)?;
     let by = (w as f32 / picture.width() as f32).max(h as f32 / picture.height() as f32).min(1.);
     let mut picture = picture.resize_exact((picture.width() as f32 * by).ceil() as u32, (picture.height() as f32 * by).ceil() as u32, image::imageops::FilterType::Triangle).into_rgba8();
     // As GPUI wants them: blue first.
@@ -106,7 +106,7 @@ fn card(bytes: &[u8], w: u32, h: u32) -> Option<Arc<RenderImage>> {
 /// The picture on a color: multiplied with it, or in the dark whichever is lighter, by Readest's
 /// blend modes. GPUI has none, so this is done to the pixels.
 fn blend(bytes: &[u8], color: u32, percent: u32, dark: bool) -> Option<Arc<RenderImage>> {
-    let mut picture = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let mut picture = readest_core::picture(bytes)?.into_rgba8();
     if picture.width().max(picture.height()) > 4096 {
         picture = image::DynamicImage::from(picture).thumbnail(4096, 4096).into_rgba8();
     }

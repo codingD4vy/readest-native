@@ -391,7 +391,7 @@ fn package(d: &Document, opf_path: &str) -> Result<(Package, Option<String>, Opt
                 id,
                 ManifestItem {
                     path: resolve(opf_path, href).0,
-                    media_type: item.attribute("media-type").unwrap_or_default().to_owned(),
+                    media_type: item.attribute("media-type").unwrap_or_default().split(';').next().unwrap_or_default().trim().to_lowercase(),
                     properties: item.attribute("properties").unwrap_or_default().to_owned(),
                 },
             );

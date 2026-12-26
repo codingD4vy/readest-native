@@ -57,7 +57,7 @@ pub struct Form {
 }
 
 pub fn decoded(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    let mut picture = image::load_from_memory(bytes).ok()?.thumbnail(480, 720).into_rgba8();
+    let mut picture = readest_core::picture(bytes)?.thumbnail(480, 720).into_rgba8();
     picture.pixels_mut().for_each(|p| p.0.swap(0, 2));
     Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(picture)])))
 }
@@ -540,7 +540,7 @@ impl Readest {
                     if let (Some(b), Some(c)) = (&mut this.browser, kept) {
                         b.catalog = c;
                     }
-                    this.say("Catalog added successfully", false, cx);
+                    this.say("Catalog added successfully", crate::Said::Done, cx);
                 })))
             })
             .child(act("MdClose", "Go to Library", 20., true).ml_1().on_click(cx.listener(|this, _, _, cx| this.end_browsing(cx))))
@@ -576,6 +576,12 @@ impl Readest {
                 .child(icon("IoChevronForward", 20., t.faint(0.4)))
                 .on_click(cx.listener(move |this, _, _, cx| this.visit(to.clone(), cx)))
         };
+        let says = |p: &Publication| usize::from(!p.authors.is_empty()) + usize::from(p.series.is_some());
+        let most = feed.groups.iter().flat_map(|g| &g.publications).map(says).max().unwrap_or(0);
+        // Only the name is cut: by the number volumes are told apart.
+        let series = |p: &Publication| p.series.clone().map(|(name, number)| {
+            div().flex().text_xs().text_color(t.faint(0.7)).child(div().min_w_0().truncate().child(name)).children(number.map(|n| div().flex_none().child(format!("\u{a0}#{n}"))))
+        });
         let section = |g: usize, group: &Group, cx: &mut Context<Self>| {
             let head = (!group.title.is_empty()).then(|| {
                 let all = group.all.clone();
@@ -588,7 +594,7 @@ impl Readest {
             }).collect();
             let books: Vec<AnyElement> = group.publications.iter().enumerate().map(|(i, p)| {
                 let cover = self.cover_of(b, p.covers.last(), &p.title);
-                let el = div().id(SharedString::from(format!("book-{g}-{i}"))).role(Role::Button).aria_label(title(&p.title)).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                let el = div().id(SharedString::from(format!("book-{g}-{i}"))).role(Role::Button).aria_label(p.series.as_ref().map_or(title(&p.title), |(name, n)| format!("{}, {name}{}", title(&p.title), n.as_ref().map(|n| format!(" #{n}")).unwrap_or_default()))).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(b) = &mut this.browser {
                         let at = b.at;
                         b.stops[at].book = Some((g, i));
@@ -599,10 +605,16 @@ impl Readest {
                 }));
                 if list {
                     el.w_full().px_4().py_2().flex().items_center().gap_3().border_b_1().border_color(t.faint(0.15)).hover(move |s| s.bg(t.base200)).child(cover.h_12().w_8().flex_none().rounded(px(2.)))
-                        .child(div().flex_1().min_w_0().text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(title(&p.title))).child(div().text_xs().text_color(t.faint(0.7)).child(p.by())))
+                        .child(div().flex_1().min_w_0().text_sm().child(div().font_weight(FontWeight::SEMIBOLD).child(title(&p.title))).when(!p.authors.is_empty(), |el| el.child(div().text_xs().text_color(t.faint(0.7)).child(p.by()))).children(series(p)))
                 } else {
                     el.w(px(pubs)).flex_none().child(cover.w_full().h(px(pubs * 41. / 28.)).rounded(px(2.)).raised(&t, Styled::shadow_md))
-                        .child(div().py_3().child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title(&p.title))).child(div().truncate().text_xs().text_color(t.faint(0.7)).child(p.by())))
+                        .child(
+                            div().py_3().child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title(&p.title)))
+                                .when(!p.authors.is_empty(), |el| el.child(div().truncate().text_xs().text_color(t.faint(0.7)).child(p.by())))
+                                .children(series(p))
+                                // So all cards are as high as the highest.
+                                .children((says(p)..most).map(|_| div().h_4())),
+                        )
                 }.into_any_element()
             }).collect();
             let grid = |all: Vec<AnyElement>| div().when(!list, |el| el.px_4().pb_6().flex().flex_wrap().gap_4()).children(all);

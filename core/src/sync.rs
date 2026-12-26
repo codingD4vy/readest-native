@@ -369,8 +369,16 @@ impl Worker {
             Do::Remove(hash) => {
                 let book = lock(&self.library).book(&hash).cloned();
                 if let Some(book) = book {
-                    let removed = self.cloud.delete_files(&book).and_then(|()| self.push());
-                    self.settle(removed, true);
+                    match self.cloud.delete_files(&book) {
+                        Ok(()) => lock(&self.library).update(&hash, |b| {
+                            b.uploaded_at = None;
+                            b.touch();
+                        }),
+                        Err(e) if self.cloud.account().is_some() => (self.tell)(News::Failed(format!("Failed to delete cloud backup of the book: {}. {e}", book.title))),
+                        Err(_) => {}
+                    }
+                    let pushed = self.push();
+                    self.settle(pushed, true);
                 }
             }
             Do::Quit => {}
@@ -707,9 +715,9 @@ impl Worker {
         }
         lock(&self.library).set(|s| taken.iter().for_each(|row| s.replicas.sent(row)));
         self.merge_shared(kept);
-        for row in taken.iter().filter(|r| r.kind == crate::shared::FONT && !r.is_alive()) {
-            if let Some(files) = &row.manifest_jsonb {
-                self.cloud.delete_replica(&format!("{}/{}", row.kind, row.replica_id), files)?;
+        for row in taken.iter().filter(|r| !r.is_alive()) {
+            if let Some(files) = &row.manifest_jsonb && let Err(e) = self.cloud.delete_replica(&format!("{}/{}", row.kind, row.replica_id), files) {
+                failed = Err(e);
             }
         }
         // Imported again, it goes up again.
@@ -810,6 +818,8 @@ impl Worker {
             let mut config = open.config();
             // The cloud takes only what is later than what it has.
             if config.sync.view && config.location.is_some() && !(moves && is_open) {
+                let turned = config.updated_at;
+                config.sync.turned_at.get_or_insert(turned);
                 config.updated_at = now().max(config.updated_at + 1);
             }
             (if notes_too { config.notes_to_push() } else { Vec::new() }, (places && config.position_to_push() && !(moves && is_open)).then(|| config.clone()))

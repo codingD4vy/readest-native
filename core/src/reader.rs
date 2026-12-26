@@ -223,7 +223,8 @@ pub enum Tell<P> {
     Aloud(Option<Box<Heard>>),
     /// The reader moved to this page of so many, or changed a note: there is something to sync.
     /// And the CFI of the first text there.
-    Moved(f64, f64, String),
+    /// And whether the last of the book is in sight: of two pages side by side, the first counts.
+    Moved(f64, f64, String, bool),
     /// The book went to where another device was.
     Synced,
     Failed(String),
@@ -434,6 +435,8 @@ pub const NOTEBOOK: &str = "notebook";
 const PART: f32 = 640.0;
 /// From the last scroll to noting the place.
 const SETTLED: Duration = Duration::from_millis(250);
+/// A strip that is scrolled without a rest has its place noted every so often: an app that is ended meanwhile tells nobody.
+const AT_LEAST: Duration = Duration::from_secs(5);
 /// From the last new size or look to work for what comes next. While a window is pulled larger there is a new
 /// one with every frame, which would wait for that work, and none of it would be used.
 const SHAPED: Duration = Duration::from_millis(150);
@@ -570,7 +573,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn run(&mut self, asks: mpsc::Receiver<Ask>) {
-        let (mut queue, mut last, mut shaped) = (VecDeque::new(), Instant::now(), None::<Instant>);
+        let (mut queue, mut last, mut shaped, mut kept) = (VecDeque::new(), Instant::now(), None::<Instant>, Instant::now());
         loop {
             if let Err(e) = self.hear() {
                 self.aloud = None;
@@ -578,6 +581,15 @@ impl<'a, P: Clone> Reader<'a, P> {
                 (self.tell)(Tell::Aloud(None));
             }
             queue.extend(asks.try_iter());
+            if !self.moving {
+                kept = Instant::now();
+            } else if kept.elapsed() > AT_LEAST {
+                if let Err(e) = self.keep_place() {
+                    (self.tell)(Tell::Failed(e));
+                }
+                self.moving = true;
+                kept = Instant::now();
+            }
             if queue.is_empty() && matches!(self.collect(false), Ok(true)) && self.painting.missing && let Err(e) = self.pass() {
                 (self.tell)(Tell::Failed(e));
             }
@@ -702,7 +714,10 @@ impl<'a, P: Clone> Reader<'a, P> {
                 (self.at, self.over) = (here, over);
                 let (newer, fresh) = {
                     let config = self.open.config();
-                    (remote.timestamp.is_none_or(|t| t * 1000 > config.updated_at), config.location.is_none())
+                    // What another device says is later than the last page turned here, not than the last setting. This one's
+                    // own word always is later than its page.
+                    let last = config.sync.turned_at.filter(|_| remote.device_id.as_ref().is_none_or(|id| *id != self.style.settings.kosync.device_id)).unwrap_or(config.updated_at);
+                    (remote.timestamp.is_none_or(|t| t * 1000 > last), config.location.is_none())
                 };
                 (self.tell)(Tell::KoRemote { remote: Box::new(remote), found, there, own, all, newer, fresh });
                 Ok(())
@@ -1432,7 +1447,17 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
         if self.flows() {
             let before = (self.at, self.over);
-            let kept = if matches!(self.doc, Doc::Pdf { .. }) { self.style.settings.scrolling_overlap } else { 0.0 };
+            let s = &self.style.settings;
+            let kept = match &self.doc {
+                Doc::Epub(_) => 0.0,
+                // On ink nobody can drag a line that is cut at the edge into sight, so one is shown again. How high they are
+                // the page doesn't say: a thirtieth of its width has room for one.
+                Doc::Pdf { .. } if s.scrolling_overlap == 0.0 && s.is_eink && !self.sideways() => {
+                    let at = self.stand()?.0;
+                    (self.crop_of_page(at).width * self.strip_scale(at) / 30.0).round()
+                }
+                Doc::Pdf { .. } => s.scrolling_overlap,
+            };
             let far = (self.window_of_lines(by > 0)? - kept).max(20.0);
             self.scroll(far * by as f32)?;
             if (self.at, self.over) == before {
@@ -1664,11 +1689,21 @@ impl<'a, P: Clone> Reader<'a, P> {
             config.location = Some(location);
             config.progress = Some(progress);
             config.updated_at = now().max(config.updated_at + 1);
+            config.sync.turned_at = None;
         }
         self.unsaved = true;
-        let place = self.open.config().location.clone().unwrap_or_default();
-        (self.tell)(Tell::Moved(progress.0, progress.1, place));
+        self.tell_place(progress)?;
         self.read_here()
+    }
+
+    fn tell_place(&mut self, (at, of): (f64, f64)) -> Result<()> {
+        let place = self.open.config().location.clone().unwrap_or_default();
+        let last = at >= of - 1.0 && if self.flows() { self.at_end()? } else {
+            let shown = *self.screen(self.at)?.last().unwrap();
+            self.after(shown, 1)?.is_none()
+        };
+        (self.tell)(Tell::Moved(at, of, place, last));
+        Ok(())
     }
 
     fn numbers(&self) -> u64 {
@@ -2205,8 +2240,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.forget_ink();
         self.tell_notes();
         let progress = (self.number()? as f64, self.numbers() as f64);
-        let place = self.open.config().location.clone().unwrap_or_default();
-        (self.tell)(Tell::Moved(progress.0, progress.1, place));
+        self.tell_place(progress)?;
         self.show()
     }
 

@@ -548,9 +548,10 @@ impl Readest {
                 cx.notify();
             }))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                let turns = !this.settings.disable_click;
                 match f32::from(e.position().x) / wide {
-                    x if x < 1. / 3. => this.step_paragraph(-1),
-                    x if x > 2. / 3. => this.step_paragraph(1),
+                    x if turns && x < 1. / 3. => this.step_paragraph(-1),
+                    x if turns && x > 2. / 3. => this.step_paragraph(1),
                     _ => {
                         if let Some(Solo::Paragraph(p)) = this.reader.as_mut().and_then(|r| r.solo.as_mut()) {
                             (p.until, p.sizes) = (Instant::now() + Duration::from_millis(2500), false);
@@ -563,6 +564,9 @@ impl Readest {
             .on_scroll(cx.listener(move |this, e: &ScrollEvent, window, cx| {
                 cx.stop_propagation();
                 if let Some(right) = this.reader.as_mut().and_then(|r| r.slid(e, window)) {
+                    if this.settings.disable_swipe {
+                        return;
+                    }
                     return this.step_paragraph(if right { -1 } else { 1 });
                 }
                 let down = match e.delta {

@@ -67,7 +67,7 @@ fn same(field: &str, a: &Meta, b: &Meta) -> bool {
     text_of(field, a) == text_of(field, b)
 }
 
-fn original(meta: &Meta) -> Meta {
+pub(crate) fn original(meta: &Meta) -> Meta {
     meta.get("original").and_then(Value::as_object).cloned().unwrap_or_default()
 }
 
@@ -95,7 +95,7 @@ fn mark(before: &Meta, mut after: Meta) -> Meta {
 }
 
 /// What was newly read, with the edits kept, and what they replace now that.
-fn keep(edited: &Meta, source: Meta) -> Meta {
+pub(crate) fn keep(edited: &Meta, source: Meta) -> Meta {
     let mut fields: Vec<String> = original(edited).keys().cloned().collect();
     if fields.is_empty() {
         return source;

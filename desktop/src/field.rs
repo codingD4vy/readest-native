@@ -20,6 +20,8 @@ pub struct Field {
     focus: FocusHandle,
     text: String,
     hint: SharedString,
+    /// Others for less room, the longest first; and the number in them that is never cut.
+    hints: (Vec<SharedString>, String),
     /// How much of the color of the text the hint has, where it has that color.
     pale: Option<f32>,
     /// Shown as dots, and not copied.
@@ -53,7 +55,7 @@ impl Focusable for Field {
 impl Field {
     pub fn new(hint: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
-            focus: cx.focus_handle(), text: String::new(), hint: hint.into(), pale: None, secret: false, lines: false, follows: true, ring: None, selected: 0..0,
+            focus: cx.focus_handle(), text: String::new(), hint: hint.into(), hints: Default::default(), pale: None, secret: false, lines: false, follows: true, ring: None, selected: 0..0,
             reversed: false, marked: None, dragging: false, over: Point::default(), laid: Vec::new(), bounds: Bounds::default(),
             line_height: px(20.),
         }
@@ -89,6 +91,12 @@ impl Field {
 
     pub fn set_hint(&mut self, hint: impl Into<SharedString>) {
         self.hint = hint.into();
+    }
+
+    /// Of these, the first is shown that is seen up to this number.
+    pub fn set_hints(&mut self, hints: Vec<SharedString>, number: usize) {
+        self.hint = hints[0].clone();
+        self.hints = (hints, number.to_string());
     }
 
     pub fn selected(&self) -> Range<usize> {
@@ -341,7 +349,14 @@ impl Field {
             underline: underline.then(|| UnderlineStyle { color: Some(color), thickness: px(1.), wavy: false }),
             strikethrough: None,
         };
-        let text: SharedString = if empty { self.hint.clone() } else { shown.into() };
+        let fits = |hint: &&SharedString| {
+            let end = hint.find(&self.hints.1).map(|at| at + self.hints.1.len());
+            let part: SharedString = end.map_or((*hint).clone(), |end| format!("{}…", &hint[..end]).into());
+            let runs = [run(part.len(), false)];
+            window.text_system().shape_line(part, font_size, &runs, None).width() <= bounds.size.width
+        };
+        let hint = || self.hints.0.iter().find(fits).or(self.hints.0.last()).unwrap_or(&self.hint).clone();
+        let text: SharedString = if empty { hint() } else { shown.into() };
         let runs = match self.marked.as_ref().filter(|_| !empty).map(|m| self.to_shown(m.start)..self.to_shown(m.end)) {
             Some(m) => vec![run(m.start, false), run(m.len(), true), run(text.len() - m.end, false)],
             None => vec![run(text.len(), false)],

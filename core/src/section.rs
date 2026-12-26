@@ -835,7 +835,7 @@ impl Section {
 
     /// A picture's file as large as it is, in the colors it has on this paper. None if it is drawn, not of px.
     pub fn picture(&self, n: NodeId, file: &[u8], style: &PageStyle) -> Option<Image> {
-        let all = image::load_from_memory(file).ok()?.into_rgba8();
+        let all = crate::picture(file)?.into_rgba8();
         let (width, height) = all.dimensions();
         let times = |c: u8, a: u8| (u32::from(c) * u32::from(a) / 255) as u8;
         let mut pixels: Vec<u8> = all.into_raw().as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [times(b, a), times(g, a), times(r, a), a]).collect();

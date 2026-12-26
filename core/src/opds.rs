@@ -77,6 +77,8 @@ pub struct Publication {
     pub languages: Vec<String>,
     pub identifier: String,
     pub subjects: Vec<String>,
+    /// And the place in it.
+    pub series: Option<(String, Option<String>)>,
     /// HTML.
     pub about: String,
     pub links: Vec<Link>,
@@ -537,6 +539,21 @@ fn covers_of(links: &[Link]) -> Vec<String> {
     COVERS.iter().filter_map(|rel| links.iter().find(|l| l.is(rel))).map(|l| l.href.clone()).collect()
 }
 
+/// As it is written: a whole number has no point.
+fn place_of(at: Option<f64>) -> Option<String> {
+    at.filter(|n| n.is_finite() && *n >= 0.0).map(|n| n.to_string())
+}
+
+fn series1(entry: Node) -> Option<(String, Option<String>)> {
+    let named = |ns: &str, name: &str| entry.children().find(|c| c.tag_name().name() == name && c.tag_name().namespace() == Some(ns)).map(|c| text(c).trim().to_owned()).filter(|t| !t.is_empty());
+    const CALIBRE: &str = "http://calibre.kovidgoyal.net/2009/metadata";
+    if let Some(name) = named(CALIBRE, "series") {
+        return Some((name, place_of(named(CALIBRE, "series_index").and_then(|n| n.parse().ok()))));
+    }
+    // Some give an address there.
+    named("http://purl.org/dc/terms/", "isPartOf").filter(|n| !["http:", "https:", "urn:", "/"].iter().any(|p| n.to_lowercase().starts_with(p))).map(|n| (n, None))
+}
+
 fn publication1(entry: Node, base: &Url) -> Publication {
     let links = links1(entry, base);
     let people = entry.children().filter(|c| c.tag_name().name() == "author").map(|a| {
@@ -555,6 +572,7 @@ fn publication1(entry: Node, base: &Url) -> Publication {
         identifier: child_text(entry, "identifier"),
         subjects: entry.children().filter(|c| c.tag_name().name() == "category").filter_map(|c| c.attribute("label").or(c.attribute("term"))).map(str::to_owned).collect(),
         about: child(entry, "content").or(child(entry, "summary")).map(html1).unwrap_or_default(),
+        series: series1(entry),
         covers: covers_of(&links),
         links,
         ..Default::default()
@@ -638,6 +656,7 @@ fn publication2(v: &Value, base: &Url) -> Publication {
         identifier: m["identifier"].as_str().unwrap_or_default().into(),
         subjects: names(&m["subject"]),
         about: said(&m["description"]),
+        series: many(&m["belongsTo"]["series"]).first().map(|s| (said(s).trim().to_owned(), place_of(s["position"].as_f64().or(s["position"].as_str().and_then(|p| p.trim().parse().ok()))))).filter(|s| !s.0.is_empty()),
         links: links2(&v["links"], base),
         covers: images.into_iter().filter_map(|i| i.0["href"].as_str()).map(|h| whole(h, base)).collect(),
     }

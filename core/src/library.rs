@@ -273,6 +273,9 @@ pub struct Synced {
     pub notes: HashMap<String, u64>,
     /// Of the settings that go with the place, some are others here than there.
     pub view: bool,
+    /// When the page was turned, if `updated_at` says since when such settings are others instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turned_at: Option<u64>,
 }
 
 impl Synced {
@@ -303,7 +306,7 @@ impl Config {
     pub fn go(&mut self, theirs: &Config) {
         self.location = theirs.location.clone();
         self.progress = theirs.progress.or(self.progress);
-        self.updated_at = theirs.updated_at;
+        (self.updated_at, self.sync.turned_at) = (theirs.updated_at, None);
     }
 
     /// Takes in what goes with a book from device to device of its settings: words replaced, its pages
@@ -1083,8 +1086,13 @@ impl Library {
         let byte_size = fs::create_dir_all(&to).and_then(|()| fs::copy(path, to.join(&file))).map_err(|e| format!("Can't keep {file}: {e}"))?;
         let content_id = shared::content_id(path, &mut [file.clone()]).map_err(|e| e.to_string())?;
         let font = CustomFont { id: group_id(&name), name, path: format!("{bundle}/{file}"), family, bundle_dir: bundle, byte_size, content_id, ..Default::default() };
-        // The same file again takes the place of the one there was.
-        self.remove_fonts(|f| f.id == font.id);
+        // The same file again takes the place of the one there was, also where that is still in the cloud: then it is called as there.
+        let listed = self.settings.custom_fonts.iter().find(|f| f.content_id == font.content_id).cloned();
+        let font = match listed {
+            Some(f) if f.unavailable => CustomFont { id: f.id, name: f.name, family: f.family, ..font },
+            _ => font,
+        };
+        self.remove_fonts(|f| f.id == font.id || f.content_id == font.content_id);
         self.set(|s| s.custom_fonts.push(font.clone()));
         Ok(font)
     }
@@ -1099,6 +1107,11 @@ impl Library {
         let byte_size = fs::create_dir_all(&to).and_then(|()| fs::copy(path, to.join(&file))).map_err(|e| format!("Can't keep {file}: {e}"))?;
         let content_id = shared::content_id(path, &mut [file.clone()]).map_err(|e| e.to_string())?;
         let texture = CustomTexture { id: group_id(&name), name, path: format!("{bundle}/{file}"), bundle_dir: bundle, byte_size, content_id, ..Default::default() };
+        // One that is still in the cloud is this one. Pages that lie on it go on doing so.
+        let texture = match self.settings.custom_textures.iter().find(|t| t.content_id == texture.content_id) {
+            Some(t) => CustomTexture { id: t.id.clone(), ..texture },
+            None => texture,
+        };
         self.remove_texture(&texture.id);
         self.set(|s| s.custom_textures.push(texture.clone()));
         Ok(texture)
@@ -1153,7 +1166,25 @@ impl Library {
     }
 
     /// Puts a book `copy_in` copied on the shelf; one that was there stays as it is, but has its file.
-    pub fn add(&mut self, mut book: Book) {
+    /// Puts a book there. One that is there in another file is the same one: the last file is what it is read from.
+    /// Returns those whose other files are still in the cloud.
+    pub fn add(&mut self, mut book: Book) -> Vec<String> {
+        let mut left = Vec::new();
+        let known = told_apart(&book);
+        let is_same = |b: &&Book| b.hash != book.hash && b.deleted_at.is_none() && b.format == book.format && (b.meta_hash.is_some() && b.meta_hash == book.meta_hash || known.is_some() && told_apart(b) == known);
+        let others: Vec<Book> = self.books.iter().filter(is_same).cloned().collect();
+        // With a place or notes that can't be read, both stay.
+        if !others.is_empty() && self.carry_over(&others, &book.hash).is_ok() {
+            if !self.books.iter().any(|b| b.hash == book.hash) {
+                self.take_place(&others[0], &book);
+            }
+            for old in &others {
+                let _ = self.delete(&old.hash); // At worst a file is left, which Manage Cache finds.
+                if old.uploaded_at.is_some() {
+                    left.push(old.hash.clone());
+                }
+            }
+        }
         match self.books.iter_mut().find(|b| b.hash == book.hash) {
             Some(here) => {
                 here.downloaded_at = book.downloaded_at;
@@ -1170,6 +1201,56 @@ impl Library {
             }
         }
         self.save_books();
+        left
+    }
+
+    /// The place that is furthest on, and the notes of all of these, for the file they are read from now.
+    fn carry_over(&mut self, from: &[Book], to: &str) -> Result<()> {
+        let mut all = self.open_book(to)?.config().clone();
+        for old in from {
+            crate::keep::join(&mut all, self.open_book(&old.hash)?.config().clone());
+        }
+        // The cloud knows none of it by this file.
+        all.sync = Synced::default();
+        for (key, value) in [("bookHash", Some(to)), ("metaHash", from[0].meta_hash.as_deref())] {
+            if let (Some(own), Some(value)) = (all.rest.get_mut(key), value) {
+                *own = value.into();
+            }
+        }
+        let open = self.open_book(to)?;
+        *open.config() = all;
+        open.save()
+    }
+
+    /// The row of a book for a newer file of it: what the reader did stays, and what the file says is new.
+    fn take_place(&mut self, old: &Book, new: &Book) {
+        let mut row = Book { hash: new.hash.clone(), meta_hash: new.meta_hash.clone(), source_title: new.source_title.clone(), page_count: new.page_count, ..old.clone() };
+        (row.uploaded_at, row.downloaded_at, row.synced, row.unsynced) = (None, new.downloaded_at, 0, true);
+        let object = |b: &Book| b.metadata.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+        let (edited, fresh) = (object(old), object(new));
+        let is_own = |field: &str| crate::edits::original(&edited).contains_key(field);
+        // A PDF goes by its file's name, or what it was called instead.
+        if !is_own("title") && row.format != "PDF" {
+            row.title = new.title.clone();
+        }
+        if !is_own("author") {
+            row.author = new.author.clone();
+        }
+        row.metadata = Some(crate::edits::keep(&edited, fresh).into());
+        if row.reading_status.as_deref() == Some("finished") {
+            // It was the other file that was read to its end.
+            row.reading_status = Some("unread".into());
+            row.reading_status_updated_at = Some(now().max(row.reading_status_updated_at.unwrap_or(0) + 1));
+        }
+        row.cover_hash = new.cover_hash.clone();
+        if old.cover_updated_at.is_some() {
+            for name in ["cover.png", "cover.jpg"] {
+                let _ = fs::copy(self.book_dir(&old.hash).join(name), self.book_dir(&new.hash).join(name));
+            }
+            row.cover_hash = old.cover_hash.clone();
+        }
+        row.created_at = new.created_at;
+        self.books.push(row);
     }
 
     /// Puts a book there to be read, but in no library, as Readest does with a file that is only opened.
@@ -1249,10 +1330,11 @@ impl Library {
     }
 
     /// Notes that a book was read, and how far: `progress` is the page and pages.
-    pub fn read(&mut self, hash: &str, progress: (f64, f64)) {
+    /// `last`: the end of it is in sight.
+    pub fn read(&mut self, hash: &str, progress: (f64, f64), last: bool) {
         self.update(hash, |b| {
             let status = b.reading_status.as_deref();
-            let finished = progress.0 >= progress.1 && progress.1 > 0.0;
+            let finished = last || progress.0 >= progress.1 && progress.1 > 0.0;
             if finished && status != Some("finished") {
                 b.reading_status = Some("finished".into());
                 b.reading_status_updated_at = Some(now().max(b.reading_status_updated_at.unwrap_or(0) + 1));
@@ -1286,7 +1368,6 @@ impl Library {
         let _ = fs::remove_file(self.book_dir(hash).join("cover.png"));
         self.update(hash, |b| {
             b.deleted_at = Some(now());
-            b.uploaded_at = None;
             b.touch();
         });
         Ok(())
@@ -1504,7 +1585,7 @@ pub(crate) fn store(path: &Path, value: &impl Serialize) -> Result<()> {
 }
 
 fn thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
-    let cover = image::load_from_memory(bytes).ok()?.thumbnail(400, 600).into_rgb8();
+    let cover = crate::picture(bytes)?.thumbnail(400, 600).into_rgb8();
     let mut out = std::io::Cursor::new(Vec::new());
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&cover).ok()?;
     Some(out.into_inner())
@@ -1550,6 +1631,25 @@ pub fn meta_hash(title: &str, authors: &[String], identifiers: &[epub::Identifie
     let mut md5 = Md5::new();
     md5.update(source.nfc().collect::<String>());
     hex(md5)
+}
+
+/// What the exports of one book have in common where each has an id of its own (Readest's `getStableMetadataHash`).
+fn told_apart(book: &Book) -> Option<String> {
+    static ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").unwrap());
+    if ["PDF", "HTML", "FB2", "FBZ"].contains(&&*book.format) {
+        return None;
+    }
+    let meta = book.metadata.as_ref()?.as_object()?;
+    let mut source = meta.clone();
+    source.extend(crate::edits::original(meta));
+    let all = match source.get("altIdentifier").or(source.get("identifier"))? {
+        Value::Array(all) => all.clone(),
+        one => vec![one.clone()],
+    };
+    let ids: Vec<epub::Identifier> = all.iter().map(|v| epub::Identifier { scheme: v["scheme"].as_str().map(str::to_owned), value: v.as_str().or(v["value"].as_str()).unwrap_or_default().to_owned() }).collect();
+    let passing = |id: &epub::Identifier| ID.is_match(&if id.scheme.is_some() { id.value.clone() } else { id.normalized() });
+    let lasting: Vec<epub::Identifier> = ids.iter().filter(|id| !passing(id)).cloned().collect();
+    (lasting.len() < ids.len()).then(|| meta_hash(&crate::edits::text_of("title", &source), &crate::edits::all_of(source.get("author")), &lasting, None))
 }
 
 /// What `meta_hash` is made of: the title, the authors and the identifiers.

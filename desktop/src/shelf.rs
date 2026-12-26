@@ -416,16 +416,13 @@ impl Readest {
         let (count, picking) = (shelf.shown, shelf.picked.is_some());
         let all = shelf.all.on;
         // `isPhone`, which is narrower than where its layout begins.
-        let (slim, small, least) = (self.slim, ui::wide() <= 480., ui::wide() < 360.);
-        let hint = match count {
-            _ if least => "Search...".into(),
-            n if all && small => if n > 1 { format!("Search in {n} books...") } else { "Search Books...".into() },
-            1 if all => "Search contents in 1 book...".into(),
-            n if all => format!("Search contents in {n} books..."),
-            n if n > 1 => format!("Search in {n} books..."),
-            _ => "Search Books...".into(),
-        };
-        shelf.search.update(cx, |f, _| f.set_hint(hint));
+        let (slim, small) = (self.slim, ui::wide() <= 480.);
+        let mut hints: Vec<SharedString> = Vec::new();
+        if all && !small {
+            hints.push(format!("Search contents in {count} book{}...", if count == 1 { "" } else { "s" }).into());
+        }
+        hints.extend(if count > 1 { [format!("Search in {count} books...").into(), format!("{count} books").into()] } else { ["Search Books...".into(), "Search...".into()] });
+        shelf.search.update(cx, |f, _| f.set_hints(hints, count));
         let faint = t.faint(0.5);
         let search = div()
             .id("search")

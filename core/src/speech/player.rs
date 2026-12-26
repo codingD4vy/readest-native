@@ -388,7 +388,7 @@ fn work(shared: &Shared, say: &Say) {
 fn get(say: &Say, line: &Line, spoken: &str, voice: &str, stale: &dyn Fn() -> bool) -> Result<Arc<Clip>, Trouble> {
     let mut last = Trouble::Skip;
     for attempt in 1..=3 {
-        match say(spoken, &line.lang, voice) {
+        match super::spoken::say(say, spoken, &line.lang, voice) {
             Ok(said) => {
                 let (samples, rate) = sound::decode(said.sound).map_err(|_| Trouble::Skip)?;
                 let part = sound::speech(&samples, rate);
@@ -425,7 +425,7 @@ pub fn preview(say: Say, open: Open, text: String, lang: String, voice: String, 
     let end = ends.clone();
     thread::spawn(move || {
         let play = || -> Result<(), String> {
-            let said = say(&text, &lang, &voice).map_err(|e| match e {
+            let said = super::spoken::say(&say, &text, &lang, &voice).map_err(|e| match e {
                 Trouble::Skip => "Couldn't play this voice".to_owned(),
                 Trouble::Offline(e) | Trouble::Stop(e) => e,
             })?;

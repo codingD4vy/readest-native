@@ -14,9 +14,8 @@ pub enum Tint {
     Invert,
     /// Black on white becomes ink of this color on nothing: a letter drawn as a picture, or a diagram.
     Ink(Color),
-    /// Its white becomes the paper; and its colors go, too.
+    /// Its white becomes the paper.
     Paper(Color),
-    GrayPaper(Color),
     /// Inverted, its black becomes the paper.
     InvertPaper(Color),
     /// Its white becomes nothing; the rest stays, or is inverted.
@@ -50,8 +49,8 @@ impl Tint {
             (true, true) => Tint::InvertPaper(style.paper),
             (false, true) => Tint::Invert,
             (true, false) => Tint::Ink(style.ink),
-            (false, false) if s.override_color => Tint::GrayPaper(style.paper),
-            (false, false) if alone_in_sized => Tint::Paper(style.paper),
+            // Dark paper would take the picture with it.
+            (false, false) if alone_in_sized && !s.override_color => Tint::Paper(style.paper),
             _ => return None,
         })
     }
@@ -76,12 +75,6 @@ impl Tint {
                 ([to(r, ink[0]), to(g, ink[1]), to(b, ink[2])], shows as u8)
             }
             Tint::Paper(p) => ([times(r, p[0]), times(g, p[1]), times(b, p[2])], 255),
-            Tint::GrayPaper(p) => {
-                // grayscale(100%) contrast(1.2) brightness(1.2)
-                let l = light(r, g, b, [213, 715, 72]) as f32;
-                let v = (((l - 127.5) * 1.2 + 127.5).clamp(0.0, 255.0) * 1.2).min(255.0) as u8;
-                (p.map(|p| times(v, p)), 255)
-            }
         }
     }
 

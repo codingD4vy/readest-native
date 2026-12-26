@@ -224,6 +224,10 @@ impl Readest {
 
     /// Above such a page: the one it belongs to, to go back to, and its name.
     pub fn trail(&self, from: &'static str, title: &'static str, cx: &mut Context<Self>) -> Div {
+        self.trail_to(from, title, cx, |this| this.sub = None)
+    }
+
+    pub fn trail_to(&self, from: &'static str, title: &'static str, cx: &mut Context<Self>, back: impl Fn(&mut Self) + 'static) -> Div {
         let t = self.theme;
         let name = |text: &'static str| div().line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(ui::tight(text, 18.));
         div()
@@ -232,8 +236,8 @@ impl Readest {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().hover(move |s| s.text_color(t.primary)).fades_in(t, 150.).child(name(from)).on_click(cx.listener(|this, _, _, cx| {
-                this.sub = None;
+            .child(div().id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().hover(move |s| s.text_color(t.primary)).fades_in(t, 150.).child(name(from)).on_click(cx.listener(move |this, _, _, cx| {
+                back(this);
                 cx.notify();
             })))
             .child(icon("MdChevronRight", 20., t.faint(0.4)))

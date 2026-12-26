@@ -48,8 +48,18 @@ pub struct Links {
     settled: Option<Progress>,
     sent: Option<(String, f64)>,
     pub conflict: Option<Conflict>,
+    /// The place is to be sent as soon as it is known what the server has.
+    asked: bool,
     /// The notes wait to be sent.
     notes: Option<Task<()>>,
+}
+
+impl crate::reader::Reader {
+    /// Goes where the server says, and forgets the page that is left: sent now, it would undo that.
+    fn go_to_remote(&mut self, remote: Progress) {
+        (self.links.place, self.links.since, self.links.waits) = (None, None, None);
+        self.ask(Ask::KoGo(remote));
+    }
 }
 
 fn percent(of: f64) -> String {
@@ -86,13 +96,16 @@ impl Readest {
         let found = apart(move || k.get(&book));
         cx.spawn(async move |this, cx| {
             let found = found.await.unwrap_or_else(|_| Err(String::new()));
-            let _ = this.update(cx, |this, _| {
+            let _ = this.update(cx, |this, cx| {
                 let Some(r) = this.reader.as_mut().filter(|r| r.book.hash == hash) else { return };
                 match found {
-                    Ok(Some(remote)) => r.ask(Ask::KoRemote(remote)),
+                    Ok(Some(remote)) => return r.ask(Ask::KoRemote(remote)),
                     Ok(None) => r.links.state = State::Synced,
                     // Nothing is sent before it is known what is there.
                     Err(_) => r.links.state = State::Idle,
+                }
+                if std::mem::take(&mut r.links.asked) && r.links.state == State::Synced {
+                    this.push_place_now(cx);
                 }
             });
         })
@@ -118,16 +131,17 @@ impl Readest {
             }
             Tell::KoRemote { remote, found, there, own, all, newer, fresh } => {
                 r.links.state = State::Synced;
+                let asked = std::mem::take(&mut r.links.asked);
                 if k.strategy == "receive" || k.strategy == "silent" && (newer || fresh) {
-                    r.ask(Ask::KoGo(*remote));
+                    r.go_to_remote(*remote);
                     return self.hint("Reading Progress Synced", cx);
                 }
                 if k.strategy != "prompt" {
-                    return;
+                    return if asked { self.push_place_now(cx) };
                 }
                 let same = |a: &Progress| a.progress == remote.progress && a.percentage == remote.percentage;
                 if r.links.settled.as_ref().is_some_and(same) || r.links.sent.as_ref().is_some_and(|s| remote.progress.as_deref() == Some(&s.0)) {
-                    return;
+                    return if asked { self.push_place_now(cx) };
                 }
                 let (here, theirs) = (own as f64 / all as f64, remote.percentage.unwrap_or(0.0).clamp(0.0, 1.0));
                 let own_device = remote.device_id.as_deref() == Some(&k.device_id) && !k.device_id.is_empty();
@@ -145,7 +159,7 @@ impl Readest {
                     named || (here - theirs).abs() > close && !(theirs == 0.0 && own <= 1)
                 };
                 if !differs {
-                    return;
+                    return if asked { self.push_place_now(cx) };
                 }
                 let page = |n: u64, part: f64| format!("Page {n} of {all} ({}%)", percent(part));
                 let chapter = r.page.as_ref().and_then(|p| p.contents).map(|i| r.chapter(Some(i))).filter(|c| !c.trim().is_empty());
@@ -184,8 +198,16 @@ impl Readest {
     }
 
     /// Sends the place now, as asked for.
-    fn push_place_now(&mut self) {
+    fn push_place_now(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = &mut self.reader {
+            // Without the server's answer this place may be the older one.
+            if matches!(r.links.state, State::Idle | State::Checking) {
+                r.links.asked = true;
+                return self.pull_place(cx);
+            }
+            if r.links.state == State::Conflict {
+                return;
+            }
             // Its answer goes the usual way, with nothing to wait for.
             r.links.state = State::Synced;
             r.links.sent = None;
@@ -215,15 +237,15 @@ impl Readest {
                 div().flex().flex_col().gap(px(10.))
                     .child(side("this-device", "This device".into(), c.here.clone(), false).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(r) = &mut this.reader {
-                            r.links.settled = r.links.conflict.take().map(|c| c.remote);
+                            (r.links.settled, r.links.state) = (r.links.conflict.take().map(|c| c.remote), State::Synced);
                         }
                         this.dialog = None;
-                        this.push_place_now();
+                        this.push_place_now(cx);
                         cx.notify();
                     })))
                     .child(side("that-device", device, c.there.clone(), true).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(r) = &mut this.reader && let Some(c) = r.links.conflict.take() {
-                            r.ask(Ask::KoGo(c.remote.clone()));
+                            r.go_to_remote(c.remote.clone());
                             (r.links.settled, r.links.state) = (Some(c.remote), State::Synced);
                         }
                         this.dialog = None;
@@ -287,7 +309,7 @@ impl Readest {
         }
         if self.kosync().is_some() {
             out.extend(self.folded("KOReader Sync", cx, |cx| vec![
-                self.pick("Push Progress", "", cx, |this, _, _| this.push_place_now()).into_any_element(),
+                self.pick("Push Progress", "", cx, |this, _, cx| this.push_place_now(cx)).into_any_element(),
                 self.pick("Pull Progress", "", cx, |this, _, cx| {
                     if let Some(r) = &mut this.reader {
                         (r.links.state, r.links.settled, r.links.sent) = (State::Idle, None, None);
