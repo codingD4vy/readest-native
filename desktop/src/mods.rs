@@ -14,11 +14,18 @@ pub struct Mods {
     pub interface_size: f32,
     pub animations: bool,
     pub animation_speed: f32,
+    pub liquid_glass: bool,
+    pub glass_bars: bool,
+    pub glass_menus: bool,
+    pub glass_buttons: bool,
+    /// How much color there is in it, in percents, and how blurred what is behind menus is.
+    pub glass_tint: f32,
+    pub glass_blur: f32,
 }
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1. }
+        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6. }
     }
 }
 
@@ -85,7 +92,36 @@ impl Readest {
         })), &self.theme)
     }
 
-    pub fn mods_tab(&self, cx: &mut Context<Self>) -> Div {
+    /// A slider of whole percents or px, written down once it is let go of.
+    fn mod_slider(&self, label: &'static str, now: f32, most: f32, unit: &'static str, cx: &mut Context<Self>, set: fn(&mut Mods, f32)) -> AnyElement {
+        let slider = self.slider(label, now / most, 1. / most, cx, move |_, to| {
+            let mut new = mods();
+            set(&mut new, (to * most).round());
+            MODS.set(Some(new));
+        });
+        ui::row(label, self.kept(format!("{now}{unit}"), slider, cx))
+    }
+
+    fn kept(&self, says: String, slider: Div, cx: &mut Context<Self>) -> Div {
+        div().flex().items_center().gap_3().child(div().text_color(self.theme.faint(0.65)).child(says)).child(slider)
+            // What a slider goes through isn't all written down.
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.change_mods(|_| (), cx)))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.change_mods(|_| (), cx)))
+    }
+
+    /// Whose glass it is, and what they want said of it.
+    fn notice(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (t, open) = (self.theme, window.use_keyed_state("notice", cx, |_, _| false));
+        let on = *open.read(cx);
+        div().mt_2().px_4().text_xs().text_color(t.faint(0.65))
+            .child(div().id("Glass by Morphe").role(gpui::Role::Button).cursor_pointer().hover(|s| s.underline()).child("The look of the glass is from Morphe for YouTube (GPL-3.0). Notice").on_click(move |_, _, cx| open.update(cx, |o, cx| {
+                *o = !*o;
+                cx.notify();
+            })))
+            .when(on, |el| el.child(div().mt_2().child(crate::glass::NOTICE)))
+    }
+
+    pub fn mods_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (t, m) = (&self.theme, mods());
         let percent = (m.interface_size * 100.).round();
         // In steps, as a slider would go away from under the pointer as everything grows.
@@ -97,17 +133,25 @@ impl Readest {
             new.animation_speed = speed;
             MODS.set(Some(new));
         });
-        let kept = div().flex().items_center().gap_3().child(div().text_color(t.faint(0.65)).child(format!("{:.2}×", m.animation_speed))).child(speed)
-            // What a slider goes through isn't all written down.
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.change_mods(|_| (), cx)))
-            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.change_mods(|_| (), cx)));
+        let kept = self.kept(format!("{:.2}×", m.animation_speed), speed, cx);
         let mut moves = vec![self.mod_switch("Animations Redux", "Springy menus, dialogs and panels", m.animations, cx, |m, on| m.animations = on)];
         if m.animations {
             moves.push(ui::row("Animation Speed", kept));
         }
+        let mut glass = vec![self.mod_switch("Liquid Glass", if crate::glass::DRAWN { "Bends and blurs what is behind it" } else { "Lets through what is behind it; it doesn't bend that on Windows yet" }, m.liquid_glass, cx, |m, on| m.liquid_glass = on)];
+        if m.liquid_glass {
+            glass.push(self.mod_switch("Glass Bars", "They float over the page", m.glass_bars, cx, |m, on| m.glass_bars = on));
+            glass.push(self.mod_switch("Glass Menus and Dialogs", "", m.glass_menus, cx, |m, on| m.glass_menus = on));
+            glass.push(self.mod_switch("Glass Buttons", "", m.glass_buttons, cx, |m, on| m.glass_buttons = on));
+            glass.push(self.mod_slider("Glass Tint", m.glass_tint, 60., "%", cx, |m, to| m.glass_tint = to));
+            glass.push(self.mod_slider("Glass Blur", m.glass_blur, 18., " px", cx, |m, to| m.glass_blur = to));
+        }
         div()
             .child(ui::heading("Interface", t).mt_0())
             .child(ui::card([ui::noted("Interface Size", "Book text stays the same", size, t)], t))
+            .child(ui::heading("Glass", t))
+            .child(ui::card(glass, t))
+            .when(m.liquid_glass, |el| el.child(self.notice(window, cx)))
             .child(ui::heading("Motion", t))
             .child(ui::card(moves, t))
             .when(m.animations && cx.reduce_motion(), |el| el.child(div().mt_2().pl_4().text_xs().text_color(t.faint(0.65)).child("Your system asks apps not to animate, so nothing moves.")))

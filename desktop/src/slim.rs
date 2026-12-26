@@ -2,6 +2,7 @@
 //! up from behind it, and sheets for what is beside the page elsewhere.
 
 use crate::{
+    glass::{Glassy, Kind, glass},
     Pull, Readest,
     motion::Fade,
     settings::Tab as Page,
@@ -23,6 +24,8 @@ pub enum Tray {
     Font,
 }
 
+/// How high it is as glass, where it floats.
+const CAPSULE: f32 = 58.;
 /// The bar: its buttons, and a line above.
 const BAR: f32 = 65.;
 const BLUE: u32 = 0x3b82f6;
@@ -50,6 +53,8 @@ impl Readest {
     pub fn render_bottom(&mut self, shown: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let below = f32::from(self.inset.bottom + self.over_page().bottom);
+        let (floats, low, track) = (glass(Kind::Bar, &t).is_some(), below + 12., ui::Track::default());
+        let gone = BAR + if floats { low } else { below };
         let open = self.reader.as_ref().is_some_and(|r| r.bars).then_some(self.tray).flatten();
         let mut panels = Vec::new();
         for (i, tray) in [Tray::Color, Tray::Progress, Tray::Font].into_iter().enumerate() {
@@ -70,6 +75,7 @@ impl Readest {
             panels.push(
                 div().absolute().left_0().right_0().bottom(px(BAR - 1. + below - (1. - up) * high)).occlude().px_4().pt_8().pb_4()
                     .bg(if t.eink { t.base100 } else { t.base200 }).when(t.eink, |el| el.border_t_1().border_color(t.text))
+                    .when(floats, |el| el.left(px(16.)).right(px(16.)).bottom(px(low + CAPSULE + 8. - (1. - up) * 24.)).opacity(up).rounded(px(28.)).glassy(Kind::Menu, &t))
                     .flex().flex_col().items_center().gap_8().child(inside),
             );
         }
@@ -78,7 +84,7 @@ impl Readest {
             ui::mute_button(name, size, label.into(), &Theme { text: if on { theme::hsla(BLUE) } else { t.text }, ..t })
         };
         let tray = |b: Stateful<Div>, to: Tray, cx: &mut Context<Self>| {
-            b.on_click(cx.listener(move |this, _, _, cx| {
+            b.when(floats, |b| b.w(px(62.)).h(px(CAPSULE - 10.))).when(floats && open == Some(to), |b| track.here(b, &t, t.base300)).on_click(cx.listener(move |this, _, _, cx| {
                 this.tray = (this.tray != Some(to)).then_some(to);
                 cx.notify();
             }))
@@ -86,6 +92,9 @@ impl Readest {
         let beside = self.beside(window) > 0.;
         let bar = div().absolute().left_0().right_0().bottom_0().h(px(BAR + below)).occlude().px_8().pt_4().flex().justify_between()
             .border_t_1().border_color(if t.eink { t.text } else { t.base300.opacity(0.5) }).bg(if t.eink { t.base100 } else { t.base200 })
+            // One of glass floats.
+            .when(floats, |el| el.left(px(16.)).right(px(16.)).bottom(px(low)).h(px(CAPSULE)).pt_0().px_3().items_center().rounded_full().glassy(Kind::Bar, &t))
+            .children(track.mark("tray picked", open.map_or(9, |o| o as usize), &t, t.base300, CAPSULE / 2. - 4.))
             .when(!beside, |el| {
                 el.child(button("IoIosList", 23., "Table of Contents", false).on_click(cx.listener(|this, _, _, cx| {
                     this.tray = None;
@@ -107,7 +116,7 @@ impl Readest {
                 }
                 this.speak(false, cx);
             })));
-        div().id("footer").absolute().left_0().right_0().bottom(-self.inset.bottom - px((1. - shown) * (BAR + below))).h(px(BAR + below)).children(panels).child(bar).into_any_element()
+        div().id("footer").absolute().left_0().right_0().bottom(-self.inset.bottom - px((1. - shown) * gone)).h(px(BAR + below)).children(panels).child(bar).into_any_element()
     }
 
     fn color_tray(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -265,7 +274,7 @@ impl Readest {
             },
         );
         let [first, last] = track.ends;
-        let bubble = div().size(px(high)).rounded_full().bg(t.base200).raised(&t, Styled::shadow_md).flex().items_center().justify_center().text_xs().line_height(px(16.)).child(track.bubble);
+        let bubble = div().size(px(high)).rounded_full().bg(t.base200).raised(&t, Styled::shadow_md).glassy(Kind::Button, &t).flex().items_center().justify_center().text_xs().line_height(px(16.)).child(track.bubble);
         div().id(track.label).role(Role::Slider).aria_label(track.label).aria_numeric_value(f64::from(now)).relative().w_full().h(px(high)).flex_none().cursor_pointer()
             .child(under.absolute().inset_0())
             .child(div().absolute().inset_0().px_6().flex().items_center().justify_between().child(first).child(last))
@@ -332,7 +341,14 @@ impl Readest {
         let clear = f32::from(self.over_top()) * (1. - (top * all / 44.).min(1.));
         div().id("sheet").absolute().left_0().right_0().top(px(top * all)).bottom_0().occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .pt(px(clear)).pb(self.under_sheet()).rounded_t(px(16.)).overflow_hidden().bg(back).text_color(self.theme.text)
+            .pt(px(clear)).pb(self.under_sheet()).rounded_t(px(16.)).overflow_hidden().bg(back).glassy(Kind::Menu, &self.theme).text_color(self.theme.text)
+            .map(|mut el| {
+                // It goes on below the window.
+                if let Some(glass) = &mut el.style().glass {
+                    glass.docked = 1.;
+                }
+                el
+            })
             .when(self.theme.eink, |el| el.border_t_1().border_color(self.theme.text))
             .flex().flex_col().child(self.handle(part, cx)).child(inside)
     }

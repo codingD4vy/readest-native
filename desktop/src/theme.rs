@@ -9,6 +9,8 @@ pub struct Theme {
     pub base100: Hsla,
     pub base200: Hsla,
     pub base300: Hsla,
+    /// The first of these, also where that is let through.
+    pub solid: Hsla,
     pub text: Hsla,
     pub quiet: Hsla,
     pub primary: Hsla,
@@ -94,6 +96,7 @@ impl Theme {
         };
         Self {
             base100: bg,
+            solid: bg,
             base200: step(bg, 0.05, 0.),
             base300: step(bg, 0.12, 0.),
             text: fg,
@@ -130,6 +133,11 @@ impl Theme {
     /// A color let through; on ink, that of the text, as there are no lighter ones.
     pub fn tint(&self, color: Hsla, alpha: f32) -> Hsla {
         if self.eink { self.text } else { color.opacity(alpha) }
+    }
+
+    /// Of the lines between things.
+    pub fn lines(&self) -> Hsla {
+        if crate::glass::glass(crate::glass::Kind::Menu, self).is_some() { self.text.opacity(0.11) } else { self.base200 }
     }
 
     pub fn faint(&self, alpha: f32) -> Hsla {

@@ -643,7 +643,7 @@ impl Readest {
                         .children(links.iter().enumerate().map(|(i, l)| {
                             let (on, to) = (l.is_on(), l.href.clone());
                             div().id(("facet", k * 1000 + i)).role(Role::Button).mb_1().px_3().py(px(6.)).rounded(px(2.)).flex().justify_between().text_sm().cursor_pointer()
-                                .map(|el| if on { el.bg(t.primary).text_color(t.base100).font_weight(FontWeight::MEDIUM) } else { el.hover(move |s| s.bg(t.base200)) }).fades_in(t, 150.)
+                                .map(|el| if on { el.bg(t.primary).text_color(t.solid).font_weight(FontWeight::MEDIUM) } else { el.hover(move |s| s.bg(t.base200)) }).fades_in(t, 150.)
                                 .child(div().truncate().child(title(&l.title))).children(l.count.map(|n| div().ml_2().text_xs().opacity(0.7).child(n.to_string())))
                                 .on_click(cx.listener(move |this, _, _, cx| this.visit(to.clone(), cx)))
                         }))
@@ -667,7 +667,7 @@ impl Readest {
             let open = self.menu == Some(crate::Menu::Choice(id.clone()));
             let more = ways.len() > 1;
             let pill = |label: String, solid: bool| {
-                let (back, front) = if solid { (t.text, t.base100) } else { (t.base200, t.text) };
+                let (back, front) = if solid { (t.text, t.solid) } else { (t.base200, t.text) };
                 ui::plate(label.clone(), back, front, &t).id(SharedString::from(format!("{label}-{k}"))).min_w(px(80.)).when(busy, |el| el.opacity(0.5))
             };
             if let Some(hash) = own.clone() {
@@ -683,7 +683,7 @@ impl Readest {
             }));
             let get = if more { get.rounded_l(px(24.)).rounded_r_none() } else { get.rounded(px(24.)) };
             let arrow = more.then(|| {
-                let (back, front) = if own.is_none() { (t.text, t.base100) } else { (t.base200, t.text) };
+                let (back, front) = if own.is_none() { (t.text, t.solid) } else { (t.base200, t.text) };
                 let lines: Vec<_> = ways.iter().map(|l| {
                     let label = if l.title.is_empty() { if l.format().is_empty() { "Download".into() } else { l.format().to_uppercase() } } else { l.title.clone() };
                     let (link, title) = (l.clone(), title.clone());

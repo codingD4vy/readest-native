@@ -592,7 +592,7 @@ impl Readest {
                 .justify_center()
                 .rounded_lg()
                 .cursor_pointer()
-                .when(on, |el| track.here(el, t.base300.opacity(0.85)))
+                .when(on, |el| track.here(el, &t, t.base300.opacity(0.85)))
                 .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5)))).fades_in(t, 200.)
                 .child(icon(name, ui::big(20.), t.text))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -628,7 +628,7 @@ impl Readest {
                         .flex()
                         .border_t_1()
                         .border_color(t.base300.opacity(0.5))
-                        .children(track.mark("side tab", side.tab as usize, t.base300.opacity(0.85), 8.))
+                        .children(track.mark("side tab", side.tab as usize, &t, t.base300.opacity(0.85), 8.))
                         .child(tab("IoIosList", "TOC", Tab::Contents, cx))
                         .child(tab("PiNotePencil", "Annotate", Tab::Notes, cx))
                         .child(tab("MdBookmarkBorder", "Bookmark", Tab::Bookmarks, cx)),

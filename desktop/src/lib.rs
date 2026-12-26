@@ -29,6 +29,7 @@ mod lookup;
 mod media;
 #[cfg(target_os = "android")]
 mod media_phone;
+mod glass;
 mod mods;
 mod motion;
 mod notebook;
@@ -63,6 +64,7 @@ mod vocabulary;
 mod voices;
 mod windows;
 
+use glass::Glassy;
 use dialogs::Dialog;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
@@ -842,6 +844,7 @@ impl Readest {
             .border_color(if t.eink { t.text } else { t.base300 })
             .bg(t.base100)
             .when(!t.eink, |el| el.shadow_lg().opacity(shown))
+            .glassy(glass::Kind::Menu, &t)
             .text_size(px(if slim { 16. } else { 14. }))
             .line_height(px(high))
             .child(div().h(px(high)).flex_none().flex().items_center().child(ui::icon(sign, 20., if t.eink { t.text } else { tone })))
@@ -933,6 +936,15 @@ impl Readest {
 
     /// The dialog, as far as it has come, or as the last one goes.
     fn render_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        // What is in one is on glass, if they are of that.
+        let theme = self.theme;
+        self.theme = theme.on_glass(glass::Kind::Menu);
+        let dialogs = self.render_dialogs_on(window, cx);
+        self.theme = theme;
+        dialogs
+    }
+
+    fn render_dialogs_on(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if motion::redux().is_some() {
             (self.came, self.going) = (None, None);
             // What is of one kind of dialog is not taken for what is of another.

@@ -1,6 +1,6 @@
 //! Readest's controls, at its sizes.
 
-use crate::{Readest, field::Field, motion::{self, BAR, Bezier, Fade, Glide, Moment, NOTCH, Roll, Spring, TAILWIND, curve}, theme::Theme};
+use crate::{Readest, field::Field, glass::{Glassy, Kind, glass}, motion::{self, BAR, Bezier, Fade, Glide, Moment, NOTCH, Roll, Spring, TAILWIND, curve}, theme::Theme};
 use gpui::{
     Anchor, AnyElement, AnyView, App, AvailableSpace, Bounds, BoxShadow, ContentMask, Context, DispatchPhase, Div, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId, FontWeight, HitboxBehavior, Hsla, ListState, LongPressEvent,
     Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
@@ -88,7 +88,7 @@ impl Render for Tip {
         let t = self.1;
         // Clear of the pointer.
         div().pt_4().font_family("Inter").child(
-            div().px_2().py_1().rounded_md().bg(t.text).text_color(t.base100).text_xs().raised(&t, Styled::shadow_none).child(self.0.clone()),
+            div().px_2().py_1().rounded_md().bg(t.text).text_color(t.solid).text_xs().raised(&t, Styled::shadow_none).child(self.0.clone()),
         )
     }
 }
@@ -159,7 +159,7 @@ pub fn busy_plate(label: &'static str, words: bool, back: Hsla, front: Hsla, t: 
 
 fn bare_plate(label: SharedString, back: Hsla, front: Hsla, t: &Theme) -> Stateful<Div> {
     // A color says nothing on ink.
-    let (back, front) = if !t.eink || back == t.base200 { (back, front) } else { (t.text, t.base100) };
+    let (back, front) = if !t.eink || back == t.base200 { (back, front) } else { (t.text, t.solid) };
     div()
         .id(label.clone())
         .role(Role::Button)
@@ -355,6 +355,7 @@ pub fn link(label: impl Into<SharedString>, color: Hsla) -> Stateful<Div> {
 
 /// The card a menu is on.
 pub fn menu(t: &Theme) -> Stateful<Div> {
+    let t = &t.on_glass(Kind::Menu);
     div()
         .id("menu")
         .role(Role::Menu)
@@ -367,6 +368,7 @@ pub fn menu(t: &Theme) -> Stateful<Div> {
         .rounded(px(14.))
         .bg(t.base100)
         .raised(&t, under_menu)
+        .glassy(Kind::Menu, t)
         .text_color(t.text)
         .text_size(px(em(14.)))
         .line_height(px(em(21.)))
@@ -374,7 +376,7 @@ pub fn menu(t: &Theme) -> Stateful<Div> {
 }
 
 pub fn rule(t: &Theme) -> Div {
-    div().h(px(1.)).flex_none().my_1().bg(if t.eink { t.text } else { t.base200 })
+    div().h(px(1.)).flex_none().my_1().bg(if t.eink { t.text } else { t.lines() })
 }
 
 /// A line of a menu, with an icon or a check mark (or room for one), 40 high; 44 in a narrow window.
@@ -383,7 +385,7 @@ pub fn item(label: impl Into<SharedString>, name: &'static str, t: &Theme) -> St
 }
 
 pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>, t: &Theme) -> Stateful<Div> {
-    let (label, hover) = (label.into(), t.base300);
+    let (label, hover) = (label.into(), t.on_glass(Kind::Menu).base300);
     div()
         .id(label.clone())
         .role(Role::MenuItem)
@@ -1112,7 +1114,7 @@ impl Readest {
             let bar = Bounds::new(point(b.origin.x, middle - px(5.)), size(b.size.width, px(10.)));
             window.paint_quad(fill(bar, t.text.opacity(0.1)).corner_radii(px(5.)));
             window.paint_quad(fill(Bounds::new(bar.origin, size(at + knob / 2., px(10.))), t.text).corner_radii(px(5.)));
-            window.paint_quad(fill(Bounds::new(point(b.origin.x + at, middle - knob / 2.), size(knob, knob)), t.base100).corner_radii(knob / 2.).border_widths(px(4.)).border_color(t.text));
+            window.paint_quad(fill(Bounds::new(point(b.origin.x + at, middle - knob / 2.), size(knob, knob)), t.solid).corner_radii(knob / 2.).border_widths(px(4.)).border_color(t.text));
             let go = move |x: Pixels, cx: &mut gpui::App| {
                 let to = ((x - b.origin.x - knob / 2.) / room).clamp(0., 1.);
                 let set = set.clone();
@@ -1232,6 +1234,7 @@ pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
         .text_size(px(em(14.)))
         .line_height(px(em(21.)))
         .raised(&t, Styled::shadow_2xl)
+        .glassy(Kind::Menu, t)
 }
 
 /// How something comes in and goes out with Animations Redux.
@@ -1408,9 +1411,21 @@ pub struct Track {
 }
 
 impl Track {
-    /// What is behind the picked one; the first thing in the row. None unless things are to move.
-    pub fn mark(&self, id: &'static str, picked: impl Into<ElementId>, color: Hsla, round: f32) -> Option<AnyElement> {
-        motion::redux()?;
+    /// Whether what is behind the picked one is drawn on its own: if it moves, or is glass.
+    fn draws(t: &Theme) -> bool {
+        motion::redux().is_some() || glass(Kind::Bar, t).is_some()
+    }
+
+    /// What is behind the picked one; the first thing in the row.
+    pub fn mark(&self, id: &'static str, picked: impl Into<ElementId>, t: &Theme, color: Hsla, round: f32) -> Option<AnyElement> {
+        if !Self::draws(t) {
+            return None;
+        }
+        // A drop on the bar: clearer than it.
+        let drop = glass(Kind::Bar, t).and(glass(Kind::Button, t)).filter(|_| crate::glass::DRAWN).map(|mut g| {
+            g.tint[3] *= 0.5;
+            g
+        });
         let (this, begins, picked) = (self.clone(), self.base.clone(), picked.into());
         Some(canvas(move |b, _, _| begins.set(b.origin), move |_, _, window, cx| {
             let Some(b) = this.picked.take() else { return };
@@ -1421,6 +1436,8 @@ impl Track {
                 // The same one elsewhere is there at once.
                 if std::mem::replace(was, picked.clone()) == picked {
                     s.iter_mut().zip(to).for_each(|(s, to)| s.shift(to - s.to));
+                } else if motion::redux().is_none() {
+                    *s = to.map(Spring::at);
                 }
                 let now = std::array::from_fn::<_, 4, _>(|i| s[i].go(to[i], motion::TAB));
                 (now.map(|n| px(n.0)), now.iter().any(|n| n.1))
@@ -1428,13 +1445,17 @@ impl Track {
             if moves {
                 window.request_animation_frame();
             }
-            window.paint_quad(fill(Bounds::new(from + point(now[0], now[1]), size(now[2], now[3])), color).corner_radii(px(round)));
+            let at = Bounds::new(from + point(now[0], now[1]), size(now[2], now[3]));
+            match drop {
+                Some(drop) => window.paint_glass(at, px(round).into(), drop),
+                None => window.paint_quad(fill(at, color).corner_radii(px(round))),
+            }
         }).absolute().top_0().left_0().size_0().into_any_element())
     }
 
     /// In the picked one, instead of what is behind it.
-    pub fn here<E: Styled + ParentElement>(&self, el: E, color: Hsla) -> E {
-        if motion::redux().is_none() {
+    pub fn here<E: Styled + ParentElement>(&self, el: E, t: &Theme, color: Hsla) -> E {
+        if !Self::draws(t) {
             return el.bg(color);
         }
         let picked = self.picked.clone();

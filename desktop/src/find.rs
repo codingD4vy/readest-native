@@ -1,6 +1,7 @@
 //! Searching a book, and all of them: Readest's SearchBar, SearchOptions, SearchResultsNav and LibrarySearchResults.
 
 use crate::{
+    glass::{Glassy, Kind},
     Menu, Readest,
     field::Typed,
     theme::{self, Theme},
@@ -447,6 +448,7 @@ impl Readest {
                 .rounded_full()
                 .bg(t.base200)
                 .raised(&t, Styled::shadow_lg)
+                .glassy(Kind::Button, &t)
                 .map(|el| match to {
                     Some(to) => el.cursor_pointer().hover(move |s| s.bg(t.base300)).on_click(cx.listener(move |this, _, window, cx| to(this, window, cx))),
                     None => el.opacity(0.4),
@@ -470,6 +472,7 @@ impl Readest {
             .py_1()
             .bg(t.base100)
             .raised(&t, Styled::shadow_lg)
+            .glassy(Kind::Bar, &t)
             .child(ui::grows("found", progress, 300., div().absolute().top_0().bottom_0().left_0().bg(t.base200), &t))
             .child(plain("IoIosList", 20., list, cx))
             .child(

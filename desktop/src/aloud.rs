@@ -1,6 +1,7 @@
 //! Read Aloud: the card over the page while a voice reads, and the player it opens.
 
 use crate::{
+    glass::{Glassy, Kind},
     Readest,
     dialogs::Dialog,
     motion::{Fade, Roll},
@@ -326,7 +327,7 @@ impl Readest {
                 .child(glyph("MdClose", 20., 4., "Stop reading aloud", &t).on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Stop))))
         };
         let card = div().id("listening").occlude().relative().w_full().max_w(px(448.)).overflow_hidden().rounded(px(16.)).bg(if t.eink { t.base100 } else { t.base300 })
-            .raised(&t, Styled::shadow_lg).child(track).child(row)
+            .raised(&t, Styled::shadow_lg).glassy(Kind::Bar, &t).child(track).child(row)
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                 if let Some(r) = &mut this.reader {
                     r.listening.over = *inside;
@@ -372,7 +373,7 @@ impl Readest {
         let (name, label) = if heard.playing { ("MdPauseCircleFilled", "Pause") } else { ("MdPlayCircleFilled", "Play") };
         let wide = f32::from(self.room.width);
         let pill = div().id("playing").role(Role::Button).aria_label(format!("Open Book: {}", r.book.title)).occlude().h(px(56.)).max_w(px(wide - 32.)).when(self.slim, |el| el.min_w(px(wide * 0.6)))
-            .px_2().flex().items_center().gap_2().rounded_full().bg(if t.eink { t.base100 } else { t.base300 }).raised(&t, Styled::shadow_lg).text_color(t.text).cursor_pointer()
+            .px_2().flex().items_center().gap_2().rounded_full().bg(if t.eink { t.base100 } else { t.base300 }).raised(&t, Styled::shadow_lg).glassy(Kind::Bar, &t).text_color(t.text).cursor_pointer()
             .child(cover)
             .child(div().flex_1().min_w_0().truncate().text_sm().child(r.book.title.clone()))
             .children(heard.seconds_left.map(|s| div().flex_none().text_xs().text_color(t.text.opacity(0.7)).child(clock(s as f32, false))))
@@ -405,7 +406,7 @@ impl Readest {
         let t = self.theme;
         self.listens().filter(|h| h.away)?;
         let pill = div().id("back-to-voice").role(Role::Button).aria_label("Back to Read Aloud").occlude().h(px(36.)).px_4().flex().items_center().rounded_full()
-            .text_sm().bg(if t.eink { t.base100 } else { t.base300 }).raised(&t, Styled::shadow_lg).cursor_pointer().child("Back to Read Aloud");
+            .text_sm().bg(if t.eink { t.base100 } else { t.base300 }).raised(&t, Styled::shadow_lg).glassy(Kind::Bar, &t).cursor_pointer().child("Back to Read Aloud");
         Some(div().absolute().top_0().left_0().right_0().py_1().flex().justify_center().child(pill.on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Back)))))
     }
 
@@ -589,7 +590,7 @@ impl Readest {
             .on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Repeat)));
         let (label, name) = if heard.playing { ("Pause", "MdOutlinePause") } else { ("Play", "MdPlayArrow") };
         let play = div().id("play").role(Role::Button).aria_label(label).relative().mx_2().size(px(56.)).flex().items_center().justify_center().rounded_full()
-            .bg(t.text).cursor_pointer().when(!t.eink, |el| el.hover(|s| s.opacity(0.9)).fades(t)).child(icon(name, 32., t.base100))
+            .bg(t.text).cursor_pointer().when(!t.eink, |el| el.hover(|s| s.opacity(0.9)).fades(t)).child(icon(name, 32., t.solid))
             .when(waiting, |el| el.child(ring(50., &Theme { text: t.base100, ..t })))
             .on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Toggle)));
         let fixed = r.fixed;

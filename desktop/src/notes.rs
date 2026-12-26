@@ -422,7 +422,7 @@ impl Readest {
                     div().p_2().flex().flex_col().gap_1().rounded(px(4.)).border_1().border_color(if t.eink { t.text } else { t.base300 }).text_xs().line_height(px(16.)).child("Delete Selected Annotations?").child(
                         div().flex().flex_wrap().justify_end().gap_1().font_weight(FontWeight::SEMIBOLD)
                             .child(asks(button("Cancel").hover(move |s| s.bg(t.base300)), false, cx))
-                            .child(button("Confirm Delete").bg(t.text).text_color(t.base100).on_click(cx.listener(move |this, _, _, cx| {
+                            .child(button("Confirm Delete").bg(t.text).text_color(t.solid).on_click(cx.listener(move |this, _, _, cx| {
                                 this.ask(Ask::Remove(gone.clone()));
                                 end(this);
                                 cx.notify();
@@ -640,7 +640,7 @@ impl Readest {
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .when(title == "No Annotations", |el| el.child(div().text_color(t.faint(0.45)).child("Select some text to highlight")))
             .when(marks, |el| {
-                let mark = ui::plate("", t.text, t.base100, &t).h_9().gap(px(6.)).font_weight(FontWeight::MEDIUM).child(icon("RiBookmarkLine", 16., t.base100)).child("Bookmark This Page");
+                let mark = ui::plate("", t.text, t.solid, &t).h_9().gap(px(6.)).font_weight(FontWeight::MEDIUM).child(icon("RiBookmarkLine", 16., t.solid)).child("Bookmark This Page");
                 el.child(div().mt_2().child(mark.id("Bookmark This Page").aria_label("Bookmark This Page").on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark)))))
             })
     }

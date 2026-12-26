@@ -1,6 +1,6 @@
 diff -ruN gpui_renderer_wgpu/Cargo.toml gpui_renderer_wgpu/Cargo.toml
---- gpui_renderer_wgpu/Cargo.toml	2026-12-26 10:26:04.173037439 +0000
-+++ gpui_renderer_wgpu/Cargo.toml	2026-12-26 10:26:04.182207218 +0000
+--- gpui_renderer_wgpu/Cargo.toml	2026-12-26 13:03:56.218027842 +0000
++++ gpui_renderer_wgpu/Cargo.toml	2026-12-26 13:03:56.224198220 +0000
 @@ -43,11 +43,6 @@
  path = "src/gpui_renderer_wgpu.rs"
  doctest = false
@@ -13,9 +13,383 @@ diff -ruN gpui_renderer_wgpu/Cargo.toml gpui_renderer_wgpu/Cargo.toml
  [dependencies.anyhow]
  version = "1.0.86"
  
+diff -ruN gpui_renderer_wgpu/src/glass.wgsl gpui_renderer_wgpu/src/glass.wgsl
+--- gpui_renderer_wgpu/src/glass.wgsl	1970-01-01 00:00:00.000000000 +0000
++++ gpui_renderer_wgpu/src/glass.wgsl	2026-12-26 13:03:56.224181874 +0000
+@@ -0,0 +1,370 @@
++// Liquid glass: what is behind it, bent near its edges, with a rim and highlights.
++//
++// The optics are those of Morphe's LiquidGlassEngine, Copyright 2026 Morphe, GPL-3.0 with the terms of its NOTICE:
++// https://github.com/MorpheApp/morphe-patches/pull/6768. Changed: written in WGSL, takes many glasses at once, and
++// chooses between what is behind as it is and blurred.
++
++struct GlobalParams {
++    viewport_size: vec2<f32>,
++    path_paint_base: u32,
++    path_curve_base: u32,
++    depth_scale: f32,
++    quad_count: u32,
++    premultiplied_alpha: u32,
++    pad: u32,
++}
++
++struct Glass {
++    // The area it covers with its shadow, and the mask it is cut off at: origin and size.
++    area: vec4<f32>,
++    mask: vec4<f32>,
++    // The glass itself.
++    shape: vec4<f32>,
++    // The one picked in it: origin and size.
++    bubble: vec4<f32>,
++    // Color and alpha.
++    tint: vec4<f32>,
++    // Where it is touched, how bright it is there, and whether it is clear like a lens.
++    touch_lens: vec4<f32>,
++    top_radius: f32,
++    bottom_radius: f32,
++    docked: f32,
++    shift: f32,
++    band: f32,
++    disp: f32,
++    gloss: f32,
++    dark: f32,
++    rim: f32,
++    saturation: f32,
++    bubble_radius: f32,
++    bubble_alpha: f32,
++    stretch: f32,
++    shadow_alpha: f32,
++    shadow_blur: f32,
++    shadow_y: f32,
++    density: f32,
++    dim: f32,
++    alpha: f32,
++    badge: f32,
++    contrast: f32,
++    frost: f32,
++    pad0: f32,
++    pad1: f32,
++}
++
++@group(0) @binding(0) var<uniform> globals: GlobalParams;
++@group(1) @binding(0) var<storage, read> b_glasses: array<Glass>;
++@group(2) @binding(0) var t_behind: texture_2d<f32>;
++@group(2) @binding(1) var s_behind: sampler;
++@group(3) @binding(0) var t_blurred: texture_2d<f32>;
++@group(3) @binding(1) var s_blurred: sampler;
++
++struct GlassVarying {
++    @builtin(position) position: vec4<f32>,
++    @location(0) @interpolate(flat) id: u32,
++    // In the whole of what is behind, from 0 to 1.
++    @location(1) uv: vec2<f32>,
++}
++
++fn corner(vertex_id: u32) -> vec2<f32> {
++    return vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
++}
++
++fn covers(id: u32, vertex_id: u32, low: vec2<f32>, high: vec2<f32>) -> GlassVarying {
++    let at = mix(low, max(low, high), corner(vertex_id));
++    var out: GlassVarying;
++    out.uv = at / globals.viewport_size;
++    out.position = vec4<f32>(out.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
++    out.id = id;
++    return out;
++}
++
++@vertex
++fn vs_glass(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) id: u32) -> GlassVarying {
++    let g = b_glasses[id];
++    let low = max(g.area.xy, g.mask.xy);
++    return covers(id, vertex_id, low, min(g.area.xy + g.area.zw, g.mask.xy + g.mask.zw));
++}
++
++// What of it has to be blurred: a little more than the glass.
++@vertex
++fn vs_blur(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) id: u32) -> GlassVarying {
++    let g = b_glasses[id];
++    let more = vec2<f32>(3.0 * g.frost + 8.0);
++    return covers(id, vertex_id, max(g.shape.xy - more, vec2<f32>(0.0)), min(g.shape.xy + g.shape.zw + more, globals.viewport_size));
++}
++
++@vertex
++fn vs_whole(@builtin(vertex_index) vertex_id: u32) -> GlassVarying {
++    return covers(0u, vertex_id, vec2<f32>(0.0), globals.viewport_size);
++}
++
++@fragment
++fn fs_copy(in: GlassVarying) -> @location(0) vec4<f32> {
++    return textureSampleLevel(t_behind, s_behind, in.uv, 0.0);
++}
++
++// Along x if the texture it is of is as wide as the one before halving, else along y: a Gaussian of 13 texels, taken
++// two at a time between them.
++fn blurred(in: GlassVarying, along: vec2<f32>) -> vec4<f32> {
++    let size = vec2<f32>(textureDimensions(t_behind));
++    let g = b_glasses[in.id];
++    // As Android has it for a radius.
++    let sigma = max((g.frost * 0.57735 + 0.5) * size.x / globals.viewport_size.x, 0.5);
++    let texel = along / size;
++    var sum = textureSampleLevel(t_behind, s_behind, in.uv, 0.0);
++    var all = 1.0;
++    for (var i = 0; i < 6; i += 1) {
++        let a = f32(2 * i + 1);
++        let wa = exp(-0.5 * a * a / (sigma * sigma));
++        let wb = exp(-0.5 * (a + 1.0) * (a + 1.0) / (sigma * sigma));
++        let w = wa + wb;
++        if (w < 0.0005) {
++            break;
++        }
++        let at = texel * (a + wb / w);
++        sum += w * (textureSampleLevel(t_behind, s_behind, in.uv + at, 0.0) + textureSampleLevel(t_behind, s_behind, in.uv - at, 0.0));
++        all += 2.0 * w;
++    }
++    return sum / all;
++}
++
++@fragment
++fn fs_blur_x(in: GlassVarying) -> @location(0) vec4<f32> {
++    return blurred(in, vec2<f32>(1.0, 0.0));
++}
++
++@fragment
++fn fs_blur_y(in: GlassVarying) -> @location(0) vec4<f32> {
++    return blurred(in, vec2<f32>(0.0, 1.0));
++}
++
++fn sd_glass(g: Glass, p: vec2<f32>, half_size: vec2<f32>, more: f32) -> f32 {
++    let r = select(g.bottom_radius, g.top_radius, p.y < 0.0) + more;
++    let q = abs(p) - half_size + r;
++    let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
++    // One that goes on below its lower edge has none there.
++    if (g.docked > 0.5 && p.y > 0.0) {
++        return abs(p.x) - half_size.x;
++    }
++    return d;
++}
++
++fn glass_normal(g: Glass, p: vec2<f32>, half_size: vec2<f32>) -> vec2<f32> {
++    let x = vec2<f32>(1.0, 0.0);
++    let y = vec2<f32>(0.0, 1.0);
++    let n = vec2<f32>(sd_glass(g, p + x, half_size, 0.0) - sd_glass(g, p - x, half_size, 0.0), sd_glass(g, p + y, half_size, 0.0) - sd_glass(g, p - y, half_size, 0.0));
++    let len = length(n);
++    return select(vec2<f32>(0.0, -1.0), n / max(len, 1e-4), len > 1e-4);
++}
++
++fn sd_pill(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> f32 {
++    let q = abs(p) - half_size + r;
++    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
++}
++
++fn pill_normal(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> vec2<f32> {
++    let x = vec2<f32>(1.0, 0.0);
++    let y = vec2<f32>(0.0, 1.0);
++    let n = vec2<f32>(sd_pill(p + x, half_size, r) - sd_pill(p - x, half_size, r), sd_pill(p + y, half_size, r) - sd_pill(p - y, half_size, r));
++    let len = length(n);
++    return select(vec2<f32>(0.0, -1.0), n / max(len, 1e-4), len > 1e-4);
++}
++
++fn luma(c: vec3<f32>) -> f32 {
++    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
++}
++
++fn boost(c: vec3<f32>, by: f32) -> vec3<f32> {
++    return clamp(mix(vec3<f32>(luma(c)), c, by), vec3<f32>(0.0), vec3<f32>(1.0));
++}
++
++// How far light goes aside in thick glass: tan(theta_i - theta_t), by Snell's law.
++fn snell_bend(sin_i: f32, cos_i: f32, ior: f32) -> f32 {
++    let sin_t = sin_i / max(ior, 1.01);
++    let cos_t = sqrt(max(0.01, 1.0 - sin_t * sin_t));
++    return clamp((sin_i * cos_t - cos_i * sin_t) / max(cos_i * cos_t + sin_i * sin_t, 0.28), 0.0, 2.35);
++}
++
++fn behind(g: Glass, at: vec2<f32>) -> vec3<f32> {
++    let uv = clamp(at, vec2<f32>(0.5), globals.viewport_size - 0.5) / globals.viewport_size;
++    let sharp = textureSampleLevel(t_behind, s_behind, uv, 0.0);
++    let soft = textureSampleLevel(t_blurred, s_blurred, uv, 0.0);
++    let s = select(sharp, soft, g.frost > 0.0);
++    return clamp(s.rgb / max(s.a, 0.004), vec3<f32>(0.0), vec3<f32>(1.0));
++}
++
++// What is seen through an edge: blue is bent more than red.
++fn dispersed(g: Glass, at: vec2<f32>, n: vec2<f32>, red: f32, green: f32, blue: f32) -> vec3<f32> {
++    let b = behind(g, at - n * blue);
++    let c = behind(g, at - n * ((green + blue) * 0.5));
++    let m = behind(g, at - n * green);
++    let o = behind(g, at - n * ((green + red) * 0.5));
++    let r = behind(g, at - n * red);
++    return vec3<f32>(r.r * 0.60 + o.r * 0.40, m.g * 0.56 + o.g * 0.22 + c.g * 0.22, b.b * 0.60 + c.b * 0.40);
++}
++
++fn output(color: vec3<f32>, alpha: f32) -> vec4<f32> {
++    return vec4<f32>(color * select(1.0, alpha, globals.premultiplied_alpha != 0u), alpha);
++}
++
++@fragment
++fn fs_glass(in: GlassVarying) -> @location(0) vec4<f32> {
++    let g = b_glasses[in.id];
++    let coord = in.position.xy;
++    let size = g.shape.zw;
++    let half_size = size * 0.5;
++    let p = coord - g.shape.xy - half_size;
++    let d = sd_glass(g, p, half_size, 0.0);
++    let density = g.density;
++
++    // The shadow around it.
++    var shadow = 0.0;
++    if (g.shadow_alpha > 0.001) {
++        let sd = sd_glass(g, p - vec2<f32>(0.0, g.shadow_y), half_size + 0.8 * density, 0.8 * density);
++        let sf = 1.0 - smoothstep(-1.5 * density, max(g.shadow_blur, 1.0), sd);
++        shadow = sf * sf * sf * g.shadow_alpha * g.alpha;
++    }
++    if (d > 0.85 * density) {
++        return output(vec3<f32>(0.0), shadow);
++    }
++
++    let cov = 1.0 - smoothstep(-0.85 * density, 0.75 * density, d);
++    let n = glass_normal(g, p, half_size);
++    let edge = 1.0 - clamp(-d / max(g.band, 1.0), 0.0, 1.0);
++    let lens = g.touch_lens.w;
++
++    var touched = 0.0;
++    if (g.touch_lens.z > 0.001) {
++        let far = max(32.0 * density, min(size.x, size.y) * 0.85);
++        touched = (1.0 - smoothstep(0.0, far, length(coord - g.touch_lens.xy))) * g.touch_lens.z;
++    }
++
++    // Flat inside, and steeper and steeper toward the edge.
++    let dome = sqrt(max(0.0, 1.0 - edge * edge));
++    let slope = edge / max(dome, 0.24);
++    let sin_i = clamp(slope * inverseSqrt(1.0 + slope * slope), 0.0, 0.96);
++    let cos_i = sqrt(max(0.001, 1.0 - sin_i * sin_i));
++    let omc = 1.0 - cos_i;
++    let fresnel = 0.04 + 0.96 * omc * omc * omc * omc * omc + touched * 0.14;
++
++    let bevel = edge * edge * (0.35 + 0.65 * edge);
++    let body_pull = mix(0.022, 0.002, step(140.0 * density, size.y));
++    let lens_pull = mix(0.088, 0.056, clamp(g.stretch, 0.0, 1.0));
++    let pull_y = mix(body_pull, lens_pull, lens);
++    // Wide ones aren't stretched sideways.
++    let pull_x = pull_y * min(1.0, (half_size.y * 1.45) / max(half_size.x, 1.0));
++    let base = coord - p * vec2<f32>(pull_x, pull_y);
++
++    // Crown glass, and how far its colors go apart.
++    let thick = g.shift * (1.48 + touched * 0.22) * bevel;
++    let ior = 1.52;
++    let spread = clamp(g.disp / max(g.shift, 1.0) * 0.48, 0.0, 0.14);
++    let green = thick * snell_bend(sin_i, cos_i, ior);
++    let blue = thick * snell_bend(sin_i, cos_i, ior + spread);
++    let red = thick * snell_bend(sin_i, cos_i, max(1.04, ior - spread));
++
++    var color = behind(g, base - n * green);
++    let local = luma(color);
++    if ((blue - red) * 0.5 > 0.04) {
++        color = dispersed(g, base, n, red, green, blue);
++    }
++    color = boost(color, min(g.saturation, 1.32)) * (1.0 - clamp(g.dim, 0.0, 0.85));
++
++    // How dark it is here, by what is behind it.
++    let dark = mix(g.dark, clamp(1.0 - local * 1.12, 0.0, 1.0), 0.38);
++
++    // Text stays easy to read over what is as bright or as dark as it.
++    let alike = mix(1.0 - local, local, g.dark);
++    let tint = max(g.tint.a, mix(g.tint.a, g.contrast, smoothstep(0.35, 0.90, alike)));
++    color = mix(color, g.tint.rgb, tint);
++
++    if (g.badge < 0.5 && lens < 0.5) {
++        color = mix(color, vec3<f32>(0.98, 0.99, 1.0), (0.02 + 0.03 * edge) * (1.0 - dark));
++    }
++
++    let inner = (1.0 - smoothstep(0.0, 5.5 * density, -d)) * smoothstep(-0.5 * density, 1.5 * density, -d);
++    color = mix(color, vec3<f32>(0.0), mix(0.015, 0.045, dark) * inner * (1.0 - 0.5 * g.badge) * (1.0 - lens));
++
++    // The bubble of the one picked in it.
++    if (g.bubble_alpha > 0.01) {
++        let b_half = g.bubble.zw * 0.5;
++        let middle = g.bubble.xy + b_half;
++        let ip = coord - middle;
++        let id = sd_pill(ip, b_half, g.bubble_radius);
++        if (id > -1.0 && id < 10.0 * density) {
++            let below = sd_pill(ip - vec2<f32>(0.0, 1.8 * density), b_half, g.bubble_radius);
++            color = mix(color, vec3<f32>(0.0), (1.0 - smoothstep(-1.5 * density, 8.5 * density, below)) * mix(0.08, 0.20, dark) * g.bubble_alpha);
++        }
++        if (id <= 0.65 * density) {
++            let icov = (1.0 - smoothstep(-0.75 * density, 0.65 * density, id)) * g.bubble_alpha;
++            let bn = pill_normal(ip, b_half, g.bubble_radius);
++            let i_edge = 1.0 - clamp(-id / max(min(b_half.x, b_half.y) * 0.85, 1.0), 0.0, 1.0);
++            let i_slope = i_edge / max(sqrt(max(0.0, 1.0 - i_edge * i_edge)), 0.24);
++            let i_sin = clamp(i_slope * inverseSqrt(1.0 + i_slope * i_slope), 0.0, 0.96);
++            let i_cos = sqrt(max(0.001, 1.0 - i_sin * i_sin));
++            let i_thick = g.shift * 1.28 * i_edge * i_edge * (0.35 + 0.65 * i_edge);
++            let i_green = i_thick * snell_bend(i_sin, i_cos, ior);
++            let i_blue = i_thick * snell_bend(i_sin, i_cos, ior + spread * 0.95);
++            let i_red = i_thick * snell_bend(i_sin, i_cos, max(1.04, ior - spread * 0.95));
++            let at = middle + ip * (1.0 - (0.072 + 0.025 * g.stretch));
++            var bubble = vec3<f32>(0.0);
++            if ((i_blue - i_red) * 0.5 > 0.04) {
++                bubble = dispersed(g, at, bn, i_red, i_green, i_blue);
++            } else {
++                bubble = behind(g, at - bn * i_green);
++            }
++            bubble = mix(boost(bubble, min(g.saturation, 1.28)), g.tint.rgb, tint * 0.35);
++            bubble = mix(bubble, mix(vec3<f32>(1.0), vec3<f32>(0.96, 0.97, 0.99), dark), mix(0.08, 0.05, dark));
++
++            let b_top = 1.0 - smoothstep(0.0, 0.38, clamp((coord.y - g.bubble.y) / max(g.bubble.w, 1.0), 0.0, 1.0));
++            bubble = mix(bubble, vec3<f32>(1.0), b_top * b_top * mix(0.22, 0.14, dark) * g.gloss);
++            let contour = 1.0 - smoothstep(0.0, 0.90 * density, abs(id + 0.50 * density));
++            bubble = mix(bubble, vec3<f32>(0.08, 0.10, 0.14), contour * mix(0.09, 0.0, dark) * g.rim);
++            let arc_top = clamp(dot(bn, vec2<f32>(-0.34, -0.94)), 0.0, 1.0);
++            let arc_low = clamp(dot(bn, vec2<f32>(0.32, 0.95)), 0.0, 1.0);
++            let shine = (1.0 - smoothstep(0.0, 1.25 * density, abs(id + 0.85 * density)))
++                * (0.14 + 0.62 * arc_top * arc_top + 0.44 * arc_low * arc_low + 0.18 * bn.x * bn.x) * mix(0.76, 0.54, dark) * g.gloss * g.rim;
++            bubble = mix(bubble, vec3<f32>(1.0), clamp(shine, 0.0, 0.72));
++            let within = (1.0 - smoothstep(0.0, 3.6 * density, -id))
++                * (0.12 + 0.35 * clamp(dot(bn, vec2<f32>(-0.28, -0.96)) * 0.5 + 0.5, 0.0, 1.0) + 0.25 * clamp(dot(bn, vec2<f32>(0.28, 0.96)), 0.0, 1.0));
++            bubble = mix(bubble, vec3<f32>(0.98, 0.99, 1.0), clamp(within * mix(0.16, 0.11, dark) * g.gloss * g.rim, 0.0, 0.22));
++            color = mix(color, clamp(bubble, vec3<f32>(0.0), vec3<f32>(1.0)), icov);
++        }
++    }
++
++    color = mix(color, vec3<f32>(1.0), touched * mix(0.16, 0.11, dark));
++
++    // Light from above, and a little of it back from below.
++    let rel = clamp((coord.y - g.shape.y) / max(size.y, 1.0), 0.0, 1.0);
++    let top = 1.0 - smoothstep(0.0, mix(0.36, 0.44, g.badge), rel);
++    color = mix(color, vec3<f32>(1.0), clamp(top * top * mix(mix(0.22, 0.13, dark), 0.11, g.badge) * g.gloss, 0.0, 0.30));
++    if (g.docked < 0.5) {
++        let low = smoothstep(0.70, 1.0, rel);
++        color += mix(vec3<f32>(1.0, 0.99, 0.98), vec3<f32>(0.92, 0.94, 0.98), dark) * (low * low * mix(mix(0.17, 0.095, dark), 0.07, g.badge) * g.gloss);
++    }
++
++    // The rim: a faint line on light, and light caught by the edge from the top left and the bottom right.
++    if (g.rim > 0.01) {
++        let dir_top = clamp(dot(n, vec2<f32>(-0.28, -0.96)) * 0.5 + 0.5, 0.0, 1.0);
++        let dir_low = clamp(dot(n, vec2<f32>(0.28, 0.96)), 0.0, 1.0);
++        let line = 1.0 - smoothstep(0.0, mix(0.95, 0.75, g.badge) * density, abs(d + 0.55 * density));
++        color = mix(color, vec3<f32>(0.08, 0.10, 0.14), line * mix(0.09, 0.0, dark) * (1.0 - 0.35 * g.badge) * g.rim);
++
++        let spec = 1.0 - smoothstep(0.0, mix(1.35, 0.95, g.badge) * density, abs(d + mix(0.95, 0.65, g.badge) * density));
++        let arc_top = clamp(dot(n, vec2<f32>(-0.34, -0.94)), 0.0, 1.0);
++        let arc_low = clamp(dot(n, vec2<f32>(0.32, 0.95)), 0.0, 1.0);
++        let shine = (0.12 + 0.64 * arc_top * arc_top + 0.44 * arc_low * arc_low + 0.16 * n.x * n.x + fresnel * 0.55 + touched * 0.20)
++            * mix(mix(0.80, 0.56, dark), 0.44, g.badge) * g.gloss * g.rim;
++        color = mix(color, vec3<f32>(1.0), clamp(spec * shine, 0.0, 0.78));
++
++        let caustic = arc_low * arc_low * fresnel * mix(0.28, 0.18, dark) * g.gloss * g.rim;
++        let sheen = (1.0 - smoothstep(0.0, mix(4.2, 2.4, g.badge) * density, -d)) * (0.10 + 0.34 * dir_top + 0.24 * dir_low + fresnel * 0.45);
++        color = mix(color, vec3<f32>(0.98, 0.99, 1.0), clamp(sheen * mix(mix(0.18, 0.12, dark), 0.10, g.badge) * g.gloss * g.rim + caustic, 0.0, 0.28));
++    }
++
++    let full = cov * g.alpha;
++    let under = shadow * (1.0 - full);
++    let alpha = clamp(full + under, 0.0, 1.0);
++    return output(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)) * full / max(alpha, 0.001), alpha);
++}
 diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas.rs
---- gpui_renderer_wgpu/src/wgpu_atlas.rs	2026-12-26 10:26:04.170899935 +0000
-+++ gpui_renderer_wgpu/src/wgpu_atlas.rs	2026-12-26 10:26:04.181442768 +0000
+--- gpui_renderer_wgpu/src/wgpu_atlas.rs	2026-12-26 13:03:56.216416748 +0000
++++ gpui_renderer_wgpu/src/wgpu_atlas.rs	2026-12-26 13:03:56.223855789 +0000
 @@ -2,7 +2,7 @@
  use etagere::{AtlasAllocator, size2};
  use gpui::{
@@ -144,3 +518,315 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
      fn decrement_ref_count(&mut self) {
          self.live_atlas_keys -= 1;
      }
+diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_renderer.rs
+--- gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 13:03:56.216456816 +0000
++++ gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 13:03:56.224072867 +0000
+@@ -225,6 +225,9 @@
+     transient_attachments: bool,
+     adapter_info: wgpu::AdapterInfo,
+     depth_texture: Option<DepthTexture>,
++    /// None until there is glass.
++    glass: Option<GlassKit>,
++    surface_format: wgpu::TextureFormat,
+     /// Read by the headless renderer to create its render target.
+     #[cfg(all(
+         not(target_family = "wasm"),
+@@ -234,6 +237,105 @@
+     max_texture_size: u32,
+ }
+ 
++/// One as its shader reads it.
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct GlassInstance {
++    area: [f32; 4],
++    mask: [f32; 4],
++    glass: gpui::Glass,
++}
++
++/// A texture that is drawn to and read from.
++struct Sheet {
++    texture: wgpu::Texture,
++    view: wgpu::TextureView,
++    bind_group: wgpu::BindGroup,
++}
++
++/// What glass is drawn with, which is only made once there is some.
++struct GlassKit {
++    glass: wgpu::RenderPipeline,
++    halve: wgpu::RenderPipeline,
++    blur_x: wgpu::RenderPipeline,
++    blur_y: wgpu::RenderPipeline,
++    present: wgpu::RenderPipeline,
++    /// A pipeline that reads no glasses is still given a buffer.
++    nothing: wgpu::BindGroup,
++    /// What all is drawn to first, and a copy of the part of it behind a glass.
++    canvas: Sheet,
++    behind: Sheet,
++    /// Half as large, and half of that, and so on; two of each, to go from one to the other.
++    halves: [[Sheet; 2]; GlassKit::HALVES],
++}
++
++impl GlassKit {
++    const HALVES: usize = 4;
++
++    fn new(resources: &WgpuResources, format: wgpu::TextureFormat, size: Size<DevicePixels>) -> Self {
++        let device = &resources.device;
++        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("glass"), source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()) });
++        let layouts = &resources.bind_group_layouts;
++        let blend = if resources.pipelines.premultiplied_alpha { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::ALPHA_BLENDING };
++        let pipeline = |label: &str, vertex: &str, fragment: &str, blend: Option<wgpu::BlendState>, textures: usize| {
++            let mut groups = vec![Some(&layouts.globals), Some(&layouts.instances)];
++            groups.extend(std::iter::repeat_n(Some(&layouts.texture), textures));
++            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &groups, immediate_size: 0 });
++            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++                label: Some(label),
++                layout: Some(&layout),
++                vertex: wgpu::VertexState { module: &module, entry_point: Some(vertex), buffers: &[], compilation_options: Default::default() },
++                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(fragment), targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
++                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
++                depth_stencil: None,
++                multisample: Default::default(),
++                multiview_mask: None,
++                cache: None,
++            })
++        };
++        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("no glasses"), size: std::mem::size_of::<GlassInstance>() as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
++        let nothing = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("no glasses"), layout: &layouts.instances, entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }] });
++        let (canvas, behind, halves) = Self::sheets(resources, format, size);
++        Self {
++            glass: pipeline("glass", "vs_glass", "fs_glass", Some(blend), 2),
++            halve: pipeline("halve", "vs_blur", "fs_copy", None, 2),
++            blur_x: pipeline("blur_x", "vs_blur", "fs_blur_x", None, 2),
++            blur_y: pipeline("blur_y", "vs_blur", "fs_blur_y", None, 2),
++            present: pipeline("present", "vs_whole", "fs_copy", None, 1),
++            nothing, canvas, behind, halves,
++        }
++    }
++
++    fn resize(&mut self, resources: &WgpuResources, format: wgpu::TextureFormat, size: Size<DevicePixels>) {
++        (self.canvas, self.behind, self.halves) = Self::sheets(resources, format, size);
++    }
++
++    fn sheets(resources: &WgpuResources, format: wgpu::TextureFormat, size: Size<DevicePixels>) -> (Sheet, Sheet, [[Sheet; 2]; Self::HALVES]) {
++        let sheet = |halved: u32| {
++            let side = |all: DevicePixels| (all.0 as u32).div_ceil(1 << halved).max(1);
++            let texture = resources.device.create_texture(&wgpu::TextureDescriptor {
++                label: Some("glass"),
++                size: wgpu::Extent3d { width: side(size.width), height: side(size.height), depth_or_array_layers: 1 },
++                mip_level_count: 1,
++                sample_count: 1,
++                dimension: wgpu::TextureDimension::D2,
++                format,
++                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
++                view_formats: &[],
++                texture_binding_view_dimension: None,
++            });
++            let view = texture.create_view(&Default::default());
++            let bind_group = resources.device.create_bind_group(&wgpu::BindGroupDescriptor {
++                label: Some("glass"),
++                layout: &resources.bind_group_layouts.texture,
++                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler) }],
++            });
++            Sheet { texture, view, bind_group }
++        };
++        (sheet(0), sheet(0), std::array::from_fn(|i| [sheet(i as u32 + 1), sheet(i as u32 + 1)]))
++    }
++}
++
+ /// GPU resources of a windowed renderer. A surface is only ever configured against the
+ /// device that owns `core`, so it cannot outlive it: there is no surface-only state.
+ enum RendererState {
+@@ -1301,6 +1403,8 @@
+             transient_attachments: context.supports_transient_attachments(),
+             adapter_info: context.adapter.get_info(),
+             depth_texture: None,
++            glass: None,
++            surface_format: target_format,
+             #[cfg(all(
+                 not(target_family = "wasm"),
+                 any(test, feature = "bench-support", feature = "test-support")
+@@ -1319,6 +1423,7 @@
+         surface_format: wgpu::TextureFormat,
+         alpha_mode: wgpu::CompositeAlphaMode,
+     ) {
++        (self.glass, self.surface_format) = (None, surface_format);
+         self.resources.pipelines = Self::create_pipelines(
+             &self.resources.device,
+             &self.resources.bind_group_layouts,
+@@ -1413,6 +1518,14 @@
+             bytemuck::bytes_of(&globals),
+         );
+         self.prepare_texture_bind_groups(scene);
++        // With glass all is drawn to where it can be read from, in as many parts as it takes for each glass to have
++        // behind it what was painted before it and nothing else.
++        let batches: Vec<_> = scene.batches().collect();
++        let is_glass = |batch: &PrimitiveBatch| matches!(batch, PrimitiveBatch::Surfaces(range) if scene.surfaces[range.clone()].iter().any(|s| s.glass.is_some()));
++        let glasses = match !self.uses_texture_instance_data && batches.iter().any(is_glass) {
++            true => Some(self.write_glasses(scene, &mut instance_offset, size)?),
++            false => None,
++        };
+         self.ensure_depth_texture(size);
+         let depth_view = &self
+             .depth_texture
+@@ -1431,17 +1544,24 @@
+                     label: Some("main_encoder"),
+                 });
+ 
+-        {
++        let kit = self.glass.as_ref().filter(|_| glasses.is_some());
++        let color_view = kit.map_or(frame_view, |kit| &kit.canvas.view);
++
++        let mut quad_cursor: u32 = 0;
++        let mut path_tile_cursor = 0;
++        let parts = batches.split_inclusive(|b| glasses.is_some() && is_glass(b));
++        for (part, batches) in parts.chain(batches.is_empty().then_some(&[][..])).enumerate() {
+             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                 label: Some("main_pass"),
+                 timestamp_writes: queries
+                     .as_deref_mut()
++                    .filter(|_| part == 0)
+                     .and_then(|queries| queries.timestamp_writes()),
+                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+-                    view: frame_view,
++                    view: color_view,
+                     resolve_target: None,
+                     ops: wgpu::Operations {
+-                        load: wgpu::LoadOp::Clear(clear_color),
++                        load: if part == 0 { wgpu::LoadOp::Clear(clear_color) } else { wgpu::LoadOp::Load },
+                         store: wgpu::StoreOp::Store,
+                     },
+                     depth_slice: None,
+@@ -1456,23 +1576,24 @@
+                 }),
+                 ..Default::default()
+             });
+-            if let Some(queries) = queries.as_deref_mut() {
++            if let Some(queries) = queries.as_deref_mut().filter(|_| part == 0) {
+                 queries.pass_began(&mut pass);
+             }
+             pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
+ 
++            // Only the quads of this part: the last ones of all come first in this pipeline.
++            let quads: u32 = batches.iter().map(|b| if let PrimitiveBatch::Quads(range) = b { range.len() as u32 } else { 0 }).sum();
++            let all = scene.quads.len() as u32;
+             self.draw_instances(
+                 &instance_bindings.quads,
+                 &self.resources().pipelines.opaque_quads,
+-                instance_range(0..scene.quads.len()),
++                all - quad_cursor - quads..all - quad_cursor,
+                 &mut pass,
+             );
+ 
+             let viewport_width = size.width.0 as f32;
+             let viewport_height = size.height.0 as f32;
+-            let mut quad_cursor: u32 = 0;
+-            let mut path_tile_cursor = 0;
+-            for batch in scene.batches() {
++            for batch in batches.iter().cloned() {
+                 // Quad shaders assign each quad its own depth.
+                 // In every other batch type, the depth is fixed to the position of the quad cursor.
+                 let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {
+@@ -1559,14 +1680,22 @@
+                     }
+                     // Surfaces are macOS-only for video playback and are not
+                     // implemented by the WGPU renderer.
++                    // Glass is drawn once this pass is done.
+                     PrimitiveBatch::Surfaces(_surfaces) => {}
+                     // Native views are only composited by the Metal renderer.
+                     PrimitiveBatch::NativeViews(_) => {}
+                 }
+             }
+-            if let Some(queries) = queries {
++            if let Some(queries) = queries.as_deref_mut().filter(|_| part == 0) {
+                 queries.pass_ending(&mut pass);
+             }
++            drop(pass);
++            if let (Some(kit), Some(glasses), Some(PrimitiveBatch::Surfaces(range))) = (kit, &glasses, batches.last()) {
++                self.draw_glass(kit, glasses, scene, range.clone(), &mut encoder);
++            }
++        }
++        if let Some(kit) = kit {
++            self.copy_whole(kit, &kit.canvas.bind_group, frame_view, &kit.present, &mut encoder);
+         }
+ 
+         self.resources()
+@@ -1575,6 +1704,78 @@
+         Ok(())
+     }
+ 
++    /// The glasses of a scene, and what they are drawn with.
++    fn write_glasses(&mut self, scene: &Scene, instance_offset: &mut u64, size: Size<DevicePixels>) -> Result<InstanceBinding> {
++        let of = |b: &gpui::Bounds<gpui::ScaledPixels>| [b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0];
++        // One for each surface, so that these are counted alike.
++        let all: Vec<_> = scene.surfaces.iter().map(|s| GlassInstance { area: of(&s.bounds), mask: of(&s.content_mask.bounds), glass: s.glass.unwrap_or_default() }).collect();
++        if self.glass.is_none() {
++            self.glass = Some(GlassKit::new(&self.resources, self.surface_format, size));
++        }
++        if let Some(kit) = &mut self.glass && (kit.canvas.texture.width(), kit.canvas.texture.height()) != (size.width.0 as u32, size.height.0 as u32) {
++            kit.resize(&self.resources, self.surface_format, size);
++        }
++        self.write_instance_binding("glasses_bind_group", instance_offset, &all)
++    }
++
++    /// Glasses that don't overlap, over what is on the canvas.
++    fn draw_glass(&self, kit: &GlassKit, glasses: &InstanceBinding, scene: &Scene, range: Range<usize>, encoder: &mut wgpu::CommandEncoder) {
++        let (width, height) = (kit.canvas.texture.width(), kit.canvas.texture.height());
++        let shown: Vec<_> = scene.surfaces[range.clone()].iter().filter_map(|s| s.glass).collect();
++        let frost = shown.iter().map(|g| g.frost).fold(0., f32::max);
++        for g in &shown {
++            // Only as much as is seen through it.
++            let more = 3. * g.frost + 16.;
++            let (x, y) = ((g.shape[0] - more).clamp(0., width as f32) as u32, (g.shape[1] - more).clamp(0., height as f32) as u32);
++            let (right, bottom) = ((g.shape[0] + g.shape[2] + more).clamp(0., width as f32) as u32, (g.shape[1] + g.shape[3] + more).clamp(0., height as f32) as u32);
++            if right <= x || bottom <= y {
++                continue;
++            }
++            let at = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All };
++            encoder.copy_texture_to_texture(at(&kit.canvas.texture), at(&kit.behind.texture), wgpu::Extent3d { width: right - x, height: bottom - y, depth_or_array_layers: 1 });
++        }
++        let instances = glasses.first_instance + range.start as u32..glasses.first_instance + range.end as u32;
++        let draw = |label, view: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, from: [&wgpu::BindGroup; 2], encoder: &mut wgpu::CommandEncoder| {
++            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                label: Some(label),
++                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }, depth_slice: None })],
++                ..Default::default()
++            });
++            pass.set_pipeline(pipeline);
++            pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
++            pass.set_bind_group(1, &glasses.bind_group, &[]);
++            pass.set_bind_group(2, from[0], &[]);
++            pass.set_bind_group(3, from[1], &[]);
++            pass.draw(0..4, instances.clone());
++        };
++        let mut soft = &kit.behind.bind_group;
++        if frost > 0. {
++            // Halved until few texels do, then blurred along x and along y.
++            let halved = ((frost * 0.57735 + 0.5) / 4.).log2().ceil().clamp(1., GlassKit::HALVES as f32) as usize;
++            for h in &kit.halves[..halved] {
++                draw("halve", &h[0].view, &kit.halve, [soft, &kit.behind.bind_group], encoder);
++                soft = &h[0].bind_group;
++            }
++            let [a, b] = &kit.halves[halved - 1];
++            draw("blur_x", &b.view, &kit.blur_x, [&a.bind_group, &kit.behind.bind_group], encoder);
++            draw("blur_y", &a.view, &kit.blur_y, [&b.bind_group, &kit.behind.bind_group], encoder);
++        }
++        draw("glass", &kit.canvas.view, &kit.glass, [&kit.behind.bind_group, soft], encoder);
++    }
++
++    fn copy_whole(&self, kit: &GlassKit, from: &wgpu::BindGroup, to: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, encoder: &mut wgpu::CommandEncoder) {
++        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++            label: Some("present"),
++            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: to, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store }, depth_slice: None })],
++            ..Default::default()
++        });
++        pass.set_pipeline(pipeline);
++        pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
++        pass.set_bind_group(1, &kit.nothing, &[]);
++        pass.set_bind_group(2, from, &[]);
++        pass.draw(0..4, 0..1);
++    }
++
+     fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
+         let width = size.width.0 as u32;
+         let height = size.height.0 as u32;

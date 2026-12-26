@@ -1,6 +1,7 @@
 //! What is selected, looked up in dictionaries or translated: the popups over the page.
 
 use crate::{
+    glass::{Glassy, Kind},
     Menu, Pull, Readest,
     dialogs::Dialog,
     field::{Field, Typed},
@@ -647,7 +648,7 @@ fn on_link(links: &[(Rect, String)], at: Point<Pixels>) -> Option<String> {
 
 pub fn frame(t: &Theme) -> Div {
     let back = crate::page::popup_color(t);
-    div().absolute().occlude().overflow_hidden().rounded_lg().border_1().border_color(if t.eink { t.text } else { t.faint(0.2) }).bg(back).text_color(t.text).raised(t, Styled::shadow_2xl).text_size(px(16.)).font_weight(FontWeight::NORMAL)
+    div().absolute().occlude().overflow_hidden().rounded_lg().border_1().border_color(if t.eink { t.text } else { t.faint(0.2) }).bg(back).text_color(t.text).raised(t, Styled::shadow_2xl).glassy(Kind::Menu, t).text_size(px(16.)).font_weight(FontWeight::NORMAL)
 }
 
 /// Two strokes in the corner, for what can be made larger.

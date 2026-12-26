@@ -999,6 +999,15 @@
          if self.try_insert_primitive(sprite.into()) {
              self.animations.push(animation);
          }
+@@ -186,7 +257,7 @@
+                 continue;
+             };
+             let primitive = primitive.clone();
+-            if primitive.kind() == PrimitiveKind::NativeView {
++            if matches!(primitive.kind(), PrimitiveKind::NativeView | PrimitiveKind::Surface) {
+                 self.insert_layer_part(std::mem::take(&mut part));
+                 self.insert_layer_part(vec![primitive]);
+             } else {
 @@ -222,7 +293,10 @@
      }
  
@@ -1011,7 +1020,24 @@
          let clipped_bounds = primitive.clipped_bounds();
          if clipped_bounds.is_empty() {
              return false;
-@@ -482,6 +556,7 @@
+@@ -235,7 +309,8 @@
+             layer.bounds = layer.bounds.join(&clipped_bounds);
+             layer.max_kind = layer.max_kind.max(kind);
+             layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
+-            layer.has_native_view |= kind == PrimitiveKind::NativeView;
++            // What was painted before glass is behind it, and what comes after is on it.
++            layer.has_native_view |= matches!(kind, PrimitiveKind::NativeView | PrimitiveKind::Surface);
+             let index = self.paint_operations.len();
+             match layer.primitives.last_mut() {
+                 Some(range) if range.end == index => range.end += 1,
+@@ -477,11 +552,14 @@
+             Self::MonochromeSprite => Self::Underline,
+             Self::SubpixelSprite => Self::MonochromeSprite,
+             Self::PolychromeSprite => Self::SubpixelSprite,
++            // Glass shows the glass behind it.
++            Self::Surface => Self::PolychromeSprite,
+             kind => kind,
+         }
      }
  }
  
@@ -1019,7 +1045,7 @@
  pub(crate) enum PaintOperation {
      Primitive(Primitive),
      StartLayer,
-@@ -504,6 +579,76 @@
+@@ -504,6 +582,77 @@
  
  #[expect(missing_docs)]
  impl Primitive {
@@ -1085,6 +1111,7 @@
 +            Primitive::Surface(s) => {
 +                s.bounds = d.bounds(s.bounds);
 +                mask(&mut s.content_mask);
++                s.glass.iter_mut().for_each(|g| g.moved(d));
 +            }
 +            Primitive::NativeView(v) => {
 +                v.bounds = d.bounds(v.bounds);
@@ -1096,9 +1123,138 @@
      pub(crate) fn kind(&self) -> PrimitiveKind {
          match self {
              Primitive::Shadow(_) => PrimitiveKind::Shadow,
+@@ -803,6 +952,7 @@
+     allow(dead_code)
+ )]
+ #[allow(missing_docs)]
++#[derive(Clone)]
+ pub enum PrimitiveBatch {
+     Shadows(Range<usize>),
+     Quads(Range<usize>),
+@@ -1164,12 +1314,98 @@
+     }
+ }
+ 
++/// Glass that what is behind shows through, bent near its edges and lit. Lengths are in px of the window's, and
++/// everything is a number that a shader takes.
++#[repr(C)]
++#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
++pub struct Glass {
++    /// Where it is: origin and size. Set as it is painted.
++    pub shape: [f32; 4],
++    /// Where the one picked in it is.
++    pub bubble: [f32; 4],
++    /// Red, green, blue, and how much of that there is.
++    pub tint: [f32; 4],
++    /// Where it is touched and how bright it is there, and 1 for one that is clear like a lens.
++    pub touch_lens: [f32; 4],
++    /// The corners at its top and at its bottom.
++    pub radii: [f32; 2],
++    /// 1 if it goes on below.
++    pub docked: f32,
++    /// How far its edges bend what is behind, how wide these are, and how far colors go apart there.
++    pub shift: f32,
++    /// See there.
++    pub band: f32,
++    /// See there.
++    pub dispersion: f32,
++    /// How bright its highlights are.
++    pub gloss: f32,
++    /// 1 if what is on it is light.
++    pub dark: f32,
++    /// How bright its rim is.
++    pub rim: f32,
++    /// How strong the colors behind it are.
++    pub saturation: f32,
++    /// The corners of the bubble, whether there is one, and how far it is stretched.
++    pub bubble_radius: f32,
++    /// See there.
++    pub bubble_alpha: f32,
++    /// See there.
++    pub stretch: f32,
++    /// Its shadow: how dark it is, how wide, and how far below.
++    pub shadow_alpha: f32,
++    /// See there.
++    pub shadow_blur: f32,
++    /// See there.
++    pub shadow_y: f32,
++    /// Device pixels to a px. Set as it is painted.
++    pub density: f32,
++    /// How much darker what is behind it is.
++    pub dim: f32,
++    /// How much of it shows.
++    pub alpha: f32,
++    /// 1 for a small one.
++    pub badge: f32,
++    /// The least tint over what is as bright as what is on it.
++    pub contrast: f32,
++    /// How blurred what is behind it is.
++    pub frost: f32,
++    /// The most its edges take of its height; no shader needs that.
++    pub band_most: f32,
++    /// Nothing.
++    pub pad: f32,
++}
++
++impl Glass {
++    /// All that is a length so many times as long.
++    pub(crate) fn sized(&self, by: f32) -> Self {
++        let mut new = *self;
++        for v in new.shape.iter_mut().chain(&mut new.bubble).chain(&mut new.radii).chain(&mut new.touch_lens[..2]) {
++            *v *= by;
++        }
++        for v in [&mut new.shift, &mut new.band, &mut new.dispersion, &mut new.bubble_radius, &mut new.shadow_blur, &mut new.shadow_y, &mut new.frost] {
++            *v *= by;
++        }
++        new
++    }
++
++    pub(crate) fn moved(&mut self, d: &Drift) {
++        *self = self.sized(d.scale);
++        for at in [&mut self.shape[..2], &mut self.bubble[..2], &mut self.touch_lens[..2]] {
++            at[0] += d.by.x.0;
++            at[1] += d.by.y.0;
++        }
++        self.alpha *= d.opacity;
++    }
++}
++
+ #[derive(Clone, Debug)]
+ #[allow(missing_docs)]
+ pub struct PaintSurface {
+     pub order: DrawOrder,
+     pub bounds: Bounds<ScaledPixels>,
+     pub content_mask: ContentMask<ScaledPixels>,
++    /// None for one with a picture.
++    pub glass: Option<Glass>,
+     #[cfg(any(target_os = "macos", target_os = "ios"))]
+     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+ }
 --- gpui/src/style.rs
 +++ gpui/src/style.rs
-@@ -778,7 +778,7 @@
+@@ -278,6 +278,9 @@
+     /// The fill color of this element
+     pub background: Option<Fill>,
+ 
++    /// Glass instead of that
++    pub glass: Option<crate::Glass>,
++
+     /// The border color of this element
+     pub border_color: Option<Hsla>,
+ 
+@@ -710,6 +713,11 @@
+ 
+         window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+ 
++        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
++        if let Some(glass) = self.glass {
++            window.paint_glass(bounds, corner_radii, glass);
++        }
++
+         let background_color = self.background.as_ref().and_then(Fill::color);
+         if background_color.is_some_and(|color| !color.is_transparent()) {
+             let mut border_color = match background_color {
+@@ -778,7 +786,7 @@
                  y: Overflow::Visible,
              },
              allow_concurrent_scroll: false,
@@ -1107,6 +1263,32 @@
              scrollbar_width: AbsoluteLength::default(),
              position: Position::Relative,
              inset: Edges::auto(),
+@@ -802,6 +810,7 @@
+             flex_shrink: 1.0,
+             flex_basis: Length::Auto,
+             background: None,
++            glass: None,
+             border_color: None,
+             border_style: BorderStyle::default(),
+             corner_radii: Corners::default(),
+--- gpui/src/styled.rs
++++ gpui/src/styled.rs
+@@ -496,6 +496,15 @@
+         self
+     }
+ 
++    /// Glass that what is behind shows through, under the background if there is one.
++    fn glass(mut self, glass: crate::Glass) -> Self
++    where
++        Self: Sized,
++    {
++        self.style().glass = Some(glass);
++        self
++    }
++
+     /// Sets the border style of the element.
+     fn border_dashed(mut self) -> Self {
+         self.style().border_style = Some(BorderStyle::Dashed);
 --- gpui/src/svg_renderer.rs
 +++ gpui/src/svg_renderer.rs
 @@ -291,7 +291,10 @@
@@ -1706,7 +1888,37 @@
      /// Paint a surface into the scene for the next frame at the current z-index.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -6287,10 +6587,11 @@
+@@ -6047,10 +6347,29 @@
+             order: 0,
+             bounds,
+             content_mask,
++            glass: None,
+             image_buffer,
+         });
+     }
+ 
++    /// Paints glass through which is seen what was painted before. A renderer that can't do that paints nothing.
++    ///
++    /// This method should only be called as part of the paint phase of element drawing.
++    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
++    pub fn paint_glass(&mut self, bounds: Bounds<Pixels>, radii: Corners<Pixels>, mut glass: crate::Glass) {
++        self.invalidator.debug_assert_paint();
++        let around = Pixels(4. + glass.shadow_blur + glass.shadow_y);
++        glass.shape = [bounds.origin.x.0, bounds.origin.y.0, bounds.size.width.0, bounds.size.height.0];
++        glass.radii = [radii.top_left.0, radii.bottom_left.0];
++        glass.band = glass.band.min(bounds.size.height.0 * glass.band_most);
++        let mut glass = glass.sized(self.scale_factor);
++        glass.density = self.scale_factor;
++        glass.alpha *= self.element_opacity();
++        let bounds = self.snap_bounds(bounds.dilate(around));
++        let content_mask = self.snapped_content_mask();
++        self.next_frame.scene.insert_primitive(crate::PaintSurface { order: 0, bounds, content_mask, glass: Some(glass) });
++    }
++
+     /// Removes an image from the sprite atlas.
+     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
+         self.image_atlas_cache.request_drop(
+@@ -6287,10 +6606,11 @@
          let content_mask = self.content_mask();
          let id = self.next_hitbox_id;
          self.next_hitbox_id = self.next_hitbox_id.next();
@@ -1720,7 +1932,7 @@
              behavior,
          };
          self.next_frame.hitboxes.push(hitbox.clone());
-@@ -6820,6 +7121,12 @@
+@@ -6820,6 +7140,12 @@
          self.touch_prediction_enabled = enabled;
      }
  
@@ -1733,7 +1945,7 @@
      /// Runs the portable gesture recognizer over a raw touch event and
      /// dispatches whatever it resolves (scroll steps, synthesized taps)
      /// through the ordinary mouse-event path.
-@@ -6828,6 +7135,16 @@
+@@ -6828,6 +7154,16 @@
          if !self.touch_prediction_enabled {
              event.predicted_position = None;
          }
@@ -1750,7 +1962,7 @@
          let recognized_gestures = self.touch_gestures.handle_event(&event);
          if event.phase == crate::TouchPhase::Started
              && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
-@@ -6867,7 +7184,13 @@
+@@ -6867,7 +7203,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -1764,7 +1976,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +7198,7 @@
+@@ -6875,6 +7217,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -1772,7 +1984,7 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +7239,24 @@
+@@ -6915,6 +7258,24 @@
          }
      }
  
@@ -1797,7 +2009,7 @@
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
-@@ -6940,7 +7282,7 @@
+@@ -6940,7 +7301,7 @@
  
      fn schedule_touch_momentum_tick(&mut self) {
          self.on_next_frame(|window, cx| {
@@ -1806,7 +2018,7 @@
                  window.dispatch_recognized_touch_gesture(gesture, cx);
              }
              if window.touch_gestures.has_momentum() {
-@@ -12431,3 +12773,79 @@
+@@ -12431,3 +12792,79 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }

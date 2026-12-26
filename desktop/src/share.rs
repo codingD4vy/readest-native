@@ -292,8 +292,8 @@ impl Readest {
                         div().rounded(px(16.)).bg(soft).lined(&t).p_2().pl_4().flex().items_center().gap_2()
                             .child(div().flex_1().min_w_0().truncate().font_family(ui::MONO).text_xs().child(address))
                             .child(
-                                div().id("Copy link").role(gpui::Role::Button).aria_label("Copy link").h_8().px_3().rounded_xl().flex().items_center().gap_1().font_weight(FontWeight::SEMIBOLD).cursor_pointer().bg(if copied { theme::hsla(0x22c55e) } else { t.primary }).text_color(t.base100)
-                                    .child(icon(if copied { "IoCheckmarkCircle" } else { "IoCopyOutline" }, 16., t.base100)).child(if copied { "Copied" } else { "Copy" }).on_click(copy),
+                                div().id("Copy link").role(gpui::Role::Button).aria_label("Copy link").h_8().px_3().rounded_xl().flex().items_center().gap_1().font_weight(FontWeight::SEMIBOLD).cursor_pointer().bg(if copied { theme::hsla(0x22c55e) } else { t.primary }).text_color(t.solid)
+                                    .child(icon(if copied { "IoCheckmarkCircle" } else { "IoCopyOutline" }, 16., t.solid)).child(if copied { "Copied" } else { "Copy" }).on_click(copy),
                             ),
                     )
                     .when(crate::phone(), |el| el.child(wide("Share via…".into(), "IoShareSocialOutline", false).on_click(move |_, _, _| crate::device::share(&text))))

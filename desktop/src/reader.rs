@@ -1,6 +1,7 @@
 //! An open book: its page, Readest's bars over it, and what keys, clicks and menus do in it.
 
 use crate::{
+    glass::{Glassy, Kind, glass},
     turn::Turning,
     aloud::Listening,
     motion::{Fade, NOTCH, Roll, TAILWIND},
@@ -1172,7 +1173,7 @@ impl Readest {
                 let over = self.over_page();
                 let sky = div().absolute().top(-under).left(-over.left).right(-over.right).h(under + px(HEADER)).bg(t.base100);
                 let all = div().absolute().top(under).left(over.left).right(over.right).bottom(if self.phone { px(0.) } else { over.bottom });
-                el.child(all.opacity(shown).when(readest_core::phone(), |el| el.child(sky)).child(self.render_header(window, cx)).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
+                el.child(all.opacity(shown).when(readest_core::phone() && glass(Kind::Bar, &t).is_none(), |el| el.child(sky)).child(self.render_header(window, cx)).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
             })
             .children(self.render_back_to_voice(cx))
             .children(auto)
@@ -1187,6 +1188,13 @@ impl Readest {
                 }))
                 .child(ui::finger())
         });
+        // What is over the page is of glass, if that is wanted.
+        let (side_there, notebook_pinned) = (s.is_side_bar_visible, s.is_notebook_pinned && !self.slim);
+        self.theme = if beside > 0. { t } else { t.on_glass(Kind::Menu) };
+        let side = side_there.then(|| self.render_side(window, cx).into_any_element());
+        self.theme = if notebook_pinned { t } else { t.on_glass(Kind::Menu) };
+        let notebook = self.render_notebook(window, cx);
+        self.theme = t;
         // Beside the page, they begin under the system's bar.
         let below = |el: AnyElement, left: bool| if readest_core::phone() && !self.slim {
             let over = self.over_page();
@@ -1194,8 +1202,8 @@ impl Readest {
         } else {
             el
         };
-        let side = s.is_side_bar_visible.then(|| below(self.render_side(window, cx).into_any_element(), true));
-        let notebook = self.render_notebook(window, cx).map(|el| below(el, false));
+        let s = &self.settings;
+        let (side, notebook) = (side.map(|el| below(el, true)), notebook.map(|el| below(el, false)));
         let (fixed, over) = if s.is_notebook_pinned && !self.slim { (notebook, None) } else { (None, notebook) };
         let page = ui::makes_room(page, beside);
         div().size_full().relative().flex().bg(t.base100).map(|el| {
@@ -1221,7 +1229,7 @@ impl Readest {
                             }),
                         ),
                     )
-                    .child(ui::moves("side", ui::How::From(-1.1, 0.), crate::motion::SIDE, div().absolute().top_0().bottom_0().left_0().raised(&t, Styled::shadow_2xl).child(side)))
+                    .child(ui::moves("side", ui::How::From(-1.1, 0.), crate::motion::SIDE, div().absolute().top_0().bottom_0().left_0().raised(&t, Styled::shadow_2xl).glassy(Kind::Menu, &t).child(side)))
                 })
             }
         })
@@ -1468,7 +1476,7 @@ impl Readest {
         let t = self.theme;
         let button = |name: &'static str, label: &'static str, ask: fn() -> Ask, cx: &mut Context<Self>| {
             div().id(label).role(gpui::Role::Button).aria_label(label).occlude().size(px(80.)).flex().items_center().justify_center().cursor_pointer()
-                .child(ui::presses("press", [1., 0.95], 150., TAILWIND, div().size_12().rounded_full().bg(t.base100.opacity(0.9)).raised(&t, Styled::shadow_lg).flex().items_center().justify_center().child(ui::icon(name, 24., t.text))))
+                .child(ui::presses("press", [1., 0.95], 150., TAILWIND, div().size_12().rounded_full().bg(t.base100.opacity(0.9)).raised(&t, Styled::shadow_lg).glassy(Kind::Button, &t).flex().items_center().justify_center().child(ui::icon(name, 24., t.text))))
                 .on_click(cx.listener(move |this, _, _, _| this.ask(ask())))
         };
         let side = || div().absolute().top_1_2().mt(px(-40.)).flex().items_center().gap_1();
@@ -1512,7 +1520,7 @@ impl Readest {
                     .when(on, |el| el.bg(t.base300.opacity(0.85)))
                 }).collect();
                 let draw = self.pick("Instant Draw", "PiScribbleLoop", cx, |this, _, cx| this.toggle_drawing(cx));
-                el.child(ui::drop_down(Anchor::TopLeft, ui::menu(&t).bg(t.base200).children(lines).child(draw)))
+                el.child(ui::drop_down(Anchor::TopLeft, ui::menu(&t).bg(t.on_glass(Kind::Menu).base200).children(lines).child(draw)))
             })
     }
 
@@ -1527,6 +1535,8 @@ impl Readest {
             ui::round(name, 24., 16., label, &t).occlude().bg(t.base200.opacity(0.35)).window_control_area(area).when(!cfg!(windows), |b| b.on_click(move |_, w, _| does(w)))
         };
         let whole = window.is_maximized() || window.is_fullscreen();
+        // A bar of glass floats.
+        let floats = glass(Kind::Bar, &t).is_some();
         drags_window(div().id("header"))
             .occlude()
             .on_hover(cx.listener(Self::left))
@@ -1539,6 +1549,7 @@ impl Readest {
             .pr_4()
             .bg(t.base100)
             .map(|el| if t.eink { el.border_b_1().border_color(t.text) } else { el.shadow_xs() })
+            .when(floats, |el| el.top(px(8.)).left(px(10.)).right(px(10.)).rounded_full().glassy(Kind::Bar, &t))
             .flex()
             .items_center()
             .when(Self::room(window).width >= px(640.) && self.page_room(window) >= 350., |el| {
@@ -1550,7 +1561,7 @@ impl Readest {
             })
             .child(
                 div()
-                    .bg(t.base100)
+                    .when(!floats, |el| el.bg(t.base100))
                     .flex()
                     .gap_4()
                     .when(!self.settings.is_side_bar_visible && !self.slim, |el| el.child(self.side_button(cx).occlude()))
@@ -1835,6 +1846,7 @@ impl Readest {
             .px_4()
             .bg(t.base100)
             .map(|el| if t.eink { el.border_t_1().border_color(t.text) } else { el.shadow_xs() })
+            .when(glass(Kind::Bar, &t).is_some(), |el| el.bottom(px(8.)).left(px(10.)).right(px(10.)).rounded_full().glassy(Kind::Bar, &t))
             .overflow_x_scroll()
             .flex()
             .items_center()
@@ -2033,6 +2045,7 @@ impl Readest {
                     .bg(t.base200)
                     .font_weight(FontWeight::SEMIBOLD)
                     .raised(&t, Styled::shadow_lg)
+                    .glassy(Kind::Bar, &t)
                     .child(div().id("way back").px_3().max_w(px(420.)).truncate().cursor_pointer().child(label).on_click(go))
                     .child(div().id("wave").px_2().cursor_pointer().child(icon("MdClose", 18., t.text)).on_click(close)),
             ),

@@ -2,6 +2,7 @@
 //! After components/command-palette and services/commandRegistry.ts.
 
 use crate::{
+    glass::{Glassy, Kind},
     Readest,
     dialogs::Dialog,
     field::{Field, Typed},
@@ -303,7 +304,7 @@ impl Readest {
         let line = if t.eink { t.text } else { t.base300 };
         self.shade(cx).flex().items_start().justify_center().pt(self.room.height * 0.15).px_4().child(ui::springs(crate::motion::DIALOG,
             div().id("palette").role(Role::Dialog).aria_label("Command Palette").occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .opacity(t.boxes).w_full().max_w(px(512.)).flex().flex_col().overflow_hidden().rounded_xl().bg(t.base100).text_color(t.text).raised(&t, Styled::shadow_2xl)
+                .opacity(t.boxes).w_full().max_w(px(512.)).flex().flex_col().overflow_hidden().rounded_xl().bg(t.base100).text_color(t.text).raised(&t, Styled::shadow_2xl).glassy(Kind::Menu, &t)
                 .child(div().h(px(49.)).px_4().flex().items_center().border_b_1().border_color(line).child(icon("FiSearch", 20., t.faint(0.5)).mr_3()).child(div().flex_1().h_6().text_size(px(16.)).line_height(px(24.)).child(p.query.clone())).children(clear))
                 .child(div().id("commands").max_h(px(320.)).overflow_y_scroll().track_scroll(&p.list).p_2().flex().flex_col().children(list))
                 .child(div().px_4().py_2().flex().items_center().gap_3().border_t_1().border_color(line).text_xs().line_height(px(16.7)).text_color(t.faint(0.5)).child(hint("↑↓", "navigate")).child(hint("↵", "select")).child(hint("esc", "close"))),

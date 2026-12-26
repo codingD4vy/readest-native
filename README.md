@@ -66,6 +66,7 @@ The voices are Readest's online ones, asked for through its own server, so they 
 Settings, Mods has what Readest doesn't: all of it is off until you turn it on, and it stays on the device (`mods.json` beside the library).
 
 - Interface Size: menus, dialogs, the sidebar and the library from 70 to 160 %. The text of books keeps its size.
+- Liquid Glass: menus, dialogs, bars and buttons are glass that bends, blurs and lights what is behind it, and bars float over the page and the books, with a switch for each, and how tinted and how blurred it is. The optics are Morphe's for YouTube (GPL-3.0, `licenses/MORPHE-NOTICE.txt`). On Windows it only lets through what is behind it.
 - Animations Redux: menus grow out of what was pressed, dialogs, panels, tabs and switches move on springs that can be turned back halfway. Nothing waits for it, and nothing moves if the system is set to reduce motion, or on E-Ink.
 
 ## Compatibility with Readest
@@ -85,4 +86,4 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 `READEST_NATIVE_TIMES=1` prints how long the shelf and each page took to be drawn; `READEST_NATIVE_HOME` moves the library. With `--features profiler`, `READEST_NATIVE_DRIVE=FILE` does what the lines of a file say and prints how long each held the window up; `desktop/sweep` has such files, and `home.py`, which makes a library of 3,000 books for them. `cargo run -p readest-core --example screen -- BOOK OUT.png` paints a screen of a book to a file.
 
-AGPL-3.0, as Readest. The fonts are under the Open Font License and, Roboto Slab, the Apache License (`core/fonts/OFL.txt`), the background pictures are Readest's, the icons under the licenses in `desktop/assets/icons/README.md`.
+AGPL-3.0, as Readest. The fonts are under the Open Font License and, Roboto Slab, the Apache License (`core/fonts/OFL.txt`), the background pictures are Readest's, the icons under the licenses in `desktop/assets/icons/README.md`, the glass is from Morphe under the GPL-3.0 with the terms in `licenses/MORPHE-NOTICE.txt`.

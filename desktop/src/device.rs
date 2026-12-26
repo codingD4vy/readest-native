@@ -381,7 +381,7 @@ impl Readest {
         let tens = |v: f32| if t.eink { (v / 10.).round() * 10. } else { v };
         let bar = div().relative().h(px(160.)).w(px(6.)).overflow_hidden().rounded_full().bg(t.faint(0.2))
             .child(div().absolute().bottom_0().left_0().w_full().rounded_full().bg(t.text).h(gpui::relative(tens(level.sqrt() * 100.) / 100.)));
-        let card = div().flex().flex_col().items_center().gap_2().rounded_full().px_2().py_3().bg(t.base100.opacity(0.9)).raised(&t, Styled::shadow_md)
+        let card = div().flex().flex_col().items_center().gap_2().rounded_full().px_2().py_3().bg(t.base100.opacity(0.9)).raised(&t, Styled::shadow_md).map(|el| crate::glass::Glassy::glassy(el, crate::glass::Kind::Bar, &t))
             .child(div().text_xs().line_height(px(16.)).child(format!("{:.0}", tens((level * 100.).round()))))
             .child(bar)
             .child(icon("PiSun", 16., t.text));

@@ -147,7 +147,7 @@ impl Readest {
             let (on, word, lang, at) = (state == to, word.to_owned(), lang.to_owned(), at.cloned());
             div().id(label).role(Role::Button).aria_label(label).aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                 .h_8().px_3().flex().items_center().rounded_full().border_1().text_xs().cursor_pointer()
-                .map(|el| if on { el.border_color(t.text).bg(t.text).text_color(t.base100) } else { el.border_color(if t.eink { t.text } else { t.faint(0.2) }).text_color(t.faint(0.7)).hover(move |s| s.bg(t.base200.opacity(0.6))) })
+                .map(|el| if on { el.border_color(t.text).bg(t.text).text_color(t.solid) } else { el.border_color(if t.eink { t.text } else { t.faint(0.2) }).text_color(t.faint(0.7)).hover(move |s| s.bg(t.base200.opacity(0.6))) })
                 .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -383,7 +383,7 @@ impl Readest {
         let t = self.theme;
         let look = |el: Stateful<Div>, on: bool| {
             let el = el.h_8().flex_none().flex().items_center().rounded_full().text_sm().whitespace_nowrap().cursor_pointer();
-            if on { el.border_1().border_color(t.text).bg(t.text).text_color(t.base100) } else { el.bg(t.base200).lined(&t).hover(move |s| s.bg(t.base300.opacity(0.6))) }
+            if on { el.border_1().border_color(t.text).bg(t.text).text_color(t.solid) } else { el.bg(t.base200).lined(&t).hover(move |s| s.bg(t.base300.opacity(0.6))) }
         };
         let mut all: Vec<AnyElement> = STATES.iter().zip(l.counts).map(|(&(state, label), count)| {
             look(div().id(label).role(Role::Button).aria_label(label), v.filter.state == state).px(px(14.)).gap(px(6.)).child(label).child(self.word_count(count))
@@ -437,7 +437,7 @@ impl Readest {
                     let tag = (e.state != State::None).then(|| {
                         let learns = e.state == State::Learning;
                         div().flex_none().px(px(6.)).rounded_full().border_1().text_size(px(10.)).line_height(px(15.))
-                            .map(|el| if learns { el.bg(t.text).text_color(t.base100).border_color(t.text) } else { el.border_color(if t.eink { t.text } else { t.faint(0.3) }) })
+                            .map(|el| if learns { el.bg(t.text).text_color(t.solid).border_color(t.text) } else { el.border_color(if t.eink { t.text } else { t.faint(0.3) }) })
                             .child(if learns { "Learning" } else { "Mastered" })
                     });
                     Some(
@@ -573,7 +573,7 @@ impl Readest {
                         this.leave_word();
                         cx.notify();
                     })))
-                    .child(self.word_act("Save").bg(t.text).text_color(t.base100).hover(|s| s.opacity(0.88)).on_click(cx.listener(|this, _, _, cx| this.save_hint(cx)))),
+                    .child(self.word_act("Save").bg(t.text).text_color(t.solid).hover(|s| s.opacity(0.88)).on_click(cx.listener(|this, _, _, cx| this.save_hint(cx)))),
             )
     }
 

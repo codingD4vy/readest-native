@@ -1,6 +1,7 @@
 //! What is on the page: its picture, highlights and notes, and the popup for what is selected.
 
 use crate::{
+    glass::{Glassy, Kind},
     Readest,
     field::{Field, Typed},
     motion::{Fade, Moment, part},
@@ -613,6 +614,7 @@ impl Readest {
                         .border_color(t.faint(0.2))
                         .bg(fore)
                         .raised(&t, Styled::shadow_2xl)
+                        .glassy(Kind::Menu, &t)
                         .child(text.size_full()),
                 )
                 .child(if above { arrow.bottom(px(-6.)) } else { arrow.top(px(-6.)) })
@@ -889,6 +891,8 @@ impl Readest {
             let color = shown.map(|h| &h.color).or(self.settings.highlight_styles.get(&style)).cloned().unwrap_or_default();
             self.render_options(&style, &color, back, line, cx)
         });
+        // Glass has none.
+        let back = if crate::glass::glass(Kind::Menu, &t).is_some() { gpui::transparent_black() } else { back };
         let triangle = arrow(up, back).left(px(middle - left - 7.));
         let grows = |popup| ui::moves("popup", ui::How::Tip(middle - left, up), crate::motion::MENU, popup);
         let popup = div().absolute().left(px(left)).w(px(wide)).flex().flex_col().gap(px(ui::big(7.) + 1.));
@@ -979,6 +983,7 @@ fn card(back: Hsla, line: Hsla, t: &Theme) -> Div {
         .border_color(line)
         .bg(back)
         .raised(t, Styled::shadow_2xl)
+        .glassy(Kind::Menu, t)
         .text_size(px(14.))
         .font_weight(FontWeight::NORMAL)
 }

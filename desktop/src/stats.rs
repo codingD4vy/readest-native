@@ -849,7 +849,7 @@ impl Readest {
             ui::dialog_box(448., &t).max_h(px(high * 0.85))
                 .child(div().px_5().pt_5().child(div().text_size(px(16.1)).font_weight(FontWeight::SEMIBOLD).child("Merge Statistics")).child(div().mt_1().text_color(t.faint(0.7)).child(about)))
                 .child(ui::scrolls(div().flex_1(), div().id("merge").px_5().py_4().child(lists)))
-                .child(div().flex_none().px_5().pb_5().flex().flex_col().gap_3().children(warns).child(div().flex().justify_end().gap_2().child(cancel).child(end("Merge", (t.text, t.base100), sources, into, cx)))),
+                .child(div().flex_none().px_5().pb_5().flex().flex_col().gap_3().children(warns).child(div().flex().justify_end().gap_2().child(cancel).child(end("Merge", (t.text, t.solid), sources, into, cx)))),
         )
     }
 
@@ -900,7 +900,7 @@ fn row_about(title: String, about: String, control: Div, t: &theme::Theme) -> An
 }
 
 fn tick(on: bool, t: &theme::Theme) -> Div {
-    div().size_5().flex().items_center().justify_center().rounded(px(4.)).border_1().border_color(t.text.opacity(if on { 1. } else { 0.2 })).when(on, |el| el.bg(t.text).child(icon("MdCheck", 14., t.base100)))
+    div().size_5().flex().items_center().justify_center().rounded(px(4.)).border_1().border_color(t.text.opacity(if on { 1. } else { 0.2 })).when(on, |el| el.bg(t.text).child(icon("MdCheck", 14., t.solid)))
 }
 
 fn dot(on: bool, t: &theme::Theme) -> Div {

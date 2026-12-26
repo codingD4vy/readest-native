@@ -240,6 +240,9 @@ impl Readest {
         let at = -f32::from(scroll.offset().y);
         // More of what comes next than of what goes: the covers have to be read by the time they are in sight.
         let went = if inert { 0. } else { at - self.shelf.at.replace(at) };
+        // Under a header of glass it begins below that, and goes on behind it.
+        let low = if inert { 0. } else { self.floats(cx) };
+        let at = at - low;
         let (above, below) = if went == 0. { (200., 200.) } else if went > 0. { (0., 600.) } else { (600., 0.) };
         let seen = rows.iter().filter(|r| r.top + r.height > at - above && r.top < at + high + below);
         let shown: Vec<_> = seen.map(|row| {
@@ -266,7 +269,7 @@ impl Readest {
                 }
                 Line::Item(i) => self.render_cell(s, *i, on, None, cx),
             };
-            div().absolute().left_0().w_full().top(px(row.top)).h(px(row.height)).child(inside)
+            div().absolute().left_0().w_full().top(px(row.top + low)).h(px(row.height)).child(inside)
         }).collect();
         if !inert {
             let items = rows.iter().filter(|r| r.top + r.height > at && r.top < at + high).flat_map(|row| {
@@ -284,7 +287,7 @@ impl Readest {
             }).map(|b| &*b.hash));
         }
         // The last row has to come clear of the bar over it.
-        let length = length(rows) + if self.playing.is_some() && !inert { 64. } else { 0. };
+        let length = low + length(rows) + if self.playing.is_some() && !inert { 64. } else { 0. };
         let whole = div().id(id).size_full().overflow_y_scroll().track_scroll(scroll);
         (if inert { whole } else { self.carries(whole, cx) }).child(div().relative().w_full().h(px(length)).children(shown))
     }

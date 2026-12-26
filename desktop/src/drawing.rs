@@ -548,7 +548,7 @@ impl Readest {
                 .child(act("RiArrowGoBackLine", "Undo", undo, Box::new(|| Ask::UndoInk), cx))
                 .child(act("RiArrowGoForwardLine", "Redo", redo, Box::new(|| Ask::RedoInk), cx))
                 .child(
-                    div().id("Done").role(gpui::Role::Button).aria_label("Done").h_10().flex_none().px_4().flex().items_center().rounded_full().bg(t.text).text_color(t.base100).text_sm().font_weight(gpui::FontWeight::SEMIBOLD).cursor_pointer()
+                    div().id("Done").role(gpui::Role::Button).aria_label("Done").h_10().flex_none().px_4().flex().items_center().rounded_full().bg(t.text).text_color(t.solid).text_sm().font_weight(gpui::FontWeight::SEMIBOLD).cursor_pointer()
                         .hover(|s| s.opacity(0.9)).child("Done").on_click(cx.listener(|this, _, _, cx| this.toggle_drawing(cx))),
                 ),
         )

@@ -468,7 +468,7 @@ impl Readest {
         let own = self.settings.custom_shortcuts.contains_key(id);
         let listens = self.learning.as_ref().filter(|l| l.id == id);
         let listening = || {
-            div().id("listening").role(Role::Button).h_8().px_3().flex().items_center().rounded_lg().bg(t.text).text_color(t.base100).text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().child("Listening…")
+            div().id("listening").role(Role::Button).h_8().px_3().flex().items_center().rounded_lg().bg(t.text).text_color(t.solid).text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().child("Listening…")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.learning = None;
                     cx.notify();

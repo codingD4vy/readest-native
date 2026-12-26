@@ -341,7 +341,7 @@ impl Readest {
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .child(icon(name, ui::big(20.), t.text))
-                .when(on, |el| track.here(el, t.base300).when(!self.slim, |el| el.child(ui::moves("name", ui::How::Fades, crate::motion::TAB, label))))
+                .when(on, |el| track.here(el, &t, t.base300).when(!self.slim, |el| el.child(ui::moves("name", ui::How::Fades, crate::motion::TAB, label))))
                 .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.6)))).fades(t)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     (this.tab, this.theme_editor, this.sub) = (to, None, None);
@@ -350,7 +350,7 @@ impl Readest {
                 }));
             track.glides(("way of", to as usize), tab)
         });
-        let tabs = track.mark("tab picked", tab as usize, t.base300, 8.).into_iter().chain(tabs);
+        let tabs = track.mark("tab picked", tab as usize, &t, t.base300, 8.).into_iter().chain(tabs);
         let search = ui::button("FiSearch", 20., "Search Settings", &t).on_click(cx.listener(|this, _, window, cx| {
             this.toggle_palette(window, cx);
             cx.notify();
@@ -437,7 +437,7 @@ impl Readest {
             Tab::Integrations => self.integrations_tab(cx),
             Tab::Voice => self.voice_tab(cx),
             Tab::Custom => self.custom_tab(cx),
-            Tab::Mods => self.mods_tab(cx),
+            Tab::Mods => self.mods_tab(window, cx),
         };
         let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + self.joining.as_ref().map_or(0, Joining::long) * 10 } else { 0 });
         let foot = self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx));

@@ -1,6 +1,7 @@
 //! The library: covers in a grid or a list, found, grouped and picked as in Readest.
 
 use crate::{
+    glass::{Glassy, Kind, glass},
     Menu, Readest,
     dialogs::Dialog,
     drags_window,
@@ -418,10 +419,11 @@ impl Readest {
             .bg(if t.eink { t.base100 } else { t.base200 })
             .relative()
             .children(self.textured(theme::written(t.base200), cx))
-            .child(self.render_shelf_header(window, cx))
+            .when(self.floats(cx) == 0., |el| el.child(self.render_shelf_header(window, cx)))
             .when(self.shelf.is_open() && !searching, |el| el.child(self.render_group_header(cx)))
             .when(searching && !self.shelf.all.on, |el| el.child(self.render_to_contents(cx)))
             .child(div().relative().flex_1().min_h_0().child(body).children(self.render_way_up()).when(!texts, |el| el.child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain))))
+            .when(self.floats(cx) > 0., |el| el.child(div().absolute().top_0().left_0().right_0().child(self.render_shelf_header(window, cx))))
             .when(self.steps() && !empty && !texts, |el| el.child(self.render_turns(rows, f32::from(scroll.bounds().size.height), cx)))
             .when(self.shelf.picked.is_some() && self.dialog.is_none(), |el| el.child(self.render_pick_bar(cx)))
             .children(self.render_playing(cx))
@@ -431,6 +433,17 @@ impl Readest {
                 _ => None,
             });
         div().size_full().flex().child(shelf).children(pinned.map(|wide| self.render_details(Some(wide), cx)))
+    }
+
+    /// How high a header is that floats over the books: one of glass, where nothing else is between.
+    pub fn floats(&self, cx: &App) -> f32 {
+        let searching = !self.shelf.search.read(cx).text().trim().is_empty();
+        let alone = !self.shelf.is_open() && !searching && !self.shelf.all.on && !self.shelf.sections.is_empty();
+        if alone && glass(Kind::Bar, &self.theme).is_some() { self.header() } else { 0. }
+    }
+
+    fn header(&self) -> f32 {
+        if self.slim { 52. } else { 44. }
     }
 
     fn render_shelf_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -447,7 +460,7 @@ impl Readest {
         }
         hints.extend(if count > 1 { [format!("Search in {count} books...").into(), format!("{count} books").into()] } else { ["Search Books...".into(), "Search...".into()] });
         shelf.search.update(cx, |f, _| f.set_hints(hints, count));
-        let faint = t.faint(0.5);
+        let faint = t.faint(if glass(Kind::Bar, &t).is_some() { 0.8 } else { 0.5 });
         let search = div()
             .id("search")
             .occlude()
@@ -461,7 +474,7 @@ impl Readest {
             .items_center()
             .rounded_full()
 
-            .map(|el| if t.eink { el.lined(&t) } else { el.bg(t.base300.opacity(0.45)) })
+            .map(|el| if t.eink { el.lined(&t) } else { el.bg(t.base300.opacity(0.45)) }.glassy(Kind::Bar, &t))
             .child(self.render_target(cx))
             .child(div().ml(px(2.)).flex_1().min_w_0().h_5().font_weight(FontWeight::LIGHT).child(shelf.search.clone()).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.shelf.all.recent = true;
@@ -496,7 +509,7 @@ impl Readest {
             ));
         let all = shelf.picked.as_ref().is_some_and(|p| !p.is_empty() && p.len() == self.shelf.shown);
         drags_window(div().id("header"))
-            .h(px(if slim { 52. } else { 44. }))
+            .h(px(self.header()))
             .flex_none()
             .pl(px(edge()))
             .pr(px(if slim || self.window_buttons(window).is_some() { 16. } else { 24. }))
@@ -523,6 +536,7 @@ impl Readest {
                     .flex()
                     .items_center()
                     .gap(px(if slim { 8. } else { 16. }))
+                    .when(glass(Kind::Bar, &t).is_some(), |el| el.h(px(if slim { 40. } else { 34. })).px_2().rounded_full().glassy(Kind::Bar, &t))
                     .child(
                         div()
                             .relative()
@@ -968,7 +982,7 @@ impl Readest {
                             .items_center()
                             .rounded(px(8.))
                             .bg(t.text)
-                            .text_color(t.base100)
+                            .text_color(t.solid)
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
@@ -1565,6 +1579,7 @@ impl Readest {
                 .text_xs()
                 .line_height(px(16.))
                 .raised(&t, Styled::shadow_lg)
+                .glassy(Kind::Bar, &t)
                 .child(act("MdOpenInNew", "Open", one, cx, |this, picked, window, cx| {
                     this.pick_mode(false);
                     this.open_book(&picked[0], window, cx);

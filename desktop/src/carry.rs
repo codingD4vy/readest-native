@@ -297,7 +297,7 @@ impl Readest {
         let open = self.shelf.opened();
         let parent = open.rsplit_once('/').map(|p| p.0.rsplit('/').next().unwrap_or(p.0).to_owned()).unwrap_or("Library".into());
         let over = carry.aim.as_ref().is_some_and(|a| a.to == To::Up);
-        let (back, front) = if over { (t.text, t.base100) } else { (t.base100, t.text) };
+        let (back, front) = if over { (t.text, t.solid) } else { (t.base100, t.text) };
         let come = if t.eink { 1. } else { curve(AWAY, part(carry.since, 0., 200.)) };
         let pill = div()
             .h_11()

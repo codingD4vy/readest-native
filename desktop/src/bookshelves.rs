@@ -323,7 +323,7 @@ impl Readest {
                 .lined(&t)
                 .cursor_pointer()
                 .font_weight(FontWeight::SEMIBOLD)
-                .map(|el| if on { track.here(el, t.base200) } else { el.hover(move |s| s.bg(t.base300.opacity(0.6))) }).fades(t)
+                .map(|el| if on { track.here(el, &t, t.base200) } else { el.hover(move |s| s.bg(t.base300.opacity(0.6))) }).fades(t)
                 .child(div().when(slim, |el| el.w_11()).flex().flex_none().justify_center().child(icon(sign, 20., if d.enabled { t.text } else { t.faint(0.5) })))
                 .when(!slim && (on || !tight), |el| el.child(div().min_w_0().truncate().when(on && t.eink, |el| el.underline()).child(name.clone())))
                 .when(on, |el| {
@@ -351,7 +351,7 @@ impl Readest {
                 .map(|el| track.glides(SharedString::from(format!("way of {}", d.id)), el))
         }).collect();
         let picked = SharedString::from(m.id.clone());
-        let mark = track.mark("shelf picked", picked, t.base200, 8.);
+        let mark = track.mark("shelf picked", picked, &t, t.base200, 8.);
         let add = ui::button("MdAdd", ui::exact(20.), "Add bookshelf", &t).size_11().rounded_full().border_1().border_color(if t.eink { t.text } else { t.base200 }).on_click(cx.listener(|this, _, _, cx| {
             let mut id = String::new();
             this.set(|s| id = bookshelves::add(s));
