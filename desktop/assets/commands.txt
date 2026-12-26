@@ -70,3 +70,5 @@ Custom|Custom Content CSS|Custom CSS|custom,css,content,style,book
 Mods|Interface Size|Interface|mods,interface,size,scale,zoom,ui,menu,larger,smaller
 Mods|Animations Redux|Motion|mods,animations,redux,motion,smooth,transition,speed
 Mods|Liquid Glass|Glass|mods,liquid,glass,transparent,blur,translucent,morphe,ios
+Mods|Features|Declutter|mods,features,hide,declutter,remove,disable,buttons,simple
+Mods|Hide Empty Sidebar|Declutter|mods,sidebar,contents,toc,empty,hide,auto

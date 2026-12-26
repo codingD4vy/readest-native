@@ -655,10 +655,10 @@ impl Readest {
                 self.pass = Some(motion::Pass::new(None));
                 self.go_to_spot();
                 let hash = Some(hash.to_owned());
-                let beside = !self.slim;
+                let rests = self.side_rests();
                 self.set(|s| {
                     s.last_open_book = hash;
-                    s.is_side_bar_visible = s.is_side_bar_pinned && beside;
+                    s.is_side_bar_visible = rests;
                 });
             }
             Err(e) => {

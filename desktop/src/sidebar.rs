@@ -502,7 +502,7 @@ impl Readest {
                             .min_w(px(220.))
                             .children(top)
                             .child(self.pick("Proofread", "", cx, |this, _, cx| this.show_rules(cx)))
-                            .child(ui::rule(&t))
+                            .when(!crate::mods::hides("Proofread"), |el| el.child(ui::rule(&t)))
                             .child(self.pick("Export Annotations", "", cx, |this, _, cx| this.show_export(cx)))
                             .child(self.pick("Import Annotations", "", cx, |this, _, _| this.dialog = Some(crate::dialogs::Dialog::Import)))
                             .child(clear)

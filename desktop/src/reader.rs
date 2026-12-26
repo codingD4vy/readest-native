@@ -1,6 +1,7 @@
 //! An open book: its page, Readest's bars over it, and what keys, clicks and menus do in it.
 
 use crate::{
+    mods::hides,
     glass::{Glassy, Kind, glass},
     turn::Turning,
     aloud::Listening,
@@ -481,6 +482,10 @@ impl Readest {
             Tell::Opened { contents, sheets, printed, languages } => {
                 r.side.sort(self.settings.sorted_t_o_c, &contents, &[]);
                 (r.contents, r.fixed, r.sheets, r.printed, r.languages) = (Arc::new(contents), sheets.is_some(), sheets, printed, languages);
+                if crate::mods::mods().no_empty_sidebar {
+                    let rests = self.side_rests();
+                    self.set(|s| s.is_side_bar_visible = rests);
+                }
             }
             Tell::Thumb(page, picture) => {
                 for gone in r.side.page_came(page, picture) {
@@ -1102,7 +1107,7 @@ impl Readest {
         if self.settings.is_side_bar_visible && let Some(r) = &mut self.reader {
             let width = if self.slim { f32::from(self.room.width) } else { Self::panel_width(&self.settings.side_bar_width, window) };
             let (all, numbers, at) = (r.contents.clone(), r.numbers.clone(), r.page.as_ref().and_then(|p| p.contents));
-            r.side.show_pages(r.sheets.filter(|_| self.settings.show_t_o_c_thumbnails), width, at, &all, &numbers);
+            r.side.show_pages(r.sheets.filter(|_| self.settings.show_t_o_c_thumbnails && !hides("Show Page Thumbnails")), width, at, &all, &numbers);
         }
         let card = self.render_card(shown, window, cx).filter(|_| !drawing);
         let auto = self.render_auto(!bars, window, cx);
@@ -1612,9 +1617,16 @@ impl Readest {
     /// Somewhere chosen in the sidebar, which makes way unless it is pinned.
     pub fn go(&mut self, to: Ask, cx: &mut Context<Self>) {
         self.ask(to);
-        let beside = !self.slim;
-        self.set(|s| s.is_side_bar_visible = s.is_side_bar_pinned && beside);
+        let rests = self.side_rests();
+        self.set(|s| s.is_side_bar_visible = rests);
         cx.notify();
+    }
+
+    /// Whether the sidebar is there by itself.
+    pub fn side_rests(&self) -> bool {
+        // With a book that is only just opened it isn't known yet what is in it.
+        let empty = crate::mods::mods().no_empty_sidebar && self.reader.as_ref().is_none_or(|r| r.contents.is_empty());
+        self.settings.is_side_bar_pinned && !self.slim && !empty
     }
 
     pub fn side_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1754,7 +1766,7 @@ impl Readest {
             .when(!r.fixed, |el| {
                 el.child(self.pick("Paragraph Mode", "", cx, |this, _, cx| this.toggle_paragraph(cx)).child(ui::keys("Shift+P", &t)))
                     .child(self.pick("Speed Reading Mode", "", cx, |this, _, cx| this.speed_read(cx)).child(ui::keys("Shift+V", &t)))
-                    .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
+                    .when(!hides("Paragraph Mode"), |el| el.child(rule(&t).bg(t.on_glass(Kind::Menu).base300)))
             })
             .when(r.fixed && !across, |el| {
                 let (label, mark) = toggled("Split Wide Pages", split);
@@ -1799,7 +1811,7 @@ impl Readest {
             .child(self.pick("Reading Statistics", "PiChartBar", cx, |this, _, cx| this.open_stats(None, cx)))
             .child(self.pick("Vocabulary", "PiCardsThree", cx, |this, window, cx| this.show_vocabulary(window, cx)))
             .child(self.pick("Settings", "PiGear", cx, |this, _, cx| this.open_settings(cx)).child(ui::keys("Shift+F", &t)))
-            .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
+            .when(!hides("Share Book"), |el| el.child(rule(&t).bg(t.on_glass(Kind::Menu).base300)))
             .child(self.pick("Share Book", "IoShareOutline", cx, |this, window, cx| {
                 let hash = this.reader.as_ref().map(|r| r.book.hash.clone()).unwrap_or_default();
                 this.share_book(&hash, window, cx);

@@ -46,6 +46,8 @@ pub enum Sub {
     Kosync,
     Readwise,
     Catalogs,
+    /// Of the mods: what can be done without.
+    Features,
 }
 
 /// The lines of a list to choose from.
@@ -198,7 +200,7 @@ impl Readest {
     }
 
     /// A row that leads to a page of its own.
-    fn leads(&self, title: &'static str, status: impl Into<SharedString>, cx: &mut Context<Self>, to: Sub) -> AnyElement {
+    pub fn leads(&self, title: &'static str, status: impl Into<SharedString>, cx: &mut Context<Self>, to: Sub) -> AnyElement {
         let (t, status) = (&self.theme, status.into());
         div()
             .id(title)
@@ -321,7 +323,7 @@ impl Readest {
     pub fn render_settings(&self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let track = ui::Track::default();
-        let tabs = TABS.map(|(to, name, label)| {
+        let tabs = TABS.into_iter().filter(|tab| !crate::mods::hides_tab(tab.0)).map(|(to, name, label)| {
             let on = to == tab;
             let tab = div()
                 .id(label)
@@ -349,7 +351,7 @@ impl Readest {
                     cx.notify();
                 }));
             track.glides(("way of", to as usize), tab)
-        });
+        }).collect::<Vec<_>>();
         let tabs = track.mark("tab picked", tab as usize, &t, t.base300, 8.).into_iter().chain(tabs);
         let search = ui::button("FiSearch", 20., "Search Settings", &t).on_click(cx.listener(|this, _, window, cx| {
             this.toggle_palette(window, cx);
@@ -437,6 +439,7 @@ impl Readest {
             Tab::Integrations => self.integrations_tab(cx),
             Tab::Voice => self.voice_tab(cx),
             Tab::Custom => self.custom_tab(cx),
+            Tab::Mods if self.sub == Some(Sub::Features) => self.features_page(cx),
             Tab::Mods => self.mods_tab(window, cx),
         };
         let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + self.joining.as_ref().map_or(0, Joining::long) * 10 } else { 0 });

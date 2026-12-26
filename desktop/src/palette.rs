@@ -61,7 +61,11 @@ fn commands(book: bool) -> Vec<Command> {
     let settings = SETTINGS.lines().filter_map(|line| {
         let mut parts = line.split('|');
         let (panel, label, section, words) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-        Some(Command { tab: Some(TABS.iter().find(|t| t.2 == panel)?.0), id: format!("{panel} {label}"), label, section, words })
+        let tab = TABS.iter().find(|t| t.2 == panel)?.0;
+        if crate::mods::hides_tab(tab) {
+            return None;
+        }
+        Some(Command { tab: Some(tab), id: format!("{panel} {label}"), label, section, words })
     });
     // What a phone has no window for, and what only a book has.
     let there = |id: &str| match id {

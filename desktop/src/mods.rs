@@ -1,7 +1,7 @@
 //! What Readest can't do: all of it is off until the reader wants it, and what they want stays on this device, as
 //! Readest's servers know nothing of it.
 
-use crate::{Readest, motion, ui, windows};
+use crate::{Readest, motion, settings::{Sub, Tab}, ui, windows};
 use gpui::{AnyElement, App, Context, Div, Window, div, prelude::*, px};
 use readest_core::library::lock;
 use serde::{Deserialize, Serialize};
@@ -21,11 +21,93 @@ pub struct Mods {
     /// How much color there is in it, in percents, and how blurred what is behind menus is.
     pub glass_tint: f32,
     pub glass_blur: f32,
+    /// Which of `FEATURES` aren't there, a bit for each; written down by their names.
+    #[serde(with = "names")]
+    pub hidden: u32,
+    /// The sidebar isn't there with a book that has no contents, also if it is pinned.
+    pub no_empty_sidebar: bool,
+}
+
+/// Something that can be done without.
+pub struct Feature {
+    pub name: &'static str,
+    note: &'static str,
+    /// Its buttons, its lines in menus, and what it is called among the tools of a selection.
+    labels: &'static [&'static str],
+    /// What its keys do.
+    actions: &'static [&'static str],
+    tab: Option<Tab>,
+}
+
+const fn feature(name: &'static str, note: &'static str, labels: &'static [&'static str], actions: &'static [&'static str], tab: Option<Tab>) -> Feature {
+    Feature { name, note, labels, actions, tab }
+}
+
+/// New ones at the end or anywhere: what is written down are names.
+pub const FEATURES: [Feature; 16] = [
+    feature("Read Aloud", "", &["Speak"], &["onToggleTTS", "onTTSPlayPause", "onTTSGoNextSentence", "onTTSGoPreviousSentence", "onTTSGoNextParagraph", "onTTSGoPreviousParagraph", "onTTSHighlightSentence", "onTTSHighlightParagraph", "onReadAloudSelection"], Some(Tab::Voice)),
+    feature("Notebook", "", &["Notebook"], &["onToggleNotebook"], None),
+    feature("Drawing", "", &["Instant Draw"], &[], None),
+    feature("Dictionary", "", &["Dictionary", "Context Dictionary"], &["onDictionarySelection"], None),
+    feature("Translate", "", &["Translate"], &["onTranslateSelection"], None),
+    feature("Vocabulary", "", &["Vocabulary", "Add to Vocabulary"], &[], None),
+    feature("Proofread", "", &["Proofread"], &["onProofreadSelection"], None),
+    feature("Speed Reading", "And Paragraph Mode", &["Speed Reading Mode", "Paragraph Mode"], &["onStartRSVP", "onToggleParagraphMode"], None),
+    feature("Auto Scroll", "", &["Auto Scroll"], &["onToggleAutoScroll"], None),
+    feature("Page Thumbnails", "Off, none are drawn", &["Show Page Thumbnails"], &[], None),
+    feature("Reading Statistics", "They are still counted", &["Reading Statistics"], &[], None),
+    feature("Sharing", "", &["Share Book", "Share", "Share as QR Code"], &[], None),
+    feature("Online Library", "", &["Online Library"], &[], None),
+    feature("Integrations", "Those you use go on", &[], &[], Some(Tab::Integrations)),
+    feature("Cloud File Transfers", "They go on", &["Cloud File Transfers"], &[], None),
+    feature("Goodreads", "", &["Search on Goodreads"], &[], None),
+];
+
+fn hides_one(of: impl Fn(&Feature) -> bool) -> bool {
+    let hidden = mods().hidden;
+    hidden != 0 && FEATURES.iter().enumerate().any(|(i, f)| hidden & 1 << i != 0 && of(f))
+}
+
+/// Whether what is called this isn't wanted: a button, a line of a menu.
+pub fn hides(label: &str) -> bool {
+    hides_one(|f| f.labels.contains(&label))
+}
+
+pub fn hides_action(id: &str) -> bool {
+    hides_one(|f| f.actions.contains(&id))
+}
+
+pub fn hides_tab(tab: Tab) -> bool {
+    hides_one(|f| f.tab == Some(tab))
+}
+
+mod names {
+    use super::FEATURES;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(hidden: &u32, to: S) -> Result<S::Ok, S::Error> {
+        FEATURES.iter().enumerate().filter(|(i, _)| hidden & 1 << i != 0).map(|(_, f)| f.name).collect::<Vec<_>>().serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+        let names = Vec::<String>::deserialize(from)?;
+        Ok(FEATURES.iter().enumerate().filter(|(_, f)| names.iter().any(|n| n == f.name)).map(|(i, _)| 1 << i).sum())
+    }
+}
+
+#[test]
+fn hidden_features_are_kept_by_name() {
+    let some = Mods { hidden: 1 | 1 << 9, ..Default::default() };
+    let text = serde_json::to_string(&some).unwrap();
+    assert!(text.contains(r#""hidden":["Read Aloud","Page Thumbnails"]"#), "{text}");
+    assert!(serde_json::from_str::<Mods>(&text).unwrap() == some && serde_json::from_str::<Mods>("{}").unwrap() == Mods::default());
+    MODS.set(Some(some));
+    assert!(hides("Speak") && hides_action("onToggleTTS") && hides_tab(Tab::Voice) && !hides("Notebook"));
 }
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6. }
+        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false }
     }
 }
 
@@ -121,6 +203,21 @@ impl Readest {
             .when(on, |el| el.child(div().mt_2().child(crate::glass::NOTICE)))
     }
 
+    /// The page of what can be done without.
+    pub fn features_page(&self, cx: &mut Context<Self>) -> Div {
+        let hidden = mods().hidden;
+        let rows = FEATURES.iter().enumerate().map(|(i, f)| {
+            let on = hidden & 1 << i == 0;
+            ui::noted(f.name, f.note, ui::switch(f.name, on, &self.theme).on_click(cx.listener(move |this, _, _, cx| {
+                this.change_mods(|m| m.hidden ^= 1 << i, cx);
+                cx.notify();
+            })), &self.theme)
+        }).collect::<Vec<_>>();
+        div().child(self.trail("Mods", "Features", cx).mt(gpui::px(-16.)))
+            .child(self.about("Turn off what you don't use. Its buttons, menu lines, shortcuts and settings go away; nothing you made with it is lost."))
+            .child(ui::card(rows, &self.theme))
+    }
+
     pub fn mods_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (t, m) = (&self.theme, mods());
         let percent = (m.interface_size * 100.).round();
@@ -146,9 +243,16 @@ impl Readest {
             glass.push(self.mod_slider("Glass Tint", m.glass_tint, 60., "%", cx, |m, to| m.glass_tint = to));
             glass.push(self.mod_slider("Glass Blur", m.glass_blur, 18., " px", cx, |m, to| m.glass_blur = to));
         }
+        let off = m.hidden.count_ones();
+        let tidy = [
+            self.leads("Features", if off == 0 { "All shown".to_owned() } else { format!("{off} hidden") }, cx, Sub::Features),
+            self.mod_switch("Hide Empty Sidebar", "With books that have no contents, even if pinned", m.no_empty_sidebar, cx, |m, on| m.no_empty_sidebar = on),
+        ];
         div()
             .child(ui::heading("Interface", t).mt_0())
             .child(ui::card([ui::noted("Interface Size", "Book text stays the same", size, t)], t))
+            .child(ui::heading("Declutter", t))
+            .child(ui::card(tidy, t))
             .child(ui::heading("Glass", t))
             .child(ui::card(glass, t))
             .when(m.liquid_glass, |el| el.child(self.notice(window, cx)))

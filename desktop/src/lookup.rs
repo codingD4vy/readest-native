@@ -488,7 +488,7 @@ impl Readest {
             .when_some(is, |el, is| el.relative().cursor(gpui::CursorStyle::OpenHand).child(ui::finger()).on_mouse_down(MouseButton::Left, pulls(false, is, cx)))
             .child(slot().when(l.words.len() > 1, |el| el.child(ui::button("MdArrowBack", ui::exact(20.), "Back", &t).on_click(cx.listener(|this, _, window, cx| this.next_word(None, window, cx))))))
             .child(div().min_w_0().flex_1().flex().items_center().justify_center().gap_1()
-                .child(small("MdVolumeUp", ui::exact(18.), "Speak").when(l.speaks.is_none(), |el| el.opacity(0.6)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| this.say_word(cx))))
+                .child(small("MdVolumeUp", ui::exact(18.), "Speak").flex().when(l.speaks.is_none(), |el| el.opacity(0.6)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| this.say_word(cx))))
                 .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(l.words.last().cloned().unwrap_or_default().replace('\n', " "))))
             .child(slot().when(manages, |el| el.child(small("MdSettings", ui::exact(16.), "Manage Dictionaries").opacity(0.6).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(r) = &mut this.reader {

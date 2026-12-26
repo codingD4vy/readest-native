@@ -1371,6 +1371,8 @@ fn a_purged_book_leaves_nothing() {
     for bad in ["..", "../..", "/etc", "", "a/../.."] {
         assert_eq!(shelf.book_dir(bad).parent().unwrap(), dir.join("Books"), "{bad}");
     }
+    // It writes until then.
+    drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

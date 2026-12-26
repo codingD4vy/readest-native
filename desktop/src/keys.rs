@@ -1,6 +1,7 @@
 //! Which key does what: Readest's shortcuts (helpers/shortcuts.ts), and those the reader chose instead.
 
 use crate::{
+    mods::hides_action,
     Menu, Readest,
     dialogs::Dialog,
     settings::{Sub, Tab},
@@ -191,7 +192,7 @@ fn keys_of(a: &Action, chosen: &Chosen) -> Vec<String> {
 /// What a pressed key is for, in the order to ask.
 pub fn found(pressed: &str, chosen: &Chosen) -> Vec<&'static str> {
     let pressed = plain(pressed);
-    ACTIONS.iter().filter(|a| keys_of(a, chosen).iter().any(|k| plain(k) == pressed)).map(|a| a.id).collect()
+    ACTIONS.iter().filter(|a| !hides_action(a.id) && keys_of(a, chosen).iter().any(|k| plain(k) == pressed)).map(|a| a.id).collect()
 }
 
 /// Others that have this key, too.
@@ -454,7 +455,7 @@ impl Readest {
             })) } else { el.text_color(t.faint(0.2)) });
         let mut page = div().child(self.trail("Behavior", "Keyboard Shortcuts", cx).mt(px(-16.)).child(all)).child(self.about("Choose the keyboard keys or mouse buttons that control Readest."));
         for section in SECTIONS {
-            let rows: Vec<AnyElement> = ACTIONS.iter().filter(|a| a.section == section).map(|a| self.shortcut_row(a, cx)).collect();
+            let rows: Vec<AnyElement> = ACTIONS.iter().filter(|a| a.section == section && !hides_action(a.id)).map(|a| self.shortcut_row(a, cx)).collect();
             if !rows.is_empty() {
                 page = page.child(heading(section, &t)).child(card(rows, &t));
             }
@@ -544,7 +545,7 @@ impl Readest {
         let t = self.theme;
         let chosen = &self.settings.custom_shortcuts;
         let sections: Vec<(&str, Vec<(&str, Vec<String>)>)> = SECTIONS.iter().map(|&section| {
-            let items = ACTIONS.iter().filter(|a| a.section == section).map(|a| (a.label, keys_of(a, chosen))).filter(|i| !i.1.is_empty()).collect::<Vec<_>>();
+            let items = ACTIONS.iter().filter(|a| a.section == section && !hides_action(a.id)).map(|a| (a.label, keys_of(a, chosen))).filter(|i| !i.1.is_empty()).collect::<Vec<_>>();
             (section, items)
         }).filter(|s| !s.1.is_empty()).collect();
         // One column where there is no room for two.

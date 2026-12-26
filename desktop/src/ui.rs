@@ -105,7 +105,7 @@ pub fn button(name: &'static str, icon_size: f32, label: impl Into<SharedString>
 }
 
 pub fn mute_button(name: &'static str, icon_size: f32, label: SharedString, t: &Theme) -> Stateful<Div> {
-    let hover = t.base300.opacity(0.7);
+    let (hover, hidden) = (t.base300.opacity(0.7), crate::mods::hides(&label));
     div()
         .id(label.clone())
         .role(Role::Button)
@@ -120,6 +120,7 @@ pub fn mute_button(name: &'static str, icon_size: f32, label: SharedString, t: &
         .hover(move |s| s.bg(hover))
         .fades(t)
         .child(icon(name, big(icon_size), t.text))
+        .when(hidden, |el| el.hidden())
 }
 
 /// A round one: a window's or dialog's, or a stepper's.
@@ -386,6 +387,7 @@ pub fn item(label: impl Into<SharedString>, name: &'static str, t: &Theme) -> St
 
 pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>, t: &Theme) -> Stateful<Div> {
     let (label, hover) = (label.into(), t.on_glass(Kind::Menu).base300);
+    let hidden = crate::mods::hides(&label);
     div()
         .id(label.clone())
         .role(Role::MenuItem)
@@ -400,6 +402,7 @@ pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>,
         .map(|el| if slim() { el.text_size(px(16.)).line_height(px(24.)) } else { el.text_size(px(14.)).line_height(px(20.)) })
         .child(div().size(px(big(16.))).flex_none().children(icon))
         .child(div().mx_2().flex_1().min_w_0().child(label))
+        .when(hidden, |el| el.hidden())
 }
 
 pub fn check(on: bool) -> &'static str {

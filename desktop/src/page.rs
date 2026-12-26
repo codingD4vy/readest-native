@@ -160,7 +160,7 @@ const TOOLS: [Tool; 13] = [
 
 /// Those there are here: only a phone has a screen for sharing.
 pub fn tools() -> impl Iterator<Item = &'static Tool> {
-    TOOLS.iter().filter(|t| t.id != "share" || crate::phone())
+    TOOLS.iter().filter(|t| (t.id != "share" || crate::phone()) && !crate::mods::hides(t.label))
 }
 
 /// What a selection is on, as browsers have it.
