@@ -10,6 +10,7 @@ description = "Readest's native app for Android"
 crate-type = ["cdylib"]
 
 [dependencies]
+readest-core = { path = "../core" }
 readest-native = { path = "../desktop" }
 
 [target.'cfg(target_os = "android")'.dependencies]

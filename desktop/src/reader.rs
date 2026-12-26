@@ -87,6 +87,8 @@ pub struct Reader {
     /// The CFI of where the reader is.
     pub place: String,
     pub page: Option<Arc<Shot>>,
+    /// Its first one is still on the way to the GPU.
+    pub fresh: Rc<Cell<bool>>,
     pub style: PageStyle,
     /// What the pointer is on.
     under: Under,
@@ -239,7 +241,7 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, style, under: Under::Nothing, reached: None,
+            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
             bars: false, hint: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })

@@ -181,8 +181,10 @@ impl<P: Clone> Reader<'_, P> {
             }
             Doc::Epub(book) => {
                 let book = book.clone();
-                if self.parts_of_contents.is_empty() {
-                    self.parts_of_contents = book.toc.iter().map(|t| (t.section, t.fragment.as_deref().map_or(0.0, |f| book.fragment_at(t.section, f)))).collect();
+                if self.parts_of_contents.len() != book.toc.len() {
+                    // Goes on once they are found.
+                    self.painting.find_contents(&book);
+                    return false;
                 }
                 self.places_of_contents = self.parts_of_contents.iter().map(|&(i, part)| book.location(i, part)).collect();
                 let numbers = if self.counts_screens() {

@@ -19,6 +19,7 @@ enum Job {
     /// With pixels to a point of the screen.
     Paint { key: At, made: u32, screen: f32, what: What },
     LayOut { book: Arc<Book>, chapter: usize, made: u32, style: Box<PageStyle>, fonts: FontContext },
+    Contents(Arc<Book>),
     /// To take apart a long one takes milliseconds, too.
     Forget(Vec<Section>),
 }
@@ -28,6 +29,8 @@ enum Done<P> {
     Picture(At, u32, Painted<P>),
     /// None: it can't be laid out.
     Chapter(usize, u32, Option<Box<Section>>),
+    /// Where the entries of the contents are.
+    Contents(Vec<(usize, f64)>),
 }
 
 pub(super) struct Painting<P> {
@@ -40,6 +43,8 @@ pub(super) struct Painting<P> {
     laying: Option<(usize, u32)>,
     /// Chapters that can't be.
     broken: Vec<usize>,
+    /// The contents' entries are being found.
+    finding: bool,
     /// Counts the looks: a page painted by the last one is of no use.
     made: u32,
     /// A page that shows is still to come.
@@ -55,6 +60,7 @@ impl<P: Clone + Send + 'static> Painting<P> {
         let (did, done) = mpsc::channel();
         let to_do = Arc::new(Mutex::new(to_do));
         let run = move || {
+            crate::give_way();
             let mut painter = pdf.map(Painter::new);
             loop {
                 let Ok(job) = lock(&to_do).recv() else { break };
@@ -79,15 +85,12 @@ impl<P: Clone + Send + 'static> Painting<P> {
                         Done::Picture(key, made, (picture(image), covered, paper))
                     }
                     Job::LayOut { book, chapter, made, style, fonts } => {
-                        let lay_out = || {
-                            let mut section = Section::load(&book, chapter, &style, &fonts)?;
-                            section.find_ends();
-                            Ok::<_, String>(Box::new(section))
-                        };
+                        let lay_out = || Section::load(&book, chapter, &style, &fonts).map(Box::new);
                         // One that is too much for it is met again when the reader gets there, if ever.
                         let section = std::panic::catch_unwind(std::panic::AssertUnwindSafe(lay_out));
                         Done::Chapter(chapter, made, section.ok().and_then(|s| s.ok()))
                     }
+                    Job::Contents(book) => Done::Contents(book.parts_of_contents()),
                     Job::Forget(sections) => {
                         drop(sections);
                         continue;
@@ -102,14 +105,18 @@ impl<P: Clone + Send + 'static> Painting<P> {
             // Layout recurses through a page's elements; some books nest them deep.
             thread::Builder::new().name("pages".into()).stack_size(32 << 20).spawn_scoped(scope, run.clone()).expect("a thread for the pages");
         }
-        Self { jobs, done, busy: Vec::new(), laying: None, broken: Vec::new(), made: 0, missing: false, passes: false }
+        Self { jobs, done, busy: Vec::new(), laying: None, broken: Vec::new(), finding: false, made: 0, missing: false, passes: false }
     }
 }
 
 impl<P> Painting<P> {
     /// Something is still to come from there.
     pub fn works(&self) -> bool {
-        !self.busy.is_empty() || self.laying.is_some()
+        !self.busy.is_empty() || self.laying.is_some() || self.finding
+    }
+
+    pub fn find_contents(&mut self, book: &Arc<Book>) {
+        self.finding = self.finding || self.jobs.send(Job::Contents(book.clone())).is_ok();
     }
 }
 
@@ -194,7 +201,7 @@ impl<P: Clone> Reader<'_, P> {
             (true, Err(e)) => return Err(e.to_string()),
             (false, Err(e)) => {
                 if e == mpsc::TryRecvError::Disconnected {
-                    (painting.busy, painting.laying) = (Vec::new(), None);
+                    (painting.busy, painting.laying, painting.finding) = (Vec::new(), None, false);
                 }
                 return Ok(false);
             }
@@ -213,6 +220,10 @@ impl<P: Clone> Reader<'_, P> {
                     Some(section) => drop(self.sections.entry(chapter).or_insert(*section)),
                     None => painting.broken.push(chapter),
                 }
+            }
+            Done::Contents(parts) => {
+                painting.finding = false;
+                (self.parts_of_contents, self.numbered) = (parts, false);
             }
         }
         Ok(true)

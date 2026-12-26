@@ -397,6 +397,7 @@ impl Readest {
         let below = px(readest_core::style::Geometry::band_below(&r.style.settings));
         let pinch = r.pinch.as_ref().filter(|p| p.meant && !moves).map(|p| p.clone());
         let tint = self.ruler_tint();
+        let fresh = r.fresh.clone();
         canvas(|_, _, _| (), move |bounds, _, window, _| {
             if !moves {
                 area.set(bounds);
@@ -416,6 +417,14 @@ impl Readest {
                 ink.iter_mut().map(|i| &mut i.1).chain(marks.rects()).for_each(|r| pinch.place(r));
             }
             within(seen, window, |window| {
+                // All of the window's pictures at once would hold up the first frame of a book by several.
+                if fresh.get() {
+                    let mut most = 12;
+                    if !tiles.iter().all(|t| window.preload_image(&t.image, whole(t, origin, window), &mut most)) {
+                        return window.request_animation_frame();
+                    }
+                    fresh.set(false);
+                }
                 let last = tiles.len().saturating_sub(1);
                 for (i, tile) in tiles.iter().enumerate() {
                     if let Some(paper) = tile.paper {

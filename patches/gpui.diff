@@ -539,7 +539,7 @@
          let tile_bytes = (frame_size.width.0.max(0) as usize)
              .saturating_mul(frame_size.height.0.max(0) as usize)
              .saturating_mul(4);
-@@ -6028,6 +6083,86 @@
+@@ -6028,6 +6083,114 @@
          Ok(())
      }
  
@@ -552,81 +552,109 @@
 +        data: Arc<RenderImage>,
 +        grayscale: bool,
 +    ) -> Result<()> {
-+        const WIDE: usize = 510;
-+        const HIGH: usize = 126;
++        let content_mask = self.snapped_content_mask();
++        let opacity = self.element_opacity();
++        for (part, x, y, wide, high) in parts_of(&data) {
++            let bounds = place_of_part(at, &data, x, y, wide, high);
++            if bounds.intersect(&content_mask.bounds).is_empty() {
++                continue;
++            }
++            let tile = self.part_of_image(&data, part, x, y, wide, high)?;
++            self.next_frame.scene.insert_primitive(PolychromeSprite {
++                order: 0,
++                pad: 0,
++                grayscale: grayscale.into(),
++                bounds,
++                content_mask,
++                corner_radii: Corners::default(),
++                tile,
++                opacity,
++            });
++        }
++        Ok(())
++    }
++
++    /// Takes some of the parts of a large image to the GPU that will be seen at a place and aren't there yet, `most` of them;
++    /// true once they all are. One as large as the screen takes longer than a frame.
++    pub fn preload_image(
++        &mut self,
++        data: &Arc<RenderImage>,
++        at: Bounds<Pixels>,
++        most: &mut usize,
++    ) -> bool {
++        let own = data.size(0);
++        if own.width.0.max(own.height.0) <= 512 {
++            return true;
++        }
++        let (at, seen) = (self.snap_bounds(at), self.snapped_content_mask().bounds);
++        for (part, x, y, wide, high) in parts_of(data) {
++            let params = RenderImageParams { image_id: data.id, frame_index: part };
++            if self.image_atlas_cache.resident_tiles.contains_key(&params)
++                || place_of_part(at, data, x, y, wide, high).intersect(&seen).is_empty()
++            {
++                continue;
++            }
++            if *most == 0 {
++                return false;
++            }
++            *most -= 1;
++            if self.part_of_image(data, part, x, y, wide, high).is_err() {
++                return true;
++            }
++        }
++        true
++    }
++
++    fn part_of_image(
++        &mut self,
++        data: &Arc<RenderImage>,
++        part: usize,
++        x: usize,
++        y: usize,
++        wide: usize,
++        high: usize,
++    ) -> Result<AtlasTile> {
 +        let own = data.size(0);
 +        let (width, height) = (own.width.0 as usize, own.height.0 as usize);
 +        let bytes = data.as_bytes(0).expect("it has a frame");
-+        let across = |x: usize| at.origin.x + ScaledPixels((x as f32 * at.size.width.0 / width as f32).round());
-+        let down = |y: usize| at.origin.y + ScaledPixels((y as f32 * at.size.height.0 / height as f32).round());
-+        let content_mask = self.snapped_content_mask();
-+        let opacity = self.element_opacity();
-+        let columns = width.div_ceil(WIDE);
-+        for (row, y) in (0..height).step_by(HIGH).enumerate() {
-+            for (column, x) in (0..width).step_by(WIDE).enumerate() {
-+                let (wide, high) = (WIDE.min(width - x), HIGH.min(height - y));
-+                let bounds = Bounds::from_corners(
-+                    point(across(x), down(y)),
-+                    point(across(x + wide), down(y + high)),
-+                );
-+                if bounds.intersect(&content_mask.bounds).is_empty() {
-+                    continue;
++        let params = RenderImageParams { image_id: data.id, frame_index: part };
++        let tile = self
++            .sprite_atlas
++            .get_or_insert_with(AtlasKey::from(params), &mut || {
++                let mut part = Vec::with_capacity((wide + 2) * (high + 2) * 4);
++                for line in 0..high + 2 {
++                    let line = (y + line).saturating_sub(1).min(height - 1) * width;
++                    let pixel = |x: usize| &bytes[(line + x) * 4..][..4];
++                    part.extend_from_slice(pixel(x.saturating_sub(1)));
++                    part.extend_from_slice(&bytes[(line + x) * 4..][..wide * 4]);
++                    part.extend_from_slice(pixel((x + wide).min(width - 1)));
 +                }
-+                // 0 is the whole of it.
-+                let params = RenderImageParams {
-+                    image_id: data.id,
-+                    frame_index: 1 + row * columns + column,
-+                };
-+                let tile = self
-+                    .sprite_atlas
-+                    .get_or_insert_with(AtlasKey::from(params), &mut || {
-+                        let mut part = Vec::with_capacity((wide + 2) * (high + 2) * 4);
-+                        for line in 0..high + 2 {
-+                            let line = (y + line).saturating_sub(1).min(height - 1) * width;
-+                            let pixel = |x: usize| &bytes[(line + x) * 4..][..4];
-+                            part.extend_from_slice(pixel(x.saturating_sub(1)));
-+                            part.extend_from_slice(&bytes[(line + x) * 4..][..wide * 4]);
-+                            part.extend_from_slice(pixel((x + wide).min(width - 1)));
-+                        }
-+                        Ok(Some((
-+                            size(DevicePixels(wide as i32 + 2), DevicePixels(high as i32 + 2)),
-+                            Cow::Owned(part),
-+                        )))
-+                    })?
-+                    .expect("Callback above only returns Some");
-+                self.next_frame.painted_images.push(params);
-+                self.image_atlas_cache.record_painted(
-+                    &data,
-+                    params.frame_index,
-+                    tile.texture_id,
-+                    (wide + 2) * (high + 2) * 4,
-+                );
-+                let tile = AtlasTile {
-+                    bounds: Bounds {
-+                        origin: tile.bounds.origin + point(DevicePixels(1), DevicePixels(1)),
-+                        size: size(DevicePixels(wide as i32), DevicePixels(high as i32)),
-+                    },
-+                    ..tile
-+                };
-+                self.next_frame.scene.insert_primitive(PolychromeSprite {
-+                    order: 0,
-+                    pad: 0,
-+                    grayscale: grayscale.into(),
-+                    bounds,
-+                    content_mask,
-+                    corner_radii: Corners::default(),
-+                    tile,
-+                    opacity,
-+                });
-+            }
-+        }
-+        Ok(())
++                Ok(Some((
++                    size(DevicePixels(wide as i32 + 2), DevicePixels(high as i32 + 2)),
++                    Cow::Owned(part),
++                )))
++            })?
++            .expect("Callback above only returns Some");
++        self.next_frame.painted_images.push(params);
++        self.image_atlas_cache.record_painted(
++            data,
++            params.frame_index,
++            tile.texture_id,
++            (wide + 2) * (high + 2) * 4,
++        );
++        Ok(AtlasTile {
++            bounds: Bounds {
++                origin: tile.bounds.origin + point(DevicePixels(1), DevicePixels(1)),
++                size: size(DevicePixels(wide as i32), DevicePixels(high as i32)),
++            },
++            ..tile
++        })
 +    }
 +
      /// Paint a surface into the scene for the next frame at the current z-index.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -6287,10 +6422,11 @@
+@@ -6287,10 +6450,11 @@
          let content_mask = self.content_mask();
          let id = self.next_hitbox_id;
          self.next_hitbox_id = self.next_hitbox_id.next();
@@ -640,7 +668,7 @@
              behavior,
          };
          self.next_frame.hitboxes.push(hitbox.clone());
-@@ -6867,7 +7003,13 @@
+@@ -6867,7 +7031,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -654,7 +682,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +7017,7 @@
+@@ -6875,6 +7045,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -662,7 +690,7 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +7058,24 @@
+@@ -6915,6 +7086,24 @@
          }
      }
  
@@ -687,7 +715,7 @@
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
-@@ -6940,7 +7101,7 @@
+@@ -6940,7 +7129,7 @@
  
      fn schedule_touch_momentum_tick(&mut self) {
          self.on_next_frame(|window, cx| {
@@ -696,3 +724,35 @@
                  window.dispatch_recognized_touch_gesture(gesture, cx);
              }
              if window.touch_gestures.has_momentum() {
+@@ -12431,3 +12620,31 @@
+         .expect("closed inspector has no bookkeeping and no style overrides");
+     }
+ }
++
++/// The parts a large image is drawn in: a number for each, as 0 is the whole of it, its left and top, and its size.
++fn parts_of(data: &RenderImage) -> impl Iterator<Item = (usize, usize, usize, usize, usize)> + use<> {
++    const WIDE: usize = 510;
++    const HIGH: usize = 126;
++    let own = data.size(0);
++    let (width, height) = (own.width.0 as usize, own.height.0 as usize);
++    let columns = width.div_ceil(WIDE);
++    (0..height).step_by(HIGH).enumerate().flat_map(move |(row, y)| {
++        (0..width).step_by(WIDE).enumerate().map(move |(column, x)| {
++            (1 + row * columns + column, x, y, WIDE.min(width - x), HIGH.min(height - y))
++        })
++    })
++}
++
++fn place_of_part(
++    at: Bounds<ScaledPixels>,
++    data: &RenderImage,
++    x: usize,
++    y: usize,
++    wide: usize,
++    high: usize,
++) -> Bounds<ScaledPixels> {
++    let own = data.size(0);
++    let across = |x: usize| at.origin.x + ScaledPixels((x as f32 * at.size.width.0 / own.width.0 as f32).round());
++    let down = |y: usize| at.origin.y + ScaledPixels((y as f32 * at.size.height.0 / own.height.0 as f32).round());
++    Bounds::from_corners(point(across(x), down(y)), point(across(x + wide), down(y + high)))
++}

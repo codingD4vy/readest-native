@@ -234,10 +234,21 @@ impl Book {
         (at / size(&self.spine).max(1.0)).clamp(0.0, 1.0)
     }
 
-    /// How far into a section the element with an id is, 0 to 1, by where its source has it.
-    pub fn fragment_at(&self, section: usize, id: &str) -> f64 {
-        let Some(source) = self.spine.get(section).and_then(|s| self.read(&s.path).ok()) else { return 0.0 };
-        let source = String::from_utf8_lossy(&source);
+    /// Where the contents entries are: chapter, and how far into it. Takes a while, as all chapters are read.
+    pub fn parts_of_contents(&self) -> Vec<(usize, f64)> {
+        let mut read: Option<(usize, String)> = None;
+        self.toc.iter().map(|t| {
+            let Some(id) = &t.fragment else { return (t.section, 0.0) };
+            if read.as_ref().is_none_or(|r| r.0 != t.section) {
+                let source = self.spine.get(t.section).and_then(|s| self.read(&s.path).ok()).unwrap_or_default();
+                read = Some((t.section, String::from_utf8_lossy(&source).into_owned()));
+            }
+            (t.section, Self::fragment_in(&read.as_ref().unwrap().1, id))
+        }).collect()
+    }
+
+    /// How far into a chapter's file an element is.
+    fn fragment_in(source: &str, id: &str) -> f64 {
         // One that a book of another kind names by something else.
         if let Some(attribute) = id.strip_prefix('[').and_then(|i| i.strip_suffix(']')).and_then(|i| i.split_once('=')) {
             return source.find(&format!("{}=\"{}\"", attribute.0, attribute.1)).unwrap_or(0) as f64 / source.len().max(1) as f64;

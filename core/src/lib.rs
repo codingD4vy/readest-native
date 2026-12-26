@@ -49,3 +49,23 @@ pub fn phone() -> bool {
     static PHONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cfg!(target_os = "android") || std::env::var_os("READEST_NATIVE_PHONE").is_some());
     *PHONE
 }
+
+/// Android has the thread that draws go before others, and one that it starts would, too. What works for
+/// longer than a frame gives way to it.
+#[cfg(target_os = "android")]
+pub fn give_way() {
+    unsafe extern "C" {
+        fn setpriority(which: i32, who: u32, to: i32) -> i32;
+    }
+    // SAFETY: a plain call about the thread itself.
+    unsafe { setpriority(0, 0, 0) };
+}
+#[cfg(not(target_os = "android"))]
+pub fn give_way() {}
+
+/// Before anything else is started.
+pub fn begin() {
+    give_way();
+    // Those that share the work of a chapter are started now: later they would be by the thread that reads it.
+    let _ = rayon::ThreadPoolBuilder::new().build_global();
+}

@@ -1072,7 +1072,9 @@ fn the_footer_counts_what_is_left() {
     assert_ne!(reader.ask(Ask::Turn(1)).contents, page.contents);
     // Pages of the window's: the total follows from how long the chapters seen are.
     own.settings.stable_page_numbers = false;
-    let screens = reader.ask(Ask::Style(Box::new(own.clone())));
+    reader.ask(Ask::Style(Box::new(own.clone())));
+    reader.until(|t| if let Tell::Numbers { .. } = t { Some(()) } else { None });
+    let screens = reader.page();
     let next = reader.ask(Ask::Turn(1));
     assert_eq!((next.number, next.numbers), (screens.number + 1, screens.numbers));
     assert_ne!(screens.numbers, first.numbers);
@@ -1084,6 +1086,24 @@ fn the_footer_counts_what_is_left() {
     assert!(printed.1 == 200 && (1..200).contains(&printed.0.parse::<u64>().unwrap()), "{printed:?}");
     reader.close();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_place_is_the_first_text_seen_beside_others_too() {
+    // A cell that goes on for pages, and many short lines beside it: the cell comes first.
+    let (tall, short) = ("Some words of a cell that goes on. ".repeat(400), "<p>Short</p>".repeat(300));
+    let path = made(&[&format!("<p>Before</p><table><tr><td style=\"width: 50%\">{tall}</td><td>{short}</td></tr></table>{}", "<p>After it all</p>".repeat(200))], "");
+    let mut own = style();
+    own.settings.scrolled = true;
+    let mut chapter = Section::load(&Arc::new(Book::open(&path).unwrap()), 0, &own, &readest_core::fonts::of(&own.settings)).unwrap();
+    let mut first = |tile| {
+        let place = chapter.first_on(tile, 0.0).unwrap();
+        chapter.text_from(place, 5)
+    };
+    assert_eq!(first(0), "Befor");
+    assert!((1..4).map(&mut first).all(|t| !t.starts_with("Short")), "{:?}", (1..4).map(&mut first).collect::<Vec<_>>());
+    let last = chapter.tiles() - 1;
+    assert!("After it all".contains(chapter.first_on(last, 0.0).map(|p| chapter.text_from(p, 3)).unwrap().trim()));
 }
 
 #[test]

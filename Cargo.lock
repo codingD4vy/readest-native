@@ -5498,6 +5498,7 @@ dependencies = [
  "gpui",
  "gpui-mobile",
  "log",
+ "readest-core",
  "readest-native",
 ]
 

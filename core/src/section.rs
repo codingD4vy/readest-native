@@ -247,8 +247,6 @@ pub struct Section {
     fragments: HashMap<String, Option<(f32, f32)>>,
     /// Its links, and where their lines are.
     links: Option<Vec<(NodeId, Vec<Rect>)>>,
-    /// Its texts, and how far on each goes.
-    ends: Option<Vec<(NodeId, f64)>>,
     base_cfi: String,
 }
 
@@ -386,7 +384,7 @@ impl Section {
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
         let height = strip.map_or(style.height, |length| length.min((style.height * style.scale).round() / style.scale));
         let base_cfi = book.spine[index].cfi.clone();
-        Self { index, doc, width: g.tile, height, scale: style.scale, strip, fragments: HashMap::new(), links: None, ends: None, base_cfi }
+        Self { index, doc, width: g.tile, height, scale: style.scale, strip, fragments: HashMap::new(), links: None, base_cfi }
     }
 
     /// How many tiles the chapter takes.
@@ -636,25 +634,33 @@ impl Section {
         if self.strip.is_some() { r.y + r.height / 2.0 } else { r.x + r.width }
     }
 
-    /// Finds how far on each text goes, which takes a while in a long chapter, before it is asked for.
-    pub fn find_ends(&mut self) {
-        self.scroll_to(0);
-        let end = |node| {
-            let rects = self.doc.text_rects(node, 0, self.text(node)?.len());
-            rects.iter().filter(|r| r.width > 0.0).map(|r| self.end_of(r)).reduce(f64::max).map(|end| (node, end))
-        };
-        self.ends = Some(self.texts(self.doc.root_element().id).into_iter().filter_map(end).collect());
-    }
-
     /// The first text on `tile`, or of a strip from `down` px below the start of that.
     pub fn first_on(&mut self, tile: usize, down: f32) -> Option<Place> {
-        if self.ends.is_none() {
-            self.find_ends();
+        self.scroll_to(tile);
+        let from = if self.strip.is_some() { f64::from(down) } else { 0.0 };
+        let texts = self.texts(self.doc.root_element().id);
+        // Whether one goes on to there; None for one that isn't seen.
+        let reaches = |node: NodeId| {
+            let rects = self.doc.text_rects(node, 0, self.text(node)?.len());
+            rects.iter().filter(|r| r.width > 0.0).map(|r| self.end_of(r)).reduce(f64::max).map(|end| end > from)
+        };
+        // The outermost table a text is in.
+        let table = |&node: &NodeId| std::iter::successors(Some(node), |n| self.doc.get_node(*n)?.parent).filter(|n| Dom(&self.doc).tag(*n) == "table").last();
+        // Measuring all of a long chapter takes a while: texts go on down the page, but for those beside each other.
+        // ponytail: one that floats beside more than so many others may be missed for the next.
+        const BESIDE: usize = 40;
+        let (mut low, mut high) = (0, texts.len());
+        while low < high {
+            let middle = (low + high) / 2;
+            match (middle..high).find_map(|i| Some((i, reaches(texts[i])?))) {
+                Some((i, false)) => low = i + 1,
+                _ => high = middle,
+            }
         }
-        let (start, at) = (self.in_chapter(0, 0.0, 0.0), self.in_chapter(tile, 0.0, 0.0));
-        let from = f64::from(if self.strip.is_some() { at.1 - start.1 + down } else { at.0 - start.0 });
-        self.scroll_to(0);
-        self.ends.iter().flatten().filter(|(_, end)| *end > from).find_map(|&(node, _)| {
+        if let Some(all) = texts.get(low).and_then(table) {
+            low = texts[..low].iter().rposition(|n| table(n) != Some(all)).map_or(0, |i| i + 1);
+        }
+        texts[low.saturating_sub(BESIDE)..].iter().copied().filter(|n| reaches(*n) == Some(true)).find_map(|node| {
             let content = self.text(node)?;
             // The first letter not on an earlier tile: letters go on through the tiles in order.
             let letters: Vec<usize> = content.char_indices().map(|(i, _)| i).collect();
