@@ -141,7 +141,7 @@ fn grid(count: usize) -> (usize, usize) {
 }
 
 /// What can be done with what is selected, in Readest's order.
-const TOOLS: [Tool; 12] = [
+const TOOLS: [Tool; 13] = [
     Tool { id: "copy", label: "Copy", icon: "FiCopy" },
     Tool { id: "copylink", label: "Copy Link", icon: "FiLink" },
     Tool { id: "highlight", label: "Highlight", icon: "PiHighlighterFill" },
@@ -149,6 +149,7 @@ const TOOLS: [Tool; 12] = [
     Tool { id: "search", label: "Search", icon: "FiSearch" },
     Tool { id: "dictionary", label: "Dictionary", icon: "LuBookA" },
     Tool { id: "contextdictionary", label: "Context Dictionary", icon: "LuSparkles" },
+    Tool { id: "vocabulary", label: "Add to Vocabulary", icon: "LuBookPlus" },
     Tool { id: "translate", label: "Translate", icon: "BsTranslate" },
     Tool { id: "tts", label: "Speak", icon: "FaHeadphones" },
     Tool { id: "proofread", label: "Proofread", icon: "IoIosBuild" },
@@ -734,6 +735,7 @@ impl Readest {
             "dictionary" => self.look_up_selection(None, window, cx),
             "contextdictionary" if self.account.is_none() => self.say("Sign in to use it.", true, cx),
             "contextdictionary" => self.look_up_selection(Some(readest_core::dictionary::CONTEXT), window, cx),
+            "vocabulary" => self.add_word(cx),
             "copylink" => self.copy_link(cx),
             "proofread" => self.proofread_selection(window, cx),
             "share" => self.share_selection(),
@@ -778,7 +780,7 @@ impl Readest {
     pub fn render_popup_sheet(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let r = self.reader.as_ref().filter(|_| self.slim)?;
         let (part, inside) = match (&r.over, &r.writing) {
-            (Some(crate::lookup::Over::Words(l)), _) => (0.75, self.render_lookup_sheet(l, window, cx)),
+            (Some(crate::lookup::Over::Words(l)), _) => (0.75, self.render_lookup_sheet(l, true, window, cx)),
             // A third of the window, on top of the keyboard.
             (None, Some(field)) => {
                 let all = self.tall + f32::from(crate::device::around().keyboard);

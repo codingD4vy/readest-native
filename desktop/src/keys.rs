@@ -400,6 +400,7 @@ impl Readest {
         } else if self.naming.is_some() {
             self.end_naming(cx);
         } else if matches!(self.dialog, Some(Dialog::Stats)) && self.stats_back(cx) {
+        } else if matches!(self.dialog, Some(Dialog::Vocabulary)) && self.leave_word() {
         } else if self.sub.is_some() && matches!(self.dialog, Some(Dialog::Settings(_))) {
             self.sub = None;
         } else if let Some(Dialog::Listen(view)) = &mut self.dialog && *view != crate::aloud::View::Main {

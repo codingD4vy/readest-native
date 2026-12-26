@@ -876,12 +876,19 @@ pub struct Library {
     failed: Arc<Mutex<Option<String>>>,
     /// How long what was read.
     pub stats: Arc<Mutex<crate::stats::Stats>>,
+    /// What was looked up. Don't take the library while holding this.
+    pub words: Arc<Mutex<crate::vocabulary::Words>>,
 }
 
 enum Save {
     Books(Vec<Book>),
     Settings(Settings),
     Config(Open),
+    Words,
+}
+
+fn lock_words(words: &Mutex<crate::vocabulary::Words>) -> MutexGuard<'_, crate::vocabulary::Words> {
+    words.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The library as the app's threads share it.
@@ -929,27 +936,31 @@ impl Library {
             settings = Settings { replicas: settings.replicas, ..s };
         }
         let (sender, saves) = mpsc::channel::<Save>();
+        let words = Arc::new(Mutex::new(crate::vocabulary::Words::at(dir.join("vocabulary.json"))));
+        let kept = words.clone();
         let failed = Arc::new(Mutex::new(None));
         let failure = failed.clone();
         let writer = thread::spawn(move || {
             while let Ok(save) = saves.recv() {
-                let (mut books, mut settings, mut configs) = (None, None, Vec::<Open>::new());
+                let (mut books, mut settings, mut configs, mut said) = (None, None, Vec::<Open>::new(), false);
                 for save in [save].into_iter().chain(saves.try_iter()) {
                     match save {
                         Save::Books(b) => books = Some(b),
                         Save::Settings(s) => settings = Some(s),
                         Save::Config(open) => configs.push(open),
+                        Save::Words => said = true,
                     }
                 }
                 configs.dedup_by(|a, b| a.hash == b.hash);
                 let saved = books.map_or(Ok(()), |b| store(&books_path, &b))
                     .and(settings.map_or(Ok(()), |s| store(&settings_path, &s)))
-                    .and(configs.iter().try_for_each(Open::save));
+                    .and(configs.iter().try_for_each(Open::save))
+                    .and(if said { lock_words(&kept).save() } else { Ok(()) });
                 *failure.lock().unwrap() = saved.err();
             }
         });
         let stats = Arc::new(Mutex::new(crate::stats::Stats::at(dir.join("statistics.jsonl"))));
-        Ok(Self { dir, books, settings, open: HashMap::new(), writer: Some((sender, writer)), failed, stats })
+        Ok(Self { dir, books, settings, open: HashMap::new(), writer: Some((sender, writer)), failed, stats, words })
     }
 
     pub fn shared(self) -> Shared {
@@ -973,6 +984,11 @@ impl Library {
         if let Some((sender, _)) = &self.writer {
             let _ = sender.send(save);
         }
+    }
+
+    /// They were changed.
+    pub fn save_words(&self) {
+        self.save(Save::Words);
     }
 
     fn save_books(&self) {

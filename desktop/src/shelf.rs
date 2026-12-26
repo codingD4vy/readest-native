@@ -789,6 +789,7 @@ impl Readest {
                 cx.notify();
             })))
             .child(self.pick("Reading Statistics", "PiChartBar", cx, |this, _, cx| this.open_stats(None, cx)))
+            .child(self.pick("Vocabulary", "PiCardsThree", cx, |this, window, cx| this.show_vocabulary(window, cx)))
             .child(self.pick("Settings", "PiGear", cx, |this, _, cx| this.open_settings(cx)))
             .child(rule(&t))
             .child(self.fold("Advanced Settings", "Advanced Settings", "", 10., cx))

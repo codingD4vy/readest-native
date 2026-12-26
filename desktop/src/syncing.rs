@@ -37,10 +37,11 @@ const MEDIA: [(&str, &str, &str); 4] = [
     ("note", "Annotations", "Highlights and notes"),
     ("font", "Fonts", "Custom font files"),
 ];
-const ACCOUNT: [(&str, &str, &str); 6] = [
+const ACCOUNT: [(&str, &str, &str); 7] = [
     ("dictionary", "Dictionaries", "Imported dictionary bundles and settings"),
     ("texture", "Backgrounds", "Custom background textures"),
     ("opds_catalog", "OPDS catalogs", "Saved catalog URLs and (encrypted) credentials"),
+    ("vocabulary", "Vocabulary", "Looked-up words, their sentences, and Learning / Mastered marks"),
     ("settings", "App settings", "Theme, highlight colours, and integrations (KOSync, Readwise)"),
     ("stats", "Reading statistics", "Reading time and pages read, synced across your devices and KOReader."),
     ("credentials", "Credentials", "Tokens, usernames, and passwords for OPDS, KOReader and Readwise. When disabled, credentials remain on this device only and are never uploaded."),

@@ -108,6 +108,7 @@ struct Reading {
 }
 
 impl Reading {
+    #[track_caller]
     fn until<T>(&self, what: &str, mut want: impl FnMut(&Tell<Arc<Image>>) -> Option<T>) -> T {
         let end = Instant::now() + Duration::from_secs(30);
         loop {
@@ -126,22 +127,26 @@ impl Reading {
         }
     }
 
+    #[track_caller]
     fn page(&self) -> Page<Arc<Image>> {
         self.until("a page", |t| if let Tell::Page(p) = t { Some((**p).clone()) } else { None })
     }
 
-    /// The ink on the first page that is so.
-    fn page_with(&self, is: impl Fn(&Page<Arc<Image>>) -> bool) -> usize {
+    /// The first page that is so.
+    #[track_caller]
+    fn page_with(&self, is: impl Fn(&Page<Arc<Image>>) -> bool) -> Page<Arc<Image>> {
         self.asks.send(Ask::Turn(0)).unwrap();
-        self.until("such a page", |t| if let Tell::Page(p) = t && is(p) { Some(p.ink.len()) } else { None })
+        self.until("such a page", |t| if let Tell::Page(p) = t && is(p) { Some((**p).clone()) } else { None })
     }
 
     /// Waits until everything asked before is done.
+    #[track_caller]
     fn settle(&self) {
         self.asks.send(Ask::Deselect).unwrap();
         self.until("an answer", |t| matches!(t, Tell::Selection(None)).then_some(()));
     }
 
+    #[track_caller]
     fn ask(&self, ask: Ask) -> Page<Arc<Image>> {
         // Highlighting is of what is selected, which settling would drop.
         if !matches!(ask, Ask::Highlight(..)) {
@@ -213,10 +218,7 @@ fn two_devices_keep_the_same_library() {
     eventually("the place to be sent", || !lock(&a.library).book(&hash).unwrap().unsynced);
     let on_b = b.open(&hash);
     on_b.until("the other device's place", |t| matches!(t, Tell::Synced).then_some(()));
-    let mut there = on_b.page();
-    if there.highlights.is_empty() || !there.bookmarked {
-        there = on_b.page();
-    }
+    let there = on_b.page_with(|p| !p.highlights.is_empty() && p.bookmarked);
     assert_eq!((there.number, there.highlights.len(), there.bookmarked), (left.number, 1, true));
     let mark = there.highlights[0].clone();
     assert_eq!((mark.style.as_str(), mark.color.as_str(), mark.note.as_str()), ("underline", "green", "Hm!"));
@@ -283,11 +285,14 @@ fn two_devices_keep_the_same_library() {
     });
     both(2, "what both drew");
     on_a.settle();
-    assert_eq!(on_a.page_with(|p| p.ink.len() == 2), 2);
+    on_a.page_with(|p| p.ink.len() == 2);
     draw(&on_b, 300.0);
     on_a.ask(Ask::Erase(line(100.0), 4.0));
     let _ = on_a.changed.send(Do::Changed);
     both(2, "one more, and one less");
+    // The other's line is seen before it is erased.
+    let low = |p: &Page<Arc<Image>>| p.ink.iter().any(|(_, at)| at.y + at.height > sheet.y + 290.0);
+    on_a.page_with(low);
     on_a.ask(Ask::Erase(line(300.0), 4.0));
     on_b.ask(Ask::Erase(line(200.0), 4.0));
     [&on_a, &on_b].iter().for_each(|on| drop(on.changed.send(Do::Changed)));
@@ -403,6 +408,37 @@ fn two_devices_keep_the_same_library() {
         assert_eq!(rules(d), [("everywhere".into(), false), ("there".into(), true)]);
     }
     drop(kept);
+
+    // Words that were looked up on both: their sentences meet, and what was changed last is its state.
+    use readest_core::vocabulary::{Occurrence, State};
+    let words = |d: &Device| lock(&d.library).words.clone();
+    let look_up = |d: &Device, word: &str, sentence: &str| {
+        let of = Occurrence::new(sentence.into(), lock(&d.library).book(&hash), Some("epubcfi(/6/4!/4)".into()));
+        lock(&words(d)).record(word, "en", of);
+        lock(&d.library).save_words();
+    };
+    let sent = |d: &Device| {
+        d.sync.ask(Do::Changed);
+        eventually("the words to be sent", || lock(&words(d)).to_push().is_empty());
+    };
+    look_up(&a, "Rabbit", "A White Rabbit ran close by her.");
+    lock(&words(&a)).edit("rabbit", "en", |e| (e.state, e.hint) = (State::Learning, Some("lapin".into())));
+    sent(&a);
+    look_up(&b, "rabbit", "The Rabbit actually took a watch out.");
+    look_up(&b, "watch", "The Rabbit actually took a watch out.");
+    sent(&b);
+    for d in [&a, &b] {
+        d.synced();
+        let words = words(d);
+        let mut words = lock(&words);
+        let rabbit = &words.all()["en:rabbit"];
+        assert_eq!((rabbit.state, rabbit.hint.as_deref(), rabbit.occurrences.len(), rabbit.occurrences[0].book_title.as_deref()), (State::Learning, Some("lapin"), 2, Some("Another Title")));
+        assert!(words.all().contains_key("en:watch") && words.cursor.is_some());
+    }
+    lock(&words(&a)).remove("en:watch");
+    sent(&a);
+    b.synced();
+    assert!(!lock(&words(&b)).all()["en:watch"].is_here());
 
     // Fonts, backgrounds, dictionaries and catalogs, with their files; and sign-ins by a passphrase.
     let files = a.dir.join("own");

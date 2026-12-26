@@ -99,6 +99,9 @@ impl Readest {
             .child(heading("Appearance", &t).mt_4())
             .child(card([self.choice("Font Size", &size.to_string(), sizes, cx, |s, v| s.dictionary_settings.font_scale = v.parse().unwrap_or(1.))], &t))
             .child(note("Sets the text size of dictionary results, independent of the reading view."))
+            .child(heading("Vocabulary", &t).mt_4())
+            .child(card([self.toggle("Save Looked-up Words", self.settings.dictionary_settings.save_lookups_to_vocabulary, cx, |s, on| s.dictionary_settings.save_lookups_to_vocabulary = on)], &t))
+            .child(note("Keeps each looked-up word with its sentence for review and export."))
             .child(
                 div().mt_4().flex().gap(px(10.))
                     .child(add("Import Dictionary").on_click(cx.listener(|this, _, _, cx| this.choose_dictionaries(cx))))

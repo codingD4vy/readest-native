@@ -396,6 +396,8 @@ pub struct Selection {
     pub in_note: bool,
     /// What is before and after it.
     pub around: (String, String),
+    /// The sentence it is in.
+    pub sentence: String,
     /// Its place, but not in a PDF.
     pub cfi: String,
 }
@@ -2153,20 +2155,22 @@ impl<'a, P: Clone> Reader<'a, P> {
             (self.tell)(Tell::Selection(None));
             return Ok(());
         };
+        let text = self.text_of(&part)?;
         let of = |section: &Section, a: Place, b: Place| {
             let (a, b) = section.in_order(a, b);
-            (section.around(a, b), section.cfi(a, b).unwrap_or_default())
+            (section.around(a, b), section.cfi(a, b).unwrap_or_default(), section.sentence(a, b, &text))
         };
-        let (around, cfi) = match &part {
+        let (around, cfi, sentence) = match &part {
             Part::Epub(i, a, b) => of(self.section(*i)?, *a, *b),
             Part::Note(a, b) => self.over_page.as_ref().map(|o| of(&o.section, *a, *b)).unwrap_or_default(),
-            Part::Pdf(page, range) => ((self.text(*page).before(range.start), self.text(*page).after(range.end)), String::new()),
+            Part::Pdf(page, range) => ((self.text(*page).before(range.start), self.text(*page).after(range.end)), String::new(), String::new()),
             Part::Pages(parts) => {
                 let (first, last) = (&parts[0], &parts[parts.len() - 1]);
-                ((self.text(first.0).before(first.1.start), self.text(last.0).after(last.1.end)), String::new())
+                ((self.text(first.0).before(first.1.start), self.text(last.0).after(last.1.end)), String::new(), String::new())
             }
         };
-        let selection = Selection { text: self.text_of(&part)?, rects: self.rects(&part)?, lit: self.lit(&part)?, shapes: self.shapes(&part)?, in_note: matches!(part, Part::Note(..)), around, cfi };
+        let sentence = if sentence.is_empty() { crate::vocabulary::sentence(&around.0, &text, &around.1) } else { sentence };
+        let selection = Selection { text, sentence, rects: self.rects(&part)?, lit: self.lit(&part)?, shapes: self.shapes(&part)?, in_note: matches!(part, Part::Note(..)), around, cfi };
         (self.tell)(Tell::Selection(Some(selection)));
         Ok(())
     }

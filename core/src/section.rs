@@ -742,6 +742,30 @@ impl Section {
         (before.chars().skip(long.saturating_sub(1000)).collect(), after.chars().take(1000).collect())
     }
 
+    /// The sentence that what is between these is in: of its own paragraph, without what is written over the words.
+    pub fn sentence(&self, a: Place, b: Place, text: &str) -> String {
+        const BLOCKS: [&str; 16] = ["p", "li", "blockquote", "dd", "dt", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "figcaption", "div"];
+        let dom = Dom(&self.doc);
+        let block = |n: NodeId| dom.up(n).find(|&n| BLOCKS.contains(&dom.tag(n))).or(dom.parent(n)).unwrap_or(n);
+        let is_over = |n: NodeId| dom.up(n).any(|n| ["rt", "rp"].contains(&dom.tag(n)));
+        let (mut head, mut tail) = (String::new(), String::new());
+        for (n, t) in dom.texts(block(a.node)).into_iter().filter(|t| t.0 == a.node || !is_over(t.0)) {
+            if n == a.node {
+                head += t.get(..a.offset).unwrap_or_default();
+                break;
+            }
+            head += t;
+        }
+        for (n, t) in dom.texts(block(b.node)).into_iter().skip_while(|t| t.0 != b.node) {
+            match n == b.node {
+                true => tail += t.get(b.offset..).unwrap_or_default(),
+                false if is_over(n) => {}
+                false => tail += t,
+            }
+        }
+        crate::vocabulary::sentence(&head, text, &tail)
+    }
+
     /// The link at a point, or within a finger's width of it: a note's is a small thing to hit.
     pub fn link_at(&mut self, tile: usize, x: f32, y: f32) -> Option<NodeId> {
         let (x, y) = self.in_chapter(tile, x, y);

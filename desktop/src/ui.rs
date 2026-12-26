@@ -707,13 +707,18 @@ pub fn drop_down(anchor: Anchor, menu: impl IntoElement) -> impl IntoElement {
 
 /// This far below it.
 pub fn drop_by(gap: f32, anchor: Anchor, menu: impl IntoElement) -> impl IntoElement {
+    // In a narrow window a menu at the right goes as far that way as it can.
+    drop_from(gap, anchor, if slim() && anchor == Anchor::TopRight { 640. } else { 0. }, menu)
+}
+
+/// And this far to the right, if there is room.
+pub fn drop_from(gap: f32, anchor: Anchor, aside: f32, menu: impl IntoElement) -> impl IntoElement {
     let at = match anchor {
         Anchor::TopRight => div().absolute().right_0().bottom_0(),
         Anchor::TopCenter => div().absolute().left_1_2().bottom_0(),
         _ => div().absolute().left_0().bottom_0(),
     };
-    // In a narrow window a menu at the right goes as far that way as it can.
-    let (aside, margin) = if slim() { (if anchor == Anchor::TopRight { 640. } else { 0. }, 16.) } else { (0., 8.) };
+    let margin = if slim() { 16. } else { 8. };
     at.child(deferred(anchored().anchor(anchor).offset(point(px(aside), px(0.))).snap_to_window_with_margin(px(margin)).child(div().pt(px(gap)).child(menu))).with_priority(2))
 }
 

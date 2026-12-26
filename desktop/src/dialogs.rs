@@ -48,6 +48,8 @@ pub enum Dialog {
     /// Where speed reading is to begin, and whether it was left off somewhere.
     FlashFrom(bool),
     Stats,
+    /// The words that were looked up.
+    Vocabulary,
     /// So many highlights are to go.
     Clear(usize),
     /// A link in the book that leads out of it.
@@ -130,11 +132,14 @@ pub fn bytes(n: u64) -> String {
 }
 
 pub fn language(code: &str) -> String {
-    const NAMES: [(&str, &str); 24] = [
+    const NAMES: [(&str, &str); 42] = [
         ("en", "English"), ("zh", "Chinese"), ("es", "Spanish"), ("fr", "French"), ("de", "German"), ("it", "Italian"),
         ("pt", "Portuguese"), ("ru", "Russian"), ("ja", "Japanese"), ("ko", "Korean"), ("nl", "Dutch"), ("sv", "Swedish"),
         ("pl", "Polish"), ("tr", "Turkish"), ("ar", "Arabic"), ("he", "Hebrew"), ("hi", "Hindi"), ("el", "Greek"),
         ("cs", "Czech"), ("da", "Danish"), ("fi", "Finnish"), ("uk", "Ukrainian"), ("vi", "Vietnamese"), ("la", "Latin"),
+        ("fa", "Persian"), ("th", "Thai"), ("id", "Indonesian"), ("ms", "Malay"), ("no", "Norwegian"), ("nb", "Norwegian Bokmål"),
+        ("hu", "Hungarian"), ("ro", "Romanian"), ("bg", "Bulgarian"), ("ca", "Catalan"), ("hr", "Croatian"), ("sk", "Slovak"),
+        ("sl", "Slovenian"), ("sr", "Serbian"), ("et", "Estonian"), ("lv", "Latvian"), ("lt", "Lithuanian"), ("ga", "Irish"),
     ];
     let base = code.split(['-', '_']).next().unwrap_or_default().to_lowercase();
     NAMES.iter().find(|n| n.0 == base).map_or(code, |n| n.1).to_owned()
@@ -198,6 +203,7 @@ impl Readest {
             Dialog::Rules => self.render_rules(cx)?,
             &Dialog::FlashFrom(saved) => self.render_flash_from(saved, cx),
             Dialog::Stats => return Some(self.render_stats(window, cx)),
+            Dialog::Vocabulary => return Some(self.render_vocabulary(window, cx)),
             &Dialog::Clear(count) => {
                 let message = format!("Are you sure to clear all {count} highlights and notes?");
                 self.asks("Clear Annotations", message, ("Confirm", theme::WARNING.map(theme::hsla)), cx, move |this, _, cx| {

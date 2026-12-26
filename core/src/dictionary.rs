@@ -4,6 +4,7 @@
 mod body;
 pub mod context;
 mod dict;
+pub mod hint;
 mod lemma;
 mod mdict;
 mod online;
@@ -49,6 +50,8 @@ pub struct Dictionaries {
     pub context_prompt_id: Option<String>,
     pub context_system_prompt: Option<String>,
     pub context_max_output_tokens: Option<u64>,
+    /// Every word that is looked up is kept, with its sentence.
+    pub save_lookups_to_vocabulary: bool,
 }
 
 impl Default for Dictionaries {
@@ -63,6 +66,7 @@ impl Default for Dictionaries {
             context_prompt_id: None,
             context_system_prompt: None,
             context_max_output_tokens: None,
+            save_lookups_to_vocabulary: true,
         }
     }
 }

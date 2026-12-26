@@ -89,7 +89,7 @@ impl Readest {
         }
     }
 
-    fn open_at(&mut self, hash: String, cfi: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_at(&mut self, hash: String, cfi: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if lock(&self.library).book(&hash).is_none_or(|b| b.deleted_at.is_some()) {
             return self.say("Book not in your library", crate::Said::Warning, cx);
         }

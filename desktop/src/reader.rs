@@ -1769,6 +1769,7 @@ impl Readest {
                 cx.notify();
             })))
             .child(self.pick("Reading Statistics", "PiChartBar", cx, |this, _, cx| this.open_stats(None, cx)))
+            .child(self.pick("Vocabulary", "PiCardsThree", cx, |this, window, cx| this.show_vocabulary(window, cx)))
             .child(self.pick("Settings", "PiGear", cx, |this, _, cx| this.open_settings(cx)).child(ui::keys("Shift+F", &t)))
             .child(rule(&t).bg(t.base300))
             .child(self.pick("Share Book", "IoShareOutline", cx, |this, window, cx| {

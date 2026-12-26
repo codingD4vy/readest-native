@@ -1389,6 +1389,7 @@ fn a_library_is_backed_up_moved_and_cleaned() {
         let mut config = open.config();
         (config.progress, config.location) = (Some((5.0, 100.0)), Some("epubcfi(/6/8)".into()));
         config.booknotes = vec![note("a", 5), note("b", 5)];
+        lock(&shelf.words).record("Rabbit", "en", readest_core::vocabulary::Occurrence::new("A White Rabbit.".into(), None, None));
     }
     let zip = dir.join("backup.zip");
     keep::back_up(&shelf, &zip, true, true, false, &mut |_, _, _| ()).unwrap();
@@ -1396,7 +1397,7 @@ fn a_library_is_backed_up_moved_and_cleaned() {
     let mut file = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
     let mut names: Vec<_> = file.file_names().map(|n| n.unwrap().into_owned()).collect();
     names.sort();
-    assert_eq!(names, ["Alice", "config", "cover", "library", "settings", "statistics"].map(|n| match n {
+    assert_eq!(names, ["Alice", "config", "cover", "library", "settings", "statistics", "vocabulary"].map(|n| match n {
         "Alice" => format!("{hash}/Alice's Adventures in Wonderland.epub"),
         "config" => format!("{hash}/config.json"),
         "cover" => format!("{hash}/cover.png"),
@@ -1417,6 +1418,7 @@ fn a_library_is_backed_up_moved_and_cleaned() {
         let row = theirs.book(&hash).unwrap().clone();
         assert!(theirs.book_path(&row).is_file() && theirs.cover_path(&hash).is_file() && row.needs_push());
         assert_eq!((theirs.settings().default_font_size, theirs.settings().tts_rate, theirs.settings().theme_mode.as_str()), (21.0, 1.7, "dark"));
+        assert!(lock(&theirs.words).to_push().iter().any(|w| w.id == "en:rabbit" && w.occurrences.len() == 1));
         let open = theirs.open_book(&hash).unwrap();
         assert_eq!(open.config().location.as_deref(), Some("epubcfi(/6/8)"));
         assert_eq!(open.config().booknotes.len(), 2);

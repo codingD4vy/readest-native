@@ -762,6 +762,7 @@ mod tests {
         assert_eq!(listed(&all, &around(&all, Some(2)), None), [0, 1, 2, 3, 4]);
         assert_eq!(listed(&all, &HashSet::new(), None), [0, 4]);
         assert_eq!(listed(&all, &HashSet::from([0]), Some(&[5, 9, 9, 6, 1, 2])), [4, 0, 3, 1]);
+        assert_eq!(around(&all[..4], None), HashSet::from([0]));
     }
 
     /// As Readest's tocTree.test.ts has it.
@@ -780,6 +781,5 @@ mod tests {
         let all = toc(&[(0, 0), (0, 1), (1, 1), (1, 2), (0, 3)]);
         assert_eq!(small(4, true).lines(&all, &HashSet::new(), None), [row(0, 0, 1), Line::Entry(1), row(0, 3, 4)]);
         assert_eq!(small(4, true).lines(&all, &HashSet::from([1]), None), [row(0, 0, 1), Line::Entry(1), row(1, 1, 3), row(0, 3, 4)]);
-        assert_eq!(around(&all[..4], None), HashSet::from([0]));
     }
 }

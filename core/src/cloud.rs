@@ -6,6 +6,7 @@ use crate::{
     library::{self, Book, Config, Note, now},
     replica::Row,
     shared::{Keys, Moving, SALTED},
+    vocabulary,
 };
 use crate::speech::{Said, Trouble, Word};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -21,7 +22,7 @@ use std::{
 };
 
 /// Rows of books in one answer, and in one request.
-const PAGE: usize = 1000;
+pub(crate) const PAGE: usize = 1000;
 const BATCH: usize = 100;
 /// How much of a book one request gets, and how many there are at once. As in Readest's app: the
 /// storage is slow for a connection, not for all of them together.
@@ -555,6 +556,29 @@ impl Cloud {
             kept.extend(answer["notes"].as_array().into_iter().flatten().filter_map(|r| note(parse(r)?)));
         }
         Ok(kept)
+    }
+
+    /// The words that changed in the cloud after this row: a page of them, in that order.
+    pub fn words(&self, since: Option<(&str, &str)>) -> Answer<Vec<vocabulary::Row>> {
+        let since = since.map_or(String::new(), |(ts, id)| format!("&since_ts={}&since_id={}", encode(ts), encode(id)));
+        let answer = self.call("GET", &format!("sync/vocabulary?limit={PAGE}{since}"), None)?;
+        Ok(answer["rows"].as_array().into_iter().flatten().filter_map(|r| vocabulary::Row::deserialize(r).ok()).collect())
+    }
+
+    /// Sends words, and returns them as they are there now: together with what other devices know of them.
+    pub fn push_words(&self, words: &[vocabulary::Row]) -> Answer<Vec<vocabulary::Row>> {
+        let answer = self.call("POST", "sync/vocabulary", Some(&json!({ "rows": words })))?;
+        Ok(answer["rows"].as_array().into_iter().flatten().filter_map(|r| vocabulary::Row::deserialize(r).ok()).collect())
+    }
+
+    /// Whether the account's plan has what Readest calls Premium. Who runs a server of their own has all.
+    pub fn is_premium(&self) -> bool {
+        let claims = || {
+            let account = self.account()?;
+            let part = account.access_token.split('.').nth(1)?.to_owned();
+            serde_json::from_slice::<Value>(&base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, part.trim_end_matches('=')).ok()?).ok()
+        };
+        self.custom || claims().is_some_and(|c| c["customization_purchased"] == true || ["plus", "pro"].contains(&c["plan"].as_str().unwrap_or_default()))
     }
 
     /// The rows of these kinds. There are a few dozen at most: all of them, every time.

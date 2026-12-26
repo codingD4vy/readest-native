@@ -38,6 +38,7 @@ pub mod sync;
 mod tint;
 pub mod translate;
 pub mod turn;
+pub mod vocabulary;
 pub mod web;
 mod xpointer;
 

@@ -2,7 +2,7 @@
 
 **Unofficial.** This is not made or supported by the makers of [Readest](https://github.com/readest/readest), so please don't take its bugs to them. It is early: keep a backup of a library you care about.
 
-Readest without a browser, in Rust: its library, reader, settings and sync, for EPUB, PDF, MOBI, AZW3, FB2, CBZ, TXT and Markdown, with shelves, custom themes, drawing on pages, dictionaries, translation, statistics and Read Aloud. The apps are drawn by GPUI. Pages of EPUBs are laid out by Blitz and painted by vello_cpu, pages of PDFs are painted by hayro. No webview, no JavaScript. The screens, words, icons and colors follow Readest's nightly (`c22a4fe3`).
+Readest without a browser, in Rust: its library, reader, settings and sync, for EPUB, PDF, MOBI, AZW3, FB2, CBZ, TXT and Markdown, with shelves, custom themes, drawing on pages, dictionaries, a vocabulary, translation, statistics and Read Aloud. The apps are drawn by GPUI. Pages of EPUBs are laid out by Blitz and painted by vello_cpu, pages of PDFs are painted by hayro. No webview, no JavaScript. The screens, words, icons and colors follow Readest's nightly (`c22a4fe3`).
 
 | | |
 | --- | --- |
@@ -47,7 +47,7 @@ They are Readest's.
 
 ## Sync
 
-Sign in from the menu at the top right: with a code in the browser (the way Readest's e-readers sign in, and the one for Google, Apple, GitHub and Discord accounts), or with an email and a password. Then the shelf, covers, groups, progress, highlights, notes and bookmarks are kept the same on all devices, and so are settings, statistics, fonts, background images, dictionaries and catalogs, by Readest's own rules: field by field, the last change wins, and of two places in a book the one further on.
+Sign in from the menu at the top right: with a code in the browser (the way Readest's e-readers sign in, and the one for Google, Apple, GitHub and Discord accounts), or with an email and a password. Then the shelf, covers, groups, progress, highlights, notes and bookmarks are kept the same on all devices, and so are settings, statistics, looked-up words, fonts, background images, dictionaries and catalogs, by Readest's own rules: field by field, the last change wins, and of two places in a book the one further on.
 
 - It is one more device of the account. Readest allows three on its free plan, and asks which to sign out when there are more. Its list calls this one "Unknown device".
 - Books added before signing in stay on this computer until **Upload** or **Upload All** is chosen.
@@ -67,7 +67,7 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## Not there yet
 
-- Vocabulary, translating a whole book in place, the quote card, Word Lens, Chinese conversion
+- Translating a whole book in place, the quote card, Word Lens, Chinese conversion
 - Watched folders, feeds, and books from the web
 - Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
 - Other languages for the app itself

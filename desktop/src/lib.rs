@@ -56,6 +56,7 @@ mod times;
 mod turn;
 mod ui;
 mod viewer;
+mod vocabulary;
 mod voices;
 mod windows;
 
@@ -164,6 +165,7 @@ pub struct Readest {
     pub sync: Rc<Sync>,
     /// The reading statistics that are shown, and those of the book whose details are.
     pub stats: Option<Box<stats::Showing>>,
+    pub vocabulary: Option<Box<vocabulary::Vocabulary>>,
     pub total: Option<readest_core::stats::Total>,
     /// The window is for one book, not for the shelf.
     pub alone: bool,
@@ -320,7 +322,7 @@ impl Readest {
             unfolded: HashMap::new(), dialog: None, details: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).pale(0.7).lines()),
             theme_editor: None,
-            stats: None,
+            stats: None, vocabulary: None,
             total: None,
             picker: None,
             sub: None,
@@ -431,6 +433,8 @@ impl Readest {
             News::SignInFailed(e) => self.told_sign_in_failed(e),
             News::Syncing(on) => self.syncing = on,
             News::Stats => self.stats_changed(cx),
+            // The next look at them shows it.
+            News::Words => {}
             News::Shelf => {
                 if !self.alone {
                     self.shelf.changed(&self.library, cx);
@@ -695,6 +699,8 @@ impl Readest {
                 Dialog::SignIn(_) => self.sync.ask(Do::CancelSignIn),
                 Dialog::Conflict => self.end_conflict(),
                 Dialog::Stats => self.end_stats(),
+                // It is still seen going.
+                Dialog::Vocabulary => self.vocabulary.iter_mut().for_each(|v| v.over = None),
                 _ => {}
             }
             self.going = Some((dialog, motion::Moment::now()));

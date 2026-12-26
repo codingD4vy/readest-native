@@ -94,6 +94,7 @@ impl Readest {
             "shortcuts" => self.dialog = Some(Dialog::Shortcuts),
             "number" => self.ask(readest_core::reader::Ask::Number(more.parse().unwrap_or(1))),
             "bars" => if let Some(r) = &mut self.reader { r.bars = !r.bars },
+            "vocabulary" => self.show_vocabulary(window, cx),
             "speed" => self.speed_read(cx),
             "clear" => self.dialog = Some(Dialog::Clear(3)),
             "web" => self.dialog = Some(Dialog::Web("https://example.com/".into())),

@@ -111,7 +111,7 @@ enum Key {
 
 /// For comparing names: case and accents aside, and with numbers by their value.
 // ponytail: not the full Unicode collation Readest gets from the browser; Chinese titles go by code point, not pinyin.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     let mut out = String::new();
     let mut digits = String::new();
     for c in text.trim().nfkd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).chain(['\0']) {

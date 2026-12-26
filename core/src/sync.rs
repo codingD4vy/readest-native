@@ -85,6 +85,8 @@ pub enum News {
     Failed(String),
     /// There are other statistics of what was read.
     Stats,
+    /// Words of the vocabulary changed.
+    Words,
     /// The passphrase is needed for sign-ins.
     Locked { first: bool },
     /// How it stands with it.
@@ -251,6 +253,12 @@ struct Worker {
     /// What encrypts sign-ins, once the reader gave the passphrase; and whether it was asked for.
     keys: Option<Keys>,
     asked_keys: bool,
+}
+
+/// A time of the database, a minute earlier.
+fn back_a_minute(ts: &str) -> Option<String> {
+    let at: jiff::Timestamp = ts.parse().ok()?;
+    Some((at - jiff::SignedDuration::from_mins(1)).to_string())
 }
 
 type Answer<T> = std::result::Result<T, Error>;
@@ -543,6 +551,7 @@ impl Worker {
         let _ = self.covers.send(list);
         self.push()?;
         self.pull_stats()?;
+        self.pull_words();
         shared?;
         // Only now it is known what the cloud lacks.
         lock(&self.library).set(|s| s.synced_at = now());
@@ -584,7 +593,76 @@ impl Worker {
                 lock(&stats).pushed(to).map_err(Error::Other)?;
             }
         }
+        self.push_words();
         self.share()
+    }
+
+    /// Without them all else still goes on.
+    fn push_words(&mut self) {
+        if !lock(&self.library).settings().syncs("vocabulary") {
+            return;
+        }
+        let words = lock(&self.library).words.clone();
+        let new = lock(&words).to_push();
+        // Half of what a request may have, as those with many sentences are long.
+        for batch in new.chunks(50) {
+            match self.cloud.push_words(&batch.iter().map(Into::into).collect::<Vec<_>>()) {
+                Ok(kept) => {
+                    let mut words = lock(&words);
+                    // Those that the cloud refused aren't sent again either.
+                    words.pushed(batch);
+                    words.pull(kept.into_iter().map(Into::into).collect());
+                }
+                Err(e) => {
+                    eprintln!("vocabulary: {e}");
+                    break;
+                }
+            }
+        }
+        if !new.is_empty() {
+            lock(&self.library).save_words();
+        }
+    }
+
+    fn pull_words(&mut self) {
+        let Some(account) = self.cloud.account().filter(|_| lock(&self.library).settings().syncs("vocabulary")) else { return };
+        let words = lock(&self.library).words.clone();
+        let cursor = {
+            let mut words = lock(&words);
+            words.all();
+            words.cursor.clone().filter(|c| c.user_id == account.id)
+        };
+        // From a minute before: a slow device's row may have come behind the last one that was seen.
+        let mut since = cursor.as_ref().and_then(|c| Some((back_a_minute(&c.ts)?, String::new())));
+        let mut changed = false;
+        loop {
+            let rows = match self.cloud.words(since.as_ref().map(|s| (&*s.0, &*s.1))) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    eprintln!("vocabulary: {e}");
+                    break;
+                }
+            };
+            let Some(last) = rows.last().and_then(|r| Some((r.updated_at.clone()?, r.id().to_owned()))) else { break };
+            let more = rows.len() >= crate::cloud::PAGE;
+            let mut words = lock(&words);
+            let before = words.version;
+            words.pull(rows.into_iter().map(Into::into).collect());
+            let next = Some(crate::vocabulary::Cursor { user_id: account.id.clone(), ts: last.0.clone(), id: last.1.clone() });
+            if words.cursor != next {
+                words.cursor = next;
+                words.moved();
+            }
+            changed |= words.version != before;
+            since = Some(last);
+            if !more {
+                break;
+            }
+        }
+        lock(&self.library).save_words();
+        if changed {
+            (self.tell)(News::Words);
+        }
     }
 
     fn pull_stats(&mut self) -> Answer<()> {
@@ -853,7 +931,10 @@ impl Worker {
                     own.updated_at = now().max(reply.changed_at() + 1);
                 }
             }
-            config.merge_notes(kept);
+            // Another device's lines on the same page can come back with these.
+            if config.merge_notes(kept) {
+                tell_reader(Ask::NotesChanged);
+            }
         }
         if let Some(sent) = position {
             let kept = self.cloud.push_position(of, &sent)?;
