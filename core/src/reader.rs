@@ -38,6 +38,7 @@ mod media;
 mod note;
 mod painting;
 mod spread;
+mod thumbs;
 mod timed;
 pub use alone::{Alone, Flash, Flashes, From as FlashFrom};
 pub use aloud::{Aloud, Heard, Timer, Voicing};
@@ -78,6 +79,8 @@ pub enum Ask {
     Section(isize),
     /// A contents entry.
     Contents(usize),
+    /// Small pictures of these pages, from 0, which are kept in this folder. Those asked for before are no longer wanted.
+    Thumbs(PathBuf, Vec<usize>),
     Go(Spot),
     /// What a search found, each with its chapter: it is marked on all pages, until there is nothing.
     Results(Arc<Vec<(usize, Vec<Spot>)>>),
@@ -157,6 +160,8 @@ pub enum Ask {
     NotesChanged,
 }
 
+pub use thumbs::Sheets;
+
 /// Somewhere in a book.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Spot {
@@ -178,7 +183,9 @@ pub enum Under {
 
 pub enum Tell<P> {
     /// `printed`: it says itself where the pages of the printed book are.
-    Opened { contents: Vec<TocItem>, fixed: bool, printed: bool, languages: Vec<String> },
+    Opened { contents: Vec<TocItem>, sheets: Option<Sheets>, printed: bool, languages: Vec<String> },
+    /// A page as a small picture.
+    Thumb(usize, P),
     /// The page number of each contents entry, and how far through the book chapters start.
     Numbers { contents: Vec<u64>, ticks: Vec<f64> },
     Page(Box<Page<P>>),
@@ -557,6 +564,8 @@ struct Reader<'a, P> {
     screens: count::Screens,
     /// The last wheel turn at the end of a chapter that is scrolled by itself.
     pulled: Option<Instant>,
+    /// The small pictures that are wanted, and where they are kept.
+    thumbs: (PathBuf, VecDeque<usize>),
     picture: &'a dyn Fn(Image) -> P,
     tell: &'a dyn Fn(Tell<P>),
 }
@@ -564,8 +573,8 @@ struct Reader<'a, P> {
 impl<'a, P: Clone> Reader<'a, P> {
     fn new(doc: Doc<'a>, painting: painting::Painting<P>, open: Open, style: PageStyle, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
         tell(match &doc {
-            Doc::Epub(book) => Tell::Opened { contents: book.toc.clone(), fixed: false, printed: !book.pages.is_empty(), languages: book.metadata.languages.clone() },
-            Doc::Pdf { pdf, .. } => Tell::Opened { contents: pdf.toc.clone(), fixed: true, printed: true, languages: Vec::new() },
+            Doc::Epub(book) => Tell::Opened { contents: book.toc.clone(), sheets: None, printed: !book.pages.is_empty(), languages: book.metadata.languages.clone() },
+            Doc::Pdf { pdf, .. } => Tell::Opened { contents: pdf.toc.clone(), sheets: Some(Sheets::of(pdf)), printed: true, languages: Vec::new() },
         });
         let look = Self::look(&doc, &style);
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
@@ -573,7 +582,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             doc, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
             run: None, moving: false, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
-            parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
+            parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), picture, tell,
         };
         let location = reader.open.config().location.clone();
         let shown = location.map_or(Ok(()), |l| reader.go_to_cfi(&l)).and_then(|()| reader.show());
@@ -606,7 +615,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             let Some(ask) = queue.pop_front() else {
                 // Nothing to do: save, then get ready what is next, one thing at a time; then wait.
                 let changes = shaped.map(|at| SHAPED.saturating_sub(at.elapsed())).filter(|left| !left.is_zero());
-                if !self.save() && (changes.is_some() || !self.paint_ahead() && !self.number_contents()) {
+                if !self.save() && (changes.is_some() || !self.paint_ahead() && !self.order_thumb() && !self.number_contents()) {
                     // A strip that lies still for a moment: this is the place to come back to.
                     let wait = if self.moving { SETTLED.saturating_sub(last.elapsed()) } else { Duration::MAX };
                     let wait = if self.aloud.is_some() { wait.min(aloud::LOOK) } else { wait }.min(self.reads_for()).min(changes.unwrap_or(Duration::MAX));
@@ -677,6 +686,10 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let Some(to) = to else { return Ok(()) };
                 self.go_to_place(to, None)?;
                 self.moved()
+            }
+            Ask::Thumbs(folder, pages) => {
+                self.thumbs = (folder, pages.into());
+                return Ok(());
             }
             Ask::Contents(i) => {
                 let Some(item) = self.toc().get(i).cloned() else { return Ok(()) };

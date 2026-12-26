@@ -151,7 +151,9 @@ impl Readest {
                 continue;
             }
             if way == Way::Purge {
-                let _ = std::fs::remove_dir_all(cx.global::<crate::windows::Common>().root.join("Cache").join("tts").join(hash));
+                for of in ["tts", "page-thumbnails"] {
+                    let _ = std::fs::remove_dir_all(cx.global::<crate::windows::Common>().root.join("Cache").join(of).join(hash));
+                }
             }
             let done = match way {
                 Way::All => library.delete(hash),

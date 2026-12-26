@@ -776,6 +776,8 @@ settings! {
     reading_ruler_line_thickness: f32 = 2.0,
     /// The contents by their pages.
     sorted_t_o_c: bool = false,
+    /// A PDF's and a comic's pages in small, in the contents.
+    show_t_o_c_thumbnails: bool = true,
     /// Words replaced in every book.
     proofread_rules: Vec<crate::proofread::Rule> = Vec::new(),
     cover_search_engines: Vec<CoverEngine> = Vec::new(),
@@ -847,7 +849,7 @@ const VIEW: &[&str] = &[
     "showInstantDrawButton", "copyWithCitation", "screenOrientation", "volumeKeysToFlip", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
     "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
     "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
-    "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC", "noteExportConfig",
+    "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC", "showTOCThumbnails", "noteExportConfig",
 ];
 
 /// Those that are only ever the book's.

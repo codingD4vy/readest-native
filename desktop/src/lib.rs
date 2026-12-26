@@ -617,7 +617,7 @@ impl Readest {
         }
         self.dialog = None;
         self.menu = None;
-        if self.alone && lock(&self.library).cover_path(hash).exists() {
+        if (self.alone || !self.shelf.covers.contains_key(hash)) && lock(&self.library).cover_path(hash).exists() {
             self.shelf.cover(&self.library, hash.to_owned(), cx);
         }
         {

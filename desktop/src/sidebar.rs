@@ -16,9 +16,9 @@ use readest_core::{
     cfi,
     epub::TocItem,
     library::Note,
-    reader::Ask,
+    reader::{Ask, Sheets},
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}, ops::Range, rc::Rc, sync::Arc, time::{Duration, Instant}};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tab {
@@ -29,11 +29,12 @@ pub enum Tab {
 
 pub struct Side {
     pub tab: Tab,
-    /// The rows of the contents, and which entries those are: some are folded away.
+    /// The rows of the contents, and what those are: some are folded away.
     pub list: ListState,
-    listed: Vec<usize>,
+    listed: Vec<Line>,
     unfolded: HashSet<usize>,
     sorted: bool,
+    small: Small,
     /// The rows of the search results.
     rows: ListState,
     pub searching: bool,
@@ -50,6 +51,90 @@ enum Row {
     Chapter(usize, String, usize),
     Found(usize, usize),
     Count(usize),
+}
+
+/// A row of the contents.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    Entry(usize),
+    /// Pages in small, from this one up to that.
+    Pages { depth: usize, from: usize, to: usize },
+}
+
+/// The pages of a PDF or a comic, in small.
+#[derive(Default)]
+struct Small {
+    /// None where they aren't shown.
+    of: Option<Sheets>,
+    /// How many are side by side.
+    across: usize,
+    /// Those that are here, and in which order they came.
+    pictures: HashMap<usize, Arc<gpui::RenderImage>>,
+    /// How wide the rows are.
+    wide: f32,
+    came: VecDeque<usize>,
+    /// Those that are in sight and aren't here; and what was asked for last.
+    sought: RefCell<Vec<usize>>,
+    asked: Vec<usize>,
+    asks: Option<gpui::Task<()>>,
+    /// The page that is read.
+    here: usize,
+    /// When the reader scrolled the contents last: they stay where they are for a while.
+    scrolled: Rc<Cell<Option<Instant>>>,
+}
+
+impl Small {
+    /// So many pictures stay: 12 MB. Others are read from their files again.
+    const MOST: usize = 64;
+
+    /// Which entries have pages under them: each up to where the next begins. Of those that begin
+    /// on the same page the first has them.
+    fn pages(&self, all: &[TocItem]) -> HashMap<usize, Range<usize>> {
+        let Some(of) = self.of.filter(|of| !of.comic) else { return HashMap::new() };
+        let mut starts = std::collections::BTreeMap::new();
+        for (i, entry) in all.iter().enumerate().filter(|(_, e)| e.section < of.pages) {
+            starts.entry(entry.section).or_insert(i);
+        }
+        let ends = starts.keys().skip(1).copied().chain([of.pages]).collect::<Vec<_>>();
+        starts.into_iter().zip(ends).map(|((from, i), to)| (i, from..to)).collect()
+    }
+
+    fn rows(&self, pages: Range<usize>, depth: usize) -> impl Iterator<Item = Line> {
+        let across = self.across.max(1);
+        pages.clone().step_by(across).map(move |from| Line::Pages { depth, from, to: (from + across).min(pages.end) })
+    }
+
+    /// The rows of the contents, with those of pages in them.
+    fn lines(&self, all: &[TocItem], open: &HashSet<usize>, by: Option<&[u64]>) -> Vec<Line> {
+        let mut out = Vec::new();
+        match self.of {
+            // A comic has an entry for each of its pages: only its folders stay.
+            Some(of) if of.comic => {
+                let mut start = 0;
+                for (i, folder) in all.iter().enumerate().filter(|(i, e)| e.depth == 0 && all.get(i + 1).is_some_and(|n| n.depth > 0)) {
+                    let end = folder.section + all[i + 1..].iter().take_while(|e| e.depth > 0).count();
+                    out.extend(self.rows(start..folder.section, 0));
+                    out.push(Line::Entry(i));
+                    if open.contains(&i) {
+                        out.extend(self.rows(folder.section..end, 1));
+                    }
+                    start = end;
+                }
+                out.extend(self.rows(start..of.pages, 0));
+            }
+            Some(of) if all.is_empty() => out.extend(self.rows(0..of.pages, 0)),
+            _ => {
+                let pages = self.pages(all);
+                for i in listed(all, open, by) {
+                    out.push(Line::Entry(i));
+                    if let Some(pages) = pages.get(&i).filter(|_| open.contains(&i)) {
+                        out.extend(self.rows(pages.clone(), all[i].depth + 1));
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The entries of the contents that this one is under.
@@ -110,7 +195,10 @@ impl Side {
         })
         .detach();
         let list = || ListState::new(0, ListAlignment::Top, px(400.));
-        Self { tab: Tab::Contents, list: list(), listed: Vec::new(), unfolded: HashSet::new(), sorted: false, rows: list(), searching: false, field, finding: Finding::default(), closed: HashSet::new(), notes: Notes::new(window, cx), comes: Fade::eased(0., true) }
+        let (small, contents) = (Small::default(), list());
+        let scrolled = small.scrolled.clone();
+        contents.set_scroll_handler(move |_, _, _| scrolled.set(Some(Instant::now())));
+        Self { tab: Tab::Contents, list: contents, listed: Vec::new(), unfolded: HashSet::new(), sorted: false, small, rows: list(), searching: false, field, finding: Finding::default(), closed: HashSet::new(), notes: Notes::new(window, cx), comes: Fade::eased(0., true) }
     }
 
     /// The one after this.
@@ -136,22 +224,68 @@ impl Side {
         self.noted();
     }
 
-    /// The page turned; into another chapter, that comes into view.
-    pub fn turned(&mut self, contents: Option<usize>, chapter: bool, all: &[TocItem], numbers: &[u64]) {
-        if !chapter && contents.is_some() {
+    /// The page turned; another chapter comes into view, and so does the page, where those are shown.
+    pub fn turned(&mut self, contents: Option<usize>, chapter: bool, page: u64, all: &[TocItem], numbers: &[u64]) {
+        let page = (page as usize).saturating_sub(1);
+        let other = self.small.of.is_some() && self.small.here != page;
+        self.small.here = page;
+        if !chapter && contents.is_some() && !other || self.small.scrolled.get().is_some_and(|at| at.elapsed() < Duration::from_secs(10)) {
             return;
         }
         self.unfolded = around(all, contents);
         self.lists(all, numbers);
-        if let Some(row) = contents.and_then(|i| self.listed.iter().position(|&l| l == i)) {
-            // The row for where the reader is moved.
-            self.list.scroll_to(gpui::ListOffset { item_ix: row.saturating_sub(4), offset_in_item: px(0.) });
+        self.to_here(contents);
+    }
+
+    /// Brings the row into the middle where the reader is.
+    fn to_here(&self, contents: Option<usize>) {
+        let page = self.listed.iter().position(|l| matches!(l, Line::Pages { from, to, .. } if (*from..*to).contains(&self.small.here)));
+        let Some(mut row) = page.or_else(|| self.listed.iter().position(|l| Some(l) == contents.map(Line::Entry).as_ref())) else { return };
+        let view = self.list.viewport_bounds().size;
+        // By how high rows are as a rule: those out of sight weren't measured.
+        let high = |line: &Line| match line {
+            Line::Entry(_) => px(38.),
+            Line::Pages { .. } => px(self.small.wide) / self.small.across.max(1) as f32 / self.small.of.map_or(0.75, |of| of.shape) + px(20.),
+        };
+        let mut above = (if view.height > px(0.) { view.height } else { px(400.) } - high(&self.listed[row])) / 2.;
+        while row > 0 && above > px(0.) {
+            row -= 1;
+            above -= high(&self.listed[row]);
         }
+        self.list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: (-above).max(px(0.)) });
+    }
+
+    /// The pages of this book are shown in small, or not; and as many side by side as there is room for.
+    /// As Readest's tocTree.ts has it.
+    pub fn show_pages(&mut self, of: Option<Sheets>, width: f32, contents: Option<usize>, all: &[TocItem], numbers: &[u64]) {
+        self.small.sought.borrow_mut().clear();
+        self.small.wide = width;
+        let across = (((width - 24.) / 72.).floor() as usize).clamp(2, 4);
+        if (self.small.of, self.small.across) != (of, across) {
+            let shown = of.is_some() || self.small.of.is_some();
+            (self.small.of, self.small.across) = (of, across);
+            if shown {
+                self.lists(all, numbers);
+                self.to_here(contents);
+            }
+        }
+    }
+
+    /// One came. What is no longer kept is to be let go of by the window, too.
+    pub fn page_came(&mut self, page: usize, picture: Arc<gpui::RenderImage>) -> Vec<Arc<gpui::RenderImage>> {
+        let small = &mut self.small;
+        let mut gone: Vec<_> = small.pictures.insert(page, picture).into_iter().collect();
+        small.came.retain(|p| *p != page);
+        small.came.push_back(page);
+        while small.came.len() > Small::MOST {
+            gone.extend(small.came.pop_front().and_then(|p| small.pictures.remove(&p)));
+        }
+        gone
     }
 
     /// The rows of the contents anew.
     fn lists(&mut self, all: &[TocItem], numbers: &[u64]) {
-        self.listed = listed(all, &self.unfolded, self.sorted.then_some(numbers));
+        self.listed = self.small.lines(all, &self.unfolded, self.sorted.then_some(numbers));
         self.list.reset(self.listed.len());
     }
 
@@ -300,6 +434,10 @@ impl Readest {
                                     r.side.sort(!sorted, &all, &numbers);
                                 }
                             }))
+                            .when(r.sheets.is_some(), |el| {
+                                let on = self.settings.show_t_o_c_thumbnails;
+                                el.child(self.pick("Show Page Thumbnails", ui::check(on), cx, move |this, _, _| this.set(|s| s.show_t_o_c_thumbnails = !on)))
+                            })
                             .child(self.pick("Reload Page", "", cx, |this, _, _| this.ask(Ask::Reload)).child(div().text_xs().text_color(t.faint(0.6)).child("Shift+R")))
                             .child(ui::rule(&t))
                             .child(self.pick("About Readest", "", cx, |this, _, _| this.show_about())),
@@ -341,7 +479,7 @@ impl Readest {
                     .flex_1()
                     .min_w_0()
                     .child(div().w(gpui::relative(0.9)).line_clamp(2).text_ellipsis().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(r.book.title.clone()))
-                    .child(div().truncate().text_xs().line_height(px(16.)).opacity(0.75).child(r.book.author.clone())),
+                    .child(div().truncate().text_xs().line_height(px(16.)).opacity(0.75).when(!r.book.author.is_empty(), |el| el.child(r.book.author.clone()))),
             )
             .child(ui::round("MdInfoOutline", 24., ui::big(18.), "Show Book Details", &t).bg(gpui::transparent_black()).on_click(cx.listener(move |this, _, _, cx| {
                 this.show_details(&hash, cx);
@@ -421,19 +559,28 @@ impl Readest {
         let (t, slim) = (self.theme, self.slim);
         let r = self.reader.as_ref().expect("an open book");
         let state = r.side.list.clone();
+        let owns: HashSet<usize> = r.side.small.pages(&r.contents).into_keys().collect();
         let lines = list(
             state.clone(),
             cx.processor(move |this, row: usize, _, cx| {
                 let Some(r) = &this.reader else { return div().into_any_element() };
-                let Some(&i) = r.side.listed.get(row) else { return div().into_any_element() };
+                let i = match r.side.listed.get(row) {
+                    Some(&Line::Entry(i)) => i,
+                    Some(&Line::Pages { depth, from, to }) => {
+                        let row = this.render_small(depth, from..to, cx);
+                        this.seek_small(cx);
+                        return row;
+                    }
+                    None => return div().into_any_element(),
+                };
                 let Some(entry) = r.contents.get(i) else { return div().into_any_element() };
                 let page = r.page.as_ref();
                 let here = page.is_some_and(|p| p.contents == Some(i));
                 let inset = px(12. * (entry.depth as f32 + 1.));
-                let more = r.contents.get(i + 1).is_some_and(|c| c.depth > entry.depth).then(|| {
+                let more = (r.contents.get(i + 1).is_some_and(|c| c.depth > entry.depth) || owns.contains(&i)).then(|| {
                     let open = r.side.unfolded.contains(&i);
                     div().id("fold").role(gpui::Role::Button).aria_label(if open { "Collapse" } else { "Expand" }).flex_none().p_3().m(px(-12.)).cursor_pointer()
-                        .child(ui::turns(("fold", i), icon("Triangle", 8., t.text), if open { 0.25 } else { 0. }, &t))
+                        .child(div().mx(px(-1.5)).child(ui::turns(("fold", i), icon("Triangle", 11., t.text), if open { 0.25 } else { 0. }, &t)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             if let Some(r) = &mut this.reader {
@@ -486,6 +633,63 @@ impl Readest {
             }),
         );
         div().size_full().child(lines.size_full()).child(ui::scroll_bar("contents-bar", Scroll::List(state), ui::Bar::Plain))
+    }
+
+    /// A row of pages in small.
+    fn render_small(&self, depth: usize, pages: Range<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let (t, slim) = (self.theme, self.slim);
+        let r = self.reader.as_ref().expect("an open book");
+        let small = &r.side.small;
+        let Some(of) = small.of else { return div().into_any_element() };
+        let (left, right) = (depth as f32 * 12. + 8., if slim { 16. } else { 8. });
+        let room = small.wide - left - right;
+        let across = small.across as f32;
+        let wide = (room - 4. * (across - 1.)) / across;
+        let blue = theme::hsla(0x3b82f6);
+        let mut row = div().w_full().flex().gap_1().pb_1().pl(px(left)).pr(px(right));
+        for page in pages {
+            let here = page == small.here;
+            let picture = small.pictures.get(&page).cloned();
+            if picture.is_none() {
+                small.sought.borrow_mut().push(page);
+            }
+            let ring = if t.eink { t.text } else { blue };
+            let edge = if t.eink { t.text } else if here { gpui::transparent_black() } else { t.base300 };
+            row = row.child(
+                div().id(("page", page)).role(gpui::Role::Button).aria_label(format!("Page {}", page + 1)).w(px(wide)).flex_none().flex().flex_col().items_center().gap_1().rounded_md().p_1().cursor_pointer()
+                    .when(!slim, |el| el.hover(move |s| s.bg(t.base300.opacity(0.75))))
+                    .child(
+                        // As high as the first page, so that rows keep their height when the pictures come.
+                        div().relative().w_full().h(px((wide - 8.) / of.shape)).rounded_sm().bg(t.base100).border_1().border_color(edge)
+                            .when(here, |el| el.child(div().absolute().inset(px(-3.)).rounded(px(6.)).border_2().border_color(ring)))
+                            .child(div().size_full().rounded_sm().overflow_hidden().children(picture.map(|p| gpui::img(p).size_full().object_fit(gpui::ObjectFit::Contain)))),
+                    )
+                    .child(div().text_xs().line_height(px(16.)).text_color(if here && !t.eink { blue } else { t.faint(0.5) }).child((page + 1).to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Number(page as u64 + 1), cx))),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// Asks for the pages that are still in sight in a while, so that none is painted for those that only pass.
+    fn seek_small(&mut self, cx: &mut Context<Self>) {
+        let Some(r) = &mut self.reader else { return };
+        let small = &mut r.side.small;
+        if small.asks.is_some() || *small.sought.borrow() == small.asked || small.sought.borrow().is_empty() {
+            return;
+        }
+        small.asks = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let _ = this.update(cx, |this, cx| {
+                let folder = cx.global::<crate::windows::Common>().root.join("Cache").join("page-thumbnails");
+                let Some(r) = &mut this.reader else { return };
+                let small = &mut r.side.small;
+                (small.asks, small.asked) = (None, small.sought.borrow().clone());
+                let asked = small.asked.clone();
+                r.ask(Ask::Thumbs(folder.join(&r.book.hash), asked));
+                cx.notify();
+            });
+        }));
     }
 
     /// What was found.
@@ -558,6 +762,24 @@ mod tests {
         assert_eq!(listed(&all, &around(&all, Some(2)), None), [0, 1, 2, 3, 4]);
         assert_eq!(listed(&all, &HashSet::new(), None), [0, 4]);
         assert_eq!(listed(&all, &HashSet::from([0]), Some(&[5, 9, 9, 6, 1, 2])), [4, 0, 3, 1]);
+    }
+
+    /// As Readest's tocTree.test.ts has it.
+    #[test]
+    fn pages_are_under_the_entries_they_belong_to() {
+        let toc = |all: &[(usize, usize)]| all.iter().map(|&(depth, section)| TocItem { label: String::new(), section, fragment: None, depth }).collect::<Vec<_>>();
+        let small = |pages, comic| Small { of: Some(Sheets { pages, shape: 0.75, comic }), across: 3, ..Small::default() };
+        let row = |depth, from, to| Line::Pages { depth, from, to };
+        // A part and its first chapter begin on the same page: the part has it.
+        let all = toc(&[(0, 0), (1, 0), (1, 4), (0, 6)]);
+        let pdf = small(8, false);
+        assert_eq!(pdf.pages(&all), HashMap::from([(0, 0..4), (2, 4..6), (3, 6..8)]));
+        assert_eq!(pdf.lines(&all, &HashSet::from([0, 3]), None), [Line::Entry(0), row(1, 0, 3), row(1, 3, 4), Line::Entry(1), Line::Entry(2), Line::Entry(3), row(1, 6, 8)]);
+        assert_eq!(small(4, false).lines(&[], &HashSet::new(), None), [row(0, 0, 3), row(0, 3, 4)]);
+        // A comic: a page, a folder of two that is closed or open, and another page.
+        let all = toc(&[(0, 0), (0, 1), (1, 1), (1, 2), (0, 3)]);
+        assert_eq!(small(4, true).lines(&all, &HashSet::new(), None), [row(0, 0, 1), Line::Entry(1), row(0, 3, 4)]);
+        assert_eq!(small(4, true).lines(&all, &HashSet::from([1]), None), [row(0, 0, 1), Line::Entry(1), row(1, 1, 3), row(0, 3, 4)]);
         assert_eq!(around(&all[..4], None), HashSet::from([0]));
     }
 }

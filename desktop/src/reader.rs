@@ -83,6 +83,7 @@ pub struct Reader {
     ticks: Arc<Vec<f64>>,
     /// A PDF: pages of a fixed size.
     pub fixed: bool,
+    pub sheets: Option<reader::Sheets>,
     /// It says where the pages of the printed book are.
     pub printed: bool,
     pub languages: Vec<String>,
@@ -260,7 +261,7 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
+            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
             bars: false, hint: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
@@ -462,16 +463,22 @@ impl Readest {
         let turns = self.turns_pages();
         let Some(r) = &mut self.reader else { return };
         match tell {
-            Tell::Opened { contents, fixed, printed, languages } => {
+            Tell::Opened { contents, sheets, printed, languages } => {
                 r.side.sort(self.settings.sorted_t_o_c, &contents, &[]);
-                (r.contents, r.fixed, r.printed, r.languages) = (Arc::new(contents), fixed, printed, languages);
+                (r.contents, r.fixed, r.sheets, r.printed, r.languages) = (Arc::new(contents), sheets.is_some(), sheets, printed, languages);
+            }
+            Tell::Thumb(page, picture) => {
+                for gone in r.side.page_came(page, picture) {
+                    cx.drop_image(gone, Some(window));
+                }
             }
             Tell::Numbers { contents, ticks } => {
                 (r.numbers, r.ticks) = (Arc::new(contents), Arc::new(ticks));
                 r.side.notes.stale();
                 if self.settings.sorted_t_o_c {
                     let (all, numbers) = (r.contents.clone(), r.numbers.clone());
-                    r.side.turned(r.page.as_ref().and_then(|p| p.contents), true, &all, &numbers);
+                    let (at, page) = r.page.as_ref().map_or((None, 1), |p| (p.contents, p.number));
+                    r.side.turned(at, true, page, &all, &numbers);
                 }
             }
             Tell::Picture(p) => self.view_picture(p, window, cx),
@@ -511,7 +518,7 @@ impl Readest {
                 let here = r.page.as_ref().map(|p| (p.contents, p.number));
                 if here != Some((page.contents, page.number)) {
                     let (all, numbers) = (r.contents.clone(), r.numbers.clone());
-                    r.side.turned(page.contents, here.is_none_or(|h| h.0 != page.contents), &all, &numbers);
+                    r.side.turned(page.contents, here.is_none_or(|h| h.0 != page.contents), page.number, &all, &numbers);
                 }
                 if page.jumps > r.page.as_ref().map_or(0, |p| p.jumps) && let Some(from) = page.back {
                     r.way = Some(Way { from, to: page.contents, forward: false, _until: Self::soon(cx) });
@@ -1075,6 +1082,11 @@ impl Readest {
             window.request_animation_frame();
         }
         let shown = if t.eink { if bars { 1. } else { 0. } } else { shown };
+        if self.settings.is_side_bar_visible && let Some(r) = &mut self.reader {
+            let width = if self.slim { f32::from(self.room.width) } else { Self::panel_width(&self.settings.side_bar_width, window) };
+            let (all, numbers, at) = (r.contents.clone(), r.numbers.clone(), r.page.as_ref().and_then(|p| p.contents));
+            r.side.show_pages(r.sheets.filter(|_| self.settings.show_t_o_c_thumbnails), width, at, &all, &numbers);
+        }
         let card = self.render_card(shown, window, cx).filter(|_| !drawing);
         let auto = self.render_auto(!bars, window, cx);
         let turn = self.render_turn(window, cx);

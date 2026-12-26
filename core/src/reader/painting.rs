@@ -20,6 +20,7 @@ enum Job {
     Paint { key: At, made: u32, screen: f32, what: What },
     LayOut { book: Arc<Book>, chapter: usize, made: u32, style: Box<PageStyle>, fonts: FontContext },
     Contents(Arc<Book>),
+    Thumb(usize, PathBuf),
     /// To take apart a long one takes milliseconds, too.
     Forget(Vec<Section>),
 }
@@ -31,6 +32,7 @@ enum Done<P> {
     Chapter(usize, u32, Option<Box<Section>>),
     /// Where the entries of the contents are.
     Contents(Vec<(usize, f64)>),
+    Thumb(usize, P),
 }
 
 pub(super) struct Painting<P> {
@@ -45,6 +47,8 @@ pub(super) struct Painting<P> {
     broken: Vec<usize>,
     /// The contents' entries are being found.
     finding: bool,
+    /// A small picture is being made.
+    pub thumbs: bool,
     /// Counts the looks: a page painted by the last one is of no use.
     made: u32,
     /// A page that shows is still to come.
@@ -90,6 +94,11 @@ impl<P: Clone + Send + 'static> Painting<P> {
                         let section = std::panic::catch_unwind(std::panic::AssertUnwindSafe(lay_out));
                         Done::Chapter(chapter, made, section.ok().and_then(|s| s.ok()))
                     }
+                    Job::Thumb(page, file) => {
+                        let make = || super::thumbs::make(painter.as_mut().expect("a PDF"), pdf.expect("a PDF"), page, &file);
+                        let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make));
+                        Done::Thumb(page, picture(image.unwrap_or(Image { width: 1, height: 1, opaque: true, pixels: vec![255; 4] })))
+                    }
                     Job::Contents(book) => Done::Contents(book.parts_of_contents()),
                     Job::Forget(sections) => {
                         drop(sections);
@@ -105,14 +114,18 @@ impl<P: Clone + Send + 'static> Painting<P> {
             // Layout recurses through a page's elements; some books nest them deep.
             thread::Builder::new().name("pages".into()).stack_size(32 << 20).spawn_scoped(scope, run.clone()).expect("a thread for the pages");
         }
-        Self { jobs, done, busy: Vec::new(), laying: None, broken: Vec::new(), finding: false, made: 0, missing: false, passes: false }
+        Self { jobs, done, busy: Vec::new(), laying: None, broken: Vec::new(), finding: false, thumbs: false, made: 0, missing: false, passes: false }
     }
 }
 
 impl<P> Painting<P> {
     /// Something is still to come from there.
     pub fn works(&self) -> bool {
-        !self.busy.is_empty() || self.laying.is_some() || self.finding
+        !self.busy.is_empty() || self.laying.is_some() || self.finding || self.thumbs
+    }
+
+    pub fn make_thumb(&mut self, page: usize, file: PathBuf) {
+        self.thumbs = self.jobs.send(Job::Thumb(page, file)).is_ok();
     }
 
     pub fn find_contents(&mut self, book: &Arc<Book>) {
@@ -201,7 +214,7 @@ impl<P: Clone> Reader<'_, P> {
             (true, Err(e)) => return Err(e.to_string()),
             (false, Err(e)) => {
                 if e == mpsc::TryRecvError::Disconnected {
-                    (painting.busy, painting.laying, painting.finding) = (Vec::new(), None, false);
+                    (painting.busy, painting.laying, painting.finding, painting.thumbs) = (Vec::new(), None, false, false);
                 }
                 return Ok(false);
             }
@@ -220,6 +233,10 @@ impl<P: Clone> Reader<'_, P> {
                     Some(section) => drop(self.sections.entry(chapter).or_insert(*section)),
                     None => painting.broken.push(chapter),
                 }
+            }
+            Done::Thumb(page, picture) => {
+                painting.thumbs = false;
+                (self.tell)(Tell::Thumb(page, picture));
             }
             Done::Contents(parts) => {
                 painting.finding = false;

@@ -67,12 +67,11 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## Not there yet
 
-- Android: a few dialogs that are still laid out for a desktop
 - Vocabulary, translating a whole book in place, the quote card, Word Lens, Chinese conversion
 - Watched folders, feeds, and books from the web
 - Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
 - Other languages for the app itself
-- Voices without a connection
+- Voices without a connection, Vim's keys to find something on a page
 - Vertical and right-to-left books open, but are laid out wrong. Small kana stand beside their kanji, and tables wider than the page are cut off.
 
 ## For developers
