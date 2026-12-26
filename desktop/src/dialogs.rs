@@ -57,6 +57,12 @@ pub enum Dialog {
     /// Notes on their way out of the book, and in.
     Export(Box<crate::passing::Exporting>),
     Import,
+    /// A folder to import books from.
+    Folder(Box<crate::folders::Importing>),
+    /// A passage as a picture.
+    Quote(Box<crate::quote::Quoting>),
+    /// A text to make a book of.
+    Paste(crate::folders::Pasting),
     Share(Box<crate::share::Sharing>),
     SyncInfo(Option<Box<crate::share::Naming>>),
     /// Settings and actions to search in.
@@ -220,6 +226,9 @@ impl Readest {
             Dialog::Share(s) => self.render_share(s, cx),
             Dialog::SyncInfo(n) => self.render_sync_info(n.as_deref(), cx)?,
             Dialog::Import => self.render_import(cx),
+            Dialog::Folder(i) => self.render_folder(i, cx),
+            Dialog::Paste(p) => self.render_paste(p, cx),
+            Dialog::Quote(q) => self.render_quote(q, window, cx),
             Dialog::Catalogs => self.render_catalogs(cx),
             Dialog::Catalog => self.render_catalog_form(cx)?,
             Dialog::Shortcuts => self.render_shortcuts(cx),

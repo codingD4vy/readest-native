@@ -46,7 +46,11 @@ impl Flights {
         self.covered = covered;
         if self.rests || motion::still() || !self.seen.values().any(|s| just(s.when)) {
             self.changed = None;
-        } else if was != rows {
+            // While one shelf fades into another both are drawn: neither is the other in a new order, nor is the one that stays.
+            if self.rests {
+                self.rows = 0;
+            }
+        } else if was != rows && was != 0 {
             self.changed = Some(Moment::now());
             // On the window each is still where it was.
             self.seen.values_mut().for_each(|s| s.y.shift(down));
@@ -260,6 +264,19 @@ mod tests {
             f.begin(2, 0., false);
             f.row(&a, at(100., 0.), 0.);
         }
-        assert_eq!((f.row(&a, at(100., 0.), 0.), f.leaves(&b)), ((Motion { around: at(100., 0.).center(), ..Default::default() }, false), None));
+        let rests = (Motion { around: at(100., 0.).center(), ..Default::default() }, false);
+        assert_eq!((f.row(&a, at(100., 0.), 0.), f.leaves(&b)), (rests, None));
+        // Into a group: both shelves are there for a while, one of them scrolled far down, and nothing moves when only one is left.
+        for resting in [true, true, false, false] {
+            tick();
+            f.rests = resting;
+            f.begin(3, 0., false);
+            assert_eq!(f.row(&a, at(100., 0.), 0.), rests);
+            if resting {
+                f.begin(2, -900., false);
+                f.row(&b, at(0., -400.), -900.);
+            }
+            assert!(f.leaves(&b).is_none());
+        }
     }
 }

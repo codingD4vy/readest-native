@@ -136,6 +136,8 @@ pub struct Reader {
     near: bool,
     pub bars: bool,
     hint: Option<(SharedString, Task<()>)>,
+    /// Why the last paragraphs couldn't be translated: that is said once.
+    pub untranslated: Option<String>,
     /// What the last click did, which a second one right after takes back.
     did: Option<Did>,
     /// Until the pointer goes away, for lying still.
@@ -271,7 +273,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
+            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -282,6 +284,15 @@ impl Reader {
     }
 
     /// Whether there is more of the page than the window shows, for a hand to drag into view.
+    /// A link to what is selected or marked, for the app, or to Readest's site.
+    pub fn link(&self, web: bool) -> Option<String> {
+        use readest_core::{library::Note, readwise};
+        let known = self.shown().and_then(|h| self.notes.iter().find(|n| n.id == h.id)).cloned();
+        let selected = || self.selection.as_ref().map(|s| self.notes.iter().find(|n| !n.cfi.is_empty() && n.cfi == s.cfi).cloned().unwrap_or_else(|| Note::new("annotation", s.cfi.clone(), s.text.clone())));
+        let note = known.or_else(selected)?;
+        Some(if web { readwise::link(&self.book.hash, &note) } else { readwise::app_link(&self.book.hash, &note) })
+    }
+
     /// Text is being selected.
     pub fn selects(&self) -> bool {
         self.press.is_some_and(|p| p.1) || self.stretch.is_some()
@@ -400,6 +411,10 @@ impl Readest {
         if let Some(r) = &self.reader {
             settings.proofread_rules = r.rules.clone();
         }
+        // The book's thread is told the language itself, and only to translate what can be.
+        let to = self.translates_to();
+        settings.translation_enabled &= to.is_some();
+        settings.translation_target_lang = to.unwrap_or_default();
         if settings.tts_player_style == "minimal" && self.listens().is_some() {
             // That card stays, so the text keeps clear of it.
             settings.margin_bottom_px = if settings.show_footer { settings.margin_bottom_px.max(16.) } else { 16. } + 56.;
@@ -599,6 +614,7 @@ impl Readest {
             Tell::Ink(None) => self.toggle_drawing(cx),
             Tell::Under(under) => r.under = under,
             Tell::Web(url) => self.dialog = Some(Dialog::Web(url)),
+            Tell::Untranslated(texts) => self.translate_page(texts, cx),
             Tell::Notes(notes) => {
                 r.notes = Arc::new(notes);
                 r.side.noted();
@@ -721,6 +737,11 @@ impl Readest {
                 r.ask(Ask::Aloud(Aloud::Mark { paragraph: id == "onTTSHighlightParagraph", style, color }));
             }
             "onToggleAutoScroll" => self.toggle_auto(),
+            "onToggleEmbeddedTranslation" => self.set(|s| s.hide_embedded_translation = !s.hide_embedded_translation),
+            "onIncreaseTranslationOpacity" | "onDecreaseTranslationOpacity" => {
+                let by = if id == "onIncreaseTranslationOpacity" { 0.1 } else { -0.1 };
+                self.set(|s| s.translation_opacity = ((s.translation_opacity + by).clamp(0.1, 1.) * 100.).round() / 100.);
+            }
             "onToggleToolbar" => r.bars = !r.bars,
             "onHighlightSelection" if some => self.highlight("highlight", cx),
             "onUnderlineSelection" if some => self.highlight("underline", cx),
@@ -796,10 +817,8 @@ impl Readest {
     /// Copies a link to what is selected, which opens it in Readest.
     pub fn copy_link(&mut self, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
-        let known = r.shown().and_then(|h| r.notes.iter().find(|n| n.id == h.id)).cloned();
-        let selected = r.selection.as_ref().map(|s| r.notes.iter().find(|n| !n.cfi.is_empty() && n.cfi == s.cfi).cloned().unwrap_or_else(|| readest_core::library::Note::new("annotation", s.cfi.clone(), s.text.clone())));
-        let Some(note) = known.or(selected) else { return };
-        cx.write_to_clipboard(ClipboardItem::new_string(readest_core::readwise::app_link(&r.book.hash, &note)));
+        let Some(link) = r.link(false) else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(link));
         r.close_popups();
         self.say("Copied to clipboard", false, cx);
     }
@@ -1584,6 +1603,7 @@ impl Readest {
                     .flex()
                     .items_center()
                     .gap_4()
+                    .children(self.translate_button(cx))
                     .child(act("RiQuillPenLine", 18., "Notebook").on_click(cx.listener(|this, _, _, cx| this.toggle_notebook(cx))))
                     .child(
                         div()

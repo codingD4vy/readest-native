@@ -35,7 +35,7 @@ icons! {
     "MdDeleteOutline" "MdDragIndicator" "MdEdit" "MdError" "MdExpandLess" "MdExpandMore" "MdFavorite"
     "MdFavoriteBorder" "MdFilterList" "MdFormatBold" "MdFormatListBulleted" "MdFormatUnderlined" "MdHeadphones"
     "MdHistory" "MdInfo" "MdInfoOutline" "MdKeyboardArrowLeft" "MdKeyboardArrowRight" "MdKeyboardDoubleArrowLeft"
-    "MdKeyboardDoubleArrowRight" "MdLabelOff" "MdLabelOutline" "MdLanguage" "MdLibraryBooks" "MdLock" "MdLockOpen"
+    "MdKeyboardDoubleArrowRight" "MdLabelOff" "MdLabelOutline" "MdContentPaste" "MdFolderOpen" "MdLanguage" "MdLibraryBooks" "MdLock" "MdLockOpen"
     "MdManageSearch" "MdMenu" "MdMenuBook" "MdNewLabel" "MdNightlightRound" "MdOpenInNew" "MdOutlineArrowOutward"
     "MdOutlineAutoMode" "MdOutlineCancel" "MdOutlineCheck" "MdOutlineCloudDownload" "MdOutlineCloudUpload"
     "MdOutlineDarkMode" "MdOutlineDelete" "MdOutlineDragIndicator" "MdOutlineEdit" "MdOutlineHeadphones"

@@ -21,6 +21,7 @@ mod drawing;
 mod field;
 mod find;
 mod flights;
+mod folders;
 mod groups;
 mod handles;
 mod integrations;
@@ -40,6 +41,7 @@ mod page;
 mod palette;
 mod passing;
 mod proofread;
+mod quote;
 mod reader;
 mod ruler;
 mod settings;
@@ -208,6 +210,7 @@ pub struct Readest {
     pub sub: Option<settings::Sub>,
     awake: Option<status::Awake>,
     pub fonts: Option<settings::FontList>,
+    pub watch: folders::Watch,
     /// The interface has the fonts there are to choose from.
     pub faces: bool,
     /// The pictures under pages and the shelf, as they are over each color.
@@ -295,6 +298,9 @@ impl Readest {
             let active = window.is_window_active();
             if active {
                 material::look_around();
+                if this.reader.is_none() {
+                    this.look_in_folders(window, cx);
+                }
                 this.sync.ask(this.reader.as_ref().map_or(Do::Library, |r| Do::Book(r.book.hash.clone())));
             }
             this.links_active(active, cx);
@@ -340,6 +346,7 @@ impl Readest {
             awake: None,
             fonts: None,
             faces: false,
+            watch: Default::default(),
             textures: Default::default(),
             of_shelf: (true, true),
             label: None,
@@ -506,6 +513,13 @@ impl Readest {
 
     /// Copies books in, off this thread; then opens the last of them, if asked.
     pub fn add(&mut self, files: Vec<PathBuf>, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.shelf.folder();
+        let found = |path| readest_core::folders::Found { path, group: folder.clone().map(Some), in_place: false };
+        self.add_found(files.into_iter().map(found).collect(), open, false, window, cx);
+    }
+
+    /// The same for files that say themselves which group they go in. `quiet`: nobody asked, so what fails isn't said.
+    pub fn add_found(&mut self, files: Vec<readest_core::folders::Found>, open: bool, quiet: bool, window: &mut Window, cx: &mut Context<Self>) {
         if files.is_empty() {
             return;
         }
@@ -513,22 +527,21 @@ impl Readest {
         // Only opened files come with `open`; they stay out of the library unless the reader wants them in.
         let passing = open && !self.settings.auto_import_books_on_open;
         let dir = lock(&self.library).dir().to_owned();
-        let folder = self.shelf.folder();
         let (sender, mut added) = mpsc::unbounded();
         cx.background_spawn(async move {
             for file in files {
-                let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let _ = sender.unbounded_send(library::copy_in(&dir, &file).map_err(|e| (name, e)));
+                let _ = sender.unbounded_send((library::take_in(&dir, &file.path, file.in_place), file.group, file.path.clone()));
+                readest_core::folders::forget(&file.path);
                 // What a phone gives is a copy, made for this.
-                if cfg!(target_os = "android") {
-                    let _ = std::fs::remove_file(&file);
+                if cfg!(target_os = "android") && !file.in_place {
+                    let _ = std::fs::remove_file(&file.path);
                 }
             }
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
             let (mut last, mut count, mut failed) = (None, 0, Vec::new());
-            while let Some(book) = added.next().await {
+            while let Some((book, group, path)) = added.next().await {
                 let _ = this.update(cx, |this, cx| {
                     this.adding -= 1;
                     match book {
@@ -538,8 +551,8 @@ impl Readest {
                             {
                                 let mut library = lock(&this.library);
                                 if passing { library.add_passing(book) } else { left = library.add(book) }
-                                if folder.is_some() {
-                                    library.set_group(std::slice::from_ref(&hash), folder.as_deref());
+                                if let Some(group) = &group {
+                                    library.set_group(std::slice::from_ref(&hash), group.as_deref());
                                 }
                             }
                             this.shelf.changed(&this.library);
@@ -552,7 +565,8 @@ impl Readest {
                             }
                             (last, count) = (Some(hash), count + 1);
                         }
-                        Err(e) => failed.push(e),
+                        Err(_) if quiet => drop(this.watch.failed.insert(path)),
+                        Err(e) => failed.push((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), e)),
                     }
                     cx.notify();
                 });
@@ -582,8 +596,10 @@ impl Readest {
             // The phone says what was in it.
             return drop(device::ask("folder", &readest_core::formats::ENDINGS.join(" ")));
         }
-        let prompt = Some(if folder { "Import folder" } else { "Import books" }.into());
-        let chosen = cx.prompt_for_paths(PathPromptOptions { files: !folder, directories: folder, multiple: !folder, prompt });
+        if folder {
+            return self.choose_folder(cx);
+        }
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import books".into()) });
         cx.spawn_in(window, async move |this, cx| {
             let result = chosen.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
@@ -937,10 +953,14 @@ impl Readest {
                 this.shelf.trade(was);
             }
         };
-        trade(self);
-        let old = render(self);
-        trade(self);
+        let old = (pass.drawn.replace(self.room) != Some(self.room)).then(|| {
+            trade(self);
+            let old = render(self);
+            trade(self);
+            old
+        });
         window.request_animation_frame();
+        let old = ui::kept("as it was", old);
         let place = |screen| div().absolute().inset_0().child(screen);
         if let Some(grows) = &pass.grows {
             let screen = div().size_full().relative().child(place(old).id("was")).child(place(new).occlude()).child(self.growing_cover(grows));

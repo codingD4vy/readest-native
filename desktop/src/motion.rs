@@ -64,13 +64,15 @@ pub struct Pass {
     pub plays: bool,
     /// The book comes out of its cover.
     pub grows: Option<crate::flights::Grows>,
+    /// What was there is drawn, for a window of this size: nothing in it changes, so it is only painted again from then on.
+    pub drawn: Option<gpui::Size<Pixels>>,
     /// From the first frame on, so that none of it is missed.
     begun: Option<Moment>,
 }
 
 impl Pass {
     pub fn new(book: Option<Reader>) -> Self {
-        Self { book, shelf: None, plays: false, grows: None, begun: None }
+        Self { book, shelf: None, plays: false, grows: None, drawn: None, begun: None }
     }
 
     /// Into a book, out of its cover if that is seen.

@@ -63,6 +63,10 @@ Behavior|Always Show Status Bar|Device|status,bar,system,clock,battery,fullscree
 Behavior|Keep Screen Awake|Device|screen,wake,lock,awake,sleep,display
 Behavior|Auto-hide Cursor|Device|cursor,mouse,pointer,hide,autohide,idle
 Behavior|Reverse Mouse Wheel|Device|mouse,wheel,scroll,reverse,invert,direction,page
+Language|Enable Translation|Translation|translation,translate,enable,language
+Language|Translation Service|Translation|translation,provider,google,deepl,service
+Language|Translate To|Translation|target,language,translation,destination
+Language|TTS Text|Translation|tts,text,translation,speech,read
 TTS|TTS Highlighting|Highlight|tts,highlight,style,speech,read,aloud
 TTS|Hide Text Ahead of Highlight|Highlight|tts,hide,text,ahead,reveal
 TTS|Voice Library|TTS|tts,voice,preview,default,language,gender,read aloud

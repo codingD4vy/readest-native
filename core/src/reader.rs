@@ -40,6 +40,7 @@ mod painting;
 mod spread;
 mod thumbs;
 mod timed;
+mod translated;
 pub use alone::{Alone, Flash, Flashes, From as FlashFrom};
 pub use aloud::{Aloud, Heard, Timer, Voicing};
 pub use ink::{NARROWEST, Picked, Unfolded, Width};
@@ -158,6 +159,8 @@ pub enum Ask {
     SyncedFraction(f64),
     /// Notes came from the cloud.
     NotesChanged,
+    /// These paragraphs were translated, which `bilingual` knows of by now; or not, as that failed.
+    Translated(Vec<String>, bool),
 }
 
 pub use thumbs::Sheets;
@@ -225,6 +228,8 @@ pub enum Tell<P> {
     /// The pointer came to be on something else.
     Under(Under),
     Web(String),
+    /// Paragraphs to be translated.
+    Untranslated(Vec<String>),
     /// All there are, for the lists of them.
     Notes(Vec<Note>),
     /// What is heard now is here on the page; and what is hidden until then, whether as a picture.
@@ -556,6 +561,7 @@ struct Reader<'a, P> {
     /// The sentence where flashing words was ended.
     ended: Option<Part>,
     over_page: Option<note::Over<P>>,
+    beside: translated::Beside,
     under: Under,
     shown: Vec<Shown>,
     ink: ink::Drawing,
@@ -585,7 +591,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
+            run: None, moving: false, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), beside: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -616,8 +622,14 @@ impl<'a, P: Clone> Reader<'a, P> {
             if queue.is_empty() && matches!(self.collect(false), Ok(true)) && self.painting.missing && let Err(e) = self.pass() {
                 (self.tell)(Tell::Failed(e));
             }
+            if let Err(e) = self.renew_chapters() {
+                (self.tell)(Tell::Failed(e));
+            }
             let Some(ask) = queue.pop_front() else {
                 // Nothing to do: save, then get ready what is next, one thing at a time; then wait.
+                if let Err(e) = self.want_translations() {
+                    (self.tell)(Tell::Failed(e));
+                }
                 let changes = shaped.map(|at| SHAPED.saturating_sub(at.elapsed())).filter(|left| !left.is_zero());
                 if !self.save() && (changes.is_some() || !self.paint_ahead() && !self.order_thumb() && !self.number_contents()) {
                     // A strip that lies still for a moment: this is the place to come back to.
@@ -667,6 +679,10 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn answer(&mut self, ask: Ask) -> Result<()> {
         if let Ask::Point(x, y) = ask {
             return self.point(x, y);
+        }
+        if let Ask::Translated(texts, done) = &ask {
+            self.translated(texts, *done);
+            return Ok(());
         }
         let run = match &ask {
             Ask::Fraction(_) => Some(Run::Slider),
@@ -861,7 +877,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Deselect => self.select(None),
             Ask::Tap(x, y) if self.over_page.is_some() => self.tap_note(x, y),
             Ask::Tap(x, y) => self.tap(x, y),
-            Ask::Point(..) => Ok(()),
+            Ask::Point(..) | Ask::Translated(..) => Ok(()),
             Ask::CloseNote => self.close_note(),
             Ask::ScrollTo(to) => match self.scrolled()? {
                 Some((at, _)) => self.answer(if self.sideways() { Ask::Scroll(if self.rtl() { at - to } else { to - at }, 0.0) } else { Ask::Scroll(0.0, to - at) }),
@@ -948,7 +964,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 // What its pictures are drawn with is in no sheet.
                 let colors = (style.paper, style.ink, s.invert_img_color_in_dark, s.override_color, s.transparent_image_background, s.remove_blank_lines, &s.ignore_publisher_fonts);
                 let rules: Vec<_> = s.proofread_rules.iter().filter(|r| r.enabled && !r.only_for_tts).collect();
-                (format!("{g:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size), String::new())
+                let beside = s.translation_enabled.then_some(&s.translation_target_lang);
+                (format!("{g:?} {beside:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size), String::new())
             }
             Doc::Pdf { .. } => (
                 format!(
@@ -980,9 +997,10 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.screens = Default::default();
         self.numbered = false;
         self.forget_chapters(|_| false);
+        self.beside = Default::default();
         (self.spoken, self.heard_to) = (None, None);
         if let Some(r) = &mut self.aloud {
-            r.stale = true;
+            (r.stale, r.follows) = (true, true);
         }
         self.untie_ink();
         self.paint_anew();

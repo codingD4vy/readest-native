@@ -2,7 +2,7 @@
 
 **Unofficial.** This is not made or supported by the makers of [Readest](https://github.com/readest/readest), so please don't take its bugs to them. It is early: keep a backup of a library you care about.
 
-Readest without a browser, in Rust: its library, reader, settings and sync, for EPUB, PDF, MOBI, AZW3, FB2, CBZ, TXT and Markdown, with shelves, custom themes, drawing on pages, dictionaries, a vocabulary, translation, statistics and Read Aloud. The apps are drawn by GPUI. Pages of EPUBs are laid out by Blitz and painted by vello_cpu, pages of PDFs are painted by hayro. No webview, no JavaScript. The screens, words, icons and colors follow Readest's nightly (`c22a4fe3`).
+Readest without a browser, in Rust: its library, reader, settings and sync, for EPUB, PDF, MOBI, AZW3, FB2, CBZ, TXT and Markdown, with shelves, custom themes, drawing on pages, dictionaries, a vocabulary, translation of a passage or of the whole book in place, quote cards, watched folders, statistics and Read Aloud. The apps are drawn by GPUI. Pages of EPUBs are laid out by Blitz and painted by vello_cpu, pages of PDFs are painted by hayro. No webview, no JavaScript. The screens, words, icons and colors follow Readest's nightly (`c22a4fe3`).
 
 | | |
 | --- | --- |
@@ -59,7 +59,15 @@ Sign in from the menu at the top right: with a code in the browser (the way Read
 
 ## Read Aloud
 
-The voices are Readest's online ones, asked for through its own server, so they need a sign-in and a connection.
+The voices are Readest's online ones, asked for through its own server, so they need a sign-in and a connection. On Android the voices of the phone are there, too, and need neither.
+
+## Translation
+
+The button in a book's header puts a translation under each paragraph, or in its place. It is DeepL's, asked for through Readest's own server, so it needs a sign-in. What was translated is kept in the library's folder (`Cache/translations`) and is not asked for again. Its font, size, color and strength are in Settings, Language, and Read Aloud can read the book, the translation or both.
+
+## Folders
+
+**From Folder** takes in the books of a folder, by format and size, with its folders as groups if you want. They can be read where they are, without a copy: then deleting a book from the library leaves its file alone. Folders can be watched for new books, which are looked for when the app starts and when it comes back to the front.
 
 ## Mods
 
@@ -79,11 +87,11 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## Not there yet
 
-- Translating a whole book in place, the quote card, Word Lens, Chinese conversion
-- Watched folders, feeds, and books from the web
+- Word Lens, Chinese conversion
+- Feeds, and books from the web
 - Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
 - Other languages for the app itself
-- Voices without a connection, Vim's keys to find something on a page
+- Voices without a connection on computers, Vim's keys to find something on a page
 - Vertical and right-to-left books open, but are laid out wrong. Small kana stand beside their kanji, and tables wider than the page are cut off.
 
 ## For developers

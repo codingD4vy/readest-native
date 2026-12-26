@@ -26,7 +26,7 @@ const fn action(id: &'static str, keys: &'static [&'static str], label: &'static
 const SECTIONS: [&str; 7] = ["General", "Navigation", "Text to Speech", "Selection", "Zoom", "Window", "Notes"];
 
 /// In the order they are asked: the first that has something to do does it.
-pub const ACTIONS: [Action; 55] = [
+pub const ACTIONS: [Action; 58] = [
     action("onSwitchSideBar", &["ctrl+Tab", "alt+Tab"], "Switch Sidebar Tab", "General"),
     action("onToggleSideBar", &["s"], "Toggle Sidebar", "General"),
     action("onOpenTableOfContents", &[], "Toggle Table of Contents", "General"),
@@ -46,6 +46,9 @@ pub const ACTIONS: [Action; 55] = [
     action("onToggleParagraphMode", &["shift+p"], "Toggle Paragraph Mode", "General"),
     action("onToggleAutoScroll", &["shift+a"], "Toggle Auto Scroll", "General"),
     action("onStartRSVP", &["shift+v"], "Speed Reading Mode", "General"),
+    action("onToggleEmbeddedTranslation", &["shift+t"], "Show / Hide Embedded Translation", "General"),
+    action("onIncreaseTranslationOpacity", &["alt+shift+ArrowUp"], "Increase Translation Opacity", "General"),
+    action("onDecreaseTranslationOpacity", &["alt+shift+ArrowDown"], "Decrease Translation Opacity", "General"),
     action("onToggleToolbar", &["Enter"], "Toggle Toolbar", "General"),
     action("onHighlightSelection", &["ctrl+h"], "Highlight Selection", "Selection"),
     action("onUnderlineSelection", &["ctrl+u"], "Underline Selection", "Selection"),

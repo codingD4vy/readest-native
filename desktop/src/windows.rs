@@ -42,6 +42,7 @@ pub fn begin(library: Library, root: PathBuf, files: Vec<PathBuf>, first: Option
     let library = library.shared();
     let (sender, mut news) = mpsc::unbounded();
     let sync = Rc::new(Sync::start(library.clone(), move |n| drop(sender.unbounded_send(n)))?);
+    readest_core::bilingual::keep_in(root.join("Cache").join("translations"));
     cx.set_global(Common { library, sync, root, locked, places });
     cx.spawn(async move |cx| {
         while let Some(news) = news.next().await {

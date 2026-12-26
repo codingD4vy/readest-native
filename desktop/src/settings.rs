@@ -94,7 +94,9 @@ impl Tab {
             Tab::Behavior => back!(scrolled no_continuous_scroll scrolling_overlap hide_scrollbar disable_click fullscreen_click_area swap_click_area
                 disable_swipe disable_pull_down_to_bookmark disable_double_click show_pagination_buttons stable_page_numbers enable_annotation_quick_actions show_instant_draw_button copy_to_notebook copy_with_citation
                 is_eink),
-            Tab::Language | Tab::Integrations => {}
+            Tab::Language => back!(translation_enabled translation_provider translation_target_lang show_translate_source tts_read_aloud_text translation_font
+                translation_font_style translation_font_size translation_color translation_opacity hide_embedded_translation),
+            Tab::Integrations => {}
             Tab::Voice => back!(tts_player_style tts_media_metadata tts_hide_text_ahead tts_highlight_granularity tts_highlight_style tts_highlight_color),
             Tab::Custom => back!(user_stylesheet),
             // Those aren't of these settings.

@@ -1432,6 +1432,48 @@ impl Element for Aside {
     }
 }
 
+/// Something that fills its place, drawn once: while there is no `child` its last picture is painted again.
+pub struct Kept(&'static str, Option<AnyElement>);
+
+pub fn kept(id: &'static str, child: Option<AnyElement>) -> AnyElement {
+    Kept(id, child).into_any_element()
+}
+
+impl Element for Kept {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.0.into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let id = match &mut self.1 {
+            Some(child) => child.request_layout(window, cx),
+            None => window.request_layout(gpui::Style { size: size(gpui::relative(1.).into(), gpui::relative(1.).into()), ..Default::default() }, [], cx),
+        };
+        (id, ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        if let Some(child) = &mut self.1 {
+            child.prepaint(window, cx);
+        }
+    }
+
+    fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        let Some(id) = id else { return };
+        match &mut self.1 {
+            Some(child) => window.with_leave(id, gpui::Motion::default(), Rc::new(|| None), |window| child.paint(window, cx)),
+            None => drop(window.paint_again(id)),
+        }
+    }
+}
+
 /// Of a row of tabs: where it begins, and where the one picked is. What is behind that one glides from one to the next,
 /// and so do the tabs themselves when one gets longer.
 #[derive(Clone, Default)]

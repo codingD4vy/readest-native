@@ -7,11 +7,12 @@ use crate::{
     field::Field,
     lookup::Editing,
     theme,
-    ui::{self, Fades, card, heading, icon},
+    ui::{self, Fades, Raised, card, heading, icon},
 };
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Role, Stateful, Window, div, prelude::*, px};
 use readest_core::{
     dictionary::{self, Imported, WebSearch},
+    translate,
     library::{lock, now},
 };
 
@@ -49,6 +50,47 @@ impl Readest {
         div()
             .child(heading("Dictionaries", &t).mt_0())
             .child(card([self.leads("Manage Dictionaries", "", cx, Sub::Dictionaries(Editing::No))], &t))
+            .children(self.translation_cards(cx))
+    }
+
+    /// The book beside its translation, and how that looks.
+    fn translation_cards(&self, cx: &mut Context<Self>) -> [Div; 4] {
+        let (t, s) = (self.theme, &self.settings);
+        let (on, can) = (s.translation_enabled, self.translates_to().is_some());
+        let note = if self.reader.is_some() && !can { "Not available for this book." } else { "" };
+        let mut langs: Vec<(gpui::SharedString, gpui::SharedString)> = translate::LANGS.iter().map(|l| (l.0.into(), l.1.into())).collect();
+        langs.sort_by_key(|l| l.1.to_lowercase());
+        langs.dedup();
+        langs.splice(0..0, [("".into(), "System Language".into()), ("book".into(), "Book Language".into())]);
+        let translation = [
+            self.toggle_noted(can || on, "Enable Translation", note, on, cx, |s, on| s.translation_enabled = on),
+            self.toggle("Show Source Text", s.show_translate_source, cx, |s, on| s.show_translate_source = on),
+            self.choice("TTS Text", &s.tts_read_aloud_text, options([("both", "Source and Translated"), ("translated", "Translated Only"), ("source", "Source Only")]), cx, |s, v| s.tts_read_aloud_text = v),
+            self.choice("Translation Service", "deepl", options([("deepl", "DeepL")]), cx, |s, v| s.translation_provider = v),
+            self.choice("Translate To", &s.translation_target_lang, langs, cx, |s, v| s.translation_target_lang = v),
+        ];
+        let color = theme::read(&s.translation_color);
+        let plain = color.is_some().then(|| {
+            div().id("no translation color").role(Role::Button).aria_label("Default").h_6().px_2().flex().items_center().rounded_md().text_xs().font_weight(FontWeight::SEMIBOLD).cursor_pointer().lined(&t)
+                .hover(move |s| s.bg(t.base200)).fades(t).child("Default")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set(|s| s.translation_color.clear());
+                    cx.notify();
+                }))
+        });
+        let swatch = self.color_adder("translation color", "Text Color", color.unwrap_or(0x808080), cx, |this, color, _| this.set(|s| s.translation_color = crate::color::hex(color)));
+        let opacity = div().flex().items_center().gap_2()
+            .child(div().w(px(128.)).h_6().child(self.slider("translation opacity", (s.translation_opacity - 0.1) / 0.9, 1. / 9., cx, |this, to| this.set(|s| s.translation_opacity = ((to * 0.9 + 0.1) * 10.).round() / 10.))))
+            .child(div().w_10().flex().justify_end().text_sm().text_color(t.faint(0.7)).child(format!("{:.0}%", s.translation_opacity * 100.)));
+        let looks = [
+            self.choice("Font", &s.translation_font, options([("", "Default"), ("serif", "Serif Font"), ("sans-serif", "Sans-Serif Font"), ("monospace", "Monospace Font")]), cx, |s, v| s.translation_font = v),
+            self.choice("Font Style", &s.translation_font_style, options([("normal", "Normal"), ("italic", "Italic"), ("bold", "Bold"), ("bold-italic", "Bold Italic")]), cx, |s, v| s.translation_font_style = v),
+            self.choice("Font Size", &s.translation_font_size.to_string(), options([("0.85", "Small"), ("1", "Default"), ("1.15", "Large"), ("1.3", "Extra Large")]), cx, |s, v| s.translation_font_size = v.parse().unwrap_or(1.)),
+            ui::noted("Text Color", if s.translation_color.is_empty() { "Default".to_owned() } else { s.translation_color.clone() }, div().flex().items_center().gap_2().children(plain).child(swatch), &t),
+            ui::row("Opacity", opacity),
+            self.toggle_noted(true, "Hide Embedded Translation", "Translations in bilingual EPUBs", s.hide_embedded_translation, cx, |s, on| s.hide_embedded_translation = on),
+        ];
+        [heading("Translation", &t), card(translation, &t), heading("Translated Text", &t), card(looks, &t)]
     }
 
     fn dictionary_lines(&self) -> Vec<Line> {

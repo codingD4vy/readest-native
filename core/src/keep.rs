@@ -27,7 +27,7 @@ pub type Told<'a> = &'a mut dyn FnMut(usize, usize, &str);
 /// Where Readest keeps those of its settings that are neither a view's nor the system's.
 const READ: &[&str] = &[
     "sideBarWidth", "isSideBarPinned", "notebookWidth", "isNotebookPinned", "notebookActiveTab", "highlightStyle", "highlightStyles", "customHighlightColors", "userHighlightColors", "defaultHighlightLabels",
-    "customTtsHighlightColors", "handwritingColor", "handwritingWidth", "handwritingTool", "handwritingMarkerColor", "handwritingMarkerWidth", "handwritingToolsPlaces",
+    "customTtsHighlightColors", "handwritingColor", "handwritingWidth", "handwritingTool", "handwritingMarkerColor", "handwritingMarkerWidth", "handwritingToolsPlaces", "translateTargetLang",
 ];
 /// A view's there, though here one book can't have its own.
 const VIEW_TOO: &[&str] = &["ttsRate", "ttsSentenceGap", "ttsParagraphGap", "ttsPauseAfterSentence"];
@@ -37,6 +37,7 @@ const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryT
 /// see to themselves.
 const DEVICE: &[&str] = &[
     "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "kosync", "readwise", "opdsCatalogs",
+    "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
 ];
 
 fn fields(settings: &Settings) -> Map<String, Value> {
@@ -55,6 +56,8 @@ fn outward(settings: &Settings, keys: bool) -> Value {
         let to = if key_is(READ) { &mut read } else if VIEW_KEYS.iter().any(|v| key_is(v)) || key_is(VIEW_TOO) { &mut view } else if key_is(OURS) { &mut ours } else { &mut top };
         to.insert(key, value);
     }
+    let to = view.remove("translationTargetLang").unwrap_or_default();
+    view.insert("translateTargetLang".into(), to);
     view.insert("ttsHighlightOptions".into(), json!({ "style": settings.tts_highlight_style, "color": settings.tts_highlight_color }));
     read.insert("customThemes".into(), json!(settings.replicas.themes()));
     if keys {
@@ -79,7 +82,7 @@ fn inward(current: &Settings, backup: &Value) -> Settings {
     let mut settings = current.clone();
     let parts = [backup, &backup["globalViewSettings"], &backup["globalReadSettings"], &backup["readestNative"]];
     let highlight = &backup["globalViewSettings"]["ttsHighlightOptions"];
-    let own = [("ttsHighlightStyle", &highlight["style"]), ("ttsHighlightColor", &highlight["color"])];
+    let own = [("ttsHighlightStyle", &highlight["style"]), ("ttsHighlightColor", &highlight["color"]), ("translationTargetLang", &backup["globalViewSettings"]["translateTargetLang"])];
     let theirs = parts.iter().filter_map(|p| p.as_object()).flatten().map(|(k, v)| (k.as_str(), v)).chain(own);
     for (key, value) in theirs {
         if DEVICE.contains(&key) || !all.contains_key(key) || value.is_null() && !all[key].is_null() {

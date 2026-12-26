@@ -1230,6 +1230,24 @@
      #[cfg(any(target_os = "macos", target_os = "ios"))]
      pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
  }
+--- gpui/src/styled.rs
++++ gpui/src/styled.rs
+@@ -496,6 +496,15 @@
+         self
+     }
+ 
++    /// Glass that what is behind shows through, under the background if there is one.
++    fn glass(mut self, glass: crate::Glass) -> Self
++    where
++        Self: Sized,
++    {
++        self.style().glass = Some(glass);
++        self
++    }
++
+     /// Sets the border style of the element.
+     fn border_dashed(mut self) -> Self {
+         self.style().border_style = Some(BorderStyle::Dashed);
 --- gpui/src/style.rs
 +++ gpui/src/style.rs
 @@ -278,6 +278,9 @@
@@ -1271,24 +1289,6 @@
              border_color: None,
              border_style: BorderStyle::default(),
              corner_radii: Corners::default(),
---- gpui/src/styled.rs
-+++ gpui/src/styled.rs
-@@ -496,6 +496,15 @@
-         self
-     }
- 
-+    /// Glass that what is behind shows through, under the background if there is one.
-+    fn glass(mut self, glass: crate::Glass) -> Self
-+    where
-+        Self: Sized,
-+    {
-+        self.style().glass = Some(glass);
-+        self
-+    }
-+
-     /// Sets the border style of the element.
-     fn border_dashed(mut self) -> Self {
-         self.style().border_style = Some(BorderStyle::Dashed);
 --- gpui/src/svg_renderer.rs
 +++ gpui/src/svg_renderer.rs
 @@ -291,7 +291,10 @@
@@ -1659,7 +1659,7 @@
      /// Updates the global element offset relative to the current offset. This is used to implement
      /// scrolling. This method should only be called during the prepaint phase of element drawing.
      pub fn with_element_offset<R>(
-@@ -5036,6 +5146,68 @@
+@@ -5036,6 +5146,92 @@
          result
      }
  
@@ -1687,6 +1687,30 @@
 +            this.next_frame.leavers.push(Leaver { id: id.clone(), painted, images, drift, leaves });
 +            result
 +        })
++    }
++
++    /// Paints once more what was painted in the last frame `with_leave` of this id, and what leaves within it. False if there was none.
++    pub fn paint_again(&mut self, id: &GlobalElementId) -> bool {
++        let was = &self.rendered_frame;
++        let Some(l) = was.leavers.iter().find(|l| l.id == *id) else { return false };
++        let (painted, images) = (l.painted.clone(), l.images.clone());
++        let (scene, next) = (self.next_frame.scene.len(), self.next_frame.painted_images.len());
++        let shifted = |r: &Range<usize>, from: usize, to: usize| r.start - from + to..r.end - from + to;
++        self.next_frame.scene.push_drift(l.drift.back());
++        self.next_frame.scene.repaint(&was.scene.paint_operations[painted.clone()]);
++        self.next_frame.scene.pop_drift();
++        self.next_frame.painted_images.extend_from_slice(&was.painted_images[images.clone()]);
++        // One whose primitives were all kept has as many now, or the ranges in it would be wrong.
++        let whole = self.next_frame.scene.len() - scene == painted.len();
++        let within = was.leavers.iter().filter(|o| o.id == *id || whole && painted.start <= o.painted.start && o.painted.end <= painted.end);
++        self.next_frame.leavers.extend(within.map(|o| Leaver {
++            id: o.id.clone(),
++            painted: if o.id == *id { scene..self.next_frame.scene.len() } else { shifted(&o.painted, painted.start, scene) },
++            images: shifted(&o.images, images.start, next),
++            drift: o.drift,
++            leaves: o.leaves.clone(),
++        }));
++        true
 +    }
 +
 +    fn paint_leaving(&mut self) {
@@ -1728,7 +1752,7 @@
      /// Perform prepaint on child elements in a "retryable" manner, so that any side effects
      /// of prepaints can be discarded before prepainting again. This is used to support autoscroll
      /// where we need to prepaint children to detect the autoscroll bounds, then adjust the
-@@ -5377,7 +5549,8 @@
+@@ -5377,7 +5573,8 @@
              if shape_bounds.is_empty() {
                  continue;
              }
@@ -1738,7 +1762,7 @@
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
                  blur_radius,
-@@ -5426,7 +5599,7 @@
+@@ -5426,7 +5623,7 @@
              };
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
@@ -1747,7 +1771,7 @@
                  bounds: element_bounds,
                  content_mask,
                  corner_radii: element_corner_radii,
-@@ -5938,6 +6111,24 @@
+@@ -5938,6 +6135,24 @@
              frame_index,
          };
          let frame_size = data.size(frame_index);
@@ -1772,7 +1796,7 @@
          let tile_bytes = (frame_size.width.0.max(0) as usize)
              .saturating_mul(frame_size.height.0.max(0) as usize)
              .saturating_mul(4);
-@@ -6028,6 +6219,115 @@
+@@ -6028,6 +6243,115 @@
          Ok(())
      }
  
@@ -1888,7 +1912,7 @@
      /// Paint a surface into the scene for the next frame at the current z-index.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -6047,10 +6347,29 @@
+@@ -6047,10 +6371,29 @@
              order: 0,
              bounds,
              content_mask,
@@ -1918,7 +1942,7 @@
      /// Removes an image from the sprite atlas.
      pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
          self.image_atlas_cache.request_drop(
-@@ -6287,10 +6606,11 @@
+@@ -6287,10 +6630,11 @@
          let content_mask = self.content_mask();
          let id = self.next_hitbox_id;
          self.next_hitbox_id = self.next_hitbox_id.next();
@@ -1932,7 +1956,7 @@
              behavior,
          };
          self.next_frame.hitboxes.push(hitbox.clone());
-@@ -6820,6 +7140,12 @@
+@@ -6820,6 +7164,12 @@
          self.touch_prediction_enabled = enabled;
      }
  
@@ -1945,7 +1969,7 @@
      /// Runs the portable gesture recognizer over a raw touch event and
      /// dispatches whatever it resolves (scroll steps, synthesized taps)
      /// through the ordinary mouse-event path.
-@@ -6828,6 +7154,16 @@
+@@ -6828,6 +7178,16 @@
          if !self.touch_prediction_enabled {
              event.predicted_position = None;
          }
@@ -1962,7 +1986,7 @@
          let recognized_gestures = self.touch_gestures.handle_event(&event);
          if event.phase == crate::TouchPhase::Started
              && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
-@@ -6867,7 +7203,13 @@
+@@ -6867,7 +7227,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -1976,7 +2000,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +7217,7 @@
+@@ -6875,6 +7241,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -1984,7 +2008,7 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +7258,24 @@
+@@ -6915,6 +7282,24 @@
          }
      }
  
@@ -2009,7 +2033,7 @@
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
-@@ -6940,7 +7301,7 @@
+@@ -6940,7 +7325,7 @@
  
      fn schedule_touch_momentum_tick(&mut self) {
          self.on_next_frame(|window, cx| {
@@ -2018,7 +2042,7 @@
                  window.dispatch_recognized_touch_gesture(gesture, cx);
              }
              if window.touch_gestures.has_momentum() {
-@@ -12431,3 +12792,79 @@
+@@ -12431,3 +12816,79 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }

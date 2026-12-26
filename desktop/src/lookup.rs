@@ -387,6 +387,65 @@ impl Readest {
         self.translate(text, at, cx);
     }
 
+    /// The language the open book can be read beside, if it can: not a PDF, nor a book that is in it.
+    pub fn translates_to(&self) -> Option<String> {
+        let r = self.reader.as_ref().filter(|r| !r.fixed)?;
+        let said = readest_core::edits::all_of(r.book.meta("language"));
+        translate::target(&self.settings.translation_target_lang, if said.is_empty() { &r.languages } else { &said }, &own_lang())
+    }
+
+    /// Turns the translation beside the text on or off. Not there for a book that has none, as in Readest.
+    pub fn translate_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (t, on, can) = (self.theme, self.settings.translation_enabled, self.translates_to().is_some());
+        if !can && !on {
+            return None;
+        }
+        let label = match (can, on) { (false, _) => "Translation Disabled", (_, true) => "Disable Translation", _ => "Enable Translation" };
+        let looks = Theme { text: if on { t.blue() } else { t.text }, ..t };
+        Some(ui::button("RiTranslate2", 18., label, &looks).occlude().on_click(cx.listener(move |this, _, _, cx| {
+            this.set(|s| s.translation_enabled = !on);
+            if let Some(r) = this.reader.as_mut().filter(|_| crate::phone()) {
+                r.bars = false;
+            }
+            cx.notify();
+        })).into_any_element())
+    }
+
+    /// Has paragraphs of the open book translated, which its thread then puts under them.
+    pub fn translate_page(&mut self, texts: Vec<String>, cx: &mut Context<Self>) {
+        let Some(r) = &self.reader else { return };
+        let (cloud, asks, to) = (self.sync.cloud.clone(), r.asks.clone(), r.style.settings.translation_target_lang.clone());
+        self.hint("Translating...", cx);
+        let work = cx.background_spawn(async move {
+            use readest_core::{bilingual, cloud::Error, reader::Ask};
+            // More would be too much for the server at once.
+            let mut trouble = None;
+            for some in texts.chunks(20) {
+                let asked: Vec<String> = some.iter().map(|t| translate::given(t).to_owned()).collect();
+                let said = if trouble.is_none() { cloud.translate(&asked, "AUTO", &to) } else { Err(Error::Other(String::new())) };
+                let done = said.is_ok();
+                match said {
+                    Ok(said) => bilingual::learn(&to, some.iter().cloned().zip(said.iter().map(|t| translate::polished(t, &to))).collect()),
+                    Err(Error::SignedOut) => trouble = Some("Unable to fetch the translation. Please log in first and try again.".to_owned()),
+                    Err(e) => drop(trouble.get_or_insert_with(|| format!("Unable to fetch the translation. Try again later.\n{e}"))),
+                }
+                let _ = asks.send(Ask::Translated(some.to_vec(), done));
+            }
+            trouble
+        });
+        cx.spawn(async move |this, cx| {
+            let trouble = work.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(r) = &mut this.reader else { return };
+                let before = std::mem::replace(&mut r.untranslated, trouble.clone());
+                if let Some(e) = trouble.filter(|e| before.as_ref() != Some(e)) {
+                    this.say(e, true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn translate(&mut self, text: String, at: Vec<Rect>, cx: &mut Context<Self>) {
         let (cloud, from, to) = (self.sync.cloud.clone(), self.settings.translate_source_lang.clone(), self.settings.translate_target_lang.clone());
         let to = if to.is_empty() { own_lang() } else { to };

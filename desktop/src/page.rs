@@ -142,7 +142,7 @@ fn grid(count: usize) -> (usize, usize) {
 }
 
 /// What can be done with what is selected, in Readest's order.
-const TOOLS: [Tool; 13] = [
+const TOOLS: [Tool; 14] = [
     Tool { id: "copy", label: "Copy", icon: "FiCopy" },
     Tool { id: "copylink", label: "Copy Link", icon: "FiLink" },
     Tool { id: "highlight", label: "Highlight", icon: "PiHighlighterFill" },
@@ -156,6 +156,7 @@ const TOOLS: [Tool; 13] = [
     Tool { id: "proofread", label: "Proofread", icon: "IoIosBuild" },
     Tool { id: "share", label: "Share", icon: "FiShare" },
     Tool { id: "shareqr", label: "Share as QR Code", icon: "MdQrCode2" },
+    Tool { id: "quotecard", label: "Quote Card", icon: "FiImage" },
 ];
 
 /// Those there are here: only a phone has a screen for sharing.
@@ -756,6 +757,7 @@ impl Readest {
             "proofread" => self.proofread_selection(window, cx),
             "share" => self.share_selection(),
             "shareqr" => self.show_code(cx),
+            "quotecard" => self.make_quote(cx),
             "translate" => self.translate_selection(cx),
             "tts" => {
                 if let Some(id) = self.reader.as_ref().and_then(|r| r.shown()).map(|h| h.id.clone()) {

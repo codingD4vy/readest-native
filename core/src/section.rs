@@ -248,6 +248,15 @@ pub struct Section {
     /// Its links, and where their lines are.
     links: Option<Vec<(NodeId, Vec<Rect>)>>,
     base_cfi: String,
+    /// Its paragraphs that can be translated, once they were asked for.
+    sources: Option<Vec<Source>>,
+}
+
+/// A paragraph that can be translated: what it says, the tiles it is on, and whether its translation is there.
+pub struct Source {
+    pub text: String,
+    pub tiles: std::ops::RangeInclusive<usize>,
+    pub done: bool,
 }
 
 /// The element that a link's fragment is about. Books of other kinds have some that are named by another attribute than an id:
@@ -276,11 +285,16 @@ pub fn unseen() -> DocumentConfig {
 
 /// A piece of an interface, clear where nothing is. Sizes are in CSS px.
 pub fn label(html: &str, width: f32, height: f32, scale: f32) -> Image {
+    drawn_with(html, width, height, scale, crate::fonts::of(&crate::library::Settings::default()))
+}
+
+/// The same with these fonts.
+pub fn drawn_with(html: &str, width: f32, height: f32, scale: f32, fonts: FontContext) -> Image {
     let size = |v: f32| (v * scale).round() as u32;
     let (width, height) = (size(width), size(height));
     let config = DocumentConfig {
         viewport: Some(Viewport::new(width, height, scale, ColorScheme::Light)),
-        font_ctx: Some(crate::fonts::of(&crate::library::Settings::default())),
+        font_ctx: Some(fonts),
         style_threading: StyleThreading::Sequential,
         ..DocumentConfig::default()
     };
@@ -365,6 +379,7 @@ impl Section {
         doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(&style::frame(g)));
         embed_pictures(&mut doc, book);
         crate::proofread::apply(&mut doc, &style.settings.proofread_rules, index);
+        crate::bilingual::insert(&mut doc, &style.settings);
         crate::marked::mark(&mut doc, style);
         crate::prepare::prepare(&mut doc, style, g.text_width, g.text_height);
         doc
@@ -384,7 +399,7 @@ impl Section {
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
         let height = strip.map_or(style.height, |length| length.min((style.height * style.scale).round() / style.scale));
         let base_cfi = book.spine[index].cfi.clone();
-        Self { index, doc, width: g.tile, height, scale: style.scale, strip, fragments: HashMap::new(), links: None, base_cfi }
+        Self { index, doc, width: g.tile, height, scale: style.scale, strip, fragments: HashMap::new(), links: None, base_cfi, sources: None }
     }
 
     /// How many tiles the chapter takes.
@@ -634,6 +649,23 @@ impl Section {
         // No text: an image.
         let r = r.or_else(|| self.doc.get_client_bounding_rect(place.node))?;
         Some((r.x as f32, r.y as f32))
+    }
+
+    /// Its paragraphs that can be translated, in order.
+    pub fn sources(&mut self) -> &[Source] {
+        if self.sources.is_none() {
+            self.scroll_to(0);
+            let of = |(node, text, done): (NodeId, String, bool)| {
+                let texts = self.texts(node);
+                let boxes = |&n: &NodeId| self.doc.text_rects(n, 0, self.text(n).map_or(0, str::len)).into_iter().filter(|r| r.width > 0.0);
+                let on = |r: blitz_dom::BoundingRect| self.tile_of((r.x as f32, r.y as f32));
+                let first = on(texts.iter().find_map(|n| boxes(n).next())?);
+                let last = on(texts.iter().rev().find_map(|n| boxes(n).next_back())?);
+                Some(Source { text, tiles: first..=last.max(first), done })
+            };
+            self.sources = Some(crate::bilingual::marked(&self.doc).into_iter().filter_map(of).collect());
+        }
+        self.sources.as_deref().unwrap_or_default()
     }
 
     /// How far on a line goes. One of a strip of which more than half is above is gone past.

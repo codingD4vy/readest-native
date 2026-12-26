@@ -178,15 +178,17 @@ impl<P: Clone> Reader<'_, P> {
     }
 
     /// Has a chapter laid out, if none is.
-    pub(super) fn order_chapter(&mut self, chapter: usize) {
-        let (Doc::Epub(book), painting) = (&self.doc, &mut self.painting) else { return };
+    pub(super) fn order_chapter(&mut self, chapter: usize) -> bool {
+        let (Doc::Epub(book), painting) = (&self.doc, &mut self.painting) else { return false };
         if painting.laying.is_some() || painting.broken.contains(&chapter) {
-            return;
+            return false;
         }
         let job = Job::LayOut { book: book.clone(), chapter, made: painting.made, style: Box::new(self.style.clone()), fonts: self.fonts.clone() };
-        if painting.jobs.send(job).is_ok() {
+        let sent = painting.jobs.send(job).is_ok();
+        if sent {
             painting.laying = Some((chapter, painting.made));
         }
+        sent
     }
 
     /// Waits for a chapter if it is being laid out.
@@ -195,6 +197,10 @@ impl<P: Clone> Reader<'_, P> {
             self.collect(true)?;
         }
         Ok(())
+    }
+
+    pub(super) fn let_go(&self, chapter: Option<Section>) {
+        let _ = self.painting.jobs.send(Job::Forget(chapter.into_iter().collect()));
     }
 
     /// Lets go of chapters that aren't `kept`.
@@ -228,7 +234,12 @@ impl<P: Clone> Reader<'_, P> {
             }
             Done::Chapter(chapter, made, section) => {
                 painting.laying = None;
+                let anew = self.beside.making == Some(chapter);
+                if anew {
+                    self.beside.making = None;
+                }
                 match section {
+                    Some(section) if anew => self.beside.fresh = Some((chapter, *section)),
                     _ if made != painting.made => {}
                     Some(section) => drop(self.sections.entry(chapter).or_insert(*section)),
                     None => painting.broken.push(chapter),

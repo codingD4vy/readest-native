@@ -580,6 +580,7 @@ impl Readest {
         ui::menu(&self.theme)
             .child(self.pick("From Local File", "IoFileTray", cx, |this, window, cx| this.choose_files(false, window, cx)))
             .child(self.pick("From Directory", "IoFileTray", cx, |this, window, cx| this.choose_files(true, window, cx)))
+            .child(self.pick("From Pasted Text", "MdContentPaste", cx, |this, window, cx| this.paste_book(window, cx)))
             .when(!crate::mods::hides("Online Library"), |el| el.child(ui::rule(&self.theme)))
             .child(self.pick("Online Library", "LuLibrary", cx, |this, _, _| this.show_catalogs()))
     }

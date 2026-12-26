@@ -14,9 +14,9 @@ diff -ruN gpui_renderer_wgpu/Cargo.toml gpui_renderer_wgpu/Cargo.toml
  version = "1.0.86"
  
 diff -ruN gpui_renderer_wgpu/src/glass.wgsl gpui_renderer_wgpu/src/glass.wgsl
---- gpui_renderer_wgpu/src/glass.wgsl	1970-01-01 00:00:00.000000000 +0000
-+++ gpui_renderer_wgpu/src/glass.wgsl	2026-12-26 13:03:56.224181874 +0000
-@@ -0,0 +1,370 @@
+--- gpui_renderer_wgpu/src/glass.wgsl	1969-12-31 16:00:00.000000000 -0800
++++ gpui_renderer_wgpu/src/glass.wgsl	2026-12-26 14:54:40.367925885 -0800
+@@ -0,0 +1,374 @@
 +// Liquid glass: what is behind it, bent near its edges, with a rim and highlights.
 +//
 +// The optics are those of Morphe's LiquidGlassEngine, Copyright 2026 Morphe, GPL-3.0 with the terms of its NOTICE:
@@ -207,9 +207,13 @@ diff -ruN gpui_renderer_wgpu/src/glass.wgsl gpui_renderer_wgpu/src/glass.wgsl
 +
 +fn behind(g: Glass, at: vec2<f32>) -> vec3<f32> {
 +    let uv = clamp(at, vec2<f32>(0.5), globals.viewport_size - 0.5) / globals.viewport_size;
-+    let sharp = textureSampleLevel(t_behind, s_behind, uv, 0.0);
-+    let soft = textureSampleLevel(t_blurred, s_blurred, uv, 0.0);
-+    let s = select(sharp, soft, g.frost > 0.0);
++    // Only one of them is read: the sharp one is large.
++    var s = vec4<f32>(0.0);
++    if (g.frost > 0.0) {
++        s = textureSampleLevel(t_blurred, s_blurred, uv, 0.0);
++    } else {
++        s = textureSampleLevel(t_behind, s_behind, uv, 0.0);
++    }
 +    return clamp(s.rgb / max(s.a, 0.004), vec3<f32>(0.0), vec3<f32>(1.0));
 +}
 +
@@ -519,8 +523,8 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
          self.live_atlas_keys -= 1;
      }
 diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_renderer.rs
---- gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 13:03:56.216456816 +0000
-+++ gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 13:03:56.224072867 +0000
+--- gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 14:54:40.343654205 -0800
++++ gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 14:54:40.366541241 -0800
 @@ -225,6 +225,9 @@
      transient_attachments: bool,
      adapter_info: wgpu::AdapterInfo,
@@ -560,9 +564,8 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +    present: wgpu::RenderPipeline,
 +    /// A pipeline that reads no glasses is still given a buffer.
 +    nothing: wgpu::BindGroup,
-+    /// What all is drawn to first, and a copy of the part of it behind a glass.
-+    canvas: Sheet,
-+    behind: Sheet,
++    /// What is drawn before a glass, to be seen through it. What comes after it is drawn to the other.
++    canvas: [Sheet; 2],
 +    /// Half as large, and half of that, and so on; two of each, to go from one to the other.
 +    halves: [[Sheet; 2]; GlassKit::HALVES],
 +}
@@ -575,7 +578,8 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("glass"), source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()) });
 +        let layouts = &resources.bind_group_layouts;
 +        let blend = if resources.pipelines.premultiplied_alpha { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::ALPHA_BLENDING };
-+        let pipeline = |label: &str, vertex: &str, fragment: &str, blend: Option<wgpu::BlendState>, textures: usize| {
++        // What is drawn along with the rest is given its depth, though it has none.
++        let pipeline = |label: &str, vertex: &str, fragment: &str, blend: Option<wgpu::BlendState>, textures: usize, deep: bool| {
 +            let mut groups = vec![Some(&layouts.globals), Some(&layouts.instances)];
 +            groups.extend(std::iter::repeat_n(Some(&layouts.texture), textures));
 +            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &groups, immediate_size: 0 });
@@ -585,7 +589,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +                vertex: wgpu::VertexState { module: &module, entry_point: Some(vertex), buffers: &[], compilation_options: Default::default() },
 +                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(fragment), targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
 +                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-+                depth_stencil: None,
++                depth_stencil: deep.then(|| wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() }),
 +                multisample: Default::default(),
 +                multiview_mask: None,
 +                cache: None,
@@ -593,22 +597,22 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +        };
 +        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("no glasses"), size: std::mem::size_of::<GlassInstance>() as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
 +        let nothing = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("no glasses"), layout: &layouts.instances, entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }] });
-+        let (canvas, behind, halves) = Self::sheets(resources, format, size);
++        let (canvas, halves) = Self::sheets(resources, format, size);
 +        Self {
-+            glass: pipeline("glass", "vs_glass", "fs_glass", Some(blend), 2),
-+            halve: pipeline("halve", "vs_blur", "fs_copy", None, 2),
-+            blur_x: pipeline("blur_x", "vs_blur", "fs_blur_x", None, 2),
-+            blur_y: pipeline("blur_y", "vs_blur", "fs_blur_y", None, 2),
-+            present: pipeline("present", "vs_whole", "fs_copy", None, 1),
-+            nothing, canvas, behind, halves,
++            glass: pipeline("glass", "vs_glass", "fs_glass", Some(blend), 2, true),
++            halve: pipeline("halve", "vs_blur", "fs_copy", None, 2, false),
++            blur_x: pipeline("blur_x", "vs_blur", "fs_blur_x", None, 2, false),
++            blur_y: pipeline("blur_y", "vs_blur", "fs_blur_y", None, 2, false),
++            present: pipeline("present", "vs_whole", "fs_copy", None, 1, true),
++            nothing, canvas, halves,
 +        }
 +    }
 +
 +    fn resize(&mut self, resources: &WgpuResources, format: wgpu::TextureFormat, size: Size<DevicePixels>) {
-+        (self.canvas, self.behind, self.halves) = Self::sheets(resources, format, size);
++        (self.canvas, self.halves) = Self::sheets(resources, format, size);
 +    }
 +
-+    fn sheets(resources: &WgpuResources, format: wgpu::TextureFormat, size: Size<DevicePixels>) -> (Sheet, Sheet, [[Sheet; 2]; Self::HALVES]) {
++    fn sheets(resources: &WgpuResources, format: wgpu::TextureFormat, size: Size<DevicePixels>) -> ([Sheet; 2], [[Sheet; 2]; Self::HALVES]) {
 +        let sheet = |halved: u32| {
 +            let side = |all: DevicePixels| (all.0 as u32).div_ceil(1 << halved).max(1);
 +            let texture = resources.device.create_texture(&wgpu::TextureDescriptor {
@@ -618,7 +622,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +                sample_count: 1,
 +                dimension: wgpu::TextureDimension::D2,
 +                format,
-+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
++                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
 +                view_formats: &[],
 +                texture_binding_view_dimension: None,
 +            });
@@ -630,7 +634,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +            });
 +            Sheet { texture, view, bind_group }
 +        };
-+        (sheet(0), sheet(0), std::array::from_fn(|i| [sheet(i as u32 + 1), sheet(i as u32 + 1)]))
++        ([sheet(0), sheet(0)], std::array::from_fn(|i| [sheet(i as u32 + 1), sheet(i as u32 + 1)]))
 +    }
 +}
 +
@@ -658,8 +662,8 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
              bytemuck::bytes_of(&globals),
          );
          self.prepare_texture_bind_groups(scene);
-+        // With glass all is drawn to where it can be read from, in as many parts as it takes for each glass to have
-+        // behind it what was painted before it and nothing else.
++        // What is behind a glass is drawn to where it can be read from. The glass and what comes after it are drawn
++        // over a copy of that in one pass: on a phone each pass takes the whole screen from memory and back.
 +        let batches: Vec<_> = scene.batches().collect();
 +        let is_glass = |batch: &PrimitiveBatch| matches!(batch, PrimitiveBatch::Surfaces(range) if scene.surfaces[range.clone()].iter().any(|s| s.glass.is_some()));
 +        let glasses = match !self.uses_texture_instance_data && batches.iter().any(is_glass) {
@@ -669,18 +673,29 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          self.ensure_depth_texture(size);
          let depth_view = &self
              .depth_texture
-@@ -1431,17 +1544,24 @@
+@@ -1431,14 +1544,32 @@
                      label: Some("main_encoder"),
                  });
  
 -        {
 +        let kit = self.glass.as_ref().filter(|_| glasses.is_some());
-+        let color_view = kit.map_or(frame_view, |kit| &kit.canvas.view);
-+
 +        let mut quad_cursor: u32 = 0;
 +        let mut path_tile_cursor = 0;
-+        let parts = batches.split_inclusive(|b| glasses.is_some() && is_glass(b));
-+        for (part, batches) in parts.chain(batches.is_empty().then_some(&[][..])).enumerate() {
++        let mut parts: Vec<_> = batches.split_inclusive(|b| glasses.is_some() && is_glass(b)).collect();
++        if glasses.is_some() && batches.last().is_some_and(is_glass) || parts.is_empty() {
++            parts.push(&[]);
++        }
++        for (part, batches) in parts.iter().enumerate() {
++            let color_view = kit.filter(|_| part + 1 < parts.len()).map_or(frame_view, |kit| &kit.canvas[part % 2].view);
++            // The glass that this part begins with, and what is behind it.
++            let glass = match (kit, &glasses, part.checked_sub(1).and_then(|before| parts[before].last())) {
++                (Some(kit), Some(glasses), Some(PrimitiveBatch::Surfaces(range))) => {
++                    let behind = &kit.canvas[(part - 1) % 2].bind_group;
++                    let instances = glasses.first_instance + range.start as u32..glasses.first_instance + range.end as u32;
++                    Some((kit, glasses, behind, self.blur(kit, glasses, behind, scene, range.clone(), instances.clone(), &mut encoder), instances))
++                }
++                _ => None,
++            };
              let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                  label: Some("main_pass"),
                  timestamp_writes: queries
@@ -692,12 +707,8 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +                    view: color_view,
                      resolve_target: None,
                      ops: wgpu::Operations {
--                        load: wgpu::LoadOp::Clear(clear_color),
-+                        load: if part == 0 { wgpu::LoadOp::Clear(clear_color) } else { wgpu::LoadOp::Load },
-                         store: wgpu::StoreOp::Store,
-                     },
-                     depth_slice: None,
-@@ -1456,23 +1576,24 @@
+                         load: wgpu::LoadOp::Clear(clear_color),
+@@ -1456,23 +1587,35 @@
                  }),
                  ..Default::default()
              });
@@ -707,6 +718,17 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
              }
              pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
  
++            if let Some((kit, glasses, behind, soft, instances)) = glass {
++                pass.set_pipeline(&kit.present);
++                pass.set_bind_group(1, &kit.nothing, &[]);
++                pass.set_bind_group(2, behind, &[]);
++                pass.draw(0..4, 0..1);
++                pass.set_pipeline(&kit.glass);
++                pass.set_bind_group(1, &glasses.bind_group, &[]);
++                pass.set_bind_group(3, soft, &[]);
++                pass.draw(0..4, instances);
++            }
++
 +            // Only the quads of this part: the last ones of all come first in this pipeline.
 +            let quads: u32 = batches.iter().map(|b| if let PrimitiveBatch::Quads(range) = b { range.len() as u32 } else { 0 }).sum();
 +            let all = scene.quads.len() as u32;
@@ -727,11 +749,11 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                  // Quad shaders assign each quad its own depth.
                  // In every other batch type, the depth is fixed to the position of the quad cursor.
                  let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {
-@@ -1559,14 +1680,22 @@
+@@ -1559,12 +1702,13 @@
                      }
                      // Surfaces are macOS-only for video playback and are not
                      // implemented by the WGPU renderer.
-+                    // Glass is drawn once this pass is done.
++                    // Glass is drawn as the next pass begins.
                      PrimitiveBatch::Surfaces(_surfaces) => {}
                      // Native views are only composited by the Metal renderer.
                      PrimitiveBatch::NativeViews(_) => {}
@@ -741,17 +763,8 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +            if let Some(queries) = queries.as_deref_mut().filter(|_| part == 0) {
                  queries.pass_ending(&mut pass);
              }
-+            drop(pass);
-+            if let (Some(kit), Some(glasses), Some(PrimitiveBatch::Surfaces(range))) = (kit, &glasses, batches.last()) {
-+                self.draw_glass(kit, glasses, scene, range.clone(), &mut encoder);
-+            }
-+        }
-+        if let Some(kit) = kit {
-+            self.copy_whole(kit, &kit.canvas.bind_group, frame_view, &kit.present, &mut encoder);
          }
- 
-         self.resources()
-@@ -1575,6 +1704,78 @@
+@@ -1575,6 +1719,54 @@
          Ok(())
      }
  
@@ -763,68 +776,44 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +        if self.glass.is_none() {
 +            self.glass = Some(GlassKit::new(&self.resources, self.surface_format, size));
 +        }
-+        if let Some(kit) = &mut self.glass && (kit.canvas.texture.width(), kit.canvas.texture.height()) != (size.width.0 as u32, size.height.0 as u32) {
++        if let Some(kit) = &mut self.glass && (kit.canvas[0].texture.width(), kit.canvas[0].texture.height()) != (size.width.0 as u32, size.height.0 as u32) {
 +            kit.resize(&self.resources, self.surface_format, size);
 +        }
 +        self.write_instance_binding("glasses_bind_group", instance_offset, &all)
 +    }
 +
-+    /// Glasses that don't overlap, over what is on the canvas.
-+    fn draw_glass(&self, kit: &GlassKit, glasses: &InstanceBinding, scene: &Scene, range: Range<usize>, encoder: &mut wgpu::CommandEncoder) {
-+        let (width, height) = (kit.canvas.texture.width(), kit.canvas.texture.height());
-+        let shown: Vec<_> = scene.surfaces[range.clone()].iter().filter_map(|s| s.glass).collect();
-+        let frost = shown.iter().map(|g| g.frost).fold(0., f32::max);
-+        for g in &shown {
-+            // Only as much as is seen through it.
-+            let more = 3. * g.frost + 16.;
-+            let (x, y) = ((g.shape[0] - more).clamp(0., width as f32) as u32, (g.shape[1] - more).clamp(0., height as f32) as u32);
-+            let (right, bottom) = ((g.shape[0] + g.shape[2] + more).clamp(0., width as f32) as u32, (g.shape[1] + g.shape[3] + more).clamp(0., height as f32) as u32);
-+            if right <= x || bottom <= y {
-+                continue;
-+            }
-+            let at = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All };
-+            encoder.copy_texture_to_texture(at(&kit.canvas.texture), at(&kit.behind.texture), wgpu::Extent3d { width: right - x, height: bottom - y, depth_or_array_layers: 1 });
++    /// What is behind some glasses, as much blurred as they want it.
++    #[allow(clippy::too_many_arguments)]
++    fn blur<'a>(&self, kit: &'a GlassKit, glasses: &InstanceBinding, behind: &'a wgpu::BindGroup, scene: &Scene, range: Range<usize>, instances: Range<u32>, encoder: &mut wgpu::CommandEncoder) -> &'a wgpu::BindGroup {
++        let frost = scene.surfaces[range].iter().filter_map(|s| s.glass).map(|g| g.frost).fold(0., f32::max);
++        if frost <= 0. {
++            return behind;
 +        }
-+        let instances = glasses.first_instance + range.start as u32..glasses.first_instance + range.end as u32;
-+        let draw = |label, view: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, from: [&wgpu::BindGroup; 2], encoder: &mut wgpu::CommandEncoder| {
++        let mut draw = |label, view: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, from: &wgpu::BindGroup| {
++            // Nothing outside of what is drawn now is ever read.
 +            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 +                label: Some(label),
-+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }, depth_slice: None })],
++                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store }, depth_slice: None })],
 +                ..Default::default()
 +            });
 +            pass.set_pipeline(pipeline);
 +            pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
 +            pass.set_bind_group(1, &glasses.bind_group, &[]);
-+            pass.set_bind_group(2, from[0], &[]);
-+            pass.set_bind_group(3, from[1], &[]);
++            pass.set_bind_group(2, from, &[]);
++            pass.set_bind_group(3, behind, &[]);
 +            pass.draw(0..4, instances.clone());
 +        };
-+        let mut soft = &kit.behind.bind_group;
-+        if frost > 0. {
-+            // Halved until few texels do, then blurred along x and along y.
-+            let halved = ((frost * 0.57735 + 0.5) / 4.).log2().ceil().clamp(1., GlassKit::HALVES as f32) as usize;
-+            for h in &kit.halves[..halved] {
-+                draw("halve", &h[0].view, &kit.halve, [soft, &kit.behind.bind_group], encoder);
-+                soft = &h[0].bind_group;
-+            }
-+            let [a, b] = &kit.halves[halved - 1];
-+            draw("blur_x", &b.view, &kit.blur_x, [&a.bind_group, &kit.behind.bind_group], encoder);
-+            draw("blur_y", &a.view, &kit.blur_y, [&b.bind_group, &kit.behind.bind_group], encoder);
++        // Halved until few texels do, then blurred along x and along y.
++        let halved = ((frost * 0.57735 + 0.5) / 4.).log2().ceil().clamp(1., GlassKit::HALVES as f32) as usize;
++        let mut soft = behind;
++        for h in &kit.halves[..halved] {
++            draw("halve", &h[0].view, &kit.halve, soft);
++            soft = &h[0].bind_group;
 +        }
-+        draw("glass", &kit.canvas.view, &kit.glass, [&kit.behind.bind_group, soft], encoder);
-+    }
-+
-+    fn copy_whole(&self, kit: &GlassKit, from: &wgpu::BindGroup, to: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, encoder: &mut wgpu::CommandEncoder) {
-+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-+            label: Some("present"),
-+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: to, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store }, depth_slice: None })],
-+            ..Default::default()
-+        });
-+        pass.set_pipeline(pipeline);
-+        pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
-+        pass.set_bind_group(1, &kit.nothing, &[]);
-+        pass.set_bind_group(2, from, &[]);
-+        pass.draw(0..4, 0..1);
++        let [a, b] = &kit.halves[halved - 1];
++        draw("blur_x", &b.view, &kit.blur_x, &a.bind_group);
++        draw("blur_y", &a.view, &kit.blur_y, &b.bind_group);
++        &a.bind_group
 +    }
 +
      fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {

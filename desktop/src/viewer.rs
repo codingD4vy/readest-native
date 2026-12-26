@@ -196,7 +196,7 @@ impl Readest {
     }
 
     /// On a phone it goes to the others in the gallery, or, where that takes none, to a file.
-    pub fn save_picture(&mut self, file: Arc<Vec<u8>>, kind: &'static str, cx: &mut Context<Self>) {
+    pub fn save_picture(&mut self, file: Arc<Vec<u8>>, kind: &'static str, name: String, cx: &mut Context<Self>) {
         let own = file.clone();
         let kept = cfg!(target_os = "android").then(|| crate::integrations::apart(move || crate::device::picture(&own, kind).map(|p| crate::device::ask("gallery", &p.to_string_lossy()))));
         cx.spawn(async move |this, cx| {
@@ -204,7 +204,7 @@ impl Readest {
                 let _ = this.update(cx, |this, cx| this.say("Image saved to gallery", false, cx));
                 return;
             }
-            let Ok(chosen) = this.update(cx, |_, cx| crate::device::save_path(cx, dirs::picture_dir(), &format!("image.{kind}"))) else { return };
+            let Ok(chosen) = this.update(cx, |_, cx| crate::device::save_path(cx, dirs::picture_dir(), &name)) else { return };
             let Ok(Some(path)) = chosen.await else { return };
             let saved = cx.background_spawn(async move { std::fs::write(&path, &*file).map_err(|e| e.to_string()).and_then(|()| crate::device::put(&path)) }).await;
             let _ = this.update(cx, |this, cx| {
@@ -216,10 +216,10 @@ impl Readest {
     }
 
     /// The phone asks which app gets it.
-    fn share_picture(&mut self, file: Arc<Vec<u8>>, kind: &'static str, cx: &mut Context<Self>) {
+    pub fn share_picture(&mut self, file: Arc<Vec<u8>>, kind: &'static str, name: String, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let sent = match crate::device::picture(&file, kind) {
-                Ok(path) => crate::device::send(path, format!("image.{kind}")).await,
+                Ok(path) => crate::device::send(path, name).await,
                 Err(e) => Err(e),
             };
             if sent.is_err() {
@@ -254,9 +254,9 @@ impl Readest {
         let (file, kind, at) = self.reader.as_ref()?.file.clone().filter(|_| self.menu == Some(Menu::OnPicture))?;
         let (copied, saved) = (file.clone(), file);
         let menu = ui::menu(&t).min_w(px(160.));
-        let save = self.pick("Save Image", "", cx, move |this, _, cx| this.save_picture(saved.clone(), kind, cx));
+        let save = self.pick("Save Image", "", cx, move |this, _, cx| this.save_picture(saved.clone(), kind, format!("image.{kind}"), cx));
         let menu = match phone() {
-            true => menu.child(save).child(self.pick("Share Image", "", cx, move |this, _, cx| this.share_picture(copied.clone(), kind, cx))),
+            true => menu.child(save).child(self.pick("Share Image", "", cx, move |this, _, cx| this.share_picture(copied.clone(), kind, format!("image.{kind}"), cx))),
             false => menu.child(self.pick("Copy Image", "", cx, move |this, _, cx| this.copy_picture(copied.clone(), cx))).child(save),
         };
         Some(ui::menu_at(at, menu).into_any_element())
@@ -351,7 +351,7 @@ impl Readest {
                 .when(!table, |el| el.child(act(circle("IoDownloadOutline", 40., 24., "Save Image"), cx, |this, _, cx| {
                     if let Some(Viewer { what: What::Picture(p), .. }) = this.viewer() {
                         let (file, kind) = (p.file.clone(), p.kind);
-                        this.save_picture(file, kind, cx);
+                        this.save_picture(file, kind, format!("image.{kind}"), cx);
                     }
                 })))
                 .child(act(circle("IoAdd", 40., 24., "Zoom In"), cx, |this, window, cx| this.viewer_step(true, window, cx)))

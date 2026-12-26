@@ -139,8 +139,12 @@ pub(crate) fn hex(c: [u8; 3]) -> String {
 
 /// The fonts for text, as the reader chose.
 pub fn family(s: &Settings) -> String {
-    let [serif, sans, _] = families(s);
-    if s.default_font == "Serif" { serif.1 } else { sans.1 }
+    family_of(s, s.default_font == "Serif")
+}
+
+pub fn family_of(s: &Settings, serif: bool) -> String {
+    let [with, without, _] = families(s);
+    if serif { with.1 } else { without.1 }
 }
 
 /// The font a generic name stands for, and what to use for letters it lacks.
@@ -284,6 +288,7 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
             "
         );
     }
+    css += &crate::bilingual::sheet(s);
     css += &crate::marked::sheet(style, &link);
     css += &s.user_stylesheet;
     if g.note {

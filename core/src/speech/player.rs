@@ -207,6 +207,18 @@ impl Player {
         });
     }
 
+    /// What comes after the first so many of them is this instead.
+    pub fn go_on_with(&self, kept: usize, rest: Vec<Arc<Line>>) {
+        self.change(|s| {
+            s.lines.truncate(kept);
+            s.lines.extend(rest);
+            s.lengths.retain(|(_, line), _| *line < kept);
+            s.chunks.retain(|c| c.line < kept);
+            (s.whole, s.next, s.turn) = (false, s.next.min(kept), s.turn + 1);
+            s.skip = 0.0;
+        });
+    }
+
     pub fn play(&self, on: bool) {
         self.change(|s| {
             s.playing = on;

@@ -70,6 +70,10 @@ pub struct Book {
     pub synced: u64,
     /// and whether its config.json has something the cloud doesn't.
     pub unsynced: bool,
+    /// The reader's own file, of a book that is read where it is. Never written to, and never deleted.
+    pub file_path: Option<String>,
+    /// Others that turned out to be the same book.
+    pub alt_file_paths: Option<Vec<String>>,
 }
 
 impl Book {
@@ -133,6 +137,7 @@ impl Book {
         let cloud_wins = cloud.updated_at >= here.updated_at;
         let mut book = if cloud_wins { cloud.clone() } else { here.clone() };
         (book.downloaded_at, book.unsynced) = (here.downloaded_at, here.unsynced);
+        (book.file_path, book.alt_file_paths) = (here.file_path.clone(), here.alt_file_paths.clone());
         let later = |a: Option<u64>, b: Option<u64>| a.unwrap_or(0) > b.unwrap_or(0);
 
         let status = if later(cloud.reading_status_updated_at, here.reading_status_updated_at) { &cloud } else { &here };
@@ -746,6 +751,23 @@ settings! {
     /// Empty for the reader's own language, or as `en`.
     translate_target_lang: String = "EN".into(),
     translate_source_lang: String = "AUTO".into(),
+    // Books beside their translation
+    translation_enabled: bool = false,
+    translation_provider: String = "deepl".into(),
+    /// Empty for the reader's own language, `book` for the book's. Readest calls it as it does that of the popup, in another group.
+    translation_target_lang: String = String::new(),
+    show_translate_source: bool = true,
+    /// What of it is read aloud: `both`, `translated` or `source`.
+    tts_read_aloud_text: String = "both".into(),
+    /// Empty for the book's, or `serif`, `sans-serif` or `monospace`.
+    translation_font: String = String::new(),
+    /// `normal`, `italic`, `bold` or `bold-italic`.
+    translation_font_style: String = "normal".into(),
+    translation_font_size: f32 = 1.0,
+    translation_color: String = String::new(),
+    translation_opacity: f32 = 1.0,
+    /// Those a bilingual book has of its own.
+    hide_embedded_translation: bool = false,
     /// The tools for what is selected, in order; `separator` is a line between two.
     annotation_toolbar_items: Vec<String> = ["copy", "highlight", "annotate", "search", "dictionary", "translate", "tts", "proofread"].map(Into::into).into(),
     /// Keys the reader chose, by Readest's names of what they do.
@@ -808,6 +830,14 @@ settings! {
     pin_code_salt: Option<String> = None,
     open_last_books: bool = false,
     open_book_in_new_window: bool = true,
+    /// Folders whose books are read where they are; those of them that are looked through for new ones; and those of these whose books
+    /// make no groups. And the endings and the size in KB that each was chosen with.
+    external_library_folders: Vec<String> = Vec::new(),
+    auto_import_folders: Vec<String> = Vec::new(),
+    auto_import_flatten_folders: Vec<String> = Vec::new(),
+    auto_import_folder_formats: BTreeMap<String, Vec<String>> = BTreeMap::new(),
+    auto_import_folder_min_sizes: BTreeMap<String, u64> = BTreeMap::new(),
+    folder_choice: crate::folders::Choice = Default::default(),
     last_open_book: Option<String> = None,
     /// A book opened as a file goes into the library.
     auto_import_books_on_open: bool = phone(),
@@ -850,10 +880,11 @@ const VIEW: &[&str] = &[
     "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
     "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
     "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC", "showTOCThumbnails", "noteExportConfig",
+    "translationProvider", "translationTargetLang", "showTranslateSource", "ttsReadAloudText", "translationFont", "translationFontStyle", "translationFontSize", "translationColor", "translationOpacity", "hideEmbeddedTranslation",
 ];
 
 /// Those that are only ever the book's.
-const BOOK: &[&str] = &["isGlobal", "imageViewerGesture", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "writingMode", "splitWidePages", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins", "trimComicMargins"];
+const BOOK: &[&str] = &["isGlobal", "translationEnabled", "imageViewerGesture", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "writingMode", "splitWidePages", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins", "trimComicMargins"];
 
 pub(crate) const VIEW_KEYS: [&[&str]; 2] = [VIEW, BOOK];
 
@@ -1228,7 +1259,16 @@ impl Library {
         book_dir(&self.dir, hash)
     }
 
+    /// The library's copy of a book, or the reader's own file where there is none.
     pub fn book_path(&self, book: &Book) -> PathBuf {
+        let copy = self.copy_path(book);
+        match &book.file_path {
+            Some(own) if !copy.exists() => own.into(),
+            _ => copy,
+        }
+    }
+
+    fn copy_path(&self, book: &Book) -> PathBuf {
         self.book_dir(&book.hash).join(book.file_name())
     }
 
@@ -1278,6 +1318,10 @@ impl Library {
         match self.row(&book.hash) {
             Some(here) => {
                 here.downloaded_at = book.downloaded_at;
+                // Where it was read from before is known from here on, and so is another file that is the same.
+                let known = here.file_path.take().into_iter().chain(here.alt_file_paths.take().unwrap_or_default()).chain(book.alt_file_paths.take().unwrap_or_default());
+                let others: Vec<String> = known.filter(|p| Some(p) != book.file_path.as_ref()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+                (here.file_path, here.alt_file_paths) = (book.file_path, (!others.is_empty()).then_some(others));
                 here.page_count = here.page_count.or(book.page_count);
                 here.metadata = here.metadata.take().or(book.metadata);
                 if here.deleted_at.take().is_some() {
@@ -1441,7 +1485,8 @@ impl Library {
     /// Deletes a book's file from this device. Its place and notes stay, for when it is back.
     pub fn delete_file(&mut self, hash: &str) -> Result<()> {
         let Some(book) = self.book(hash) else { return Ok(()) };
-        let path = self.book_path(book);
+        // The library's own copy: the file of a book that is read where it is stays there.
+        let path = self.copy_path(book);
         match fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("Can't delete the book: {e}")),
             _ => {}
@@ -1637,6 +1682,11 @@ pub(crate) fn about(book: &mut Book, path: &Path, name: &str) -> Result<Option<V
 
 /// Copies a book into a library's folder, unless it is there. Slow: not for a UI's thread.
 pub fn copy_in(library: &Path, path: &Path) -> Result<Book> {
+    take_in(library, path, false)
+}
+
+/// The same, or it stays where it is and is read from there: then the library only has its cover.
+pub fn take_in(library: &Path, path: &Path, in_place: bool) -> Result<Book> {
     let io = |e: std::io::Error| format!("Can't add {}: {e}", path.display());
     let file_name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let format = formats::format(path)?;
@@ -1647,7 +1697,7 @@ pub fn copy_in(library: &Path, path: &Path) -> Result<Book> {
         let id = hash(path).map_err(io)?;
         let book = formats::plain::to_epub(path, &name, &id).and_then(|bytes| fs::write(&made, bytes).map_err(io)).and_then(|()| copy_in(library, &made));
         let _ = fs::remove_file(&made);
-        return book.map(|b| Book { original_filename: Some(file_name), ..b });
+        return book.map(|b| Book { original_filename: Some(file_name), alt_file_paths: in_place.then(|| vec![path.to_string_lossy().into_owned()]), ..b });
     }
     let mut book = Book { created_at: now(), original_filename: Some(file_name), ..Book::default() };
     (book.updated_at, book.downloaded_at) = (book.created_at, Some(book.created_at));
@@ -1657,7 +1707,12 @@ pub fn copy_in(library: &Path, path: &Path) -> Result<Book> {
     let dir = book_dir(library, &book.hash);
     fs::create_dir_all(&dir).map_err(io)?;
     let to = dir.join(book.file_name());
-    if !to.exists() {
+    let own = (in_place && !path.starts_with(library)).then(|| path.to_string_lossy().into_owned());
+    if to.exists() {
+        book.alt_file_paths = own.map(|p| vec![p]);
+    } else if own.is_some() {
+        book.file_path = own;
+    } else {
         fs::copy(path, dir.join("book.part")).map_err(io)?;
         fs::rename(dir.join("book.part"), &to).map_err(io)?;
     }

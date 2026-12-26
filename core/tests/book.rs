@@ -190,6 +190,40 @@ fn the_library_keeps_books_and_never_writes_over_a_damaged_file() {
 }
 
 #[test]
+fn a_book_that_is_read_where_it_is_stays_there() {
+    let (dir, mut shelf) = library();
+    let own = dir.with_file_name(format!("{}-own", dir.file_name().unwrap().to_string_lossy()));
+    std::fs::create_dir_all(own.join("New")).unwrap();
+    let file = own.join("New/alice.epub");
+    std::fs::copy(ALICE, &file).unwrap();
+    let watched = own.to_string_lossy().into_owned();
+    shelf.set(|s| {
+        s.read_in_place(&watched, true);
+        s.watch(&watched, true, false, None);
+    });
+    let shelf = shelf.shared();
+    let news = || readest_core::folders::news(&shelf, &Default::default());
+    let found = news();
+    assert!(found.len() == 1 && found[0].in_place && found[0].group.as_ref().unwrap().as_ref().unwrap().ends_with("-own/New"));
+    let book = library::take_in(&dir, &found[0].path, true).unwrap();
+    let hash = book.hash.clone();
+    lock(&shelf).add(book);
+    assert!(news().is_empty(), "it is known now");
+    assert!({ let l = lock(&shelf); l.book_path(l.book(&hash).unwrap()) } == file && lock(&shelf).cover_path(&hash).exists());
+    lock(&shelf).delete(&hash).unwrap();
+    assert!(file.exists() && news().is_empty(), "nor does it come back by itself");
+    lock(&shelf).purge(&hash).unwrap();
+    assert!(file.exists());
+    // Copied after all, that is what is read, and what can be deleted.
+    lock(&shelf).add(library::copy_in(&dir, &file).unwrap());
+    let copy = { let l = lock(&shelf); l.book_path(l.book(&hash).unwrap()) };
+    assert!(copy.starts_with(&dir) && copy.exists() && news().is_empty());
+    lock(&shelf).delete(&hash).unwrap();
+    assert!(!copy.exists() && file.exists());
+    std::fs::remove_dir_all(own).unwrap();
+}
+
+#[test]
 fn a_library_of_the_first_version_is_taken_over() {
     let (dir, shelf) = library();
     drop(shelf);
@@ -303,6 +337,18 @@ impl Ui {
         self.0.send(Ask::Pull(to.0, to.1)).unwrap();
         self.until(|t| if let Tell::Selection(Some(s)) = t { Some(s.text) } else { None })
     }
+    /// What it wants translated within a moment, if anything.
+    fn wants(&self) -> Option<Vec<String>> {
+        while let Ok(tell) = self.1.recv_timeout(Duration::from_millis(700)) {
+            match tell {
+                Tell::Untranslated(texts) => return Some(texts),
+                Tell::Failed(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn close(self) {
         drop(self.0);
         while self.1.recv().is_ok() {} // it saves, then ends
@@ -380,6 +426,35 @@ fn a_book_reopens_where_it_was_with_its_highlights() {
     assert!(notes.len() == 2 && notes.iter().all(|n| !n.is_shown()));
     drop(shelf); // it saves
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_book_is_read_beside_its_translation() {
+    for (scrolled, lang) in [(false, "xx-pages"), (true, "xx-strip")] {
+        let mut style = style();
+        (style.settings.translation_enabled, style.settings.translation_target_lang, style.settings.scrolled) = (true, lang.into(), scrolled);
+        let (ui, _) = opened(ALICE, style);
+        ui.ask(Ask::Contents(4));
+        let text = |ui: &Ui| ui.select((100.0, 100.0), (500.0, 700.0));
+        let before = text(&ui);
+        let (mut asked, mut times) = (Vec::new(), 0);
+        ui.0.send(Ask::Deselect).unwrap();
+        // Until it has all that it wants for this page.
+        loop {
+            ui.0.send(Ask::Point(1.0, 1.0)).unwrap();
+            let Some(texts) = ui.wants() else { break };
+            assert!(texts.iter().all(|t| !asked.contains(t)), "nothing is asked for twice");
+            readest_core::bilingual::learn(lang, texts.iter().map(|t| (t.clone(), format!("[{t}]"))).collect());
+            asked.extend(texts.clone());
+            ui.0.send(Ask::Translated(texts, true)).unwrap();
+            times += 1;
+        }
+        assert!(times > 0 && times < 8 && asked.len() < 60, "{times} times, {} texts", asked.len());
+        let now = text(&ui);
+        assert!(now.contains('[') && now.contains(']'), "{now}");
+        let start = |s: &str| s.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+        assert_eq!(start(&before), start(&now), "scrolled: {scrolled}");
+    }
 }
 
 #[test]

@@ -227,7 +227,7 @@ pub(crate) fn language_of(text: &str, said: &str) -> String {
 }
 
 /// As a voice's language is written: `en`, `en-US`.
-fn tidy(lang: &str) -> Option<String> {
+pub(crate) fn tidy(lang: &str) -> Option<String> {
     let mut parts = lang.split(['-', '_']);
     let base = parts.next().filter(|b| (2..=3).contains(&b.len()) && b.chars().all(|c| c.is_ascii_alphabetic()))?.to_lowercase();
     let base = match &*base { "eng" => "en", "deu" | "ger" => "de", "fra" | "fre" => "fr", "spa" => "es", "ita" => "it", "jpn" => "ja", "zho" | "chi" | "cmn" => "zh", "kor" => "ko", "rus" => "ru", "por" => "pt", "ron" | "rum" => "ro", "nld" | "dut" => "nl", _ => &base }.to_owned();
@@ -297,7 +297,8 @@ impl Walk<'_> {
             }
             return;
         }
-        let block = self.dom.is(n, BLOCKS);
+        let translated = self.dom.has(n, "class", &[crate::bilingual::TARGET]);
+        let block = translated || self.dom.is(n, BLOCKS);
         if block {
             self.end_block();
         }
@@ -310,7 +311,7 @@ impl Walk<'_> {
         }
         let own = self.dom.attr(n, "xml:lang").or(self.dom.attr(n, "lang")).and_then(tidy);
         // Programs stamp English on every book; the book's own language wins.
-        let own = own.filter(|l| !(l.starts_with("en") && self.book.as_ref().is_some_and(|b| !b.starts_with("en"))));
+        let own = own.filter(|l| !(l.starts_with("en") && self.book.as_ref().is_some_and(|b| !b.starts_with("en")) && !translated));
         let lang = own.unwrap_or_else(|| lang.to_owned());
         for &child in self.dom.nodes(n) {
             self.walk(child, &lang);

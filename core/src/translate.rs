@@ -90,9 +90,54 @@ pub fn plain(text: &str) -> String {
     out + rest
 }
 
+/// The language a book in these is translated to, if it can be: not one that says no language, nor to its own (Readest's
+/// isTranslationAvailable). `chosen` is empty for the reader's own, `book` for the book's.
+pub fn target(chosen: &str, book: &[String], own: &str) -> Option<String> {
+    let base = |lang: &str| crate::speech::text::tidy(lang).map(|l| l.split('-').next().unwrap_or_default().to_owned());
+    let to = if chosen.is_empty() { own } else { chosen };
+    let from = base(book.first()?).filter(|l| l != "und")?;
+    (chosen != "book" && base(to).is_some_and(|to| to != from)).then(|| to.to_owned())
+}
+
+/// What is asked for a heading that would be misread alone (its preprocess.ts).
+pub fn given(text: &str) -> &str {
+    match text {
+        "Cover" => "The Cover",
+        "Dedication" => "Dedication Page",
+        "Acknowledgements" => "The Acknowledgements",
+        text => text,
+    }
+}
+
+/// A translation with its signs and spaces as that language sets them (its polish.ts).
+pub fn polished(text: &str, lang: &str) -> String {
+    let change = |text: String, rules: &[(&str, &str)]| rules.iter().fold(text, |text, (what, to)| regex::Regex::new(what).expect("a pattern").replace_all(&text, *to).into_owned());
+    let text = change(text.to_owned(), &[(r"\s+", " "), (r"\s+([.,!?;:])", "$1")]).trim().to_owned();
+    match lang.split('-').next().unwrap_or_default().to_lowercase().as_str() {
+        "zh" => change(text, &[("--", "\u{2e3a}"), (r"\s+([。、！？])", "$1"), (r"([。、！？])\s+", "$1")]),
+        "es" => change(text, &[(r"\?([A-ZÁÉÍÓÚÑÜ])", "? $1"), (r"!([A-ZÁÉÍÓÚÑÜ])", "! $1")]),
+        "fr" => change(text, &[(r"\s+([!?:;])", " $1"), (r"([!?:;])\s+", "$1 ")]),
+        "ja" => change(text, &[(r"\s+([。、！？])", "$1"), (r"([。、！？])\s+", "$1")]),
+        _ => text,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn books_are_translated_to_another_language_only() {
+        let book = |lang: &str| vec![lang.to_owned()];
+        assert_eq!(target("", &book("en-US"), "de"), Some("de".into()));
+        assert_eq!(target("fr", &book("en"), "en"), Some("fr".into()));
+        for (chosen, of) in [("", "de"), ("en", "eng"), ("book", "en"), ("fr", "und")] {
+            assert_eq!(target(chosen, &book(of), "de"), None, "{chosen} {of}");
+        }
+        assert_eq!(target("fr", &[], "de"), None);
+        assert_eq!(polished(" Qué ?No  sé . ", "es"), "Qué? No sé.");
+        assert_eq!(polished("他说 。 好", "zh-CN"), "他说。好");
+    }
 
     #[test]
     fn as_the_service_has_them() {

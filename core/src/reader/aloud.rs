@@ -90,7 +90,7 @@ pub(super) struct Reading {
     next: usize,
     by_word: bool,
     hides: bool,
-    follows: bool,
+    pub follows: bool,
     /// The sentence and word marked, and where the page was then.
     seen: Option<(usize, Option<Range<usize>>)>,
     place: (At, (f32, f32)),
@@ -135,7 +135,8 @@ impl<P: Clone> Reader<'_, P> {
             Doc::Epub(book) => {
                 let lang = book.metadata.languages.first().cloned();
                 let skips = self.skips;
-                self.section(section)?.lines(lang.as_deref(), skips)
+                let lines = self.section(section)?.lines(lang.as_deref(), skips);
+                return self.chosen_lines(section, lines.into_iter().map(Arc::new).collect());
             }
             Doc::Pdf { .. } if self.skips == Skips::default() => lines_of_page(section, self.text(section), None, &Default::default()),
             Doc::Pdf { pdf, .. } => {
@@ -502,8 +503,29 @@ impl<P: Clone> Reader<'_, P> {
         }
         if lines.len() == r.lines.len() {
             r.lines = lines;
+        } else if let Some(now) = r.player.now() {
+            // Translations came to stand between them. Those up to the one that is heard are found by what they say, and what follows is new.
+            let same = |a: &Line, b: &Line| a.section == b.section && a.text == b.text;
+            let heard = r.lines[now.line].clone();
+            let nth = r.lines[..now.line].iter().filter(|l| same(l, &heard)).count();
+            if let Some(at) = lines.iter().enumerate().filter(|(_, l)| same(l, &heard)).nth(nth).map(|(i, _)| i) {
+                let mut from = 0;
+                for line in &mut r.lines[..=now.line] {
+                    if let Some(k) = lines[from..=at].iter().position(|l| same(l, line)) {
+                        *line = lines[from + k].clone();
+                        from += k + 1;
+                    }
+                }
+                let rest = lines.split_off(at + 1);
+                r.lines.truncate(now.line + 1);
+                r.lines.extend(rest.iter().cloned());
+                r.player.go_on_with(now.line + 1, rest);
+                r.sheet = None;
+            }
+        } else {
+            r.stale = true;
         }
-        (r.seen, r.follows) = (None, true);
+        r.seen = None;
         Ok(())
     }
 }
