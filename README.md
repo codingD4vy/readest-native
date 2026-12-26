@@ -106,4 +106,11 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 `READEST_NATIVE_TIMES=1` prints how long the shelf and each page took to be drawn; `READEST_NATIVE_HOME` moves the library. With `--features profiler`, `READEST_NATIVE_DRIVE=FILE` does what the lines of a file say and prints how long each held the window up; `desktop/sweep` has such files, and `home.py`, which makes a library of 3,000 books for them. `cargo run -p readest-core --example screen -- BOOK OUT.png` paints a screen of a book to a file.
 
+What keeps frames short, on a phone most of all. `READEST_NATIVE_FRAMES=1` with the profiler lists each one:
+
+- Only what changes is drawn. What stays under something that moves is kept as a picture: `ui::kept` for the screens between which a book opens, and the renderer by itself for what is behind glass, told by the bytes it is drawn from.
+- What is on glass goes into the same pass as the glass. On a phone each pass takes the whole screen from memory and back.
+- What is large is made before a lock is taken, not under it: who draws needs the atlas for each letter.
+- What is ready in the middle of an animation waits until that is over, if it takes longer than a frame.
+
 AGPL-3.0, as Readest. The fonts are under the Open Font License and, Roboto Slab, the Apache License (`core/fonts/OFL.txt`), the background pictures are Readest's, the Chinese dictionaries (`core/data/chinese.gz`) OpenCC's under the Apache License 2.0, the icons under the licenses in `desktop/assets/icons/README.md`, the glass is from Morphe under the GPL-3.0 with the terms in `licenses/MORPHE-NOTICE.txt`.
