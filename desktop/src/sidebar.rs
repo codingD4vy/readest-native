@@ -5,13 +5,14 @@ use crate::{
     drags_window,
     field::{Field, Typed},
     find::Finding,
+    mods::{Contents, mods},
     motion::{self, Fade, Spring},
     notes::Notes,
     reader::Reader,
-    theme,
+    theme::{self, Theme},
     ui::{self, Fades, Raised, Scroll, icon},
 };
-use gpui::{Anchor, AnyElement, Context, Entity, Focusable, FontWeight, ListAlignment, ListState, SharedString, Window, div, list, prelude::*, px};
+use gpui::{Anchor, AnyElement, Context, Div, Entity, Focusable, FontWeight, ListAlignment, ListState, SharedString, Stateful, Window, div, list, prelude::*, px};
 use readest_core::{
     cfi,
     epub::TocItem,
@@ -251,6 +252,40 @@ fn listed(all: &[TocItem], open: &HashSet<usize>, by: Option<&[u64]>) -> Vec<usi
     out
 }
 
+/// How the contents are laid out, in px: Readest's, or one of the lists that browsers show beside a PDF, by their stylesheets
+/// (Chromium's viewer_bookmark.css and text_defaults_md.css, pdf.js's tree.css).
+#[derive(Clone, Copy)]
+struct Look {
+    of: Contents,
+    /// How far each level is from the one before, and where the first one's arrow is.
+    level: f32,
+    arrow: f32,
+    text: f32,
+    line: f32,
+    guides: bool,
+    borders: bool,
+    larger: f32,
+}
+
+impl Look {
+    fn now(slim: bool) -> Self {
+        let m = mods();
+        let larger = m.contents_size / 100.;
+        let (level, arrow, text, line) = match m.contents {
+            Contents::Readest => (12., 24., if slim { 16. } else { 14. }, if slim { 24. } else { 20. }),
+            Contents::Chrome => (20., 14., ui::em(13.), ui::em(20.)),
+            Contents::Firefox => (20., 8., ui::em(13.), ui::em(15.)),
+        };
+        Self { of: m.contents, level, arrow, text: text * larger, line: line * larger, guides: m.contents_guides, borders: m.contents_borders || slim, larger }
+    }
+
+    /// Lines from the arrows of all that a row is in.
+    fn guides(self, depth: usize, t: &Theme) -> impl Iterator<Item = Div> + use<> {
+        let color = if t.eink { t.text } else { t.text.opacity(0.18) };
+        (0..if self.guides { depth } else { 0 }).map(move |k| div().absolute().top_0().bottom_0().left(px((self.arrow + self.level * k as f32).round())).w(px(1.)).bg(color))
+    }
+}
+
 impl Side {
     pub fn new(window: &mut Window, cx: &mut Context<Readest>) -> Self {
         let field = cx.new(|cx| Field::new("Search...", cx));
@@ -271,6 +306,11 @@ impl Side {
         let scrolled = small.scrolled.clone();
         contents.set_scroll_handler(move |_, _, _| scrolled.set(Some(Instant::now())));
         Self { tab: Tab::Contents, list: contents, listed: Vec::new(), folds: Rc::default(), unfolded: HashSet::new(), sorted: false, small, rows: list(), searching: false, field, finding: Finding::default(), closed: HashSet::new(), notes: Notes::new(window, cx), comes: Fade::eased(0., true) }
+    }
+
+    /// Its rows are as high as they are now.
+    pub fn measure(&self) {
+        self.list.remeasure();
     }
 
     /// The one after this.
@@ -657,6 +697,7 @@ impl Readest {
                 seen
             }).leaves(("row", key), move || then.borrow().leaves(key)).into_any_element()
         };
+        let look = Look::now(slim);
         let lines = list(
             state.clone(),
             cx.processor(move |this, row: usize, _, cx| {
@@ -665,6 +706,7 @@ impl Readest {
                     Some(&Line::Entry(i)) => i,
                     Some(&Line::Pages { depth, from, to }) => {
                         let row = this.render_small(depth, from..to, cx);
+                        let row = if look.guides { div().relative().children(look.guides(depth, &t)).child(row).into_any_element() } else { row };
                         this.seek_small(cx);
                         return slides(Line::Pages { depth, from, to }.key(), row);
                     }
@@ -676,9 +718,14 @@ impl Readest {
                 let inset = px(12. * (entry.depth as f32 + 1.));
                 let more = (r.contents.get(i + 1).is_some_and(|c| c.depth > entry.depth) || owns.contains(&i)).then(|| {
                     let open = r.side.unfolded.contains(&i);
-                    div().id("fold").role(gpui::Role::Button).aria_label(if open { "Collapse" } else { "Expand" }).flex_none().p_3().m(px(-12.)).cursor_pointer()
-                        .child(div().mx(px(-1.5)).child(ui::turns(("fold", i), icon("Triangle", 11., t.text), if open { 0.25 } else { 0. }, &t)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    let fold = div().id("fold").role(gpui::Role::Button).aria_label(if open { "Collapse" } else { "Expand" }).flex_none().cursor_pointer();
+                    let arrow = |name, size: f32, color| ui::turns(("fold", i), icon(name, size, color), if open { 0.25 } else { 0. }, &t);
+                    let fold = match look.of {
+                        Contents::Readest => fold.p_3().m(px(-12.)).child(div().mx(px(-1.5)).child(arrow("Triangle", 11., t.text))),
+                        Contents::Chrome => fold.absolute().top(px((look.line - 28.) / 2.)).left_0().size_7().flex().items_center().justify_center().rounded_full().hover(move |s| s.bg(t.text.opacity(0.08))).child(arrow("MdChevronRight", 16., t.text)),
+                        Contents::Firefox => fold.absolute().left(px(-22.)).top_0().bottom_0().w(px(20.)).pl(px(2.)).pt(px(((look.line + 4. - 16.) / 2.).max(0.))).child(arrow("TreeItem", 16., t.text.opacity(0.8))),
+                    };
+                    fold.on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             if let Some(r) = &mut this.reader {
                                 let (all, numbers) = (r.contents.clone(), r.numbers.clone());
@@ -688,12 +735,16 @@ impl Readest {
                         }))
                 });
                 // One above the other, with a line between them where there is no pointer to say which it is on.
-                let rowed = || div().w_full().pt(px(1.)).pl_2().map(|el| if slim { el.pr_4().border_b_1().border_color(t.base300) } else { el.pr_2() });
+                let rowed = |depth: usize| div().relative().w_full().pt(px(1.)).pl_2().map(|el| if slim { el.pr_4() } else { el.pr_2() }).when(look.borders, |el| el.border_b_1().border_color(t.base300))
+                    .when(look.larger != 1., |el| el.text_size(px(look.text)).line_height(px(look.line))).children(look.guides(depth, &t));
+                if look.of != Contents::Readest {
+                    return slides(i, this.browser_row(look, i, entry, here, more, cx));
+                }
                 let number = |n: Option<u64>| div().flex_none().pl(px(2.)).pr(px(if slim { 0. } else { 4. })).text_xs().line_height(px(16.)).text_color(t.faint(0.5)).children(n.map(|n| n.to_string()));
                 let line = div()
                     .id(i)
                     .w_full()
-                    .child(slides(i, rowed().child(
+                    .child(slides(i, rowed(entry.depth).child(
                         div()
                             .id(SharedString::from(entry.label.clone()))
                             .role(gpui::Role::Button)
@@ -712,7 +763,7 @@ impl Readest {
                     ).into_any_element()))
                     .when(here, |el| {
                         let color = if slim && !t.eink { t.blue() } else { t.text };
-                        el.child(slides(Folds::HERE, rowed().child(
+                        el.child(slides(Folds::HERE, rowed(entry.depth + 1).child(
                             div()
                                 .pl(px(12. * (entry.depth as f32 + 1.) + 8.))
                                 .py(px(if slim { 16. } else { 8. }))
@@ -730,6 +781,29 @@ impl Readest {
             }),
         );
         div().size_full().child(lines.size_full()).child(ui::scroll_bar("contents-bar", Scroll::List(state), ui::Bar::Plain))
+    }
+
+    /// An entry as a browser has it: only its name, and where the reader is has another color. A finger gets more room.
+    fn browser_row(&self, look: Look, i: usize, entry: &TocItem, here: bool, more: Option<Stateful<Div>>, cx: &mut Context<Self>) -> AnyElement {
+        let (t, slim) = (self.theme, self.slim);
+        let (room, left) = (if slim { 9. } else { 0. }, look.level * entry.depth as f32);
+        let label = SharedString::from(entry.label.clone());
+        let item = div().id(i).role(gpui::Role::Button).aria_label(label.clone()).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Contents(i), cx)));
+        let row = div().relative().w_full().text_size(px(look.text)).line_height(px(look.line)).when(look.borders, |el| el.border_b_1().border_color(t.base300)).children(look.guides(entry.depth, &t));
+        let row = match look.of {
+            Contents::Chrome => row.child(
+                item.w_full().pl(px(left)).pr(px(20.)).py(px(5. + room)).flex().items_start().when(!slim, |el| el.hover(move |s| s.bg(t.base300))).fades_in(t, 100.)
+                    .child(div().relative().flex_none().w(px(28.)).h(px(look.line)).children(more))
+                    .child(div().flex_1().min_w_0().when(here, |el| el.text_color(if t.eink { t.text } else { t.blue() }).font_weight(FontWeight::MEDIUM)).child(label)),
+            ),
+            _ => row.pl(px(left + look.level)).pr_1().child(
+                item.relative().w_full().mb(px(1.)).pl_1().pt(px(2. + room)).pb(px(5. + room)).rounded(px(2.)).text_color(t.text.opacity(if here { 0.9 } else { 0.8 }))
+                    .map(|el| if here { el.bg(t.text.opacity(0.25)) } else { el.when(!slim, |el| el.hover(move |s| s.bg(t.text.opacity(0.15)).text_color(t.text.opacity(0.9)))) })
+                    .children(more.map(|m| m.when(slim, |m| m.mt(px(room)))))
+                    .child(label),
+            ),
+        };
+        row.into_any_element()
     }
 
     /// A row of pages in small.

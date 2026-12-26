@@ -72,5 +72,9 @@ Mods|Animations Redux|Motion|mods,animations,redux,motion,smooth,transition,spee
 Mods|Liquid Glass|Glass|mods,liquid,glass,transparent,blur,translucent,morphe,ios
 Mods|Features|Declutter|mods,features,hide,declutter,remove,disable,buttons,simple
 Mods|Hide Empty Sidebar|Declutter|mods,sidebar,contents,toc,empty,hide,auto
+Mods|Contents Style|Contents|mods,contents,toc,table,style,chrome,firefox,outline,bookmarks
+Mods|Indent Lines|Contents|mods,contents,toc,indent,guides,lines,tree
+Mods|Lines Between Entries|Contents|mods,contents,toc,borders,separators,lines
+Mods|Contents Text Size|Contents|mods,contents,toc,font,text,size,larger,smaller
 Mods|Clean Read Aloud|Read Aloud|mods,read,aloud,tts,skip,page,numbers,headers,footnotes,notes,speech
 Mods|Material You|Material You|mods,material,you,android,dynamic,color,wallpaper,theme,google

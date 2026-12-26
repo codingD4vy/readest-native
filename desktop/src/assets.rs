@@ -56,7 +56,7 @@ icons! {
     "RiQuillPenLine" "RiRssLine" "RiSave3Line" "RiShareLine" "RiSparkling2Line" "RiTranslate2" "RiUploadCloud2Line"
     "RiVoiceAiFill" "RxLineHeight" "RxSlider" "SiDuckduckgo" "SiGoogle" "TbArrowAutofitHeight" "TbArrowAutofitWidth"
     "TbArrowBarToRight" "TbBoxMargin" "TbBrandBing" "TbCarouselHorizontal" "TbCarouselVertical" "TbColumns1"
-    "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "TbTextDirectionRtl" "Triangle" "VscLibrary"
+    "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "TbTextDirectionRtl" "TreeItem" "Triangle" "VscLibrary"
     "VscSymbolColor" "WinClose" "WinMax" "WinMin" "WinRestore"
 }
 

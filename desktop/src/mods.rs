@@ -29,12 +29,29 @@ pub struct Mods {
     pub hidden: u32,
     /// The sidebar isn't there with a book that has no contents, also if it is pinned.
     pub no_empty_sidebar: bool,
+    pub contents: Contents,
+    /// Lines down from each chapter to what is under it, and between one entry and the next.
+    pub contents_guides: bool,
+    pub contents_borders: bool,
+    /// How large their letters are, in percents.
+    pub contents_size: f32,
     /// Read Aloud leaves out what isn't the text, and which of it.
     pub clean_aloud: bool,
     pub aloud_furniture: bool,
     pub aloud_marks: bool,
     pub aloud_notes: bool,
 }
+
+/// Whose list of contents it is like.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Contents {
+    Readest,
+    Chrome,
+    Firefox,
+}
+
+const CONTENTS: [(Contents, &str); 3] = [(Contents::Readest, "Readest"), (Contents::Chrome, "Chrome"), (Contents::Firefox, "Firefox")];
 
 /// Where the colors come from.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -129,7 +146,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, material: false, material_from: Source::System, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_notes: true }
+        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, material: false, material_from: Source::System, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_notes: true }
     }
 }
 
@@ -184,8 +201,9 @@ impl Readest {
         if let Err(e) = std::fs::write(&next, text).and_then(|_| std::fs::rename(&next, &file)) {
             self.say(e.to_string(), true, cx);
         }
-        cx.defer(|cx| windows::each(cx, |_, window, cx| {
+        cx.defer(|cx| windows::each(cx, |this, window, cx| {
             window.set_interface_size(size(), cx);
+            this.reader.iter().for_each(|r| r.side.measure());
             cx.notify();
         }));
     }
@@ -284,6 +302,15 @@ impl Readest {
             aloud.push(self.mod_switch("Skip Note Numbers", "The small numbers in the text, and [12]", m.aloud_marks, cx, |m, on| m.aloud_marks = on));
             aloud.push(self.mod_switch("Skip Footnotes", "", m.aloud_notes, cx, |m, on| m.aloud_notes = on));
         }
+        let style = CONTENTS.iter().find(|s| s.0 == m.contents).map_or("", |s| s.1);
+        let contents = vec![
+            ui::row("Contents Style", self.value(true, "Contents Style", style, CONTENTS.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                this.change_mods(|m| m.contents = CONTENTS.iter().find(|s| s.1 == name).map_or(Contents::Readest, |s| s.0), cx);
+            })),
+            self.mod_switch("Indent Lines", "From a chapter down to what is in it", m.contents_guides, cx, |m, on| m.contents_guides = on),
+            self.mod_switch("Lines Between Entries", "", m.contents_borders, cx, |m, on| m.contents_borders = on),
+            ui::row("Contents Text Size", self.stepped("Contents Text Size", div().min_w(px(44.)).mr_3().flex().flex_row_reverse().child("%"), m.contents_size, 5., (70., 160.), cx, |this, to, cx| this.change_mods(|m| m.contents_size = to, cx))),
+        ];
         let off = m.hidden.count_ones();
         let tidy = [
             self.leads("Features", if off == 0 { "All shown".to_owned() } else { format!("{off} hidden") }, cx, Sub::Features),
@@ -294,6 +321,8 @@ impl Readest {
             .child(ui::card([ui::noted("Interface Size", "Book text stays the same", size, t)], t))
             .child(ui::heading("Declutter", t))
             .child(ui::card(tidy, t))
+            .child(ui::heading("Contents", t))
+            .child(ui::card(contents, t))
             .child(ui::heading("Read Aloud", t))
             .child(ui::card(aloud, t))
             .child(ui::heading("Material You", t))
