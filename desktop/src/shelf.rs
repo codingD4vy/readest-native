@@ -92,7 +92,7 @@ pub struct Shelf {
     pub carry: Option<Carry>,
     pub places: std::rc::Rc<std::cell::RefCell<Places>>,
     /// How covers look off the shelves: as on the default one.
-    look: Look,
+    pub look: Look,
     /// How many lines titles take, in letters and a width of these sizes.
     lines: std::cell::RefCell<HashMap<(String, u32, u32), usize>>,
 }
@@ -1110,7 +1110,10 @@ impl Readest {
                 Item::Book(b) => self.cover(b, width, false, look),
                 Item::Group { books, .. } => self.render_covers(books, width, look),
             }).children(match item {
-                Item::Book(b) if slim && !look.only && !on.inert && self.shelf.picked.is_none() => self.cloud_badge(b, width, cx),
+                Item::Book(b) if slim && !look.only && !on.inert && self.shelf.picked.is_none() => {
+                    let own = self.picture_in(b, (width, self.cover_high(b, width, look)), look).0;
+                    self.cloud_badge(b, own, width - own, cx)
+                }
                 _ => None,
             }));
         if look.only {
@@ -1140,53 +1143,80 @@ impl Readest {
         )
     }
 
-    /// A cover off the shelves.
     /// What stands for a cover, whether there is one or not.
     pub fn render_bare_cover(&self, book: &Book, width: f32) -> AnyElement {
         div().w(px(width)).h(px(width * COVER)).rounded(px(4.)).overflow_hidden().child(fallback(book, width, None, &self.theme).draw()).into_any_element()
     }
 
+    /// A cover off the shelves, with a spine if the first of them has those; and one that never has.
     pub fn render_cover(&self, book: &Book, width: f32) -> AnyElement {
         self.cover(book, width, true, Look { fit: false, ..self.shelf.look })
     }
 
+    pub fn render_flat_cover(&self, book: &Book, width: f32) -> AnyElement {
+        self.cover(book, width, true, Look { fit: false, spine: false, ..self.shelf.look })
+    }
+
     /// Its picture, or what stands for it.
-    pub fn face(&self, book: &Book, width: f32, round: f32, look: Look) -> AnyElement {
-        let radius = px(if look.spine { 0. } else { round });
+    pub fn face(&self, book: &Book, (width, high): (f32, f32), round: f32, look: Look) -> AnyElement {
         let instead = fallback(book, width, (look.hide || look.plain).then_some(self.theme), &self.theme);
         let Some(path) = self.shelf.covers.get(&book.hash).filter(|_| !look.hide).cloned() else { return instead.draw() };
-        let fit = if look.fit { ObjectFit::Contain } else { ObjectFit::Cover };
-        crate::covers::picture(&path, width, self.cover_high(book, width, look)).size_full().rounded(radius).object_fit(fit).with_fallback(move || instead.clone().draw()).into_any_element()
+        crate::covers::picture(&path, width, high).size_full().rounded(px(round)).object_fit(ObjectFit::Cover).with_fallback(move || instead.clone().draw()).into_any_element()
+    }
+
+    /// How high a book's picture is for its width, if it shows one.
+    // ponytail: the pictures' sizes are read as they are first needed, about 20 µs each; on a thread of its own for libraries of many thousands
+    fn shape(&self, book: &Book, look: Look) -> Option<f32> {
+        let path = self.shelf.covers.get(&book.hash).filter(|_| !look.hide)?;
+        Some(*self.shelf.shapes.borrow_mut().entry(path.clone()).or_insert_with(|| {
+            image::image_dimensions(path).ok().filter(|s| s.0 > 0 && s.1 > 0).map_or(COVER, |(w, h)| h as f32 / w as f32)
+        }))
     }
 
     /// How high a cover is: as high as all of them, or as its picture has it.
-    // ponytail: the pictures' sizes are read as they are first needed, about 20 µs each; on a thread of its own for libraries of many thousands
     pub fn cover_high(&self, book: &Book, width: f32, look: Look) -> f32 {
-        let path = self.shelf.covers.get(&book.hash).filter(|_| look.own && !look.hide);
-        let shape = path.map(|p| *self.shelf.shapes.borrow_mut().entry(p.clone()).or_insert_with(|| {
-            image::image_dimensions(p).ok().filter(|s| s.0 > 0 && s.1 > 0).map_or(COVER, |(w, h)| h as f32 / w as f32)
-        }));
-        width * shape.unwrap_or(COVER)
+        width * look.own.then(|| self.shape(book, look)).flatten().unwrap_or(COVER)
+    }
+
+    /// How large its picture is in a place for it: all of that, or as much as it takes to be seen whole.
+    fn picture_in(&self, book: &Book, (wide, high): (f32, f32), look: Look) -> (f32, f32) {
+        match self.shape(book, look).filter(|_| look.fit && !look.own) {
+            Some(shape) if wide * shape > high => (high / shape, high),
+            Some(shape) => (wide, wide * shape),
+            None => (wide, high),
+        }
     }
 
     pub fn cover(&self, book: &Book, width: f32, small: bool, look: Look) -> AnyElement {
+        self.cover_at(book, (width, self.cover_high(book, width, look)), small, look)
+    }
+
+    fn cover_at(&self, book: &Book, place: (f32, f32), small: bool, look: Look) -> AnyElement {
         let series = book.series().and_then(|s| s.1).filter(|_| look.number && !small);
-        let round = if width < 40. { 2. } else { 4. };
+        let width = place.0;
+        let round = if width < 40. || look.inside { 2. } else { 4. };
         let radius = px(round);
-        let moving = self.transfers.iter().find(|t| t.hash == book.hash && t.done < 1. && t.failed.is_none()).map(|t| t.done);
+        let moving = self.transfers.iter().find(|t| t.hash == book.hash && t.done < 1. && t.failed.is_none() && !look.inside).map(|t| t.done);
         let has_one = !look.hide && self.shelf.covers.contains_key(&book.hash);
+        let picture = self.picture_in(book, place, look);
+        // On a grid all that belongs to a cover is on its picture; elsewhere that has a place of the same size as the others'.
+        let (whole, loose) = (look.fit && has_one, look.row || look.inside);
+        let own = if loose { place } else { picture };
         let t = self.theme;
-        div()
+        let face = self.face(book, picture, round, look);
+        let cover = div()
             .relative()
             .flex_none()
-            .w(px(width))
-            .h(px(self.cover_high(book, width, look)))
+            .w(px(own.0))
+            .h(px(own.1))
             .rounded(radius)
             .overflow_hidden()
-            // One that is whole has its own shape, which isn't the box's.
-            .when(width > 40. && !(look.fit && has_one), |el| el.raised(&t, Styled::shadow_md))
-            .child(self.face(book, width, round, look))
-            .when(look.spine && has_one && !look.fit, |el| el.child(spine()))
+            .when(width > 40. && !whole && !look.inside, |el| el.raised(&t, Styled::shadow_md))
+            .child(if own == picture { face } else {
+                let at = div().absolute().left_0().map(|el| if look.row { el.top(px((own.1 - picture.1) / 2.)) } else { el.bottom_0() });
+                at.w(px(picture.0)).h(px(picture.1)).rounded(radius).raised(&t, Styled::shadow_md).child(face).into_any_element()
+            })
+            .when(look.spine && has_one, |el| el.child(spine(round)))
             .children(series.map(|n| {
                 let tag = div().absolute().top_1().right_1().px_1().rounded(px(2.)).lined(&t).bg(if t.eink { t.base100 } else { t.base100.opacity(0.9) });
                 tag.text_size(px(10.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(format!("#{n}"))
@@ -1199,8 +1229,11 @@ impl Readest {
                     false => shade.bg(gpui::hsla(0., 0., 0., 0.4)).text_color(gpui::white()).child(done),
                 }
             }))
-            .children(self.render_pick(&[&book.hash]).filter(|_| !small && width > 40.))
-            .into_any_element()
+            .children(self.render_pick(&[&book.hash]).filter(|_| !small && width > 40.));
+        if own == place {
+            return cover.into_any_element();
+        }
+        div().relative().flex_none().w(px(place.0)).h(px(place.1)).child(cover.absolute().left_0().bottom_0()).into_any_element()
     }
 
     /// A group's first four covers.
@@ -1220,10 +1253,7 @@ impl Readest {
             .flex()
             .flex_wrap()
             .gap_1()
-            .children(books.iter().take(4).map(|b| {
-                let cover = div().relative().w(px(small)).h(px((width * COVER - 20.) / 2.)).rounded(px(2.)).overflow_hidden();
-                cover.child(self.face(b, small, 2., Look { fit: false, ..look }))
-            }))
+            .children(books.iter().take(4).map(|b| self.cover_at(b, (small, (width * COVER - 20.) / 2.), true, Look { inside: true, own: false, ..look })))
             .children(self.render_pick(&all))
             .into_any_element()
     }
@@ -1261,13 +1291,13 @@ impl Readest {
     }
 
     /// On a phone that is in the cover's corner, with room around it for a finger.
-    fn cloud_badge(&self, book: &Arc<Book>, cover: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn cloud_badge(&self, book: &Arc<Book>, cover: f32, beside: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         let (name, label) = Self::cloud(book).filter(|_| !self.transfers.iter().any(|x| x.hash == book.hash && x.done < 1. && x.failed.is_none()))?;
         let moved = book.clone();
         let badge = div().size_5().flex().items_center().justify_center().rounded_full().map(|el| if t.eink { el.lined(&t).bg(t.base100) } else { el.shadow_sm().bg(t.base100.opacity(0.9)) }).child(icon(name, 14., t.text));
         Some(
-            div().id(label).role(gpui::Role::Button).aria_label(label).absolute().bottom_0().right_0().h_11().w(px((cover / 2.).min(44.))).p_1().flex().items_end().justify_end().child(badge)
+            div().id(label).role(gpui::Role::Button).aria_label(label).absolute().bottom_0().right(px(beside)).h_11().w(px((cover / 2.).min(44.))).p_1().flex().items_end().justify_end().child(badge)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.transfer(&moved, window, cx);
@@ -1354,10 +1384,10 @@ impl Readest {
                     .children(series.map(|s| div().truncate().child(s)))
                     .child(div().flex_1().min_h_0().child(div().truncate().child(SharedString::from(about.lines().next().unwrap_or_default().to_owned()))))
                     .child(self.render_status(b, look, true, cx));
-                (b.hash.clone(), div().flex().gap_4().child(self.cover(b, 80., false, look)).child(words))
+                (b.hash.clone(), div().flex().gap_4().child(self.cover(b, 80., false, Look { row: true, ..look })).child(words))
             }
             Item::Group { name, label, books } => {
-                let covers = books.iter().take(12).map(|b| self.cover(b, 77., true, look));
+                let covers = books.iter().take(12).map(|b| self.cover(b, 77., true, Look { inside: true, ..look }));
                 let all: Vec<&str> = books.iter().map(|b| &*b.hash).collect();
                 let row = div()
                     .relative()

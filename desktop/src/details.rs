@@ -608,7 +608,7 @@ impl Readest {
         let locked = e.locked.contains(COVER);
         let across = (wide * 0.3).min(128.);
         let face = match (&e.picture, &e.cover) {
-            (Some(p), _) => div().w(px(across)).h(px(across * 41. / 28.)).child(img(p.clone()).size_full().object_fit(gpui::ObjectFit::Cover)).into_any_element(),
+            (Some(p), _) => div().relative().w(px(across)).h(px(across * 41. / 28.)).child(img(p.clone()).size_full().object_fit(gpui::ObjectFit::Cover)).when(self.shelf.look.spine, |el| el.child(crate::stream::spine(0.))).into_any_element(),
             (_, Cover::Gone) => self.render_bare_cover(&d.book, across),
             _ => self.render_cover(&d.book, across),
         };

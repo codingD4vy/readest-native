@@ -639,7 +639,7 @@ impl Readest {
             let (on, wide) = (s.day == day, cell - 10.);
             let covers = read.iter().take(3).enumerate().map(|(i, (hash, _))| {
                 let (x, w) = if read.len() == 1 { (0., wide) } else { (i as f32 * 0.17 * wide, 0.66 * wide) };
-                div().absolute().left(px(x)).top_0().bottom_0().flex().items_center().child(self.render_cover(&book(hash), w))
+                div().absolute().left(px(x)).top_0().bottom_0().flex().items_center().child(self.render_flat_cover(&book(hash), w))
             }).collect::<Vec<_>>();
             let more = read.len().saturating_sub(3);
             div().id(("date", day.day() as usize)).role(Role::Button).aria_label(day.strftime("%A, %B %-d, %Y").to_string()).w(px(cell)).flex_none().min_h_20().p_1().flex().flex_col().gap_1().rounded(px(4.)).border_1().text_xs()
@@ -680,7 +680,7 @@ impl Readest {
                         el.child(div().mt_3().flex().flex_col().gap_3().children(read.iter().map(|(hash, seconds)| {
                             let b = book(hash);
                             div().flex().items_center().gap_3()
-                                .child(div().flex_none().w_11().child(self.render_cover(&b, 43.)))
+                                .child(div().flex_none().w_11().child(self.render_flat_cover(&b, 43.)))
                                 .child(div().flex_1().min_w_0().child(div().line_clamp(2).text_sm().font_weight(FontWeight::MEDIUM).child(b.title.clone())).child(div().truncate().text_xs().text_color(t.faint(0.7)).child(b.author.clone())))
                                 .child(numeric().text_sm().child(time(*seconds)))
                         }).collect::<Vec<_>>()))

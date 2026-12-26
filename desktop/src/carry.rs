@@ -354,12 +354,12 @@ impl Render for Lifted {
         let (small, lift) = if t.eink { (0., 0.) } else { (small, lift) };
         let width = whole * (1. + 0.04 * lift) * (1. - 0.2 * small);
         let (in_by, high) = ((whole - width) / 2., app.cover_shape(&self.item, whole, self.look) / whole);
-        let look = Look { number: false, only: false, ..self.look };
+        let look = Look { number: false, only: false, fit: false, spine: false, ..self.look };
         let cover = match &self.item {
             Item::Book(b) => app.cover(b, width, true, look),
             Item::Group { books, .. } => {
                 let (across, down) = ((width - 12.) / 2., (width * COVER - 12.) / 2.);
-                let covers = books.iter().take(4).map(|b| div().w(px(across)).h(px(down)).rounded(px(2.)).overflow_hidden().child(app.face(b, across, 2., look)));
+                let covers = books.iter().take(4).map(|b| div().w(px(across)).h(px(down)).rounded(px(2.)).overflow_hidden().child(app.face(b, (across, down), 2., look)));
                 div().size_full().p_1().flex().flex_wrap().gap_1().bg(t.base200).children(covers).into_any_element()
             }
         };

@@ -226,7 +226,7 @@ impl Readest {
         let soft = t.base200.opacity(0.6);
         let about = [s.book.author.clone(), s.book.format.clone(), s.size.map(bytes).unwrap_or_default()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ");
         let hero = div().flex().items_center().gap_4()
-            .child(self.render_cover(&s.book, 80.))
+            .child(self.render_flat_cover(&s.book, 80.))
             .child(div().flex_1().min_w_0().child(div().line_clamp(2).text_size(px(18.)).line_height(px(22.5)).font_weight(FontWeight::SEMIBOLD).child(s.book.title.clone())).child(div().mt(px(6.)).truncate().text_color(t.faint(0.6)).child(about)));
         let wide = |label: SharedString, name: &'static str, main: bool| {
             let front = if main { t.base100 } else { t.text };

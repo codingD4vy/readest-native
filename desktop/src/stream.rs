@@ -8,8 +8,7 @@ use crate::{
     ui::{Fades, Raised, big, icon, slim},
 };
 use gpui::{
-    AnyElement, Background, Bounds, Context, FontWeight, ScrollHandle, Styled, Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient,
-    point, prelude::*, px, size,
+    AnyElement, Bounds, Context, FontWeight, ScrollHandle, Styled, Window, canvas, div, fill, hsla, point, prelude::*, px
 };
 use readest_core::{bookshelves::Definition, shelf::{Item, Section}};
 use std::ops::Range;
@@ -28,6 +27,9 @@ pub struct Look {
     pub number: bool,
     /// A cover has its own proportions, and its tile grows with it.
     pub own: bool,
+    /// On a line of a list, or one of a group's.
+    pub row: bool,
+    pub inside: bool,
 }
 
 impl Look {
@@ -35,7 +37,7 @@ impl Look {
         let on = |o: Option<bool>| o == Some(true);
         Self {
             hide: on(shelf.hide_covers), fit: shelf.cover_fit.as_deref() == Some("fit"), spine: on(shelf.skeuomorphic_covers),
-            plain: on(shelf.plain_placeholder_covers), only: on(shelf.cover_only), pages: on(shelf.show_page_count), number: false, own: false,
+            plain: on(shelf.plain_placeholder_covers), only: on(shelf.cover_only), pages: on(shelf.show_page_count), ..Self::default()
         }
     }
 }
@@ -166,13 +168,40 @@ const SPINE: [(f32, f32, f32); 14] = [
     (0.035, 0., 0.05), (0.04, 1., 0.3), (0.045, 1., 0.3), (0.054, 0.957, 0.1), (0.99, 0.957, 0.1), (1., 0.565, 0.2),
 ];
 
-pub fn spine() -> impl IntoElement {
-    canvas(|_, _, _| (), |b, _, window, _| {
-        for pair in SPINE.windows(2) {
-            let ((from, a, alpha), (to, z, omega)) = (pair[0], pair[1]);
-            let part = Bounds::new(b.origin + point(b.size.width * from, px(0.)), size(b.size.width * (to - from), b.size.height));
-            let shade: Background = linear_gradient(90., linear_color_stop(hsla(0., 0., a, alpha), 0.), linear_color_stop(hsla(0., 0., z, omega), 1.));
-            window.paint_quad(fill(part, shade));
+/// How white it is there, and how much of that, as browsers mix two colors: by what each adds.
+fn shade(at: f32) -> (f32, f32) {
+    let k = SPINE.iter().rposition(|s| s.0 <= at).unwrap_or(0).min(SPINE.len() - 2);
+    let ((from, a, alpha), (to, z, omega)) = (SPINE[k], SPINE[k + 1]);
+    let part = ((at - from) / (to - from)).clamp(0., 1.);
+    let mix = |a: f32, z: f32| a + (z - a) * part;
+    let much = mix(alpha, omega);
+    (mix(a * alpha, z * omega) / much, much)
+}
+
+#[test]
+fn the_fold_is_mixed_as_browsers_do() {
+    // Half way from 5% black to 50% white there is more of the white.
+    let (white, much) = shade(0.00875);
+    assert!((white - 0.25 / 0.275).abs() < 1e-3 && (much - 0.275).abs() < 1e-3, "{white} {much}");
+    assert_eq!((shade(0.), shade(0.5).1, shade(1.)), ((0., 0.02), 0.1, (0.565, 0.2)));
+}
+
+/// Over a cover with round corners. Its lines are narrower than a pixel, so each column of those has the color of its middle.
+pub fn spine(round: f32) -> impl IntoElement {
+    canvas(|_, _, _| (), move |b, _, window, _| {
+        let scale = window.scale_factor();
+        let pixel = |v: gpui::Pixels| (f32::from(v) * scale).round();
+        let (left, columns) = (pixel(b.left()), pixel(b.right()) - pixel(b.left()));
+        let (fold, back) = ((columns * 0.054).ceil(), (columns * 0.99).floor());
+        let mut from = 0.;
+        while from < columns {
+            let to = if from == fold && back > fold { back } else { from + 1. };
+            let (white, much) = shade(((from + to) / 2. / columns).min(1.));
+            let edge = (from + 0.5).min(columns - from - 0.5) / scale;
+            let cut = px(if edge < round { round - (round * round - (round - edge).powi(2)).sqrt() } else { 0. });
+            let part = Bounds::from_corners(point(px((left + from) / scale), b.top() + cut), point(px((left + to) / scale), b.bottom() - cut));
+            window.paint_quad(fill(part, hsla(0., 0., white, much)));
+            from = to;
         }
     })
     .absolute()
