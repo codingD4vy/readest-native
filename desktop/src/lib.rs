@@ -120,6 +120,10 @@ pub enum Pull {
     Ruler(f32, f32),
     /// A sheet by its handle.
     Sheet,
+    /// The tools to draw with: how far their corner is off the pointer, and how large they are.
+    Tools { off: (f32, f32), bar: (f32, f32) },
+    /// The handle of a note in the margin: from where, how wide that was, and whether it is left of the text.
+    Note { from: f32, width: f32, left: bool },
 }
 
 /// A message for a while.
@@ -1016,11 +1020,18 @@ impl Render for Readest {
             // Over all, so that nothing else hears of the pointer.
             .when_some(self.pull, |el, pull| {
                 el.child(
-                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side | Pull::Notebook | Pull::Details => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } => CursorStyle::ClosedHand, Pull::Ruler(..) | Pull::Sheet => CursorStyle::ResizeUpDown })
+                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side | Pull::Notebook | Pull::Details | Pull::Note { .. } => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } | Pull::Tools { .. } => CursorStyle::ClosedHand, Pull::Ruler(..) | Pull::Sheet => CursorStyle::ResizeUpDown })
                         .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
                             if e.pressed_button != Some(MouseButton::Left) {
                                 this.pull = None;
                                 return cx.notify();
+                            }
+                            if let Pull::Tools { off, bar } = pull {
+                                this.drag_tools(off, bar, e.position, false);
+                                return cx.notify();
+                            }
+                            if let Pull::Note { from, width, left } = pull {
+                                return this.widen_note(from, width, left, e.position.x, false);
                             }
                             if pull == Pull::Sheet {
                                 this.sheet.pull(f32::from(e.position.y), this.tall);
@@ -1051,6 +1062,8 @@ impl Render for Readest {
                                 Some(Pull::Sheet) => this.drop_sheet(e.position.y, window, cx),
                                 Some(Pull::Popup { grip: true, .. }) => this.popup_pulled(window, cx),
                                 Some(Pull::Ruler(..)) => this.ruler_dragged(),
+                                Some(Pull::Tools { off, bar }) => this.drag_tools(off, bar, e.position, true),
+                                Some(Pull::Note { from, width, left }) => this.widen_note(from, width, left, e.position.x, true),
                                 _ => {}
                             }
                             cx.notify();

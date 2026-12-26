@@ -629,7 +629,7 @@ impl<P: Clone> Reader<'_, P> {
             traces.into_iter().find(|t| t.is_in(moved(&at, (-dx, -dy)), TAP.into())).map(|t| (t.id, (dx, dy)))
         });
         Ok(hit.map(|(id, off)| self.folded(&id).map(|n| (n.strokes.clone(), moved(&n.room, off), n.frame.left)).and_then(|(strokes, mark, left)| {
-            let (image, size) = ink::preview(&strokes, None, self.style.scale)?;
+            let (image, size) = ink::preview(&strokes, None, f32::MAX, self.style.scale)?;
             Some(Unfolded { picture: (self.picture)(image), size, mark, left })
         })))
     }

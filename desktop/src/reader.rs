@@ -163,6 +163,8 @@ pub struct Reader {
     /// While the reader draws.
     pub listening: Listening,
     pub drawing: Option<crate::drawing::Drawing>,
+    /// A note from the margin, opened.
+    pub unfolded: Option<Box<readest_core::reader::Unfolded<Arc<RenderImage>>>>,
     pub negatives: crate::page::Negatives,
     pub ruler: crate::ruler::Ruler,
     pub links: crate::integrations::Links,
@@ -260,7 +262,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
+            bars: false, hint: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -389,18 +391,13 @@ impl Readest {
         if let Some(r) = &self.reader {
             settings.proofread_rules = r.rules.clone();
         }
-        if self.reader.as_ref().is_some_and(|r| r.drawing.is_some()) {
-            // The text makes room for the tools.
-            settings.margin_bottom_px = settings.margin_bottom_px.max(FOOTER + 8.);
-        }
         if settings.tts_player_style == "minimal" && self.listens().is_some() {
             // That card stays, so the text keeps clear of it.
             settings.margin_bottom_px = if settings.show_footer { settings.margin_bottom_px.max(16.) } else { 16. } + 56.;
         }
         PageStyle {
             width: (f32::from(room.width) - self.beside(window) - self.beside_end(window) - if self.has_bar() == Some(false) { crate::bar::WIDE } else { 0. }).max(120.),
-            // A PDF's page is whole above the tools.
-            height: (f32::from(room.height) - if self.reader.as_ref().is_some_and(|r| r.drawing.is_some() && r.fixed) { FOOTER } else { 0. } - if self.has_bar() == Some(true) { crate::bar::WIDE } else { 0. }).max(120.),
+            height: (f32::from(room.height) - if self.has_bar() == Some(true) { crate::bar::WIDE } else { 0. }).max(120.),
             scale: window.scale_factor(),
             paper: bytes(t.paper),
             ink: bytes(t.ink),
@@ -533,6 +530,7 @@ impl Readest {
                 if let Some(d) = &mut r.drawing {
                     d.arrived(page.drawn);
                 }
+                r.unfolded = r.unfolded.take().filter(|_| page.number == r.page.as_ref().map_or(0, |p| p.number));
                 let kept = |id: &gpui::ImageId| page.tiles.iter().chain(page.note.iter().flat_map(|n| &n.tiles)).any(|t| t.image.id == *id);
                 r.negatives.borrow_mut().retain(|id, _| kept(id));
                 (r.listening.spoken, r.listening.ahead) = (page.spoken.clone(), page.ahead.clone());
@@ -570,6 +568,8 @@ impl Readest {
             Tell::Highlight(_) if std::mem::take(&mut r.silent) => {}
             Tell::Highlight(id) => (r.chosen, r.reading, r.writing) = (Some(id), false, None),
             Tell::Blank(x) => self.clicked(x),
+            Tell::Ink(Some(note)) => r.unfolded = Some(note),
+            Tell::Ink(None) => self.toggle_drawing(cx),
             Tell::Under(under) => r.under = under,
             Tell::Web(url) => self.dialog = Some(Dialog::Web(url)),
             Tell::Notes(notes) => {
@@ -1139,6 +1139,7 @@ impl Readest {
             .children(self.render_over(window, cx))
             .when(!drawing, |el| el.children(self.render_way_back(cx)).children(self.render_results_bar(cx).or_else(|| self.render_notes_steps(cx))))
             .children(self.render_dock(cx))
+            .children(self.render_unfolded(cx))
             .children(self.reader.as_ref().and_then(|r| r.page.clone()).and_then(|p| self.render_bar(&p, cx)))
             .when(shown > 0., |el| {
                 let sky = div().absolute().top(-under).left_0().right_0().h(under).bg(t.base100);
@@ -1271,7 +1272,7 @@ impl Readest {
         if let Some((hint, _)) = r.hint.as_ref().filter(|_| hints) {
             lines.push(line(true, s.margin_top_px.max(18.)).justify_end().child(div().px_2().rounded_md().bg(t.base100).child(hint.clone())).into_any_element());
         }
-        if !s.show_footer || r.drawing.is_some() {
+        if !s.show_footer {
             return lines;
         }
         let high = s.margin_bottom_px.max(18.);

@@ -521,7 +521,8 @@ pub fn paint(traces: &[Trace], page: f64, area: Rect, scale: f32) -> Option<(Ima
 
 /// A drawing by itself, off its page: the ink on its first page, or a note as it was written in a margin. None for
 /// marks on text, which say nothing without it. And how large that is, CSS px (Readest's inkPreview.ts).
-pub fn preview(strokes: &[Stroke], ratio: Option<f64>, scale: f32) -> Option<(Image, (f32, f32))> {
+/// `high`: no higher than that.
+pub fn preview(strokes: &[Stroke], ratio: Option<f64>, high: f32, scale: f32) -> Option<(Image, (f32, f32))> {
     // About as wide as a page is, and as high as a line and a page of A4 are.
     const PAGE: f64 = 600.0;
     const LINE: f64 = 20.0;
@@ -544,8 +545,15 @@ pub fn preview(strokes: &[Stroke], ratio: Option<f64>, scale: f32) -> Option<(Im
     let (left, top) = (f64::from(b.x) - pad, f64::from(b.y) - pad);
     traces.iter_mut().flat_map(|t| &mut t.dots).for_each(|d| (d.x, d.y) = (d.x - left, d.y - top));
     let all = Rect { x: 0.0, y: 0.0, width: b.width + 2.0 * pad as f32, height: b.height + 2.0 * pad as f32 };
-    let (image, rect) = paint(&traces, PAGE, all, scale)?;
-    Some((image, (rect.width, rect.height)))
+    let by = (high / all.height).min(1.0);
+    let (image, rect) = paint(&traces, PAGE, all, scale * by)?;
+    Some((image, (rect.width * by, rect.height * by)))
+}
+
+/// That of a note, as the lists show it.
+pub fn sketch(note: &crate::library::Note, high: f32, scale: f32) -> Option<(Image, (f32, f32))> {
+    let strokes: Vec<Stroke> = note.rest.get(merge::INK)?.as_array()?.iter().filter_map(|s| Stroke::deserialize(s).ok()).collect();
+    preview(&strokes, merge::Meta::of(note).ratio, high, scale)
 }
 
 /// How near two lines come, each through its dots.

@@ -409,6 +409,14 @@ impl Open {
     }
 }
 
+/// How far along the room it has a bar is: from 0 at the left or the top to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BarPlace {
+    pub x: f32,
+    pub y: f32,
+}
+
 /// A picture of the reader's to lie under pages. The file is under `Images` in the library's folder.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -615,6 +623,8 @@ settings! {
     handwriting_width: f64 = 0.006,
     handwriting_marker_color: String = "#facc15".into(),
     handwriting_marker_width: f64 = 0.03,
+    /// Where the tools were dragged to: on a wide book they stand `upright`, on a phone they lie `flat`.
+    handwriting_tools_places: HashMap<String, BarPlace> = HashMap::new(),
     // Behavior
     /// A book is a strip to scroll through, not pages.
     scrolled: bool = false,

@@ -1,21 +1,30 @@
-//! Drawing on the page: the tools in place of the footer, and what the pointer does while they are there.
+//! Drawing on the page: the tools, which float over it, and what the pointer does while they are there
+//! (Readest's components/handwriting).
 
 use crate::{
-    Readest,
-    reader::FOOTER,
+    Pull, Readest,
     theme::{self, Theme},
     ui::{self, Raised, icon, tip},
 };
 use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, Div, Hsla, LineCap, LineJoin, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels,
-    Point, Stateful, StrokeOptions, Window, canvas, div, fill, point, prelude::*, px, size,
+    Point, Stateful, StrokeOptions, Window, canvas, div, fill, point, prelude::*, px, relative, size,
 };
 use readest_core::{
     ink::{self, Dot, MARKER_COLORS, MARKER_WIDTHS, PEN_COLORS, PEN_WIDTHS},
-    library::Settings,
-    reader::Ask,
+    library::{BarPlace, Settings},
+    reader::{Ask, NARROWEST},
     section::Rect,
 };
+
+/// How thick a bar is, and how far it is from the edge and from what it opens.
+const BAR: f32 = 48.;
+const GAP: f32 = 8.;
+/// The widths at hand; the slider has the rest.
+const PENS: [f64; 3] = [0.002, 0.006, 0.012];
+const MARKERS: [f64; 3] = [0.02, 0.03, 0.045];
+/// How wide the handle is that makes a note wider.
+const GRIP: f32 = 32.;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Mode {
@@ -42,6 +51,38 @@ pub struct Drawing {
     waiting: Vec<(u32, Line)>,
     sent: u32,
     options: bool,
+    /// Where the tools are dragged to right now.
+    dragged: Option<BarPlace>,
+}
+
+/// How the bars fit a book's size: a phone's is narrow, or low when it lies on its side.
+struct Fit {
+    width: f32,
+    height: f32,
+    /// What the system has of the top.
+    top: f32,
+    /// The tools stand at the side, and don't lie along the bottom.
+    upright: bool,
+    /// The color and width in use stand for all of them.
+    compact: bool,
+}
+
+impl Fit {
+    fn name(&self) -> &'static str {
+        if self.upright { "upright" } else { "flat" }
+    }
+
+    /// Where the tools may go: below what goes for all of the page.
+    fn room(&self) -> Rect {
+        let top = self.top + BAR + GAP * 2.;
+        Rect { x: GAP, y: top, width: self.width - GAP * 2., height: self.height - top - GAP }
+    }
+
+    /// The room between the bars for what is beside the ink: left, top, right and bottom.
+    fn inside(&self) -> (f32, f32, f32, f32) {
+        let (side, below) = if self.upright { (BAR + GAP, 0.) } else { (0., BAR + GAP) };
+        (side, self.top + BAR + GAP, self.width - side, self.height - below)
+    }
 }
 
 /// The color and width of the tool in use.
@@ -108,8 +149,13 @@ impl Drawing {
     /// How near to a line the eraser takes it.
     fn reach(s: &Settings, page: f32) -> f64 {
         let (marker, _, width) = tool(s);
-        (width * if marker { 1. } else { 3. }).max(0.012) * f64::from(page.min(1200.))
+        (width * if marker { 1. } else { 3. }).max(0.012) * f64::from(page)
     }
+}
+
+/// A place of the pointer on what there is to draw on.
+fn dot(at: (f32, f32), on: Rect) -> Dot {
+    Dot::new(at.0.clamp(on.x, on.x + on.width).into(), at.1.clamp(on.y, on.y + on.height).into())
 }
 
 impl Readest {
@@ -117,55 +163,54 @@ impl Readest {
         let Some(r) = &mut self.reader else { return };
         r.close_popups();
         r.bars = false;
-        r.drawing = match r.drawing.take() {
-            Some(_) => {
-                r.ask(Ask::PickInk(None));
-                None
-            }
-            None => {
-                r.ask(Ask::NewDrawing);
-                Some(Drawing { sent: r.page.as_ref().map_or(0, |p| p.drawn), ..Drawing::default() })
-            }
-        };
+        let on = r.drawing.is_none();
+        r.drawing = on.then(|| Drawing { sent: r.page.as_ref().map_or(0, |p| p.drawn), ..Drawing::default() });
+        r.ask(Ask::Pen(on));
         cx.notify();
     }
 
+    /// Where there is something to draw on.
+    fn board(&self) -> Rect {
+        self.reader.as_ref().map_or(Rect::default(), |r| r.page.as_ref().map_or(Rect { x: 0., y: 0., width: r.style.width, height: r.style.height }, |p| p.board))
+    }
+
     pub fn draw_from(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
+        let on = self.board();
         let Some(d) = self.reader.as_mut().and_then(|r| r.drawing.as_mut()) else { return };
         d.options = false;
-        d.way = vec![Dot::new(at.0.into(), at.1.into())];
+        d.way = vec![dot(at, on)];
         cx.notify();
     }
 
     pub fn draw_to(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
-        let reach = |page: f32| Drawing::reach(&self.settings, page);
+        let on = self.board();
+        let reach = Drawing::reach(&self.settings, on.width);
         let Some(r) = &mut self.reader else { return };
-        let page = r.style.width;
         let Some(d) = r.drawing.as_mut().filter(|d| !d.way.is_empty()) else { return };
-        let dot = Dot::new(at.0.into(), at.1.into());
+        let dot = dot(at, on);
         let last = d.way[d.way.len() - 1];
         if last == dot {
             return;
         }
         d.way.push(dot);
         if d.mode == Mode::Erase {
-            r.ask(Ask::Erase(vec![last, dot], reach(page)));
+            r.ask(Ask::Erase(vec![last, dot], reach));
         }
         cx.notify();
     }
 
     pub fn draw_done(&mut self, cx: &mut Context<Self>) {
-        let s = self.settings.clone();
+        let (s, page) = (self.settings.clone(), self.board().width);
         let Some(r) = &mut self.reader else { return };
-        let page = r.style.width;
         let Some(d) = r.drawing.as_mut().filter(|d| !d.way.is_empty()) else { return };
         let ask = match d.mode {
             Mode::Draw => {
                 let line = d.line(&s, page);
+                let broad = line.width.into();
                 d.sent += 1;
                 d.waiting.push((d.sent, line));
-                let (marker, color, width) = tool(&s);
-                Ask::Draw(std::mem::take(&mut d.way), marker, color.to_owned(), width)
+                let (marker, color, _) = tool(&s);
+                Ask::Draw(std::mem::take(&mut d.way), marker, color.to_owned(), broad)
             }
             Mode::Erase => Ask::Erase(std::mem::take(&mut d.way), Drawing::reach(&s, page)),
             Mode::Pick => Ask::PickInk(d.room()),
@@ -186,108 +231,205 @@ impl Readest {
         cx.notify();
     }
 
-    /// The colors of a tool.
-    fn ink_colors(&self, marker: bool, now: Option<&str>, cx: &mut Context<Self>, set: fn(&mut Self, &'static str)) -> Div {
-        let t = self.theme;
-        div().flex().items_center().gap_2().children(if marker { MARKER_COLORS } else { PEN_COLORS }.map(|color| {
-            let on = now == Some(color);
+    fn fit(&self) -> Option<Fit> {
+        let r = self.reader.as_ref()?;
+        let (width, height) = (r.style.width, r.style.height);
+        Some(Fit { width, height, top: self.under_status().into(), upright: width >= 600., compact: width < 600. || height < 520. })
+    }
+
+    /// The colors of a tool: all, or so many with the one in use among them. Ink has none to offer.
+    fn ink_colors(&self, marker: bool, now: Option<&str>, count: usize, cx: &mut Context<Self>, set: fn(&mut Self, &'static str)) -> Vec<AnyElement> {
+        if self.theme.negative {
+            return Vec::new();
+        }
+        let all = if marker { MARKER_COLORS } else { PEN_COLORS };
+        let mut some = all[..count].to_vec();
+        if let Some(own) = all.iter().find(|c| now == Some(**c)).filter(|c| !some.contains(c)) {
+            some[count - 1] = own;
+        }
+        some.into_iter().map(|color| {
+            let swatch = div().size(px(ui::big(20.))).rounded_full().bg(theme::hsla(theme::read(color).unwrap_or_default())).flex().items_center().justify_center();
             div()
                 .id(color)
                 .role(gpui::Role::Button)
-                .aria_label(format!("Color {color}"))
-                .size_7()
-                .rounded_full()
-                .border_2()
-                .border_color(if on { t.text } else { gpui::transparent_black() })
-                .p(px(2.))
+                .aria_label(format!("Ink Color {color}"))
+                .size_8()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
                 .cursor_pointer()
-                .child(div().size_full().rounded_full().bg(theme::hsla(theme::read(color).unwrap_or_default())))
+                .child(swatch.when(now == Some(color), |el| el.child(icon("FaCheck", ui::big(10.), gpui::white()))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     set(this, color);
                     cx.notify();
                 }))
-        }))
+                .into_any_element()
+        }).collect()
     }
 
-    /// The tools, where the footer is otherwise.
+    /// The tools, what goes for all of the page, and what is beside the ink that is picked.
     pub fn render_dock(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.reader.as_ref()?.drawing.as_ref()?;
+        let fit = self.fit()?;
+        let (tools, picked, actions) = (self.render_tools(&fit, cx), self.render_picked(&fit, cx), self.render_actions(&fit, cx));
+        Some(div().absolute().inset_0().children(tools).children(picked).children(actions).into_any_element())
+    }
+
+    fn render_tools(&self, fit: &Fit, cx: &mut Context<Self>) -> Option<Div> {
         let (t, s) = (self.theme, &self.settings);
         let d = self.reader.as_ref()?.drawing.as_ref()?;
         let (marker, color, width) = tool(s);
         let ink = theme::hsla(theme::read(color).unwrap_or(0x1a1a1a));
-        let button = |name: &'static str, label: &'static str, on: bool| ui::button(name, 20., label, &t).when(on, |b| b.bg(t.base300).lined(&t));
+        let drawn = |width: f64| div().w_5().h(px((width * if marker { 300. } else { 600. }).round().max(1.) as f32)).rounded_full().bg(t.text);
         let pen = |name: &'static str, label: &'static str, is: &'static str, cx: &mut Context<Self>| {
             let on = d.mode == Mode::Draw && marker == (is == "marker");
-            let under = on.then(|| div().absolute().bottom(px(3.)).left(px(9.)).w(px(14.)).h(px(2.)).rounded_full().bg(ink));
-            button(name, label, on).relative().children(under).on_click(cx.listener(move |this, _, _, cx| {
-                if !on {
-                    return this.draw_with(Mode::Draw, Some(is), cx);
-                }
-                if let Some(d) = this.reader.as_mut().and_then(|r| r.drawing.as_mut()) {
-                    d.options = !d.options;
-                }
-                cx.notify();
+            pill(label, on, true, &t).child(icon(name, 18., t.text)).on_click(cx.listener(move |this, _, _, cx| {
+                if on { this.ink_options(cx) } else { this.draw_with(Mode::Draw, Some(is), cx) }
             }))
         };
         let mode = |name: &'static str, label: &'static str, is: Mode, cx: &mut Context<Self>| {
             let on = d.mode == is;
-            button(name, label, on).on_click(cx.listener(move |this, _, _, cx| this.draw_with(if on { Mode::Draw } else { is }, None, cx)))
+            pill(label, on, true, &t).child(icon(name, 18., t.text)).on_click(cx.listener(move |this, _, _, cx| this.draw_with(if on { Mode::Draw } else { is }, None, cx)))
         };
-        let act = |name: &'static str, label: &'static str, ask: fn() -> Ask, cx: &mut Context<Self>| button(name, label, false).on_click(cx.listener(move |this, _, _, _| this.ask(ask())));
-        let options = d.options.then(|| {
-            let widths = if marker { MARKER_WIDTHS } else { PEN_WIDTHS };
-            let at = ((width as f32 - widths.0) / (widths.1 - widths.0)).clamp(0., 1.);
-            let colors = self.ink_colors(marker, Some(color), cx, |this, color| {
-                this.set(|s| if tool(s).0 { s.handwriting_marker_color = color.into() } else { s.handwriting_color = color.into() });
-                if let Some(d) = this.reader.as_mut().and_then(|r| r.drawing.as_mut()) {
-                    d.options = false;
-                }
-            });
-            div().occlude().absolute().bottom(px(FOOTER + 8.)).left_3().px_3().py_2().rounded(px(16.)).bg(t.base100).raised(&t, Styled::shadow_md).flex().flex_col().gap_3()
-                .when(!t.negative, |el| el.child(colors))
-                .child(self.width_slider(at, cx))
-        });
-        let dock = div()
-            .id("dock")
-            .occlude()
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .right_0()
-            .h(px(FOOTER))
-            .px_3()
-            .bg(t.base100)
-            .border_t_1()
-            .border_color(if t.eink { t.text } else { t.base300.opacity(0.5) })
+        let rule = || div().flex_none().bg(t.base300).map(|el| if fit.upright { el.h(px(1.)).w_7() } else { el.h_7().w(px(1.)) });
+        let set = |this: &mut Self, color: &'static str| {
+            this.set(|s| if tool(s).0 { s.handwriting_marker_color = color.into() } else { s.handwriting_color = color.into() });
+            if let Some(d) = this.reader.as_mut().and_then(|r| r.drawing.as_mut()) {
+                d.options = false;
+            }
+        };
+        let handle = div()
+            .id("Drag to move")
+            .role(gpui::Role::Button)
+            .aria_label("Drag to move")
+            .tooltip(tip("Drag to move", &t))
+            .flex_none()
             .flex()
             .items_center()
-            .justify_between()
-            .child(
-                div().flex().items_center().gap_2()
-                    .child(pen("RiPencilLine", "Pen", "pen", cx))
-                    .child(pen("RiMarkPenLine", "Marker", "marker", cx))
-                    .child(mode("RiEraserLine", "Eraser", Mode::Erase, cx))
-                    .child(mode(if d.mode == Mode::Pick { "PiSelectionAllFill" } else { "PiSelectionAll" }, "Select", Mode::Pick, cx))
-                    .child(act("RiArrowGoBackLine", "Undo", || Ask::UndoInk, cx))
-                    .child(act("RiArrowGoForwardLine", "Redo", || Ask::RedoInk, cx)),
-            )
-            .child(
-                div().flex().items_center().gap_2()
-                    .child(act("RiArrowLeftSLine", "Previous Page", || Ask::Turn(-1), cx))
-                    .child(act("RiArrowRightSLine", "Next Page", || Ask::Turn(1), cx))
-                    .child(button("RiSave3Line", "Save", false).on_click(cx.listener(|this, _, _, cx| {
-                        // It is kept as it is drawn: this ends the drawing, and begins another one.
-                        this.ask(Ask::NewDrawing);
-                        this.say("Drawing saved", false, cx);
-                    })))
-                    .child(button("RiCloseLine", "Close", false).on_click(cx.listener(|this, _, _, cx| this.toggle_drawing(cx)))),
-            );
-        Some(div().absolute().inset_0().children(options).children(self.render_picked(cx)).child(dock).into_any_element())
+            .justify_center()
+            .map(|el| if fit.upright { el.h_8().w_10() } else { el.h_10().w_8() })
+            .cursor(gpui::CursorStyle::OpenHand)
+            .child(ui::finger())
+            .child(icon("MdDragIndicator", 20., if t.eink { t.text } else { t.faint(0.6) }).when(fit.upright, |i| i.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.25)))));
+        let mut items: Vec<AnyElement> = vec![
+            pen("RiPencilLine", "Pen", "pen", cx).into_any_element(),
+            pen("RiMarkPenLine", "Marker", "marker", cx).into_any_element(),
+            mode("RiEraserLine", "Eraser", Mode::Erase, cx).into_any_element(),
+            mode(if d.mode == Mode::Pick { "PiSelectionAllFill" } else { "PiSelectionAll" }, "Select", Mode::Pick, cx).into_any_element(),
+            rule().into_any_element(),
+        ];
+        // How long the bar is: what is in it, with 2 px between, and 4 at each end.
+        let mut long = 32. + 4. * 40. + 1.;
+        if fit.compact {
+            long += 40.;
+            let dot = div().size_3p5().rounded_full().bg(ink);
+            items.push(pill("Pen Size", false, true, &t).child(div().flex().flex_col().items_center().gap_1().child(dot).child(drawn(width))).on_click(cx.listener(|this, _, _, cx| this.ink_options(cx))).into_any_element());
+        } else {
+            let colors = self.ink_colors(marker, Some(color), 3, cx, set);
+            long += 32. * colors.len() as f32 + 1. + 3. * 40.;
+            items.extend(colors);
+            items.push(rule().into_any_element());
+            items.extend(if marker { MARKERS } else { PENS }.into_iter().zip(["Pen Size 1", "Pen Size 2", "Pen Size 3"]).map(|(w, label)| {
+                pill(label, w == width, true, &t).child(drawn(w)).on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|s| if tool(s).0 { s.handwriting_marker_width = w } else { s.handwriting_width = w });
+                    cx.notify();
+                })).into_any_element()
+            }));
+        }
+        long += 2. * items.len() as f32 + 8.;
+        let bar = if fit.upright { (BAR, long) } else { (long, BAR) };
+        let place = d.dragged.or(s.handwriting_tools_places.get(fit.name()).copied());
+        let room = fit.room();
+        let (left, top) = match place {
+            // A book too low for the bar has it at the bottom, not beyond.
+            Some(p) => (room.x + (room.width - bar.0) * p.x, room.y + ((room.height - bar.1) * p.y).min(room.height - bar.1)),
+            None if fit.upright => (GAP, (fit.height - bar.1) / 2.),
+            None => ((fit.width - bar.0) / 2., fit.height - GAP - bar.1),
+        };
+        let corner = (left, top);
+        let handle = handle.on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            let Some(r) = &mut this.reader else { return };
+            let at = r.at(e.position);
+            if let Some(d) = &mut r.drawing {
+                d.options = false;
+            }
+            this.pull = Some(Pull::Tools { off: (corner.0 - at.0, corner.1 - at.1), bar });
+            cx.notify();
+        }));
+        let options = d.options.then(|| {
+            const WIDE: f32 = 5. * 32. + 26.;
+            let widths = if marker { MARKER_WIDTHS } else { PEN_WIDTHS };
+            let at = ((width as f32 - widths.0) / (widths.1 - widths.0)).clamp(0., 1.);
+            let colors = self.ink_colors(marker, Some(color), 5, cx, set);
+            floats(&t).absolute().w(px(WIDE)).rounded(px(16.)).px_3().py_2().flex().flex_col().gap_3()
+                // Towards the middle of the page.
+                .map(|el| match place {
+                    Some(p) if fit.upright && p.x > 0.5 => el.top_0().right(relative(1.)).mr_2(),
+                    _ if fit.upright => el.top_0().left(relative(1.)).ml_2(),
+                    Some(p) if p.y < 0.5 => el.top(relative(1.)).mt_2().left(px((bar.0 - WIDE) / 2.)),
+                    _ => el.bottom(relative(1.)).mb_2().left(px((bar.0 - WIDE) / 2.)),
+                })
+                .when(!colors.is_empty(), |el| el.child(div().flex().children(colors)))
+                .child(self.width_slider(at, cx))
+        });
+        Some(
+            floats(&t).absolute().left(px(left)).top(px(top)).w(px(bar.0)).h(px(bar.1)).rounded(px(24.)).p(px(3.)).flex().items_center().gap(px(2.))
+                .when(fit.upright, |el| el.flex_col())
+                .child(handle)
+                .children(items)
+                .children(options),
+        )
     }
 
-    /// The lines picked: a box round them, their colors, and a way to take them away.
-    fn render_picked(&self, cx: &mut Context<Self>) -> Option<Div> {
-        const WIDE: f32 = 244.;
+    fn ink_options(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = self.reader.as_mut().and_then(|r| r.drawing.as_mut()) {
+            d.options = !d.options;
+        }
+        cx.notify();
+    }
+
+    /// The tools go along with the pointer, `done` once it lets go of them.
+    pub fn drag_tools(&mut self, off: (f32, f32), bar: (f32, f32), to: Point<Pixels>, done: bool) {
+        let Some(fit) = self.fit() else { return };
+        let Some(r) = &mut self.reader else { return };
+        let (at, room) = (r.at(to), fit.room());
+        let share = |at: f32, room: f32| if room > 0. { (at / room).clamp(0., 1.) } else { 0. };
+        let place = BarPlace { x: share(at.0 + off.0 - room.x, room.width - bar.0), y: share(at.1 + off.1 - room.y, room.height - bar.1) };
+        let Some(d) = &mut r.drawing else { return };
+        d.dragged = (!done).then_some(place);
+        if done {
+            self.set(|s| { s.handwriting_tools_places.insert(fit.name().into(), place); });
+        }
+    }
+
+    /// What goes for all of the page: paging, taking back, and to be done.
+    fn render_actions(&self, fit: &Fit, cx: &mut Context<Self>) -> Option<Div> {
+        let t = self.theme;
+        let r = self.reader.as_ref()?;
+        let (undo, redo) = r.page.as_ref()?.undoes;
+        let act = |name: &'static str, label: &'static str, on: bool, ask: Box<dyn Fn() -> Ask>, cx: &mut Context<Self>| {
+            pill(label, false, on, &t).child(icon(name, 18., t.text)).when(on, |el| el.on_click(cx.listener(move |this, _, _, _| this.ask(ask()))))
+        };
+        // Pages turn by the side they are on, as by the reader's own buttons.
+        let (left, right) = if r.rtl() { (("Next Page", 1), ("Previous Page", -1)) } else { (("Previous Page", -1), ("Next Page", 1)) };
+        Some(
+            floats(&t).absolute().top(px(fit.top + GAP)).right(px(GAP)).h(px(BAR)).rounded(px(24.)).p(px(3.)).flex().items_center().gap(px(2.))
+                .child(div().flex().child(act("RiArrowLeftSLine", left.0, true, Box::new(move || Ask::Turn(left.1)), cx)).child(act("RiArrowRightSLine", right.0, true, Box::new(move || Ask::Turn(right.1)), cx)))
+                .child(act("RiArrowGoBackLine", "Undo", undo, Box::new(|| Ask::UndoInk), cx))
+                .child(act("RiArrowGoForwardLine", "Redo", redo, Box::new(|| Ask::RedoInk), cx))
+                .child(
+                    div().id("Done").role(gpui::Role::Button).aria_label("Done").h_10().flex_none().px_4().flex().items_center().rounded_full().bg(t.text).text_color(t.base100).text_sm().font_weight(gpui::FontWeight::SEMIBOLD).cursor_pointer()
+                        .hover(|s| s.opacity(0.9)).child("Done").on_click(cx.listener(|this, _, _, cx| this.toggle_drawing(cx))),
+                ),
+        )
+    }
+
+    /// The lines picked: a box round them, their colors, and a way to take them away; and a handle on a note in the
+    /// margin, for how wide it is.
+    fn render_picked(&self, fit: &Fit, cx: &mut Context<Self>) -> Option<Div> {
+        const HIGH: f32 = 42.;
         let t = self.theme;
         let r = self.reader.as_ref()?;
         let d = r.drawing.as_ref()?;
@@ -296,15 +438,59 @@ impl Readest {
         let room = being_drawn.or(picked.as_ref().map(|p| p.room))?;
         let frame = div().absolute().left(px(room.x)).top(px(room.y)).w(px(room.width)).h(px(room.height)).border_1().border_dashed();
         let frame = if t.eink { frame.border_color(t.text) } else { frame.border_color(t.primary).bg(t.primary.opacity(0.1)) };
-        let bar = picked.map(|p| {
-            let left = (room.x + (room.width - WIDE) / 2.).clamp(8., (r.style.width - WIDE - 8.).max(8.));
-            let above = room.y - 44. - 8.;
-            let top = if above >= 8. { above } else { room.y + room.height + 8. }.min(r.style.height - FOOTER - 60.).max(8.);
-            div().occlude().absolute().left(px(left)).top(px(top)).h(px(44.)).px_3().flex().items_center().gap_2().rounded(px(16.)).bg(t.base100).raised(&t, Styled::shadow_md)
-                .when(!t.negative, |el| el.child(self.ink_colors(p.marker, p.color.as_deref(), cx, |this, color| this.ask(Ask::ColorInk(color.into())))))
-                .child(delete(&t).on_click(cx.listener(|this, _, _, _| this.ask(Ask::RemoveInk))))
+        // Beside the note, or over its edge where the page ends.
+        let grip = picked.as_ref().and_then(|p| p.width).map(|w| {
+            let beside = if w.left { room.x - GRIP } else { room.x + room.width };
+            div().id("Note Width").role(gpui::Role::Slider).aria_label("Note Width").occlude().absolute().left(px(beside.clamp(0., fit.width - GRIP))).top(px(room.y + ((room.height - 44.) / 2.).min(0.))).w(px(GRIP)).h(px(room.height.max(44.)))
+                .flex().items_center().justify_center().cursor(gpui::CursorStyle::ResizeLeftRight)
+                .child(ui::finger())
+                .child(div().h_8().w(px(6.)).rounded_full().bg(t.text))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.pull = Some(Pull::Note { from: e.position.x.into(), width: w.now, left: w.left });
+                    cx.notify();
+                }))
         });
-        Some(div().absolute().inset_0().child(frame).children(bar))
+        let bar = picked.map(|p| {
+            let colors = self.ink_colors(p.marker, p.color.as_deref(), 5, cx, |this, color| this.ask(Ask::ColorInk(color.into())));
+            let wide = 32. * colors.len() as f32 + if colors.is_empty() { 0. } else { 8. } + 32. + 26.;
+            // Over the ink, or under it near the top.
+            let (left, top, right, bottom) = fit.inside();
+            let x = (room.x + (room.width - wide) / 2.).min(right - wide - GAP).max(left + GAP);
+            let above = room.y - HIGH - GAP;
+            let y = if above >= top + GAP { above } else { room.y + room.height + GAP }.min(bottom - HIGH - GAP).max(top + GAP);
+            floats(&t).absolute().left(px(x.round())).top(px(y.round())).h(px(HIGH)).px_3().flex().items_center().rounded(px(16.))
+                .child(div().flex().children(colors))
+                .child(delete(&t).when(!t.negative, |el| el.ml_2()).on_click(cx.listener(|this, _, _, _| this.ask(Ask::RemoveInk))))
+        });
+        Some(div().absolute().inset_0().child(frame).children(grip).children(bar))
+    }
+
+    /// The note picked is made as wide as its handle is dragged.
+    pub fn widen_note(&mut self, from: f32, width: f32, left: bool, to: Pixels, done: bool) {
+        let by = (f32::from(to) - from) * if left { -1. } else { 1. };
+        self.ask(Ask::WidenNote((width + by).max(NARROWEST), done));
+    }
+
+    /// A note from a margin that had no room for it, as it was written, over the text until the next tap.
+    pub fn render_unfolded(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let fit = self.fit()?;
+        let note = self.reader.as_ref()?.unfolded.as_ref()?;
+        let (below, upper) = (note.mark.y + note.mark.height + GAP, note.mark.y < fit.height / 2.);
+        let most = if upper { fit.height - below - GAP } else { note.mark.y - fit.top - GAP * 2. } - GAP * 2.;
+        let by = (most / note.size.1).min((fit.width - GAP * 2. - 14.) / note.size.0).clamp(0.05, 1.);
+        let paper = on_paper(&t).absolute().p(px(6.)).child(gpui::img(note.picture.clone()).w(px(note.size.0 * by)).h(px(note.size.1 * by))).when(!t.eink, |el| el.shadow_lg())
+            .map(|el| if upper { el.top(px(below)) } else { el.bottom(px(fit.height - note.mark.y + GAP)) })
+            .map(|el| if note.left { el.left(px(GAP)) } else { el.right(px(GAP)) });
+        let close = cx.listener(|this: &mut Self, _: &MouseDownEvent, _, cx| {
+            if let Some(r) = &mut this.reader {
+                r.unfolded = None;
+            }
+            cx.stop_propagation();
+            cx.notify();
+        });
+        Some(div().absolute().inset_0().occlude().on_any_mouse_down(close).child(paper).into_any_element())
     }
 
     fn width_slider(&self, at: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -348,11 +534,42 @@ impl Readest {
                 }
             });
         });
-        div().id("pen-size").role(gpui::Role::Slider).aria_label("Pen Size").relative().w(px(172.)).h_4().cursor_pointer().child(line.size_full()).child(crate::ui::finger())
+        div().id("pen-size").role(gpui::Role::Slider).aria_label("Pen Size").relative().w(px(160.)).h_4().cursor_pointer().child(line.size_full()).child(crate::ui::finger())
     }
+}
+
+/// Ink is dark in every theme, so what it is on by itself is light in every one.
+pub fn on_paper(t: &Theme) -> Div {
+    div().rounded_md().border_1().border_color(if t.eink { t.text } else { t.base300 }).bg(gpui::white())
+}
+
+/// Something that floats over the page, and that no line is drawn under.
+fn floats(t: &Theme) -> Div {
+    let el = div().occlude().bg(t.base100).border_1();
+    if t.eink { el.border_color(t.text) } else { el.border_color(t.base300.opacity(0.5)).shadow_md() }
+}
+
+/// A round button of a bar; `active` is a choice that stays on.
+fn pill(label: &'static str, active: bool, on: bool, t: &Theme) -> Stateful<Div> {
+    let hover = t.base200;
+    div()
+        .id(label)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .tooltip(tip(label, t))
+        .size_10()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .when(active, |el| el.bg(t.base300).lined(t))
+        .when(!on, |el| el.opacity(0.4))
+        .when(on, |el| el.cursor_pointer())
+        .when(on && !active && !t.eink, |el| el.hover(move |s| s.bg(hover)))
 }
 
 fn delete(t: &Theme) -> Stateful<Div> {
     let red = if t.eink { t.text } else { t.error() };
-    div().id("delete-ink").role(gpui::Role::Button).aria_label("Delete").tooltip(tip("Delete", t)).size_8().flex().items_center().justify_center().rounded_md().cursor_pointer().hover(|s| s.opacity(0.7)).child(icon("RiDeleteBinLine", 20., red))
+    div().id("delete-ink").role(gpui::Role::Button).aria_label("Delete").tooltip(tip("Delete", t)).size_8().flex().items_center().justify_center().rounded_md().cursor_pointer().map(|el| { let hover = t.base200; if t.eink { el } else { el.hover(move |s| s.bg(hover)) } }).child(icon("RiDeleteBinLine", 16., red))
 }

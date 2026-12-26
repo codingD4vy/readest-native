@@ -429,7 +429,7 @@ impl Readest {
         let r = self.reader.as_ref().expect("an open book");
         let (area, fixed) = (r.area.clone(), r.fixed);
         let mut marks = self.marks(page.as_deref());
-        let lines = r.drawing.as_ref().map(|d| d.over(&self.settings, r.style.width).0).unwrap_or_default();
+        let lines = r.drawing.as_ref().map(|d| d.over(&self.settings, page.as_ref().map_or(r.style.width, |p| p.board.width)).0).unwrap_or_default();
         let below = px(readest_core::style::Geometry::band_below(&r.style.settings));
         let pinch = r.pinch.as_ref().filter(|p| p.meant && !moves).map(|p| p.clone());
         let tint = self.ruler_tint();

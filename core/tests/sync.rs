@@ -1,7 +1,7 @@
 //! Two devices and Readest's own server between them. Runs only with READEST_SERVER, a server.json
 //! for a server with the user reader@example.com / local-test-1 (see README).
 use readest_core::{
-    bookshelves, replica::CustomTheme,
+    bookshelves, ink::Dot, replica::CustomTheme,
     library::{self, Library, Shared, lock},
     pdf::{By, Pdf},
     opds::Catalog,
@@ -130,6 +130,12 @@ impl Reading {
         self.until("a page", |t| if let Tell::Page(p) = t { Some((**p).clone()) } else { None })
     }
 
+    /// The ink on the first page that is so.
+    fn page_with(&self, is: impl Fn(&Page<Arc<Image>>) -> bool) -> usize {
+        self.asks.send(Ask::Turn(0)).unwrap();
+        self.until("such a page", |t| if let Tell::Page(p) = t && is(p) { Some(p.ink.len()) } else { None })
+    }
+
     /// Waits until everything asked before is done.
     fn settle(&self) {
         self.asks.send(Ask::Deselect).unwrap();
@@ -253,6 +259,40 @@ fn two_devices_keep_the_same_library() {
     on_b.page();
     let found = on_b.until("the PDF's highlight", |t| if let Tell::Page(p) = t { p.highlights.first().cloned() } else { None });
     assert_eq!((found.color.as_str(), &found.text, found.rects), ("red", &marked.highlights[0].text, marked.highlights[0].rects.clone()));
+    on_b.close();
+
+    // Two draw on one page, neither knowing of the other: it is one drawing with what both drew. What one erases goes.
+    let (on_a, on_b) = (a.open(&paper), b.open(&paper));
+    let sheet = on_a.page().tiles[0].rect;
+    on_b.page();
+    let line = |y: f32| (0..10).map(|i| Dot::new((sheet.x + 60.0 + i as f32 * 20.0).into(), (sheet.y + y).into())).collect::<Vec<_>>();
+    let strokes = |on: &Device| {
+        let open = lock(&on.library).open_book(&paper).unwrap();
+        let config = open.config();
+        let ink = config.booknotes.iter().filter(|n| n.kind == "ink").collect::<Vec<_>>();
+        assert!(ink.iter().all(|n| n.id == "ink-p0"));
+        ink.iter().filter(|n| n.is_shown()).flat_map(|n| n.rest["ink"].as_array().unwrap()).count()
+    };
+    let draw = |on: &Reading, y: f32| { on.ask(Ask::Draw(line(y), false, "#1a1a1a".into(), 3.0)); let _ = on.changed.send(Do::Changed); };
+    draw(&on_a, 100.0);
+    draw(&on_b, 200.0);
+    let both = |n: usize, what: &str| eventually(what, || {
+        [&a, &b].iter().for_each(|d| d.sync.ask(Do::Book(paper.clone())));
+        std::thread::sleep(Duration::from_millis(400));
+        strokes(&a) == n && strokes(&b) == n
+    });
+    both(2, "what both drew");
+    on_a.settle();
+    assert_eq!(on_a.page_with(|p| p.ink.len() == 2), 2);
+    draw(&on_b, 300.0);
+    on_a.ask(Ask::Erase(line(100.0), 4.0));
+    let _ = on_a.changed.send(Do::Changed);
+    both(2, "one more, and one less");
+    on_a.ask(Ask::Erase(line(300.0), 4.0));
+    on_b.ask(Ask::Erase(line(200.0), 4.0));
+    [&on_a, &on_b].iter().for_each(|on| drop(on.changed.send(Do::Changed)));
+    both(0, "nothing any more");
+    on_a.close();
     on_b.close();
 
     // What was changed of a book's details goes to the others, with its new cover.

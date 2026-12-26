@@ -43,6 +43,8 @@ pub struct Notes {
     over: Option<String>,
     out: HashMap<String, Fade>,
     writing: Option<(String, Entity<Field>)>,
+    /// What each drawing looks like, as it was at a time; none while that is painted, or where there is nothing to see.
+    sketches: HashMap<String, (u64, Option<Sketch>)>,
     /// What the bar on the page goes through, once one was gone to from its list; and which it went to last.
     pub steps: Option<(Tab, Vec<String>, usize)>,
     list: ListState,
@@ -50,6 +52,9 @@ pub struct Notes {
     /// The one that was brought into view last.
     at: RefCell<Option<String>>,
 }
+
+/// A drawing's picture, and how large it is.
+type Sketch = (Arc<gpui::RenderImage>, (f32, f32));
 
 /// One of the list's rows: a chapter's name, or what is under it: which of the book's notes.
 pub enum Line {
@@ -70,7 +75,7 @@ impl Notes {
         })
         .detach();
         Self {
-            find, noted: false, without: HashSet::new(), picked: None, asks: false, over: None, out: HashMap::new(), writing: None, steps: None,
+            find, noted: false, without: HashSet::new(), picked: None, asks: false, over: None, out: HashMap::new(), writing: None, sketches: HashMap::new(), steps: None,
             list: ListState::new(0, ListAlignment::Top, px(500.)), lines: OnceCell::new(), at: RefCell::default(),
         }
     }
@@ -490,6 +495,28 @@ impl Readest {
             true => el.child(div().min_h(px(line)).line_height(px(line)).text_color(t.faint(0.8)).child(note.note.clone())).child(
                 div().flex().child(div().mt(px(10.)).mr_2().w(px(big(3.))).flex_none().rounded_full().bg(theme::hsla(0xd1d5db))).child(div().relative().top(px(letters * 0.09)).mt_2().flex_1().min_w_0().min_h(px(line)).text_size(px(letters * 0.75)).line_height(px(line)).child(words)),
             ),
+        });
+        let said = said.when(note.kind == "ink", |el| {
+            let changed = note.changed_at();
+            if r.side.notes.sketches.get(&id).is_none_or(|s| s.0 != changed) {
+                let old = r.side.notes.sketches.remove(&id).and_then(|s| s.1);
+                r.side.notes.sketches.insert(id.clone(), (changed, old));
+                let (note, scale, id) = (note.clone(), window.scale_factor(), id.clone());
+                let painted = cx.background_executor().spawn(async move { readest_core::ink::sketch(&note, 80., scale) });
+                cx.spawn(async move |this, cx| {
+                    let sketch = painted.await.map(|(image, size)| (crate::reader::picture(image), size));
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(r) = &mut this.reader {
+                            r.side.notes.sketches.insert(id, (changed, sketch));
+                        }
+                        cx.notify();
+                    });
+                }).detach();
+            }
+            let sketch = r.side.notes.sketches.get(&id).and_then(|s| s.1.clone());
+            el.children(sketch.map(|(picture, (wide, high))| {
+                div().flex().child(crate::drawing::on_paper(&t).p(px(6.)).min_w_0().max_w_full().child(gpui::img(picture).w(px(wide)).max_w_full().h(px(high)).object_fit(gpui::ObjectFit::Contain)))
+            }))
         });
         let editable = noted || bookmark || note.kind == "annotation";
         let act = |name: &'static str, label: &'static str, color: Hsla| {
