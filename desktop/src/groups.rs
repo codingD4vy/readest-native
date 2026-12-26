@@ -100,7 +100,7 @@ impl Readest {
             .child(div().text_center().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child(title))
             .child(body).child(foot);
         self.shade(cx).flex().items_center().justify_center()
-            .child(ui::dialog_box(wide, &t).max_h(high).when(!t.eink, |el| el.shadow_xl()).child(ui::scrolls(div().max_h(high), inside)))
+            .child(ui::springs(crate::motion::DIALOG, ui::dialog_box(wide, &t).max_h(high).when(!t.eink, |el| el.shadow_xl()).child(ui::scrolls(div().max_h(high), inside))))
             .into_any_element()
     }
 

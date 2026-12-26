@@ -2,7 +2,8 @@
 //! (its stylesheet has a slide between books and the shelf that no browser ever plays).
 
 use crate::{dialogs::Dialog, reader::Reader, shelf::Was};
-use std::{cell::Cell, time::{Duration, Instant}};
+use gpui::{Bounds, GlobalElementId, Pixels, Point, WindowId};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, time::{Duration, Instant}};
 
 pub type Bezier = (f32, f32, f32, f32);
 pub const EASE_OUT: Bezier = (0., 0., 0.58, 1.);
@@ -85,11 +86,162 @@ impl Pass {
     }
 }
 
+thread_local! {
+    /// How fast things move with Animations Redux, unless that is off; and whether what is there now was there before,
+    /// so that it doesn't come in.
+    static REDUX: Cell<(Option<f32>, bool)> = const { Cell::new((None, false)) };
+    /// Which way the pages of a dialog go: 1 for one further on, -1 for one back.
+    pub static WAY: Cell<f32> = const { Cell::new(1.) };
+    /// Where the pointer was pressed last, and when.
+    static PRESSED: Cell<Option<(Point<Pixels>, Instant)>> = const { Cell::new(None) };
+}
+
+/// How long they take in ms, until as good as nothing is left of the way: half of that is over in a quarter of the time.
+pub const MENU: f32 = 220.;
+pub const PAGE: f32 = 260.;
+pub const TAB: f32 = 300.;
+pub const DIALOG: f32 = 320.;
+pub const SIDE: f32 = 400.;
+
+pub fn go_by(redux: Option<f32>, still: bool) {
+    let was = REDUX.get().0;
+    REDUX.set((redux, still || was.is_none()));
+}
+
+pub fn redux() -> Option<f32> {
+    REDUX.get().0
+}
+
+/// Whether what is there now was there before.
+pub fn still() -> bool {
+    REDUX.get().1
+}
+
+pub fn pressed(at: Point<Pixels>) {
+    PRESSED.set(Some((at, Instant::now())));
+}
+
+/// Something on a spring: turned back halfway it doesn't stop first, but goes on from the speed it has.
+#[derive(Clone, Copy)]
+pub struct Spring {
+    from: f32,
+    speed: f32,
+    pub to: f32,
+    since: Moment,
+    /// How stiff it is, and how much it is held back: at 1 it doesn't go past where it is going.
+    stiff: f32,
+    held: f32,
+}
+
+impl Spring {
+    pub fn at(to: f32) -> Self {
+        Self { from: to, speed: 0., to, since: Moment(Instant::now()), stiff: 1000., held: 1. }
+    }
+
+    /// Has it be about there after so many ms.
+    pub fn aim(&mut self, to: f32, lasts: f32, held: f32) {
+        let (from, speed, _) = self.now();
+        *self = Self { from, speed, to, since: Moment::now(), stiff: 6600. / lasts.max(1.) * redux().unwrap_or(1.), held };
+    }
+
+    /// Where it is, how fast it goes (a second), and whether it moves still.
+    pub fn now(&self) -> (f32, f32, bool) {
+        let (t, w) = (self.since.past(), self.stiff);
+        if t * w * self.held > 9. || self.from == self.to && self.speed == 0. {
+            return (self.to, 0., false);
+        }
+        let off = self.from - self.to;
+        let (x, v) = if self.held >= 1. {
+            let b = self.speed + w * off;
+            let e = (-w * t).exp();
+            ((off + b * t) * e, (b - w * (off + b * t)) * e)
+        } else {
+            let (slows, turns) = (w * self.held, w * (1. - self.held * self.held).sqrt());
+            let b = (self.speed + slows * off) / turns;
+            let (e, (s, c)) = ((-slows * t).exp(), (turns * t).sin_cos());
+            let x = (off * c + b * s) * e;
+            (x, (b * c - off * s) * turns * e - slows * x)
+        };
+        (self.to + x, v, true)
+    }
+}
+
+impl Spring {
+    /// To there, unless it is on its way already.
+    pub fn go(&mut self, to: f32, lasts: f32) -> (f32, bool) {
+        if self.to != to {
+            self.aim(to, lasts, 1.);
+        }
+        let (at, _, moves) = self.now();
+        (at, moves)
+    }
+
+    /// Where it is and where it goes to are both elsewhere now.
+    pub fn shift(&mut self, by: f32) {
+        (self.from, self.to) = (self.from + by, self.to + by);
+    }
+}
+
+/// What comes and goes: how far it is there, from 0 to 1, and what it came out of.
+pub struct Life {
+    pub there: Cell<Spring>,
+    pub out_of: Option<Point<Pixels>>,
+    /// Where it belongs.
+    at: Cell<Bounds<Pixels>>,
+}
+
+type Lives = HashMap<(WindowId, GlobalElementId), Rc<Life>>;
+
+thread_local! {
+    static LIVES: RefCell<Lives> = RefCell::default();
+}
+
+/// The life of something that is there: it begins, or it turns back on its way out.
+pub fn life(of: &(WindowId, GlobalElementId), at: Bounds<Pixels>, lasts: f32) -> Rc<Life> {
+    // One that comes elsewhere while the last still goes is another: a menu of the next button.
+    if LIVES.with_borrow(|all| all.get(of).is_some_and(|l| l.there.get().to == 0. && l.at.get().origin != at.origin)) {
+        end(of);
+    }
+    let life = LIVES.with_borrow_mut(|all| all.entry(of.clone()).or_insert_with(|| {
+        let still = still();
+        let out_of = PRESSED.get().filter(|p| p.1.elapsed() < Duration::from_secs(1)).map(|p| p.0);
+        Rc::new(Life { there: Cell::new(Spring::at(if still { 1. } else { 0. })), out_of, at: Cell::new(at) })
+    }).clone());
+    life.at.set(at);
+    let mut there = life.there.get();
+    if there.to != 1. {
+        there.aim(1., lasts, 1.);
+        life.there.set(there);
+    }
+    life
+}
+
+/// How far it still is there once it isn't: it goes in two thirds of the time it came in.
+pub fn leaves(of: &(WindowId, GlobalElementId), life: &Life, lasts: f32) -> Option<f32> {
+    let mut there = life.there.get();
+    if there.to != 0. {
+        there.aim(0., lasts / 1.5, 1.);
+        life.there.set(there);
+    }
+    let (at, _, goes) = there.now();
+    let seen = REDUX.get().0.filter(|_| goes && at > 0.005 && !REDUX.get().1).map(|_| at);
+    if seen.is_none() {
+        end(of);
+    }
+    seen
+}
+
+pub fn end(of: &(WindowId, GlobalElementId)) {
+    LIVES.with_borrow_mut(|all| all.remove(of));
+}
+
 /// Something that moves to where it is told, from wherever it is.
 #[derive(Default)]
 pub struct Glide {
     from: f32,
     to: f32,
+    /// How fast it was when it was told.
+    speed: f32,
     since: Option<Moment>,
     lasts: f32,
     curve: Bezier,
@@ -104,12 +256,21 @@ impl Glide {
     /// Where it is, and whether it moves still.
     pub fn go(&mut self, to: f32, lasts: f32, curve: Bezier) -> (f32, bool) {
         if to != self.to {
-            *self = Self { from: self.now().0, to, since: Some(Moment::now()), lasts, curve };
+            let (from, speed) = self.sprung().map_or_else(|| (self.now().0, 0.), |s| (s.0, s.1));
+            *self = Self { from, to, speed, since: Some(Moment::now()), lasts, curve };
         }
         self.now()
     }
 
+    fn sprung(&self) -> Option<(f32, f32, bool)> {
+        let (faster, since) = (redux()?, self.since?);
+        Some(Spring { from: self.from, speed: self.speed, to: self.to, since, stiff: 6600. / self.lasts.max(1.) * faster, held: 1. }.now())
+    }
+
     fn now(&self) -> (f32, bool) {
+        if let Some((at, _, moves)) = self.sprung() {
+            return (at, moves);
+        }
         match self.since.map(|s| part(s, 0., self.lasts)) {
             Some(t) if t < 1. => (self.from + (self.to - self.from) * curve(self.curve, t), true),
             _ => (self.to, false),
@@ -124,11 +285,14 @@ pub struct Fade {
     since: Option<Moment>,
     lasts: f32,
     curve: Bezier,
+    /// With Animations Redux: how fast it was when it turned, and how much it is held back (`Spring`).
+    speed: f32,
+    held: f32,
 }
 
 impl Fade {
     pub fn new(lasts: f32) -> Self {
-        Self { from: 0., on: false, since: None, lasts, curve: TAILWIND }
+        Self { from: 0., on: false, since: None, lasts, curve: TAILWIND, speed: 0., held: 1. }
     }
 
     /// One that is there already, or not, and moves with CSS's `ease`.
@@ -150,10 +314,30 @@ impl Fade {
         self.on
     }
 
+    /// One that goes a little too far before it rests, with Animations Redux.
+    pub fn springy(self) -> Self {
+        Self { held: 0.72, ..self }
+    }
+
+    fn turn(&mut self, on: bool) {
+        let (from, speed) = self.sprung().map_or_else(|| (self.now().0, 0.), |s| (s.0, s.1));
+        (self.from, self.speed, self.on, self.since) = (from, speed, on, Some(Moment::now()));
+    }
+
+    fn sprung(&self) -> Option<(f32, f32, bool)> {
+        let (faster, since) = (redux()?, self.since?);
+        Some(Spring { from: self.from, speed: self.speed, to: self.on as u8 as f32, since, stiff: 6600. / self.lasts.max(1.) * faster, held: self.held }.now())
+    }
+
+    /// How fast it goes, in ways a second.
+    pub fn fast(&self) -> f32 {
+        self.sprung().map_or(0., |s| s.1)
+    }
+
     /// How much it shows, and whether that changes still.
     pub fn show(&mut self, on: bool) -> (f32, bool) {
         if on != self.on {
-            (self.from, self.on, self.since) = (self.now().0, on, Some(Moment::now()));
+            self.turn(on);
         }
         self.now()
     }
@@ -165,13 +349,16 @@ impl Fade {
     /// With Tailwind's `ease-out` on the way in and its `ease-in` on the way out.
     pub fn slide(&mut self, on: bool) -> (f32, bool) {
         if on != self.on {
-            (self.from, self.on, self.since) = (self.now().0, on, Some(Moment::now()));
+            self.turn(on);
             self.curve = if on { (0., 0., 0.2, 1.) } else { (0.4, 0., 1., 1.) };
         }
         self.now()
     }
 
     fn now(&self) -> (f32, bool) {
+        if let Some((at, _, moves)) = self.sprung() {
+            return (if self.held < 1. { at } else { at.clamp(0., 1.) }, moves);
+        }
         let to = if self.on { 1. } else { 0. };
         // As in CSS, what has only part of the way takes only part of the time.
         let lasts = self.lasts * (to - self.from).abs();
@@ -391,4 +578,19 @@ mod tests {
         fade.since = Some(Moment(Instant::now() - Duration::from_millis(400)));
         assert_eq!(fade.show(false), (0., false));
     }
+}
+
+#[test]
+fn springs_keep_their_speed() {
+    let ago = |ms| Moment(Instant::now() - Duration::from_millis(ms));
+    let half = Spring { from: 0., speed: 0., to: 1., since: ago(60), stiff: 6600. / 220., held: 1. };
+    let (at, speed, moves) = half.now();
+    assert!(moves && at > 0.4 && at < 0.7 && speed > 1., "{at} {speed}");
+    // Turned back it goes on a little first.
+    let back = Spring { from: at, speed, to: 0., since: ago(5), stiff: 6600. / 220., held: 1. };
+    assert!(back.now().0 > at);
+    // Held back less it goes too far, and rests there in the end.
+    let far = (0..60).map(|i| Spring { since: ago(i * 10), held: 0.72, ..half }.now().0).fold(0., f32::max);
+    assert!(far > 1.01 && far < 1.1, "{far}");
+    assert_eq!(Spring { since: ago(2000), held: 0.72, ..half }.now(), (1., 0., false));
 }

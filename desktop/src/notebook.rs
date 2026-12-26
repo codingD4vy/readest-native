@@ -232,14 +232,15 @@ impl Readest {
                 })))
             });
         let body = if words { self.render_docked(window, cx) } else { self.render_pad(r, wide, cx) };
+        let track = ui::Track::default();
         let switch = |name: &'static str, label: &'static str, to: &'static str, cx: &mut Context<Self>| {
             let on = tab == to;
             div().id(label).role(Role::Tab).aria_label(label).aria_selected(on).flex_1().m(px(6.)).h_10().flex().items_center().justify_center().rounded_lg().cursor_pointer().when(!on, |el| el.tooltip(ui::tip(label, &t)))
-                .when(on, |el| el.bg(t.base300.opacity(0.85)).lined(&t)).child(icon(name, 20., t.text))
+                .when(on, |el| track.here(el, t.base300.opacity(0.85)).lined(&t)).child(icon(name, 20., t.text))
                 .on_click(cx.listener(move |this, _, _, cx| this.show_notebook(to, cx)))
         };
         let tabs = div().flex_none().min_h(px(52.)).flex().border_t_1().border_color(if t.eink { t.text } else { t.base300.opacity(0.5) })
-            .child(switch("PiNotePencil", "Notes", "notes", cx)).child(switch("LuBookA", "Dictionary", "dictionary", cx));
+            .children(track.mark("notebook tab", if words { 1usize } else { 0 }, t.base300.opacity(0.85), 8.)).child(switch("PiNotePencil", "Notes", "notes", cx)).child(switch("LuBookA", "Dictionary", "dictionary", cx));
         let edge = div().id("Resize Notebook").role(Role::Slider).aria_label("Resize Notebook").occlude().absolute().top_0().h_full().left(px(-8.)).w(px(10.)).cursor(CursorStyle::ResizeLeftRight)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.pull = Some(crate::Pull::Notebook);
@@ -253,11 +254,11 @@ impl Readest {
         Some(if slim {
             self.sheet_shade(1.).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_notebook(cx))).child(self.over_sheet(1., back, panel, cx)).into_any_element()
         } else if pinned {
-            panel.into_any_element()
+            ui::moves("notes side", ui::How::From(1., 0.), crate::motion::SIDE, panel)
         } else {
             div().absolute().inset_0()
-                .child(div().absolute().inset_0().occlude().bg(gpui::hsla(0., 0., 0., if t.eink { 0. } else { 0.2 })).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_notebook(cx))))
-                .child(div().absolute().top_0().bottom_0().right_0().raised(&t, Styled::shadow_2xl).child(panel))
+                .child(ui::darkens(div().absolute().inset_0().occlude(), if t.eink { 0. } else { 0.2 }).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_notebook(cx))))
+                .child(ui::moves("notes side", ui::How::From(1.1, 0.), crate::motion::SIDE, div().absolute().top_0().bottom_0().right_0().raised(&t, Styled::shadow_2xl).child(panel)))
                 .into_any_element()
         })
     }

@@ -5575,6 +5575,7 @@ dependencies = [
  "qrcodegen",
  "raw-window-handle",
  "readest-core",
+ "serde",
  "serde_json",
  "smallvec",
  "souvlaki",

@@ -61,6 +61,13 @@ Sign in from the menu at the top right: with a code in the browser (the way Read
 
 The voices are Readest's online ones, asked for through its own server, so they need a sign-in and a connection.
 
+## Mods
+
+Settings, Mods has what Readest doesn't: all of it is off until you turn it on, and it stays on the device (`mods.json` beside the library).
+
+- Interface Size: menus, dialogs, the sidebar and the library from 70 to 160 %. The text of books keeps its size.
+- Animations Redux: menus grow out of what was pressed, dialogs, panels, tabs and switches move on springs that can be turned back halfway. Nothing waits for it, and nothing moves if the system is set to reduce motion, or on E-Ink.
+
 ## Compatibility with Readest
 
 Books have the hashes Readest gives them, page numbers count as Readest's do, and places are the EPUB CFIs foliate-js writes: `core/tests/data/alice-cfis.mjs` makes 325 of them with Readest's own code, and the tests compare. The library is a folder of its own (`readest-native` in the system's app data folder); Readest's isn't touched.

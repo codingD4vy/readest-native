@@ -1032,7 +1032,7 @@ impl Readest {
                         cx.notify();
                     })),
             );
-        self.shade(cx).flex().items_center().justify_center().p_4().child(body).into_any_element()
+        self.shade(cx).flex().items_center().justify_center().p_4().child(ui::springs(crate::motion::DIALOG, body)).into_any_element()
     }
 }
 

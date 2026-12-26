@@ -31,6 +31,7 @@ pub enum Tab {
     Integrations,
     Voice,
     Custom,
+    Mods,
 }
 
 /// A page behind a row of one of those.
@@ -54,7 +55,7 @@ pub fn options<const N: usize>(all: [(&'static str, &'static str); N]) -> Option
     all.map(|(value, label)| (value.into(), label.into())).to_vec()
 }
 
-pub const TABS: [(Tab, &str, &str); 8] = [
+pub const TABS: [(Tab, &str, &str); 9] = [
     (Tab::Font, "RiFontSize", "Font"),
     (Tab::Layout, "RiDashboardLine", "Layout"),
     (Tab::Theme, "VscSymbolColor", "Theme"),
@@ -63,6 +64,7 @@ pub const TABS: [(Tab, &str, &str); 8] = [
     (Tab::Integrations, "RiShareLine", "Integrations"),
     (Tab::Voice, "PiSpeakerHigh", "TTS"),
     (Tab::Custom, "IoAccessibilityOutline", "Custom"),
+    (Tab::Mods, "LuSparkles", "Mods"),
 ];
 
 impl Tab {
@@ -93,6 +95,8 @@ impl Tab {
             Tab::Language | Tab::Integrations => {}
             Tab::Voice => back!(tts_player_style tts_media_metadata tts_hide_text_ahead tts_highlight_granularity tts_highlight_style tts_highlight_color),
             Tab::Custom => back!(user_stylesheet),
+            // Those aren't of these settings.
+            Tab::Mods => {}
         }
     }
 }
@@ -316,9 +320,10 @@ impl Readest {
 
     pub fn render_settings(&self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        let track = ui::Track::default();
         let tabs = TABS.map(|(to, name, label)| {
             let on = to == tab;
-            div()
+            let tab = div()
                 .id(label)
                 .role(gpui::Role::Tab)
                 .aria_label(label)
@@ -336,14 +341,16 @@ impl Readest {
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .child(icon(name, ui::big(20.), t.text))
-                .when(on, |el| el.bg(t.base300).when(!self.slim, |el| el.child(label)))
+                .when(on, |el| track.here(el, t.base300).when(!self.slim, |el| el.child(ui::moves("name", ui::How::Fades, crate::motion::TAB, label))))
                 .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.6)))).fades(t)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     (this.tab, this.theme_editor, this.sub) = (to, None, None);
                     this.dialog = Some(Dialog::Settings(to));
                     cx.notify();
-                }))
+                }));
+            track.glides(("way of", to as usize), tab)
         });
+        let tabs = track.mark("tab picked", tab as usize, t.base300, 8.).into_iter().chain(tabs);
         let search = ui::button("FiSearch", 20., "Search Settings", &t).on_click(cx.listener(|this, _, window, cx| {
             this.toggle_palette(window, cx);
             cx.notify();
@@ -358,6 +365,9 @@ impl Readest {
                     })))
                     .when(more, |el| {
                         let reset = self.pick(format!("Reset {}", TABS.iter().find(|t| t.0 == tab).map_or("Settings", |t| t.2)), "", cx, move |this, _, cx| {
+                            if tab == Tab::Mods {
+                                return this.reset_mods(cx);
+                            }
                             this.set(|s| tab.reset(s));
                             if tab == Tab::Custom {
                                 this.css.update(cx, |f, cx| f.set("", cx));
@@ -390,7 +400,8 @@ impl Readest {
                             .when(whole, |el| el.child(div().absolute().left_3().top(px(-4.)).child(self.sheet_back("Back", 32., cx, |this, window, cx| if this.sub.take().is_none() && this.theme_editor.take().is_none() { this.close_dialog(window, cx) }))))
                             .child(div().absolute().right_3().top(px(-4.)).flex().gap_2().child(search).child(menu)),
                     )
-                    .child(div().id("settings-tabs").h_10().ml_3().flex().items_center().gap_1().overflow_x_scroll().children(tabs))
+                    // So that nine fit on a phone.
+                    .child(div().id("settings-tabs").h_10().ml_3().flex().items_center().gap(px(1.)).overflow_x_scroll().children(tabs))
             }
             false => div()
                 .h(px(48.))
@@ -426,18 +437,26 @@ impl Readest {
             Tab::Integrations => self.integrations_tab(cx),
             Tab::Voice => self.voice_tab(cx),
             Tab::Custom => self.custom_tab(cx),
+            Tab::Mods => self.mods_tab(cx),
         };
         let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + self.joining.as_ref().map_or(0, Joining::long) * 10 } else { 0 });
         let foot = self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx));
+        // The pages of a tab are further on than the tab, and so are the tabs after it.
+        let (place, seen) = ((tab as usize, id.1), window.use_keyed_state("place", cx, |_, _| (tab as usize, id.1)));
+        let was = seen.update(cx, |s, _| std::mem::replace(s, place));
+        if was != place {
+            crate::motion::WAY.set(if place > was { 1. } else { -1. });
+        }
         let page = ui::scrolls(div().flex_1(), div().id(id).px(px(self.side())).pt(px(if self.slim { 24. } else { 16. })).pb_6().child(page)).pages();
+        let page = ui::moves(("page", id.1), ui::How::Turns, crate::motion::PAGE, page);
         if self.slim {
             return self.sheet_dialog(part, t.base200, div().flex_1().min_h_0().flex().flex_col().child(bar).child(page).children(foot), cx);
         }
         // In a book, what a setting does shows behind.
-        let shade = gpui::hsla(0., 0., 0., if t.eink { 0. } else if self.reader.is_some() { 0.2 } else { 0.5 });
+        let dark = if self.reader.is_some() { 0.2 } else { 0.5 };
         self.placed(
             part,
-            self.shade(cx).bg(shade),
+            self.shaded(dark, cx),
                 ui::dialog_box(self.dialog_width(), &t)
                     .bg(t.base200)
                     .h(self.room.height * if self.room.width < self.room.height { 0.5 } else { 0.65 })

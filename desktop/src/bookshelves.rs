@@ -280,13 +280,14 @@ impl Readest {
             .child(body)
             .children(asked);
         // Behind it is the shade of any dialog, while it comes and goes.
-        div().absolute().inset_0().bg(if t.eink || t.boxes == 1. && t.large == 1. { gpui::transparent_black() } else { gpui::black().opacity(0.5) }).child(ui::zoomed(t.large, all)).into_any_element()
+        div().absolute().inset_0().bg(if t.eink || t.boxes == 1. && t.large == 1. { gpui::transparent_black() } else { gpui::black().opacity(0.5) }).child(ui::springs(crate::motion::DIALOG, ui::zoomed(t.large, all))).into_any_element()
     }
 
     fn render_shelf_tabs(&self, m: &Manager, all: &[Shelf], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, slim) = (self.theme, self.slim);
         // Only the one picked says its name when there is no room for all.
         let names: usize = all.iter().map(|s| s.definition.title().chars().count()).sum();
+        let track = ui::Track::default();
         let tight = names as f32 * 8. + all.len() as f32 * 62. + 320. > f32::from(Self::room(window).width);
         let tabs: Vec<_> = all.iter().enumerate().map(|(i, s)| {
             let d = &s.definition;
@@ -322,7 +323,7 @@ impl Readest {
                 .lined(&t)
                 .cursor_pointer()
                 .font_weight(FontWeight::SEMIBOLD)
-                .map(|el| if on { el.bg(t.base200) } else { el.hover(move |s| s.bg(t.base300.opacity(0.6))) }).fades(t)
+                .map(|el| if on { track.here(el, t.base200) } else { el.hover(move |s| s.bg(t.base300.opacity(0.6))) }).fades(t)
                 .child(div().when(slim, |el| el.w_11()).flex().flex_none().justify_center().child(icon(sign, 20., if d.enabled { t.text } else { t.faint(0.5) })))
                 .when(!slim && (on || !tight), |el| el.child(div().min_w_0().truncate().when(on && t.eink, |el| el.underline()).child(name.clone())))
                 .when(on, |el| {
@@ -347,8 +348,10 @@ impl Readest {
                         this.move_shelf(&dragged, i, cx);
                     }
                 }))
-                .into_any_element()
+                .map(|el| track.glides(SharedString::from(format!("way of {}", d.id)), el))
         }).collect();
+        let picked = SharedString::from(m.id.clone());
+        let mark = track.mark("shelf picked", picked, t.base200, 8.);
         let add = ui::button("MdAdd", ui::exact(20.), "Add bookshelf", &t).size_11().rounded_full().border_1().border_color(if t.eink { t.text } else { t.base200 }).on_click(cx.listener(|this, _, _, cx| {
             let mut id = String::new();
             this.set(|s| id = bookshelves::add(s));
@@ -364,7 +367,7 @@ impl Readest {
             None => div().text_color(t.faint(0.65)).child(if m.saved { "Saved" } else { "" }),
         };
         if slim {
-            return div().flex_none().px_6().py_2().flex().flex_wrap().justify_center().items_center().gap_2().children(tabs).child(add).child(state.w_full().min_h_5().text_size(px(14.)).line_height(px(20.)).text_right()).into_any_element();
+            return div().flex_none().px_6().py_2().flex().flex_wrap().justify_center().items_center().gap_2().relative().children(mark).children(tabs).child(add).child(state.w_full().min_h_5().text_size(px(14.)).line_height(px(20.)).text_right()).into_any_element();
         }
         crate::drags_window(div().id("shelf-tabs"))
             .flex_none()
@@ -376,7 +379,7 @@ impl Readest {
             .items_center()
             .gap_2()
             .child(div().flex_1().min_w_0())
-            .child(div().occlude().flex().flex_wrap().justify_center().items_center().gap_2().children(tabs).child(add))
+            .child(div().occlude().flex().flex_wrap().justify_center().items_center().gap_2().relative().children(mark).children(tabs).child(add))
             .child(state.flex_1().min_w(px(64.)).max_w(px(280.)).text_right().line_clamp(2))
             .child(ui::round("MdClose", 24., 16., "Close", &t).occlude().bg(t.base300.opacity(0.65)).on_click(cx.listener(|this, _, window, cx| {
                 this.close_dialog(window, cx);

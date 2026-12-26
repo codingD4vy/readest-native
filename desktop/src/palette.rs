@@ -301,14 +301,13 @@ impl Readest {
         let key = |name: &'static str| div().h_4().px(px(5.)).flex().items_center().rounded_lg().border_1().border_b_2().border_color(t.faint(0.2)).bg(t.base200).font_family(ui::MONO).text_size(px(10.)).text_color(t.text).child(name);
         let hint = |name: &'static str, does: &'static str| div().flex().items_center().gap(px(3.5)).child(key(name)).child(does);
         let line = if t.eink { t.text } else { t.base300 };
-        let shade = gpui::hsla(0., 0., 0., if t.eink { 0. } else { 0.5 });
-        self.shade(cx).bg(shade).flex().items_start().justify_center().pt(self.room.height * 0.15).px_4().child(
+        self.shade(cx).flex().items_start().justify_center().pt(self.room.height * 0.15).px_4().child(ui::springs(crate::motion::DIALOG,
             div().id("palette").role(Role::Dialog).aria_label("Command Palette").occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .opacity(t.boxes).w_full().max_w(px(512.)).flex().flex_col().overflow_hidden().rounded_xl().bg(t.base100).text_color(t.text).raised(&t, Styled::shadow_2xl)
                 .child(div().h(px(49.)).px_4().flex().items_center().border_b_1().border_color(line).child(icon("FiSearch", 20., t.faint(0.5)).mr_3()).child(div().flex_1().h_6().text_size(px(16.)).line_height(px(24.)).child(p.query.clone())).children(clear))
                 .child(div().id("commands").max_h(px(320.)).overflow_y_scroll().track_scroll(&p.list).p_2().flex().flex_col().children(list))
                 .child(div().px_4().py_2().flex().items_center().gap_3().border_t_1().border_color(line).text_xs().line_height(px(16.7)).text_color(t.faint(0.5)).child(hint("↑↓", "navigate")).child(hint("↵", "select")).child(hint("esc", "close"))),
-        ).into_any_element()
+        )).into_any_element()
     }
 }
 

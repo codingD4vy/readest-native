@@ -1,12 +1,12 @@
 //! Readest's controls, at its sizes.
 
-use crate::{Readest, field::Field, motion::{BAR, Bezier, Fade, Glide, Moment, NOTCH, Roll, TAILWIND, curve}, theme::Theme};
+use crate::{Readest, field::Field, motion::{self, BAR, Bezier, Fade, Glide, Moment, NOTCH, Roll, Spring, TAILWIND, curve}, theme::Theme};
 use gpui::{
     Anchor, AnyElement, AnyView, App, AvailableSpace, Bounds, BoxShadow, ContentMask, Context, DispatchPhase, Div, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId, FontWeight, HitboxBehavior, Hsla, ListState, LongPressEvent,
     Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
     Stateful, Svg, Toggled, TouchDragEvent, TouchPhase, Window, anchored, canvas, deferred, div, fill, hsla, point, prelude::*, px, size, svg,
 };
-use std::{cell::Cell, time::{Duration, Instant}};
+use std::{cell::Cell, rc::Rc, time::{Duration, Instant}};
 
 thread_local! {
     /// The window that is drawn: how wide it is, as Readest's styles ask it.
@@ -431,15 +431,18 @@ pub fn switch_if(can: bool, small: bool, label: &'static str, on: bool, t: &Them
                 |_, _, _| (),
                 move |b, _, window, cx| {
                     // daisyUI's times: the knob slides in 0.2 s, its color follows in 0.3.
-                    let moves = window.use_keyed_state("knob", cx, |_, _| (Fade::eased(200., on), Fade::eased(300., on)));
-                    let ((at, slides), (strong, fades)) = moves.update(cx, |m, _| (m.0.show(on), m.1.show(on)));
+                    let moves = window.use_keyed_state("knob", cx, |_, _| (Fade::eased(300., on).springy(), Fade::eased(300., on)));
+                    let ((at, slides), (strong, fades), fast) = moves.update(cx, |m, _| (m.0.show(on), m.1.show(on), m.0.fast()));
                     if (slides || fades) && !t.eink {
                         window.request_animation_frame();
                     }
                     let (at, strong) = if t.eink { (on as u8 as f32, on as u8 as f32) } else { (at, strong) };
                     let color = t.text.opacity(0.5 + 0.5 * strong);
                     window.paint_quad(fill(b, color.opacity(0.)).corner_radii(b.size.height / 2.).border_widths(px(1.)).border_color(color));
-                    let knob = Bounds::new(b.origin + point(px(4. + (wide - 8. - knob_size) * at), px((high - knob_size) / 2.)), size(px(knob_size), px(knob_size)));
+                    // One on a spring is longer the faster it goes.
+                    let long = knob_size * (1. + (fast.abs() * 0.04).min(0.3));
+                    let x = (4. + (wide - 8. - knob_size) * at - (long - knob_size) / 2.).clamp(2., wide - 2. - long);
+                    let knob = Bounds::new(b.origin + point(px(x), px((high - knob_size) / 2.)), size(px(long), px(knob_size)));
                     // On ink the knob is hollow when it is off, too.
                     let hollow = !can || t.eink && !on;
                     let knob = fill(knob, if hollow { color.opacity(0.) } else { color }).corner_radii(px(knob_size / 2.));
@@ -666,12 +669,16 @@ pub fn fingers_move() -> impl IntoElement {
         window.on_mouse_event(|e: &TouchDragEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
                 if e.phase == TouchPhase::Started {
+                    motion::pressed(e.position);
                     crate::device::lively(true, cx);
                 }
                 goes_on(e.phase, e.position, window, cx);
             }
         });
         window.on_mouse_event(|e: &LongPressEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture {
+                motion::pressed(e.position);
+            }
             if phase == DispatchPhase::Capture && cx.has_active_drag() {
                 goes_on(e.phase, e.position, window, cx);
             }
@@ -701,17 +708,20 @@ fn as_mouse(event: PlatformInput, window: &Window, cx: &mut App) {
 }
 
 /// Opens below what it is a child of (or above it, where there is no room below), over everything.
+#[track_caller]
 pub fn drop_down(anchor: Anchor, menu: impl IntoElement) -> impl IntoElement {
     drop_by(8., anchor, menu)
 }
 
 /// This far below it.
+#[track_caller]
 pub fn drop_by(gap: f32, anchor: Anchor, menu: impl IntoElement) -> impl IntoElement {
     // In a narrow window a menu at the right goes as far that way as it can.
     drop_from(gap, anchor, if slim() && anchor == Anchor::TopRight { 640. } else { 0. }, menu)
 }
 
 /// And this far to the right, if there is room.
+#[track_caller]
 pub fn drop_from(gap: f32, anchor: Anchor, aside: f32, menu: impl IntoElement) -> impl IntoElement {
     let at = match anchor {
         Anchor::TopRight => div().absolute().right_0().bottom_0(),
@@ -719,12 +729,13 @@ pub fn drop_from(gap: f32, anchor: Anchor, aside: f32, menu: impl IntoElement) -
         _ => div().absolute().left_0().bottom_0(),
     };
     let margin = if slim() { 16. } else { 8. };
-    at.child(deferred(anchored().anchor(anchor).offset(point(px(aside), px(0.))).snap_to_window_with_margin(px(margin)).child(div().pt(px(gap)).child(menu))).with_priority(2))
+    at.child(deferred(anchored().anchor(anchor).offset(point(px(aside), px(0.))).snap_to_window_with_margin(px(margin)).child(div().pt(px(gap)).child(springs(motion::MENU, menu)))).with_priority(2))
 }
 
 /// A menu at a point: where the mouse was pressed.
+#[track_caller]
 pub fn menu_at(p: gpui::Point<Pixels>, menu: impl IntoElement) -> impl IntoElement {
-    deferred(anchored().position(p).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2)
+    deferred(anchored().position(p).snap_to_window_with_margin(px(8.)).child(springs(motion::MENU, menu))).with_priority(2)
 }
 
 #[derive(Clone)]
@@ -1133,8 +1144,13 @@ impl Readest {
 
     /// The shade behind a dialog. A press on it closes that.
     pub fn shade(&self, cx: &mut Context<Self>) -> Div {
+        self.shaded(0.5, cx)
+    }
+
+    /// One this dark.
+    pub fn shaded(&self, dark: f32, cx: &mut Context<Self>) -> Div {
         // Under a phone's own bars, too.
-        div().absolute().top(-self.inset.top).bottom(-self.inset.bottom).left(-self.inset.left).right(-self.inset.right).occlude().bg(hsla(0., 0., 0., if self.theme.eink { 0. } else { 0.5 })).on_mouse_down(
+        darkens(div().absolute().top(-self.inset.top).bottom(-self.inset.bottom).left(-self.inset.left).right(-self.inset.right).occlude(), if self.theme.eink { 0. } else { dark }).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
                 this.close_dialog(window, cx);
@@ -1184,7 +1200,9 @@ impl Readest {
     pub fn placed(&self, part: f32, shade: Div, inside: Stateful<Div>) -> AnyElement {
         let high = self.room.height * part;
         let shade = shade.flex().justify_center();
-        let shade = if short() { shade.items_end().child(zoomed(self.theme.large, inside.h(high).max_h(high))) } else { shade.items_center().p_4().child(zoomed(self.theme.large, inside)) };
+        let large = self.theme.large;
+        let zoomed = |inside| springs(motion::DIALOG, zoomed(large, inside));
+        let shade = if short() { shade.items_end().child(zoomed(inside.h(high).max_h(high))) } else { shade.items_center().p_4().child(zoomed(inside)) };
         shade.into_any_element()
     }
 }
@@ -1214,6 +1232,231 @@ pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
         .text_size(px(em(14.)))
         .line_height(px(em(21.)))
         .raised(&t, Styled::shadow_2xl)
+}
+
+/// How something comes in and goes out with Animations Redux.
+#[derive(Clone, Copy)]
+pub enum How {
+    /// Out of what was pressed, and back into it.
+    Grows,
+    Fades,
+    /// From so many times its own width and height away.
+    From(f32, f32),
+    /// As one page after the other.
+    Turns,
+    /// Out of a tip this far along its lower edge, or its upper one.
+    Tip(f32, bool),
+}
+
+impl How {
+    /// How it is seen when this much of it is there.
+    fn seen(self, there: f32, goes: bool, b: Bounds<Pixels>, out_of: Option<Point<Pixels>>) -> gpui::Motion {
+        let (off, all) = (1. - there, gpui::Motion::default());
+        match self {
+            Self::Grows => {
+                let around = out_of.map_or(b.center(), |p| point(p.x.clamp(b.left(), b.right()), p.y.clamp(b.top(), b.bottom())));
+                gpui::Motion { scale: 1. - 0.1 * off, around, opacity: (2. * there).min(1.), ..all }
+            }
+            Self::Tip(x, low) => Self::Grows.seen(there, goes, b, Some(point(b.left() + px(x), if low { b.bottom() } else { b.top() }))),
+            Self::Fades => gpui::Motion { opacity: there, ..all },
+            Self::From(x, y) => gpui::Motion { by: point(b.size.width * (x * off), b.size.height * (y * off)), ..all },
+            // The old one is gone before the new one is there.
+            Self::Turns => {
+                let (way, shows) = (motion::WAY.get(), if goes { 3. * there - 2. } else { 1.5 * there - 0.5 });
+                gpui::Motion { by: point(px(28. * off * if goes { -way } else { way }), px(0.)), opacity: shows.clamp(0., 1.), ..all }
+            }
+        }
+    }
+}
+
+struct Moves {
+    id: ElementId,
+    child: AnyElement,
+    how: How,
+    lasts: f32,
+}
+
+/// Something that comes and goes like this, if things are to move. It is where it belongs at once for the pointer.
+pub fn moves(id: impl Into<ElementId>, how: How, lasts: f32, child: impl IntoElement) -> AnyElement {
+    let child = child.into_any_element();
+    if motion::redux().is_none() { child } else { Moves { id: id.into(), child, how, lasts }.into_any_element() }
+}
+
+/// A menu or a dialog; one for each place in the code that has some.
+#[track_caller]
+pub fn springs(lasts: f32, child: impl IntoElement) -> AnyElement {
+    moves(ElementId::CodeLocation(*std::panic::Location::caller()), How::Grows, lasts, child)
+}
+
+/// Something with a shade over all that is behind it, which comes and goes on its own.
+pub fn darkens(el: Div, dark: f32) -> Div {
+    let color = hsla(0., 0., 0., dark);
+    if motion::redux().is_none() { el.bg(color) } else { el.child(moves("shade", How::Fades, motion::DIALOG, div().absolute().inset_0().bg(color))) }
+}
+
+impl Element for Moves {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        let Some(id) = id else { return };
+        let (how, lasts, of) = (self.how, self.lasts, (window.window_handle().window_id(), id.clone()));
+        let life = motion::life(&of, at, lasts);
+        let (there, _, comes) = life.there.get().now();
+        if comes {
+            window.request_animation_frame();
+        }
+        let seen = how.seen(there, false, at, life.out_of);
+        let leaves = std::rc::Rc::new(move || motion::leaves(&of, &life, lasts).map(|there| how.seen(there, true, at, life.out_of)));
+        window.with_leave(id, seen, leaves, |window| self.child.paint(window, cx));
+    }
+}
+
+/// The page beside a side panel this wide (or 0), which goes along when that comes and goes.
+pub fn makes_room(page: impl IntoElement, wide: f32) -> AnyElement {
+    if motion::redux().is_none() {
+        return page.into_any_element();
+    }
+    aside(page, move |_, window, cx| {
+        let to = (wide > 0.) as u8 as f32;
+        let state = window.use_keyed_state("makes room", cx, |_, _| (Spring::at(to), wide));
+        let (by, moves) = state.update(cx, |(there, was), _| {
+            if wide > 0. {
+                *was = wide;
+            }
+            let (at, moves) = there.go(to, if wide > 0. { motion::SIDE } else { motion::SIDE / 1.5 });
+            ((at - to) * *was, moves)
+        });
+        if moves {
+            window.request_animation_frame();
+        }
+        gpui::Motion { by: point(px(by), px(0.)), ..Default::default() }
+    }).into_any_element()
+}
+
+/// Something that is painted this far from where it is.
+pub struct Aside {
+    child: AnyElement,
+    by: Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> gpui::Motion>,
+    /// How it is seen going once it isn't there.
+    leaves: Option<(ElementId, gpui::Leaves)>,
+}
+
+pub fn aside(child: impl IntoElement, by: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> gpui::Motion + 'static) -> Aside {
+    Aside { child: child.into_any_element(), by: Box::new(by), leaves: None }
+}
+
+impl Aside {
+    pub fn leaves(mut self, id: impl Into<ElementId>, how: impl Fn() -> Option<gpui::Motion> + 'static) -> Self {
+        self.leaves = Some((id.into(), Rc::new(how)));
+        self
+    }
+}
+
+impl Element for Aside {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        self.leaves.as_ref().map(|l| l.0.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        let by = std::mem::replace(&mut self.by, Box::new(|_, _, _| gpui::Motion::default()));
+        let motion = by(at, window, cx);
+        match (self.leaves.take(), id) {
+            (Some((_, leaves)), Some(id)) => window.with_leave(id, motion, leaves, |window| self.child.paint(window, cx)),
+            _ => window.with_motion(motion, |window| self.child.paint(window, cx)),
+        }
+    }
+}
+
+/// Of a row of tabs: where it begins, and where the one picked is. What is behind that one glides from one to the next,
+/// and so do the tabs themselves when one gets longer.
+#[derive(Clone, Default)]
+pub struct Track {
+    base: Rc<Cell<Point<Pixels>>>,
+    picked: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Track {
+    /// What is behind the picked one; the first thing in the row. None unless things are to move.
+    pub fn mark(&self, id: &'static str, picked: impl Into<ElementId>, color: Hsla, round: f32) -> Option<AnyElement> {
+        motion::redux()?;
+        let (this, begins, picked) = (self.clone(), self.base.clone(), picked.into());
+        Some(canvas(move |b, _, _| begins.set(b.origin), move |_, _, window, cx| {
+            let Some(b) = this.picked.take() else { return };
+            let from = this.base.get();
+            let to = [b.origin.x - from.x, b.origin.y - from.y, b.size.width, b.size.height].map(f32::from);
+            let state = window.use_keyed_state(id, cx, |_, _| (picked.clone(), to.map(Spring::at)));
+            let (now, moves) = state.update(cx, |(was, s), _| {
+                // The same one elsewhere is there at once.
+                if std::mem::replace(was, picked.clone()) == picked {
+                    s.iter_mut().zip(to).for_each(|(s, to)| s.shift(to - s.to));
+                }
+                let now = std::array::from_fn::<_, 4, _>(|i| s[i].go(to[i], motion::TAB));
+                (now.map(|n| px(n.0)), now.iter().any(|n| n.1))
+            });
+            if moves {
+                window.request_animation_frame();
+            }
+            window.paint_quad(fill(Bounds::new(from + point(now[0], now[1]), size(now[2], now[3])), color).corner_radii(px(round)));
+        }).absolute().top_0().left_0().size_0().into_any_element())
+    }
+
+    /// In the picked one, instead of what is behind it.
+    pub fn here<E: Styled + ParentElement>(&self, el: E, color: Hsla) -> E {
+        if motion::redux().is_none() {
+            return el.bg(color);
+        }
+        let picked = self.picked.clone();
+        el.child(canvas(move |b, _, _| picked.set(Some(b)), |_, _, _, _| ()).absolute().inset_0())
+    }
+
+    /// One of the row.
+    pub fn glides(&self, id: impl Into<ElementId>, child: impl IntoElement) -> AnyElement {
+        if motion::redux().is_none() {
+            return child.into_any_element();
+        }
+        let (base, id) = (self.base.clone(), id.into());
+        aside(child, move |at, window, cx| {
+            let to = f32::from(at.origin.x - base.get().x);
+            let state = window.use_keyed_state(id, cx, |_, _| Spring::at(to));
+            let (now, moves) = state.update(cx, |s, _| s.go(to, motion::TAB));
+            if moves {
+                window.request_animation_frame();
+            }
+            gpui::Motion { by: point(px(now - to), px(0.)), ..Default::default() }
+        }).into_any_element()
+    }
 }
 
 /// Something that is painted so many times as large as it is laid out, around its middle.
@@ -1369,7 +1612,8 @@ pub struct Appears {
 }
 
 pub fn appears(id: impl Into<ElementId>, what: Div, t: &Theme) -> Appears {
-    Appears { id: id.into(), what, still: t.eink }
+    // It comes in as everything does if things are to move.
+    Appears { id: id.into(), what, still: t.eink || motion::redux().is_some() }
 }
 
 impl RenderOnce for Appears {

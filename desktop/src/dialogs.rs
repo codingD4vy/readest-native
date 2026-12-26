@@ -228,7 +228,7 @@ impl Readest {
 
     /// A box at the bottom of the window. Pressing beside it closes it.
     fn low(&self, inside: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
-        self.shade(cx).bg(gpui::transparent_black()).flex().items_end().justify_center().p_4().child(inside).into_any_element()
+        self.shaded(0., cx).flex().items_end().justify_center().p_4().child(ui::moves("low", ui::How::From(0., 1.2), crate::motion::DIALOG, inside)).into_any_element()
     }
 
     fn render_set_status(&self, books: &[String], cx: &mut Context<Self>) -> AnyElement {
@@ -292,7 +292,7 @@ impl Readest {
             does(this, window, cx);
             cx.notify();
         }));
-        self.shade(cx).flex().items_center().justify_center().p_4().child(ui::alert(title, Some(message.into()), [], [no, yes], &t)).into_any_element()
+        self.shade(cx).flex().items_center().justify_center().p_4().child(ui::springs(crate::motion::DIALOG, ui::alert(title, Some(message.into()), [], [no, yes], &t))).into_any_element()
     }
 
     fn render_delete(&self, books: &[String], way: Way, cx: &mut Context<Self>) -> AnyElement {

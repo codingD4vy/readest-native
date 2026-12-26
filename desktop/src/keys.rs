@@ -321,6 +321,7 @@ impl Readest {
 
     /// The buttons at a mouse's side are keys, too.
     pub fn mouse_key(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        crate::motion::pressed(event.position);
         let MouseButton::Navigate(way) = event.button else { return };
         let m = event.modifiers;
         let name = match way { NavigationDirection::Back => "MouseX1", NavigationDirection::Forward => "MouseX2" };

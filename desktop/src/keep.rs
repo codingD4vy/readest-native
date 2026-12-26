@@ -770,7 +770,7 @@ impl Readest {
                         }))),
                 ),
             );
-        self.shade(cx).flex().items_center().justify_center().p_4().child(inside).into_any_element()
+        self.shade(cx).flex().items_center().justify_center().p_4().child(ui::springs(crate::motion::DIALOG, inside)).into_any_element()
     }
 
     /// What there is of the app until the PIN is typed.

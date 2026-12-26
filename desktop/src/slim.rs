@@ -322,7 +322,11 @@ impl Readest {
     }
 
     /// Something over the whole of a narrow window, or its lower part, that a handle at its top pulls away.
-    pub fn over_sheet(&self, part: f32, back: gpui::Hsla, inside: impl IntoElement, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn over_sheet(&self, part: f32, back: gpui::Hsla, inside: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
+        ui::moves("comes up", ui::How::From(0., 1.), crate::motion::SIDE, self.sheet_of(part, back, inside, cx))
+    }
+
+    fn sheet_of(&self, part: f32, back: gpui::Hsla, inside: impl IntoElement, cx: &mut Context<Self>) -> Stateful<Div> {
         let (all, top) = (self.tall, self.sheet.top(part));
         // Clear of the system's bar where it reaches that far up.
         let clear = f32::from(self.over_top()) * (1. - (top * all / 44.).min(1.));
@@ -340,7 +344,7 @@ impl Readest {
                 this.close_dialog(window, cx);
                 cx.notify();
             }))
-            .child(self.over_sheet(part, back, inside, cx).opacity(self.theme.boxes).text_size(px(ui::em(14.))).line_height(px(ui::em(21.))))
+            .child(ui::moves("comes up", ui::How::From(0., 1.), crate::motion::SIDE, self.sheet_of(part, back, inside, cx).opacity(self.theme.boxes).text_size(px(ui::em(14.))).line_height(px(ui::em(21.)))))
             .into_any_element()
     }
 
@@ -355,7 +359,6 @@ impl Readest {
     /// The shade under a sheet, which goes with it.
     pub fn sheet_shade(&self, part: f32) -> Div {
         let gone = ((self.sheet.top(part) - self.sheet.rest(part)) / (1. - self.sheet.rest(part)).max(0.01)).clamp(0., 1.);
-        div().absolute().top(-self.inset.top).bottom(-self.inset.bottom).left(-self.inset.left).right(-self.inset.right).occlude()
-            .bg(gpui::hsla(0., 0., 0., if self.theme.eink { 0. } else { 0.5 * (1. - gone) }))
+        ui::darkens(div().absolute().top(-self.inset.top).bottom(-self.inset.bottom).left(-self.inset.left).right(-self.inset.right).occlude(), if self.theme.eink { 0. } else { 0.5 * (1. - gone) })
     }
 }

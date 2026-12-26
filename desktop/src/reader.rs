@@ -402,6 +402,11 @@ impl Readest {
             // That card stays, so the text keeps clear of it.
             settings.margin_bottom_px = if settings.show_footer { settings.margin_bottom_px.max(16.) } else { 16. } + 56.;
         }
+        // The interface may be larger or smaller; the text of a book stays as the reader set it.
+        let larger = crate::mods::mods().interface_size;
+        for size in [&mut settings.default_font_size, &mut settings.minimum_font_size, &mut settings.max_inline_size, &mut settings.max_block_size, &mut settings.word_spacing, &mut settings.letter_spacing] {
+            *size /= larger;
+        }
         PageStyle {
             width: (f32::from(room.width) - self.beside(window) - self.beside_end(window) - if self.has_bar() == Some(false) { crate::bar::WIDE } else { 0. }).max(120.),
             height: (f32::from(room.height) - if self.has_bar() == Some(true) { crate::bar::WIDE } else { 0. }).max(120.),
@@ -1192,9 +1197,10 @@ impl Readest {
         let side = s.is_side_bar_visible.then(|| below(self.render_side(window, cx).into_any_element(), true));
         let notebook = self.render_notebook(window, cx).map(|el| below(el, false));
         let (fixed, over) = if s.is_notebook_pinned && !self.slim { (notebook, None) } else { (None, notebook) };
+        let page = ui::makes_room(page, beside);
         div().size_full().relative().flex().bg(t.base100).map(|el| {
             if beside > 0. {
-                el.children(side).child(page).children(fixed)
+                el.children(side.map(|side| ui::moves("side", ui::How::From(-1., 0.), crate::motion::SIDE, side))).child(page).children(fixed)
             } else {
                 el.child(page).children(fixed).when_some(side, |el, side| {
                     if self.slim {
@@ -1205,7 +1211,7 @@ impl Readest {
                         return el.child(self.sheet_shade(1.).on_mouse_down(MouseButton::Left, gone).child(self.over_sheet(1., t.base200, side, cx)));
                     }
                     el.child(
-                        div().absolute().inset_0().occlude().bg(gpui::hsla(0., 0., 0., 0.2)).on_mouse_down(
+                        ui::darkens(div().absolute().inset_0().occlude(), 0.2).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 this.set(|s| s.is_side_bar_visible = false);
@@ -1213,7 +1219,7 @@ impl Readest {
                             }),
                         ),
                     )
-                    .child(div().absolute().top_0().bottom_0().left_0().raised(&t, Styled::shadow_2xl).child(side))
+                    .child(ui::moves("side", ui::How::From(-1.1, 0.), crate::motion::SIDE, div().absolute().top_0().bottom_0().left_0().raised(&t, Styled::shadow_2xl).child(side)))
                 })
             }
         })

@@ -41,7 +41,33 @@ static WORDS: LazyLock<(UnboundedSender<Word>, Mutex<Option<UnboundedReceiver<Wo
 static WANTED: Mutex<BTreeMap<&'static str, String>> = Mutex::new(BTreeMap::new());
 
 pub fn around() -> Around {
-    *AROUND.lock().unwrap()
+    let (a, larger) = (*AROUND.lock().unwrap(), crate::mods::mods().interface_size);
+    let all = |e: Edges<Pixels>| e.map(|p| *p / larger);
+    Around { cutout: all(a.cutout), status: a.status / larger, buttons: all(a.buttons), keyboard: a.keyboard / larger, corner: a.corner / larger }
+}
+
+/// Whether the reader told the system that they want nothing to move.
+pub fn is_still() -> bool {
+    #[cfg(target_os = "android")]
+    return ask("still", "") == "1";
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+        let mut moves = 1i32;
+        // SAFETY: it writes a BOOL there.
+        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut moves).cast(), 0) };
+        moves == 0
+    }
+    #[cfg(not(any(target_os = "android", windows)))]
+    {
+        let desk = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        if desk.contains("KDE") {
+            let config = std::env::home_dir().and_then(|home| std::fs::read_to_string(home.join(".config/kdeglobals")).ok()).unwrap_or_default();
+            return config.lines().any(|l| l.split_once('=').is_some_and(|(k, v)| k.trim() == "AnimationDurationFactor" && v.trim().parse() == Ok(0f32)));
+        }
+        let asked = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "enable-animations"]).output();
+        asked.is_ok_and(|o| o.stdout.starts_with(b"false"))
+    }
 }
 
 /// From the activity: what happened, and to what.

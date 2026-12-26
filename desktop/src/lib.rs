@@ -29,6 +29,7 @@ mod lookup;
 mod media;
 #[cfg(target_os = "android")]
 mod media_phone;
+mod mods;
 mod motion;
 mod notebook;
 mod notes;
@@ -230,6 +231,8 @@ pub struct Readest {
     /// Since when the dialog is there, and the one that is going.
     came: Option<(std::mem::Discriminant<Dialog>, motion::Moment)>,
     going: Option<(Dialog, motion::Moment)>,
+    /// Which screens there are, to tell when there are others.
+    scene: [bool; 4],
     toast: Option<Toast>,
     /// The PIN is asked for before anything else.
     lock: Option<keep::Pin>,
@@ -266,6 +269,7 @@ impl Readest {
     pub fn new(book: Option<String>, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let common = cx.global::<windows::Common>();
         let (library, sync, locked) = (common.library.clone(), common.sync.clone(), common.locked);
+        mods::begin(&lock(&library).dir().to_owned(), window, cx);
         let settings = lock(&library).settings().clone();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -339,6 +343,7 @@ impl Readest {
             pass: None,
             came: None,
             going: None,
+            scene: [false; 4],
         };
         this.measure(window);
         this.listen_to_driver(window, cx);
@@ -710,7 +715,7 @@ impl Readest {
                 Dialog::Vocabulary => self.vocabulary.iter_mut().for_each(|v| v.over = None),
                 _ => {}
             }
-            self.going = Some((dialog, motion::Moment::now()));
+            self.going = motion::redux().is_none().then(|| (dialog, motion::Moment::now()));
         }
         (self.menu, self.theme_editor, self.sub, self.label) = (None, None, None, None);
         self.focus.focus(window, cx);
@@ -928,6 +933,14 @@ impl Readest {
 
     /// The dialog, as far as it has come, or as the last one goes.
     fn render_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if motion::redux().is_some() {
+            (self.came, self.going) = (None, None);
+            // What is of one kind of dialog is not taken for what is of another.
+            let mut kind = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&std::mem::discriminant(self.dialog.as_ref()?), &mut kind);
+            let id = ("dialog", std::hash::Hasher::finish(&kind));
+            return self.render_dialog(window, cx).map(|el| div().id(id).absolute().inset_0().child(el).into_any_element());
+        }
         let still = self.theme.eink;
         let (all, boxed, large) = match &self.dialog {
             Some(dialog) => {
@@ -976,6 +989,9 @@ impl Render for Readest {
         self.theme = Theme::of(&self.settings, self.reader.is_some(), window);
         theme::set_highlights(&self.settings);
         self.picked(cx);
+        // What is on another screen didn't come in: it is just there.
+        let scene = [self.reader.is_some(), self.browser.is_some(), self.pass.is_some(), self.lock.is_some()];
+        mods::tick(self.theme.eink, std::mem::replace(&mut self.scene, scene) != scene, cx);
         let t = self.theme;
         if let Some(e) = lock(&self.library).failure() {
             self.toast = Some(Toast { message: e.into(), kind: Said::Failed, goes: false, fade: motion::Fade::eased(0., true), _gone: Task::ready(()) });

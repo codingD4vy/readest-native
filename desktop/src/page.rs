@@ -890,11 +890,12 @@ impl Readest {
             self.render_options(&style, &color, back, line, cx)
         });
         let triangle = arrow(up, back).left(px(middle - left - 7.));
+        let grows = |popup| ui::moves("popup", ui::How::Tip(middle - left, up), crate::motion::MENU, popup);
         let popup = div().absolute().left(px(left)).w(px(wide)).flex().flex_col().gap(px(ui::big(7.) + 1.));
         Some(if up {
-            popup.bottom(px(height - above)).children(options).child(inside).child(triangle.bottom(px(-6.))).into_any_element()
+            grows(popup.bottom(px(height - above)).children(options).child(inside).child(triangle.bottom(px(-6.))))
         } else {
-            popup.top(px((below + 6.).min((height - high - aside).max(0.)))).child(inside).children(options).child(triangle.top(px(-6.))).into_any_element()
+            grows(popup.top(px((below + 6.).min((height - high - aside).max(0.)))).child(inside).children(options).child(triangle.top(px(-6.))))
         })
     }
 

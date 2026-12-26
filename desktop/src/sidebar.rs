@@ -5,7 +5,7 @@ use crate::{
     drags_window,
     field::{Field, Typed},
     find::Finding,
-    motion::Fade,
+    motion::{self, Fade, Spring},
     notes::Notes,
     reader::Reader,
     theme,
@@ -32,6 +32,7 @@ pub struct Side {
     /// The rows of the contents, and what those are: some are folded away.
     pub list: ListState,
     listed: Vec<Line>,
+    folds: Rc<RefCell<Folds>>,
     unfolded: HashSet<usize>,
     sorted: bool,
     small: Small,
@@ -59,6 +60,77 @@ enum Line {
     Entry(usize),
     /// Pages in small, from this one up to that.
     Pages { depth: usize, from: usize, to: usize },
+}
+
+impl Line {
+    fn key(&self) -> usize {
+        match self {
+            Self::Entry(i) => *i,
+            Self::Pages { from, .. } => (1 << 31) + from,
+        }
+    }
+}
+
+/// How the rows of the contents get to where they are when others come between them or go, with Animations Redux.
+#[derive(Default)]
+struct Folds {
+    /// How high up each row was seen last, and before the last change.
+    seen: HashMap<usize, f32>,
+    before: HashMap<usize, f32>,
+    /// How far from its place each comes from since then; none for what wasn't there.
+    from: HashMap<usize, Option<f32>>,
+    /// What isn't there any more.
+    gone: HashSet<usize>,
+    changed: bool,
+    here: Option<usize>,
+    way: Option<Spring>,
+    /// How far the row above the next one comes.
+    last: f32,
+}
+
+impl Folds {
+    /// The row that says where the reader is.
+    const HERE: usize = usize::MAX;
+
+    /// The rows are about to be drawn.
+    fn begin(&mut self, here: Option<usize>) {
+        let changed = std::mem::take(&mut self.changed) | (std::mem::replace(&mut self.here, here) != here);
+        let seen = std::mem::take(&mut self.seen);
+        self.last = 0.;
+        if changed && !seen.is_empty() && !motion::still() {
+            (self.before, self.from) = (seen, HashMap::new());
+            let mut way = Spring::at(0.);
+            way.aim(1., motion::TAB, 1.);
+            self.way = Some(way);
+        }
+    }
+
+    /// How this one is seen that belongs here, and whether that changes still.
+    fn row(&mut self, key: usize, y: f32) -> (gpui::Motion, bool) {
+        let mut seen = gpui::Motion::default();
+        let (part, _, moves) = self.way.map_or((1., 0., false), |w| w.now());
+        if !moves {
+            self.way = None;
+        } else {
+            // What came into sight from below comes as far as what is above it.
+            let last = self.last;
+            let from = *self.from.entry(key).or_insert_with(|| self.before.get(&key).map(|was| was - y).or((last > 0.).then_some(last)));
+            self.last = from.unwrap_or(self.last);
+            match from {
+                Some(from) => seen.by.y = px(from * (1. - part)),
+                // What goes is gone before this shows: they may be in the same place.
+                None => seen.opacity = (1.6 * part - 0.6).max(0.),
+            }
+        }
+        self.seen.insert(key, y + f32::from(seen.by.y));
+        (seen, moves)
+    }
+
+    /// How one is seen that was folded away.
+    fn leaves(&self, key: usize) -> Option<gpui::Motion> {
+        let (part, _, moves) = self.way.filter(|_| self.gone.contains(&key))?.now();
+        (moves && part < 0.3).then(|| gpui::Motion { opacity: 1. - part / 0.3, ..Default::default() })
+    }
 }
 
 /// The pages of a PDF or a comic, in small.
@@ -198,7 +270,7 @@ impl Side {
         let (small, contents) = (Small::default(), list());
         let scrolled = small.scrolled.clone();
         contents.set_scroll_handler(move |_, _, _| scrolled.set(Some(Instant::now())));
-        Self { tab: Tab::Contents, list: contents, listed: Vec::new(), unfolded: HashSet::new(), sorted: false, small, rows: list(), searching: false, field, finding: Finding::default(), closed: HashSet::new(), notes: Notes::new(window, cx), comes: Fade::eased(0., true) }
+        Self { tab: Tab::Contents, list: contents, listed: Vec::new(), folds: Rc::default(), unfolded: HashSet::new(), sorted: false, small, rows: list(), searching: false, field, finding: Finding::default(), closed: HashSet::new(), notes: Notes::new(window, cx), comes: Fade::eased(0., true) }
     }
 
     /// The one after this.
@@ -285,7 +357,13 @@ impl Side {
 
     /// The rows of the contents anew.
     fn lists(&mut self, all: &[TocItem], numbers: &[u64]) {
-        self.listed = self.small.lines(all, &self.unfolded, self.sorted.then_some(numbers));
+        let was = std::mem::replace(&mut self.listed, self.small.lines(all, &self.unfolded, self.sorted.then_some(numbers)));
+        if motion::redux().is_some() {
+            let now: HashSet<_> = self.listed.iter().map(Line::key).collect();
+            let mut folds = self.folds.borrow_mut();
+            folds.gone = was.iter().map(Line::key).filter(|k| !now.contains(k)).collect();
+            folds.changed = true;
+        }
         self.list.reset(self.listed.len());
     }
 
@@ -497,6 +575,7 @@ impl Readest {
         if comes < 1. {
             window.request_animation_frame();
         }
+        let track = ui::Track::default();
         let tab = |name: &'static str, label: &'static str, tab: Tab, cx: &mut Context<Self>| {
             let on = side.tab == tab;
             div()
@@ -513,7 +592,7 @@ impl Readest {
                 .justify_center()
                 .rounded_lg()
                 .cursor_pointer()
-                .when(on, |el| el.bg(t.base300.opacity(0.85)))
+                .when(on, |el| track.here(el, t.base300.opacity(0.85)))
                 .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5)))).fades_in(t, 200.)
                 .child(icon(name, ui::big(20.), t.text))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -549,6 +628,7 @@ impl Readest {
                         .flex()
                         .border_t_1()
                         .border_color(t.base300.opacity(0.5))
+                        .children(track.mark("side tab", side.tab as usize, t.base300.opacity(0.85), 8.))
                         .child(tab("IoIosList", "TOC", Tab::Contents, cx))
                         .child(tab("PiNotePencil", "Annotate", Tab::Notes, cx))
                         .child(tab("MdBookmarkBorder", "Bookmark", Tab::Bookmarks, cx)),
@@ -561,6 +641,22 @@ impl Readest {
         let r = self.reader.as_ref().expect("an open book");
         let state = r.side.list.clone();
         let owns: HashSet<usize> = r.side.small.pages(&r.contents).into_keys().collect();
+        let folds = motion::redux().map(|_| r.side.folds.clone());
+        if let Some(folds) = &folds {
+            folds.borrow_mut().begin(r.page.as_ref().and_then(|p| p.contents));
+        }
+        // Where a row is seen until it is where it belongs.
+        let slides = move |key: usize, row: AnyElement| {
+            let Some(folds) = folds.clone() else { return row };
+            let then = folds.clone();
+            ui::aside(row, move |at, window, _| {
+                let (seen, moves) = folds.borrow_mut().row(key, f32::from(at.origin.y));
+                if moves {
+                    window.request_animation_frame();
+                }
+                seen
+            }).leaves(("row", key), move || then.borrow().leaves(key)).into_any_element()
+        };
         let lines = list(
             state.clone(),
             cx.processor(move |this, row: usize, _, cx| {
@@ -570,7 +666,7 @@ impl Readest {
                     Some(&Line::Pages { depth, from, to }) => {
                         let row = this.render_small(depth, from..to, cx);
                         this.seek_small(cx);
-                        return row;
+                        return slides(Line::Pages { depth, from, to }.key(), row);
                     }
                     None => return div().into_any_element(),
                 };
@@ -597,7 +693,7 @@ impl Readest {
                 let line = div()
                     .id(i)
                     .w_full()
-                    .child(rowed().child(
+                    .child(slides(i, rowed().child(
                         div()
                             .id(SharedString::from(entry.label.clone()))
                             .role(gpui::Role::Button)
@@ -613,10 +709,10 @@ impl Readest {
                             .child(div().ml_2().flex_1().min_w_0().mr(px(-3.)).child(entry.label.clone()))
                             .child(number(r.numbers.get(i).copied()))
                             .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Contents(i), cx))),
-                    ))
+                    ).into_any_element()))
                     .when(here, |el| {
                         let color = if slim && !t.eink { theme::hsla(0x3b82f6) } else { t.text };
-                        el.child(rowed().child(
+                        el.child(slides(Folds::HERE, rowed().child(
                             div()
                                 .pl(px(12. * (entry.depth as f32 + 1.) + 8.))
                                 .py(px(if slim { 16. } else { 8. }))
@@ -628,7 +724,7 @@ impl Readest {
                                 .child(icon("FiBookOpen", 16., color))
                                 .child(div().ml_2().flex_1().child("Current position"))
                                 .child(number(page.map(|p| p.number))),
-                        ))
+                        ).into_any_element()))
                     });
                 line.into_any_element()
             }),
