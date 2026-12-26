@@ -335,6 +335,20 @@ pub fn whole(tile: &Tile<Arc<RenderImage>>, origin: Point<Pixels>, window: &Wind
     Bounds::new(quad(&tile.rect, origin).origin, size(own(pixels.width), own(pixels.height)))
 }
 
+/// Which lines of a tile's picture are in the window.
+pub fn seen(page: &Shot, tile: &Tile<Arc<RenderImage>>) -> std::ops::Range<f32> {
+    let (own, rect) = (tile.image.size(0).map(|v| i32::from(v) as f32), &tile.rect);
+    let (top, dense) = match &tile.of {
+        Some(of) => (of.y, own.height / of.height.max(1.)),
+        None => (rect.y, own.width / rect.width.max(1.)),
+    };
+    if page.sideways {
+        return 0. ..own.height;
+    }
+    let from = page.strip.unwrap_or(0.) - top;
+    from * dense..(from + page.size.1) * dense
+}
+
 fn within(bounds: Bounds<Pixels>, window: &mut Window, paint: impl FnOnce(&mut Window)) {
     window.with_content_mask(Some(gpui::ContentMask { bounds, ..Default::default() }), paint);
 }

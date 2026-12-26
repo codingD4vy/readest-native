@@ -1,3 +1,42 @@
+--- gpui-mobile/src/android/dispatcher.rs
++++ gpui-mobile/src/android/dispatcher.rs
+@@ -323,6 +323,14 @@
+     }
+ }
+ 
++/// Runs what the main thread does, and says how long that took to who asks for it.
++fn timed(runnable: RunnableVariant) {
++    let meta = runnable.metadata();
++    gpui::profiler::update_running_task(meta.spawned, meta.location);
++    runnable.run();
++    gpui::profiler::save_task_timing();
++}
++
+ // ── impl PlatformDispatcher ───────────────────────────────────────────────────
+ 
+ impl PlatformDispatcher for AndroidDispatcher {
+@@ -341,9 +349,7 @@
+     }
+ 
+     fn dispatch_on_main_thread(&self, runnable: RunnableVariant, _priority: Priority) {
+-        self.push_main_task(Box::new(move || {
+-            runnable.run();
+-        }));
++        self.push_main_task(Box::new(move || timed(runnable)));
+     }
+ 
+     fn dispatch_after(&self, duration: Duration, runnable: RunnableVariant) {
+@@ -354,9 +360,7 @@
+         let mut delayed = self.delayed.lock();
+         delayed.push(DelayedTask {
+             due,
+-            task: Box::new(move || {
+-                runnable.run();
+-            }),
++            task: Box::new(move || timed(runnable)),
+         });
+         delayed.sort_by_key(|d| d.due);
+         drop(delayed);
 --- gpui-mobile/src/android/frame_source.rs
 +++ gpui-mobile/src/android/frame_source.rs
 @@ -39,10 +39,10 @@

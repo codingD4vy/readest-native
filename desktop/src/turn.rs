@@ -77,12 +77,25 @@ pub struct Swipe {
     /// How far it went, and how far that was when it was known to slide: to the right, or down.
     far: f32,
     before: f32,
+    /// Of one that goes up or down, how far it went to a side.
+    aside: f32,
     /// Where it was in the last moments.
     lately: VecDeque<(Instant, f32)>,
     /// How far on another turn had the pages when this finger took them over.
     caught: Option<f32>,
     /// It began at the edge, with this much light: it sets that.
     light: Option<f32>,
+}
+
+/// A finger on a page that is larger than the window, or on a strip.
+pub struct Pan {
+    /// What it first goes along is what it moves for good: nothing if that is at its end there, as in a browser.
+    takes: bool,
+    /// The page was at its left edge, at its right one.
+    edges: (bool, bool),
+    since: Instant,
+    /// How far it went; none once it is gone, and what it threw rolls on.
+    far: Option<(f32, f32)>,
 }
 
 impl Swipe {
@@ -135,7 +148,7 @@ impl Readest {
                 if r.selection.is_some() || r.chosen.is_some() || r.over.is_some() || !upright && disabled {
                     return;
                 }
-                let mut swipe = Swipe { from: at, since: Instant::now(), upright, ruler: upright && self.settings.reading_ruler_enabled && r.ruler.has(at.1), far: 0., before: x + y, lately: VecDeque::new(), caught: None, light };
+                let mut swipe = Swipe { from: at, since: Instant::now(), upright, ruler: upright && self.settings.reading_ruler_enabled && r.ruler.has(at.1), far: 0., before: x + y, aside: f32::from(window.free_scroll().x), lately: VecDeque::new(), caught: None, light };
                 swipe.went(x + y);
                 if !upright {
                     r.hide_bars();
@@ -168,6 +181,7 @@ impl Readest {
             TouchPhase::Moved => {
                 let Some(swipe) = &mut r.swipe else { return };
                 swipe.went(if swipe.upright { y } else { x });
+                swipe.aside += f32::from(window.free_scroll().x);
                 if let Some(from) = swipe.light {
                     let far = swipe.far;
                     if far.abs() >= 18. || r.light.now.is_some() {
@@ -209,13 +223,67 @@ impl Readest {
                         r.ask(Ask::Bookmark);
                     }
                 } else if swipe.upright {
-                    r.bars = swipe.far < -10. && !r.bars && on_purpose;
+                    let straight = swipe.far.abs() > swipe.aside.abs() * 2. && swipe.aside.abs() < r.style.width * 0.3;
+                    r.bars = swipe.far < -10. && straight && !r.bars && on_purpose;
                 } else {
                     self.swipe_ends(swipe, on_purpose);
                 }
             }
         }
         cx.notify();
+    }
+
+    /// A finger moves a page any way there is more of it, and turns it only if it pulls it past its edge.
+    pub fn pan(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (locked, disabled) = (self.settings.lock_horizontal_pan, self.settings.disable_swipe);
+        let free = window.free_scroll();
+        let (x, y) = (f32::from(free.x), f32::from(free.y));
+        let Some(r) = &mut self.reader else { return };
+        let Some(p) = r.page.clone() else { return };
+        let (scrolled, sideways) = (p.strip.is_some(), p.sideways);
+        let down = !sideways || p.beyond.1 > 1.;
+        if e.touch_phase == TouchPhase::Started {
+            let edges = (p.aside <= 1., p.aside >= p.beyond.0 - 1.);
+            let across = !locked && x != 0. && (sideways || if x > 0. { !edges.0 } else { !edges.1 });
+            let along = down && y != 0. && (scrolled && !sideways || if y > 0. { p.above > 1. } else { p.above < p.beyond.1 - 1. });
+            r.pan = Some(Pan { takes: across || along, edges, since: Instant::now(), far: Some((0., 0.)) });
+            if scrolled {
+                r.hide_bars();
+            }
+        }
+        let Some(pan) = &mut r.pan else { return };
+        pan.far = pan.far.map(|far| (far.0 + x, far.1 + y));
+        let (takes, edges, passed) = (pan.takes, pan.edges, pan.since.elapsed().as_secs_f32() * 1000.);
+        let gone = if e.touch_phase == TouchPhase::Ended { pan.far.take() } else { None };
+        if takes {
+            r.ask(Ask::Scroll(-x, if down { -y } else { 0. }));
+        }
+        let Some(far) = gone.filter(|_| !scrolled) else { return };
+        let past = if far.0 < 0. { edges.1 } else { edges.0 };
+        if past && !disabled && far.0.abs() > far.1.abs() && far.0.abs() > 30. && far.0.abs() / passed > 0.2 {
+            window.prevent_default();
+            let on = if r.rtl() { far.0 } else { -far.0 };
+            self.turn_whole(on.signum() as isize);
+        } else if far.1 < -10. && far.1.abs() > far.0.abs() * 2. {
+            if p.beyond.1 <= 1. {
+                r.bars = !r.bars;
+            }
+        } else {
+            r.hide_bars();
+        }
+        cx.notify();
+    }
+
+    /// Turns a page that was larger or smaller than it is to a whole one.
+    fn turn_whole(&mut self, by: isize) {
+        let Some(r) = &mut self.reader else { return };
+        if r.fixed && !r.style.settings.scrolled && r.page.as_ref().is_some_and(|p| p.zoom != 1.) {
+            r.ask(Ask::Zoom(1., None));
+            r.ask(Ask::Turn(by));
+            self.set(|s| s.zoom_level = 100.);
+        } else {
+            r.ask(Ask::Turn(by));
+        }
     }
 
     /// How far a finger has the page: 1 is a page on, and -1 one back.
@@ -244,14 +312,7 @@ impl Readest {
             // The page stayed where it was: only the whole of it counts.
             let turns = if r.fixed { far.abs() > 30. && far.abs() / passed > 0.2 } else { far.abs() / passed >= 0.05 };
             if turns && on_purpose {
-                // The page turned to is seen whole again.
-                if r.fixed && !r.style.settings.scrolled && r.page.as_ref().is_some_and(|p| p.zoom != 1.) {
-                    r.ask(Ask::Zoom(1., None));
-                    r.ask(Ask::Turn(far.signum() as isize));
-                    self.set(|s| s.zoom_level = 100.);
-                } else {
-                    r.ask(Ask::Turn(far.signum() as isize));
-                }
+                self.turn_whole(far.signum() as isize);
             }
             return;
         };

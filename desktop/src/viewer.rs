@@ -2,7 +2,7 @@
 
 use crate::{Menu, Readest, ui::{self, Fades, icon}};
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role, ScrollDelta, ScrollEvent, SharedString, Stateful, Task, Window,
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role, ScrollDelta, ScrollEvent, ScrollSource, SharedString, Stateful, Task, Window,
     div, hsla, img, prelude::*, px,
 };
 use readest_core::{phone, reader::{Ask, Look, Picture, Table}};
@@ -393,6 +393,7 @@ impl Readest {
                         ScrollDelta::Lines(d) => (d.x * crate::motion::NOTCH, d.y * crate::motion::NOTCH),
                         ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
                     };
+                    let (x, y) = if e.source == ScrollSource::Touch { (f32::from(window.free_scroll().x), f32::from(window.free_scroll().y)) } else { (x, y) };
                     if e.modifiers.secondary(cx) {
                         let by = move |s: f32| if table { s + 0.1 * (y / 10.).clamp(-1., 1.) } else { s * (y * 0.001).exp() };
                         return this.viewer_zoom(by, Some(e.position), window, cx);

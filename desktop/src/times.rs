@@ -36,9 +36,18 @@ pub fn shown() {
 
 impl Readest {
     pub fn listen_to_driver(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = std::env::var_os("READEST_NATIVE_DRIVE") else { return };
+        // An app on a phone has no such variable, and can't take the file away.
+        let phone = cfg!(all(target_os = "android", feature = "profiler"));
+        let Some(file) = std::env::var_os("READEST_NATIVE_DRIVE").or(phone.then(|| "/data/local/tmp/readest-drive".into())) else { return };
+        let changed = move |file: &std::ffi::OsStr| std::fs::metadata(file).and_then(|m| m.modified()).ok().filter(|_| phone);
+        let mut done_with = changed(&file);
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(20)).await;
+            let now = changed(&file);
+            if phone && now == done_with {
+                continue;
+            }
+            done_with = now;
             let Ok(said) = std::fs::read_to_string(&file) else { continue };
             let _ = std::fs::remove_file(&file);
             #[cfg(feature = "profiler")]
@@ -48,7 +57,7 @@ impl Readest {
                 }
             }
             #[cfg(feature = "profiler")]
-            eprintln!("all done");
+            crate::sweep::say("all done");
             #[cfg(not(feature = "profiler"))]
             let done = this.update_in(cx, |this, window, cx| {
                 let at = Instant::now();

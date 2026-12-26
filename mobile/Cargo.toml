@@ -9,6 +9,9 @@ description = "Readest's native app for Android"
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+profiler = ["readest-native/profiler"]
+
 [dependencies]
 readest-core = { path = "../core" }
 readest-native = { path = "../desktop" }

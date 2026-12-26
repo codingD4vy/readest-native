@@ -337,9 +337,7 @@ impl Readest {
             .px(px(side()))
             .h(px(height))
             .child({
-                let mut strip = div().id(gpui::SharedString::from(format!("carousel {}{}", on.shelf, on.inert))).h(px(height)).overflow_x_scroll().track_scroll(&scroll);
-                // Turning the wheel moves the library, not the books in it.
-                strip.style().restrict_scroll_to_axis = Some(true);
+                let strip = div().id(gpui::SharedString::from(format!("carousel {}{}", on.shelf, on.inert))).h(px(height)).overflow_x_scroll().track_scroll(&scroll);
                 strip.child(div().relative().w(px(cell * count as f32)).h_full().children(tiles))
             })
             .when(!t.eink && at > 1., |el| el.child(arrow(false)))

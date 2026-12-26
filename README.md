@@ -9,7 +9,7 @@ Readest without a browser, in Rust: its library, reader, settings and sync, for 
 | `core/` | Everything but the UI: books, page layout and painting, positions, highlights, search, the library, sync. `reader::open` and `sync::Sync` run on threads of their own, for any UI. |
 | `desktop/` | The Windows and Linux app, and the screens of the one for Android |
 | `mobile/` | What is Android's own: its activity, the service that reads aloud, and the script that makes the APK |
-| `patches/`, `vendor.sh` | Patches to Blitz, Stylo, Taffy, Parley, GPUI and gpui-mobile |
+| `patches/`, `vendor.sh` | Patches to Blitz, Stylo, Taffy, Parley, GPUI, its renderer, gpui-mobile, cosmic-text and vello_common |
 
 ## Build
 

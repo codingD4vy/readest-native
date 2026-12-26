@@ -1,3 +1,44 @@
+--- gpui/src/assets.rs
++++ gpui/src/assets.rs
+@@ -46,6 +46,8 @@
+     /// The scale factor of this image on render.
+     pub(crate) scale_factor: f32,
+     data: SmallVec<[Frame; 1]>,
++    /// Which of its parts went to the GPU from another thread, the texture each is in, and its bytes.
++    pub(crate) sent: parking_lot::Mutex<Vec<(usize, crate::AtlasTextureId, usize)>>,
+ }
+ 
+ impl PartialEq for RenderImage {
+@@ -56,6 +58,21 @@
+ 
+ impl Eq for RenderImage {}
+ 
++/// To give back the memory of a picture as large as a screen takes milliseconds, which what draws doesn't have.
++#[cfg(not(target_family = "wasm"))]
++impl Drop for RenderImage {
++    fn drop(&mut self) {
++        static BIN: std::sync::LazyLock<std::sync::mpsc::Sender<SmallVec<[Frame; 1]>>> = std::sync::LazyLock::new(|| {
++            let (bin, thrown) = std::sync::mpsc::channel();
++            let _ = std::thread::Builder::new().name("bin".into()).spawn(move || thrown.into_iter().for_each(drop));
++            bin
++        });
++        if self.data.iter().map(|frame| frame.buffer().len()).sum::<usize>() > 1 << 20 {
++            let _ = BIN.send(std::mem::take(&mut self.data));
++        }
++    }
++}
++
+ impl RenderImage {
+     /// Create a new image from the given data.
+     pub fn new(data: impl Into<SmallVec<[Frame; 1]>>) -> Self {
+@@ -65,6 +82,7 @@
+             id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
+             scale_factor: 1.0,
+             data: data.into(),
++            sent: Default::default(),
+         }
+     }
+ 
 --- gpui/src/elements/div.rs
 +++ gpui/src/elements/div.rs
 @@ -23,7 +23,7 @@
@@ -174,7 +215,68 @@
                      text.clone(),
 --- gpui/src/gestures.rs
 +++ gpui/src/gestures.rs
-@@ -531,6 +531,11 @@
+@@ -15,7 +15,7 @@
+ 
+ use crate::{
+     Axis, GestureEvent, InputEvent, IsZero, Modifiers, MouseButton, MouseDownEvent, MouseEvent,
+-    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchEvent,
++    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollSource, Size, TouchEvent,
+     TouchId, TouchPhase, point, px, seal::Sealed,
+ };
+ 
+@@ -36,8 +36,49 @@
+     }
+ }
+ 
+-fn movements_oppose(left: Point<Pixels>, right: Point<Pixels>) -> bool {
+-    f32::from(left.x) * f32::from(right.x) + f32::from(left.y) * f32::from(right.y) < 0.
++/// Holds a pan to the way it began, until the finger strays from it: Chromium's `SnapScrollController`.
++#[derive(Clone, Copy)]
++struct Rails {
++    /// None before it is known, and Some(None) once it goes anywhere.
++    held: Option<Option<Axis>>,
++    gone: Point<Pixels>,
++}
++
++impl Rails {
++    const NEW: Self = Self { held: None, gone: Point { x: Pixels::ZERO, y: Pixels::ZERO } };
++
++    /// The finger went `by`, and is `from_start` from where it came down. Takes from `by` what the rail doesn't let by.
++    fn hold(&mut self, by: &mut Point<Pixels>, from_start: Point<Pixels>, slop: Pixels, display: Size<Pixels>) {
++        let (x, y) = (from_start.x.abs(), from_start.y.abs());
++        if self.held.is_none() {
++            if from_start.magnitude() > f64::from(slop) {
++                if x > y * 1.25 && y < slop * 2. {
++                    self.held = Some(Some(Axis::Horizontal));
++                } else if y > x * 1.25 && x < slop * 2. {
++                    self.held = Some(Some(Axis::Vertical));
++                }
++            }
++            if self.held.is_none() && x > slop * 2. && y > slop * 2. {
++                self.held = Some(None);
++            }
++        }
++        let Some(Some(axis)) = self.held else { return };
++        let least = slop * 1.5;
++        let wide = (least * point(display.width, display.height).magnitude() as f32 / 480.).clamp(least, least * 3.);
++        self.gone += point(by.x.abs(), by.y.abs());
++        let (along, across) = match axis {
++            Axis::Horizontal => (self.gone.x, self.gone.y),
++            Axis::Vertical => (self.gone.y, self.gone.x),
++        };
++        if across > wide {
++            self.held = Some(None);
++            return;
++        }
++        if along > wide {
++            self.gone = Point::default();
++        }
++        lock_delta_to_axis(by, axis);
++    }
+ }
+ 
+ /// Tracks the dominant axis across the events in a scroll gesture.
+@@ -531,6 +572,15 @@
      state: TouchGestureState,
      momentum: Option<Momentum>,
      last_tap: Option<CompletedTap>,
@@ -183,19 +285,42 @@
 +    stopped: Option<Instant>,
 +    /// The contact that is down is that one.
 +    stops: bool,
++    /// The window's size, by which a rail is wider.
++    pub(crate) display: Size<Pixels>,
++    /// How far the finger last went, or its momentum. A `ScrollEvent`'s delta is that along one way alone.
++    pub(crate) free: Point<Pixels>,
  }
  
  /// A semantic event recognized from raw touches, ready to dispatch through
-@@ -620,6 +625,8 @@
+@@ -575,6 +625,7 @@
+ 
+ struct ActiveTouch {
+     id: TouchId,
++    rails: Rails,
+     start_position: Point<Pixels>,
+     /// The latest raw position reported for this touch.
+     last_position: Point<Pixels>,
+@@ -611,6 +662,8 @@
+     duration: Duration,
+     /// Distance already emitted along `direction`, in pixels.
+     emitted_distance: f32,
++    /// The one way that goes to what scrolls one way.
++    axis: Axis,
+ }
+ 
+ impl TouchGestureRecognizer {
+@@ -620,6 +673,10 @@
              state: TouchGestureState::Idle,
              momentum: None,
              last_tap: None,
 +            stopped: None,
 +            stops: false,
++            display: Size::default(),
++            free: Point::default(),
          }
      }
  
-@@ -627,7 +634,7 @@
+@@ -627,7 +684,7 @@
          &mut self,
          event: &TouchEvent,
      ) -> SmallVec<[RecognizedTouchGesture; 2]> {
@@ -204,8 +329,11 @@
      }
  
      fn handle_event_at(
-@@ -638,6 +645,12 @@
+@@ -636,12 +693,20 @@
+         now: Instant,
+     ) -> SmallVec<[RecognizedTouchGesture; 2]> {
          let mut recognized = SmallVec::new();
++        self.free = Point::default();
          match event.phase {
              TouchPhase::Started => {
 +                if matches!(self.state, TouchGestureState::Idle) {
@@ -217,7 +345,90 @@
                  let caught_fling = if let Some(momentum) = self.momentum.take() {
                      recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
                          momentum.position,
-@@ -788,6 +801,7 @@
+                         Point::default(),
++                        Axis::Vertical,
+                         TouchPhase::Ended,
+                     )));
+                     true
+@@ -653,6 +718,7 @@
+                     velocity_tracker.push(now, event.position);
+                     let touch = ActiveTouch {
+                         id: event.id,
++                        rails: Rails::NEW,
+                         start_position: event.position,
+                         last_position: event.position,
+                         emitted_position: event.position,
+@@ -670,6 +736,7 @@
+                         recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
+                             touch.start_position,
+                             Point::default(),
++                            Axis::Vertical,
+                             TouchPhase::Started,
+                         )));
+                         self.state = TouchGestureState::Caught(touch);
+@@ -697,21 +764,12 @@
+                         // Carry the full movement so far into the first scroll
+                         // step: the content catches up to the finger instead
+                         // of losing the slop distance.
+-                        let mut target = event.predicted_position.unwrap_or(event.position);
+                         let axis = dominant_axis(accumulated);
+-                        let mut delta = target - touch.start_position;
+-                        lock_delta_to_axis(&mut delta, axis);
+-                        touch.last_movement = accumulated;
+-                        lock_delta_to_axis(&mut touch.last_movement, axis);
+-                        if movements_oppose(delta, touch.last_movement) {
+-                            target = event.position;
+-                            delta = accumulated;
+-                            lock_delta_to_axis(&mut delta, axis);
+-                        }
+-                        touch.emitted_position = target;
++                        let free = self.pans(&mut touch, event, accumulated);
+                         recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
+                             touch.start_position,
+-                            delta,
++                            free,
++                            axis,
+                             TouchPhase::Started,
+                         )));
+                         self.state = TouchGestureState::Panning { touch, axis };
+@@ -737,32 +795,14 @@
+                     }
+                 }
+                 TouchGestureState::Panning { mut touch, axis } if touch.id == event.id => {
+-                    let mut raw_delta = event.position - touch.last_position;
+-                    lock_delta_to_axis(&mut raw_delta, axis);
+-                    if raw_delta != Point::default() {
+-                        touch.last_movement = raw_delta;
+-                    }
++                    let raw = event.position - touch.last_position;
+                     touch.velocity_tracker.push(now, event.position);
+                     touch.last_position = event.position;
+-                    let mut target = event.predicted_position.unwrap_or(event.position);
+-                    let mut delta = target - touch.emitted_position;
+-                    lock_delta_to_axis(&mut delta, axis);
+-                    // Prediction error must not reverse content while the raw
+-                    // touch still advances. Fall back to the raw position so a
+-                    // real finger reversal remains responsive.
+-                    if movements_oppose(delta, touch.last_movement) {
+-                        target = event.position;
+-                        delta = target - touch.emitted_position;
+-                        lock_delta_to_axis(&mut delta, axis);
+-                        if movements_oppose(delta, touch.last_movement) {
+-                            target = touch.emitted_position;
+-                            delta = Point::default();
+-                        }
+-                    }
+-                    touch.emitted_position = target;
++                    let free = self.pans(&mut touch, event, raw);
+                     recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
+                         touch.start_position,
+-                        delta,
++                        free,
++                        axis,
+                         TouchPhase::Moved,
+                     )));
+                     self.state = TouchGestureState::Panning { touch, axis };
+@@ -788,6 +828,7 @@
                  other => self.state = other,
              },
              TouchPhase::Ended => match mem::replace(&mut self.state, TouchGestureState::Idle) {
@@ -225,7 +436,52 @@
                  TouchGestureState::Pending { touch, .. } if touch.id == event.id => {
                      let tap_count = match &self.last_tap {
                          Some(tap)
-@@ -909,7 +923,11 @@
+@@ -825,6 +866,7 @@
+                     recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
+                         touch.start_position,
+                         Point::default(),
++                        Axis::Vertical,
+                         TouchPhase::Ended,
+                     )));
+                 }
+@@ -847,13 +889,15 @@
+                     } else {
+                         touch.velocity_tracker.velocity()
+                     };
+-                    match axis {
+-                        Axis::Vertical => velocity.x = 0.,
+-                        Axis::Horizontal => velocity.y = 0.,
++                    let mut release_delta = event.position - touch.emitted_position;
++                    if let Some(Some(rail)) = touch.rails.held {
++                        match rail {
++                            Axis::Vertical => velocity.x = 0.,
++                            Axis::Horizontal => velocity.y = 0.,
++                        }
++                        lock_delta_to_axis(&mut release_delta, rail);
+                     }
+                     let speed = (velocity.x.powi(2) + velocity.y.powi(2)).sqrt();
+-                    let mut release_delta = event.position - touch.emitted_position;
+-                    lock_delta_to_axis(&mut release_delta, axis);
+                     if speed >= self.tuning.min_fling_velocity {
+                         let direction = point(velocity.x / speed, velocity.y / speed);
+                         let speed = speed.min(MAX_FLING_VELOCITY);
+@@ -884,12 +928,15 @@
+                                 started_at: now,
+                                 duration,
+                                 emitted_distance,
++                                axis,
+                             });
+                         }
+                     }
++                    self.free = release_delta;
+                     recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
+                         touch.start_position,
+                         release_delta,
++                        axis,
+                         TouchPhase::Ended,
+                     )));
+                 }
+@@ -909,7 +956,11 @@
                  }
                  other => self.state = other,
              },
@@ -238,7 +494,15 @@
                  TouchGestureState::Pending { touch, .. } if touch.id == event.id => {}
                  TouchGestureState::Panning { touch, .. } | TouchGestureState::Caught(touch)
                      if touch.id == event.id =>
-@@ -935,7 +953,7 @@
+@@ -917,6 +968,7 @@
+                     recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
+                         touch.start_position,
+                         Point::default(),
++                        Axis::Vertical,
+                         TouchPhase::Cancelled,
+                     )));
+                 }
+@@ -935,11 +987,33 @@
                      }));
                  }
                  other => self.state = other,
@@ -247,7 +511,33 @@
          }
          recognized
      }
-@@ -953,6 +971,13 @@
+ 
++    /// Where a pan goes on to, which is where the finger is predicted to be when that is seen.
++    fn pans(&mut self, touch: &mut ActiveTouch, event: &TouchEvent, raw: Point<Pixels>) -> Point<Pixels> {
++        let predicted = event.predicted_position.unwrap_or(event.position);
++        // Prediction error must not reverse content while the raw touch still advances. Fall back to the raw
++        // position so a real finger reversal remains responsive.
++        let step = |to: Pixels, at: Pixels, emitted: &mut Pixels, last: &mut Pixels, raw: Pixels| {
++            if raw != Pixels::ZERO {
++                *last = raw;
++            }
++            let ahead = |to: Pixels| f32::from(to - *emitted) * f32::from(*last) >= 0.;
++            let to = if ahead(to) { to } else if ahead(at) { at } else { *emitted };
++            to - std::mem::replace(emitted, to)
++        };
++        let mut free = point(
++            step(predicted.x, event.position.x, &mut touch.emitted_position.x, &mut touch.last_movement.x, raw.x),
++            step(predicted.y, event.position.y, &mut touch.emitted_position.y, &mut touch.last_movement.y, raw.y),
++        );
++        touch.rails.hold(&mut free, event.position - touch.start_position, self.tuning.touch_slop, self.display);
++        self.free = free;
++        free
++    }
++
+     pub(crate) fn pending_long_press(&self) -> Option<(TouchId, Duration)> {
+         let TouchGestureState::Pending {
+             touch,
+@@ -953,6 +1027,13 @@
          Some((touch.id, deadline.saturating_duration_since(Instant::now())))
      }
  
@@ -261,7 +551,7 @@
      pub(crate) fn offer_long_press(&mut self, id: TouchId) -> Option<RecognizedTouchGesture> {
          let TouchGestureState::Pending {
              touch,
-@@ -1023,6 +1048,10 @@
+@@ -1023,6 +1104,10 @@
          };
      }
  
@@ -272,7 +562,7 @@
      pub(crate) fn has_momentum(&self) -> bool {
          self.momentum.is_some()
      }
-@@ -1030,8 +1059,8 @@
+@@ -1030,8 +1115,8 @@
      /// Advances post-fling momentum by one frame, returning the scroll step
      /// to dispatch, or `None` when no momentum is in progress. The final step
      /// carries [`TouchPhase::Ended`] to close the synthetic scroll stream.
@@ -283,7 +573,44 @@
      }
  
      fn tick_momentum_at(&mut self, now: Instant) -> Option<RecognizedTouchGesture> {
-@@ -1081,6 +1110,16 @@
+@@ -1049,18 +1134,21 @@
+             px(momentum.direction.x * step),
+             px(momentum.direction.y * step),
+         );
+-        let position = momentum.position;
++        self.free = delta;
++        let (position, axis) = (momentum.position, momentum.axis);
+         if elapsed >= momentum.duration {
+             self.momentum = None;
+             Some(RecognizedTouchGesture::Scroll(scroll_event(
+                 position,
+                 delta,
++                axis,
+                 TouchPhase::Ended,
+             )))
+         } else {
+             Some(RecognizedTouchGesture::Scroll(scroll_event(
+                 position,
+                 delta,
++                axis,
+                 TouchPhase::Moved,
+             )))
+         }
+@@ -1069,9 +1157,12 @@
+ 
+ fn scroll_event(
+     position: Point<Pixels>,
+-    delta: Point<Pixels>,
++    free: Point<Pixels>,
++    axis: Axis,
+     touch_phase: TouchPhase,
+ ) -> ScrollEvent {
++    let mut delta = free;
++    lock_delta_to_axis(&mut delta, axis);
+     ScrollEvent {
+         position,
+         delta: ScrollDelta::Pixels(delta),
+@@ -1081,6 +1172,16 @@
      }
  }
  
@@ -300,7 +627,38 @@
  /// Estimates the velocity a touch had at its newest sample.
  #[derive(Default)]
  struct VelocityTracker {
-@@ -1829,6 +1868,31 @@
+@@ -1434,6 +1535,30 @@
+     }
+ 
+     #[test]
++    fn a_pan_leaves_its_rail_once_the_finger_strays() {
++        let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
++        recognizer.display = crate::size(px(411.), px(914.));
++        let now = Instant::now();
++        let mut to = |ms, phase, x, y| {
++            let told = recognizer.handle_event_at(&touch_event(TouchId(1), phase, x, y), now + Duration::from_millis(ms));
++            for gesture in &told {
++                let RecognizedTouchGesture::Scroll(e) = gesture else { panic!("{gesture:?}") };
++                assert_eq!(e.delta.pixel_delta(px(1.)).x, px(0.), "what scrolls one way goes on that way");
++            }
++            (f32::from(recognizer.free.x), f32::from(recognizer.free.y))
++        };
++        assert_eq!(to(0, TouchPhase::Started, 200., 400.), (0., 0.));
++        assert_eq!(to(8, TouchPhase::Moved, 200., 412.), (0., 12.));
++        assert_eq!(to(16, TouchPhase::Moved, 203., 440.), (0., 28.));
++        assert_eq!(to(24, TouchPhase::Moved, 240., 470.), (37., 30.));
++        assert_eq!(to(32, TouchPhase::Moved, 250., 470.), (10., 0.));
++        to(40, TouchPhase::Ended, 250., 470.);
++        assert_eq!(recognizer.free, Point::default());
++        recognizer.tick_momentum_at(now + Duration::from_millis(60));
++        assert!(recognizer.free.x > px(0.) && recognizer.free.y > px(0.));
++    }
++
++    #[test]
+     fn touch_pan_locks_to_horizontal_axis() {
+         let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
+         let now = Instant::now();
+@@ -1829,6 +1954,31 @@
      }
  
      #[test]
@@ -332,6 +690,82 @@
      fn catching_a_fling_takes_the_axis_from_the_new_touch() {
          let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
          let now = Instant::now();
+--- gpui/src/platform.rs
++++ gpui/src/platform.rs
+@@ -1934,6 +1934,11 @@
+     /// since the last call.
+     fn take_glyphs_invalidated(&self) -> bool;
+ 
++    /// What takes pictures to the GPU from other threads, where that can be done.
++    fn uploads(self: Arc<Self>) -> Option<Arc<dyn AtlasUploads>> {
++        None
++    }
++
+     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+     fn contains(&self, _key: &AtlasKey) -> bool {
+         false
+@@ -1941,6 +1946,14 @@
+ }
+ 
+ #[doc(hidden)]
++pub trait AtlasUploads: Send + Sync {
++    /// Takes a picture there that isn't there yet, and says which texture it is in.
++    fn upload(&self, key: AtlasKey, size: Size<DevicePixels>, build: &mut dyn FnMut() -> Vec<u8>) -> Option<AtlasTextureId>;
++
++    fn forget(&self, key: &AtlasKey);
++}
++
++#[doc(hidden)]
+ pub trait AtlasBackend {
+     fn insert(
+         &mut self,
+@@ -1993,6 +2006,14 @@
+         self.tiles_by_key.contains_key(key)
+     }
+ 
++    pub fn has(&self, key: &AtlasKey) -> bool {
++        self.tiles_by_key.contains_key(key)
++    }
++
++    pub fn backend(&mut self) -> &mut Backend {
++        &mut self.backend
++    }
++
+     pub fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend)) {
+         self.tiles_by_key.clear();
+         reset_backend(&mut self.backend);
+@@ -2028,6 +2049,20 @@
+             }
+         }
+     }
++
++    /// Knows a tile from now on that was filled from another thread, unless there is one for that already.
++    pub fn adopt(&mut self, key: AtlasKey, tile: AtlasTile) -> bool {
++        match self.tiles_by_key.entry(key) {
++            Entry::Occupied(_) => {
++                self.backend.remove(tile);
++                false
++            }
++            Entry::Vacant(entry) => {
++                entry.insert(tile);
++                true
++            }
++        }
++    }
+ 
+     pub fn remove(&mut self, key: &AtlasKey) {
+         if let Some(tile) = self.tiles_by_key.remove(key) {
+--- gpui/src/style.rs
++++ gpui/src/style.rs
+@@ -778,7 +778,7 @@
+                 y: Overflow::Visible,
+             },
+             allow_concurrent_scroll: false,
+-            restrict_scroll_to_axis: false,
++            restrict_scroll_to_axis: true,
+             scrollbar_width: AbsoluteLength::default(),
+             position: Position::Relative,
+             inset: Edges::auto(),
 --- gpui/src/svg_renderer.rs
 +++ gpui/src/svg_renderer.rs
 @@ -291,7 +291,10 @@
@@ -553,7 +987,7 @@
          let tile_bytes = (frame_size.width.0.max(0) as usize)
              .saturating_mul(frame_size.height.0.max(0) as usize)
              .saturating_mul(4);
-@@ -6028,6 +6083,114 @@
+@@ -6028,6 +6083,115 @@
          Ok(())
      }
  
@@ -586,6 +1020,18 @@
 +            });
 +        }
 +        Ok(())
++    }
++
++    /// What takes large pictures to the GPU from the thread that makes them, where that can be done.
++    pub fn picture_uploads(&self) -> Option<PictureUploads> {
++        self.sprite_atlas.clone().uploads().map(PictureUploads)
++    }
++
++    /// A picture came that [`PictureUploads`] may have sent ahead: from now on this window lets go of that.
++    pub fn picture_came(&mut self, data: &Arc<RenderImage>) {
++        for (part, texture, bytes) in mem::take(&mut *data.sent.lock()) {
++            self.image_atlas_cache.record_painted(data, part, texture, bytes);
++        }
 +    }
 +
 +    /// Takes some of the parts of a large image to the GPU that will be seen at a place and aren't there yet, `most` of them;
@@ -628,24 +1074,13 @@
 +        wide: usize,
 +        high: usize,
 +    ) -> Result<AtlasTile> {
-+        let own = data.size(0);
-+        let (width, height) = (own.width.0 as usize, own.height.0 as usize);
-+        let bytes = data.as_bytes(0).expect("it has a frame");
 +        let params = RenderImageParams { image_id: data.id, frame_index: part };
 +        let tile = self
 +            .sprite_atlas
 +            .get_or_insert_with(AtlasKey::from(params), &mut || {
-+                let mut part = Vec::with_capacity((wide + 2) * (high + 2) * 4);
-+                for line in 0..high + 2 {
-+                    let line = (y + line).saturating_sub(1).min(height - 1) * width;
-+                    let pixel = |x: usize| &bytes[(line + x) * 4..][..4];
-+                    part.extend_from_slice(pixel(x.saturating_sub(1)));
-+                    part.extend_from_slice(&bytes[(line + x) * 4..][..wide * 4]);
-+                    part.extend_from_slice(pixel((x + wide).min(width - 1)));
-+                }
 +                Ok(Some((
 +                    size(DevicePixels(wide as i32 + 2), DevicePixels(high as i32 + 2)),
-+                    Cow::Owned(part),
++                    Cow::Owned(pixels_of_part(data, x, y, wide, high)),
 +                )))
 +            })?
 +            .expect("Callback above only returns Some");
@@ -668,7 +1103,7 @@
      /// Paint a surface into the scene for the next frame at the current z-index.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -6287,10 +6450,11 @@
+@@ -6287,10 +6451,11 @@
          let content_mask = self.content_mask();
          let id = self.next_hitbox_id;
          self.next_hitbox_id = self.next_hitbox_id.next();
@@ -682,7 +1117,28 @@
              behavior,
          };
          self.next_frame.hitboxes.push(hitbox.clone());
-@@ -6867,7 +7031,13 @@
+@@ -6820,6 +6985,12 @@
+         self.touch_prediction_enabled = enabled;
+     }
+ 
++    /// How far a finger went, or its momentum, at the `ScrollEvent` being told of, for what scrolls both ways
++    /// at once: the delta of that goes one way alone. As in Chromium it is held to a rail until the finger strays.
++    pub fn free_scroll(&self) -> Point<Pixels> {
++        self.touch_gestures.free
++    }
++
+     /// Runs the portable gesture recognizer over a raw touch event and
+     /// dispatches whatever it resolves (scroll steps, synthesized taps)
+     /// through the ordinary mouse-event path.
+@@ -6828,6 +6999,7 @@
+         if !self.touch_prediction_enabled {
+             event.predicted_position = None;
+         }
++        self.touch_gestures.display = self.viewport_size;
+         let recognized_gestures = self.touch_gestures.handle_event(&event);
+         if event.phase == crate::TouchPhase::Started
+             && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
+@@ -6867,7 +7039,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -696,7 +1152,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +7045,7 @@
+@@ -6875,6 +7053,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -704,7 +1160,7 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +7086,24 @@
+@@ -6915,6 +7094,24 @@
          }
      }
  
@@ -729,7 +1185,7 @@
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
-@@ -6940,7 +7129,7 @@
+@@ -6940,7 +7137,7 @@
  
      fn schedule_touch_momentum_tick(&mut self) {
          self.on_next_frame(|window, cx| {
@@ -738,10 +1194,58 @@
                  window.dispatch_recognized_touch_gesture(gesture, cx);
              }
              if window.touch_gestures.has_momentum() {
-@@ -12431,3 +12620,31 @@
+@@ -12431,3 +12628,79 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }
++
++/// Takes large pictures to the GPU before they are drawn, from any thread: copying one as large as a phone's screen
++/// takes longer than a frame has. The window has to hear of each by [`Window::picture_came`].
++#[derive(Clone)]
++pub struct PictureUploads(Arc<dyn crate::AtlasUploads>);
++
++impl PictureUploads {
++    /// Sends what is in these lines of it and isn't there yet.
++    pub fn send(&self, data: &RenderImage, lines: Range<f32>) {
++        let own = data.size(0);
++        if own.width.0.max(own.height.0) <= 512 || data.frame_count() != 1 {
++            return;
++        }
++        for (part, x, y, wide, high) in parts_of(data) {
++            if (y + high) as f32 <= lines.start || y as f32 >= lines.end {
++                continue;
++            }
++            let key = AtlasKey::from(RenderImageParams { image_id: data.id, frame_index: part });
++            let size = size(DevicePixels(wide as i32 + 2), DevicePixels(high as i32 + 2));
++            if let Some(texture) = self.0.upload(key, size, &mut || pixels_of_part(data, x, y, wide, high)) {
++                data.sent.lock().push((part, texture, (wide + 2) * (high + 2) * 4));
++            }
++        }
++    }
++
++    /// It won't be drawn after all.
++    pub fn take_back(&self, data: &RenderImage) {
++        for (part, ..) in mem::take(&mut *data.sent.lock()) {
++            self.0.forget(&AtlasKey::from(RenderImageParams { image_id: data.id, frame_index: part }));
++        }
++    }
++}
++
++/// A part of a large image, with the pixels around it.
++fn pixels_of_part(data: &RenderImage, x: usize, y: usize, wide: usize, high: usize) -> Vec<u8> {
++    let own = data.size(0);
++    let (width, height) = (own.width.0 as usize, own.height.0 as usize);
++    let bytes = data.as_bytes(0).expect("it has a frame");
++    let mut part = Vec::with_capacity((wide + 2) * (high + 2) * 4);
++    for line in 0..high + 2 {
++        let line = (y + line).saturating_sub(1).min(height - 1) * width;
++        let pixel = |x: usize| &bytes[(line + x) * 4..][..4];
++        part.extend_from_slice(pixel(x.saturating_sub(1)));
++        part.extend_from_slice(&bytes[(line + x) * 4..][..wide * 4]);
++        part.extend_from_slice(pixel((x + wide).min(width - 1)));
++    }
++    part
++}
 +
 +/// The parts a large image is drawn in: a number for each, as 0 is the whole of it, its left and top, and its size.
 +fn parts_of(data: &RenderImage) -> impl Iterator<Item = (usize, usize, usize, usize, usize)> + use<> {

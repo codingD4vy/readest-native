@@ -65,6 +65,13 @@ fn events(line: &str) -> Option<Vec<Vec<PlatformInput>>> {
     })
 }
 
+pub fn say(text: &str) {
+    #[cfg(target_os = "android")]
+    log::info!("{text}");
+    #[cfg(not(target_os = "android"))]
+    eprintln!("{text}");
+}
+
 pub async fn step(app: &WeakEntity<Readest>, line: &str, cx: &mut AsyncWindowContext) -> gpui::Result<()> {
     profiler::set_trace_enabled(true);
     if let Some(ms) = line.strip_prefix("wait ").and_then(|n| n.parse().ok()) {
@@ -114,12 +121,12 @@ pub async fn step(app: &WeakEntity<Readest>, line: &str, cx: &mut AsyncWindowCon
     let budget = std::env::var("READEST_NATIVE_BUDGET").ok().and_then(|b| b.parse().ok()).unwrap_or(4.);
     let worst = [act, draw.map_or(Duration::ZERO, |d| d.draw_duration()), task.map_or(Duration::ZERO, |t| t.poll_duration())].into_iter().max().map_or(0., ms);
     let when = |p: Option<&profiler::PresentTiming>| p.map_or(0., |p| ms(p.present_end - began));
-    eprintln!(
+    say(&format!(
         "{} {line:<34} event {:5.1} | first {:6.1} last {:7.1} | {:3} frames, longest {:5.1} = {:.1} render {:.1} layout {:.1} paint, sent in {:4.1} | task {:5.1} {} | in all {:6.1}",
         if worst > budget { "!!" } else { "  " }, ms(act), when(shown.first()), when(shown.last()), drawn.len(),
         draw.map_or(0., |d| ms(d.draw_duration())), draw.map_or(0., |d| ms(d.phases.request_layout)), draw.map_or(0., |d| ms(d.phases.prepaint)), draw.map_or(0., |d| ms(d.phases.paint)), ms(present),
         task.map_or(0., |t| ms(t.poll_duration())), task.map_or(String::new(), |t| format!("{}:{}", t.location.file().rsplit('/').next().unwrap_or_default(), t.location.line())),
         ms(drawn.iter().map(|d| d.draw_duration()).sum::<Duration>() + tasks.iter().map(|t| t.poll_duration()).sum()),
-    );
+    ));
     Ok(())
 }

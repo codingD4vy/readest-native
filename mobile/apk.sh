@@ -14,7 +14,7 @@ export "CC_$under=$ndk/bin/$target$least-clang" "CXX_$under=$ndk/bin/$target$lea
 export "BINDGEN_EXTRA_CLANG_ARGS_$under=--sysroot=$ndk/sysroot" ANDROID_NDK_HOME="${ndk%/toolchains*}" ANDROID_NDK_ROOT="${ndk%/toolchains*}"
 # Android 15 has devices with larger pages of memory.
 export "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
-cargo build --locked --profile "$profile" --target "$target" -p readest-android
+cargo build --locked --profile "$profile" --target "$target" -p readest-android ${FEATURES:+--features "$FEATURES"}
 out=target/apk/$arch; rm -rf "$out"; mkdir -p "$out/classes" "$out/dex" "$out/lib/$abi"
 "$ndk/bin/llvm-strip" -o "$out/lib/$abi/libreadest_android.so" "target/$target/$profile/libreadest_android.so"
 # Its number has to grow with every build: ten minutes each. Before the Java, which knows the resources by numbers made here.

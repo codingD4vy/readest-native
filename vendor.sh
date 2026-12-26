@@ -35,4 +35,8 @@ tar xzf "$T/vello.crate" -C "$T"; mkdir vendor/vello_common; for f in src Cargo.
 curl -sSfL https://static.crates.io/crates/cosmic-text/cosmic-text-0.19.0.crate -o "$T/cosmic.crate"
 echo "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73  $T/cosmic.crate" | sha256sum -c --quiet -
 tar xzf "$T/cosmic.crate" -C "$T"; mkdir vendor/cosmic-text; for f in src Cargo.toml README.md LICENSE-APACHE LICENSE-MIT; do cp -R "$T/cosmic-text-0.19.0/$f" vendor/cosmic-text/; done
-for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+# What draws all that: pictures can go to the GPU from other threads.
+curl -sSfL https://static.crates.io/crates/gpui_renderer_wgpu/gpui_renderer_wgpu-0.3.0.crate -o "$T/wgpu.crate"
+echo "4e18c61ed6fc8c58788a14d847138a601f80e35298c7a51c03e5063624ab1a60  $T/wgpu.crate" | sha256sum -c --quiet -
+tar xzf "$T/wgpu.crate" -C "$T"; mkdir vendor/gpui_renderer_wgpu; for f in src Cargo.toml LICENSE-APACHE; do cp -R "$T/gpui_renderer_wgpu-0.3.0/$f" vendor/gpui_renderer_wgpu/; done
+for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

@@ -148,6 +148,7 @@ pub struct Reader {
     pub turning: Option<Turning>,
     /// A finger slides over the page; and pulled it down for a bookmark.
     pub swipe: Option<crate::turn::Swipe>,
+    pub pan: Option<crate::turn::Pan>,
     pub pulled: Option<crate::page::Pulled>,
     /// The screen's light, which a finger can set along the page's edge.
     pub light: crate::device::Light,
@@ -216,8 +217,8 @@ impl Reader {
         let (comes, came) = mpsc::sync_channel(1);
         // What was read is written down on the book's own thread, which goes on for a moment after its window is gone.
         let (stats, library) = (lock(&app.library).stats.clone(), app.library.clone());
-        let (hash, sync) = (book.hash.clone(), app.sync.asks());
-        let told_of = move |t| match t {
+        let (hash, sync, uploads) = (book.hash.clone(), app.sync.asks(), window.picture_uploads());
+        let told_of = move |t: Tell<Arc<RenderImage>>| match t {
             Tell::Read(reads) => {
                 let (title, author) = lock(&library).book(&hash).map(|b| (b.title.clone(), b.author.clone())).unwrap_or_default();
                 if let Err(e) = lock(&stats).record(&hash, &title, &author, reads) {
@@ -227,7 +228,12 @@ impl Reader {
             }
             t => {
                 let page = matches!(t, Tell::Page(_));
-                let _ = sender.unbounded_send(t);
+                if let (Tell::Page(p) | Tell::Peek(_, Some(p)), Some(uploads)) = (&t, &uploads) {
+                    p.tiles.iter().for_each(|tile| uploads.send(&tile.image, crate::page::seen(p, tile)));
+                }
+                if let Err(unread) = sender.unbounded_send(t) && let (Tell::Page(p) | Tell::Peek(_, Some(p)), Some(uploads)) = (unread.into_inner(), &uploads) {
+                    p.tiles.iter().for_each(|tile| uploads.take_back(&tile.image));
+                }
                 if page {
                     let _ = comes.try_send(());
                 }
@@ -263,7 +269,7 @@ impl Reader {
         Ok(Self {
             book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
-            bars: false, hint: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
+            bars: false, hint: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -461,6 +467,9 @@ impl Readest {
 
     fn told(&mut self, tell: Tell<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
         let turns = self.turns_pages();
+        if let Tell::Page(p) | Tell::Peek(_, Some(p)) = &tell {
+            p.tiles.iter().for_each(|tile| window.picture_came(&tile.image));
+        }
         let Some(r) = &mut self.reader else { return };
         match tell {
             Tell::Opened { contents, sheets, printed, languages } => {
@@ -1000,11 +1009,15 @@ impl Readest {
         let Some(r) = &mut self.reader else { return };
         // Pages that are to be seen whole come one at a time.
         let whole = r.fixed && r.style.settings.whole_pages() && r.page.as_ref().is_some_and(|p| p.zoom <= 1.);
-        if on_note == Some(true) || r.style.settings.scrolled && !command && !whole {
-            // What is selected stays so, and its tools go along with it.
-            if r.selection.is_none() && !r.selects() {
-                r.close_popups();
-            }
+        let scrolled = r.style.settings.scrolled && !command && !whole;
+        // What is selected stays so, and its tools go along with it.
+        if (on_note == Some(true) || scrolled) && r.selection.is_none() && !r.selects() {
+            r.close_popups();
+        }
+        if touch && on_note.is_none() && !whole && (scrolled || r.roams()) {
+            return self.pan(e, window, cx);
+        }
+        if on_note == Some(true) || scrolled {
             if e.delta.precise() {
                 r.ask(if on_note.is_some() { Ask::ScrollNote(-y) } else { Ask::Scroll(-x, -y) });
             } else {
@@ -1014,9 +1027,7 @@ impl Readest {
             }
             return;
         }
-        // A page larger than the window turns only once a finger pulls it past its edge.
-        let past = r.page.as_ref().is_none_or(|p| if x < 0. { p.aside >= p.beyond.0 - 1. } else { p.aside <= 1. });
-        if touch && (whole || !r.roams() || e.touch_phase == TouchPhase::Started && x != 0. && past) {
+        if touch {
             return self.swiped(e, (x, y), at, window, cx);
         }
         // Sideways it only moves a page that is larger than the window.

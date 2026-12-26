@@ -1,6 +1,6 @@
 diff -ruN cosmic-text/Cargo.toml cosmic-text/Cargo.toml
---- cosmic-text/Cargo.toml	2026-12-26 09:03:46.025092549 +0000
-+++ cosmic-text/Cargo.toml	2026-12-26 09:03:46.033411004 +0000
+--- cosmic-text/Cargo.toml	2026-12-26 10:26:03.919463392 +0000
++++ cosmic-text/Cargo.toml	2026-12-26 10:26:03.927960254 +0000
 @@ -72,48 +72,6 @@
  name = "cosmic_text"
  path = "src/lib.rs"
@@ -51,8 +51,8 @@ diff -ruN cosmic-text/Cargo.toml cosmic-text/Cargo.toml
  version = "2.10.0"
  
 diff -ruN cosmic-text/src/font/fallback/mod.rs cosmic-text/src/font/fallback/mod.rs
---- cosmic-text/src/font/fallback/mod.rs	2026-12-26 09:03:46.023005959 +0000
-+++ cosmic-text/src/font/fallback/mod.rs	2026-12-26 09:03:46.036352734 +0000
+--- cosmic-text/src/font/fallback/mod.rs	2026-12-26 10:26:03.917241830 +0000
++++ cosmic-text/src/font/fallback/mod.rs	2026-12-26 10:26:03.932668126 +0000
 @@ -276,14 +276,31 @@
              .is_some_and(|face| face.families.iter().any(|(name, _)| name == family_name))
      }
@@ -147,8 +147,8 @@ diff -ruN cosmic-text/src/font/fallback/mod.rs cosmic-text/src/font/fallback/mod
              log::debug!("failed to find family '{common_family}'");
          }
 diff -ruN cosmic-text/src/font/system.rs cosmic-text/src/font/system.rs
---- cosmic-text/src/font/system.rs	2026-12-26 09:03:46.023073398 +0000
-+++ cosmic-text/src/font/system.rs	2026-12-26 09:03:46.036658303 +0000
+--- cosmic-text/src/font/system.rs	2026-12-26 10:26:03.917310283 +0000
++++ cosmic-text/src/font/system.rs	2026-12-26 10:26:03.932894070 +0000
 @@ -26,22 +26,14 @@
      pub(crate) font_weight: u16,
      pub(crate) font_stretch: u16,
@@ -242,3 +242,15 @@ diff -ruN cosmic-text/src/font/system.rs cosmic-text/src/font/system.rs
                          font_match_keys.insert(0, match_key);
                      } else {
                          log::error!("Could not get face from db, that should've been there.");
+diff -ruN cosmic-text/src/shape.rs cosmic-text/src/shape.rs
+--- cosmic-text/src/shape.rs	2026-12-26 10:26:03.917437162 +0000
++++ cosmic-text/src/shape.rs	2026-12-26 10:26:03.929312611 +0000
+@@ -81,7 +81,7 @@
+     }
+ }
+ 
+-const NUM_SHAPE_PLANS: usize = 6;
++const NUM_SHAPE_PLANS: usize = 128;
+ 
+ /// A set of buffers containing allocations for shaped text.
+ #[derive(Default)]
