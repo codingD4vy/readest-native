@@ -1425,16 +1425,20 @@ fn a_pdf_is_selected_as_in_readest() {
     assert_eq!(pull(500.0, 291.0), "d appear at the top of the left- hand column of text, about 0.5 inch (12 mm) below");
     let inside = pull(500.0, 345.0);
     assert!(inside.ends_with("beginning of the main text. The abstrac"), "{inside}");
-    // Beside the text it goes to the end of the piece it was on, wherever that is.
-    for (x, y) in [(500.0, 336.0), (270.0, 345.0), (618.0, 345.0), (620.0, 420.0)] {
-        assert!(pull(x, y).ends_with("The abstract should contain about"), "{x} {y}");
+    // Beside the text it is level with the pointer: in the line there, between two in the nearer one, and at its end.
+    for (x, y, end) in [(500.0, 336.0, "The abstrac"), (270.0, 345.0, "of the abstract and the"), (612.0, 345.0, "The abstract should contain about"), (612.0, 420.0, "One, two, three, four, five")] {
+        let text = pull(x, y);
+        assert!(text.ends_with(end), "{x} {y}: {text}");
     }
-    assert!(pull(700.0, 345.0).ends_with("To achieve the best rendering both in the proceedings and"));
+    // On to the text of the other column, just before a heading.
+    let beside = pull(700.0, 345.0);
+    assert!(beside.ends_with("may require two or more lines for this information."), "{beside}");
     assert_eq!(pull(500.0, 345.0), inside);
     // Scrolled, it begins where it did.
     let page = ui.ask(Ask::Scroll(0.0, 200.0));
     assert_eq!(page.tiles[0].rect.y.round(), -200.0);
-    assert!(page.selected.unwrap().0[0].y < 80.0);
+    let (rects, lit, shapes) = page.selected.unwrap();
+    assert!(rects[0].y < 80.0 && lit.is_empty() && shapes.len() == 1, "it is one shape on the page");
     let further = pull(501.0, 346.0);
     assert!(further.starts_with("d appear at the top") && further.ends_with("proceedings manuscripts. Please follow"), "{further}");
     ui.ask(Ask::Scroll(0.0, -200.0));

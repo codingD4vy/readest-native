@@ -537,8 +537,8 @@ impl Readest {
                 r.negatives.borrow_mut().retain(|id, _| kept(id));
                 (r.listening.spoken, r.listening.ahead) = (page.spoken.clone(), page.ahead.clone());
                 // It moves with the page.
-                if let (Some(s), Some((rects, lit))) = (&mut r.selection, page.selected.clone()) {
-                    (s.rects, s.lit) = (rects, lit);
+                if let (Some(s), Some((rects, lit, shapes))) = (&mut r.selection, page.selected.clone()) {
+                    (s.rects, s.lit, s.shapes) = (rects, lit, shapes);
                 }
                 if page.size == (r.style.width, r.style.height) {
                     r.prompt = r.resized.elapsed() < IN_TIME;

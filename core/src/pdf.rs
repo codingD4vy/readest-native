@@ -21,11 +21,15 @@ use hayro::{
     render_into,
     vello_cpu::{self, Pixmap, RenderContext, color::AlphaColor},
 };
-use std::{cmp::Ordering, collections::HashMap, fs::File, ops::Range, path::Path, sync::Arc};
+use std::{cmp::Ordering, collections::{HashMap, HashSet}, fs::File, ops::Range, path::Path, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod layout;
 mod text;
+pub use hayro::kurbo::{PathEl, Point as At};
 pub use text::{By, Last, Text};
+/// Lines and curves on a page, and what of the window they are seen in.
+pub type Shape = (Rect, BezPath);
 
 /// A part of a page on white.
 fn drawn<'a>(page: &'a Page<'a>, cache: &RenderCache<'a>, scale: f32, part: Part) -> Pixmap {

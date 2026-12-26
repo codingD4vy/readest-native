@@ -246,7 +246,7 @@ pub struct Page<P> {
     pub contents: Option<usize>,
     pub highlights: Vec<Shown>,
     /// Where what is selected is now, and where it shows.
-    pub selected: Option<(Vec<Rect>, Vec<Rect>)>,
+    pub selected: Option<(Vec<Rect>, Vec<Rect>, Vec<pdf::Shape>)>,
     /// The search result gone to, or all there are here; and the first and the last of those.
     pub found: Vec<Rect>,
     pub results: Option<(usize, usize)>,
@@ -377,6 +377,8 @@ pub struct Selection {
     pub rects: Vec<Rect>,
     /// Where it shows as selected: a little on after the end of a line that it goes on from.
     pub lit: Vec<Rect>,
+    /// On pages of a PDF it is one shape each instead.
+    pub shapes: Vec<pdf::Shape>,
     /// In the note over the page.
     pub in_note: bool,
     /// What is before and after it.
@@ -518,6 +520,8 @@ struct Reader<'a, P> {
     press: Option<Press>,
     /// What is stretched, as it was before that.
     fixed: Option<Part>,
+    /// The piece of a PDF's text where the end that is pulled was last.
+    dragged: Option<usize>,
     found: Option<Part>,
     /// All that a search found, and where those of a chapter are in it.
     results: Arc<Vec<(usize, Vec<Spot>)>>,
@@ -562,7 +566,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, upward: false, selected: None, press: None, fixed: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
+            run: None, moving: false, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -1880,8 +1884,15 @@ impl<'a, P: Clone> Reader<'a, P> {
             },
             Some(Part::Pdf(i, r)) => match self.tile_in(i, to)? {
                 Some((_, x, y)) => {
+                    // The end that is pulled was here before.
+                    let last = self.dragged;
                     let text = self.text(i);
-                    text.place_at(x, y).map(|p| {
+                    let last = last.or(Some(text.piece_of(if end { r.end } else { r.start })));
+                    let mut last = last;
+                    let place = text.caret(x, y, &mut last);
+                    self.dragged = last;
+                    let text = self.text(i);
+                    place.map(|p| {
                         let word = if words { text.word_at(x, y).unwrap_or(p..p) } else { p..p };
                         if words { r.start.min(word.start)..r.end.max(word.end) } else if end { r.start.min(p)..r.start.max(p) } else { r.end.min(p)..r.end.max(p) }
                     }).filter(|r| !r.is_empty()).map(|r| Part::Pdf(i, r))
@@ -1891,7 +1902,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             _ => None,
         };
         if done {
-            self.fixed = None;
+            (self.fixed, self.dragged) = (None, None);
         }
         let Some(id) = id else { return if part.is_some() { self.select(part) } else { Ok(()) } };
         if let Some(part) = part && let Some(new) = self.note_of("annotation", &part)? {
@@ -1971,16 +1982,17 @@ impl<'a, P: Clone> Reader<'a, P> {
                 if page != i && self.flows() {
                     // Readest's buildCrossDocSegments: to the end of the one page, all of those between, and from the start of the other.
                     let end = self.text(page).place_within(x, y);
-                    let whole = |text: &Text| 0..text.content.trim_end().len();
+                    // A page can be read in another order than its file's.
+                    let range = |a: usize, b: usize| a.min(b)..a.max(b);
                     let mut parts = Vec::new();
                     for k in i.min(page)..=i.max(page) {
-                        let all = whole(self.text(k));
+                        let (first, last) = self.text(k).bounds();
                         parts.push((k, match (k == i, k == page) {
-                            (true, _) if page > i => r.start..all.end,
-                            (true, _) => 0..r.end,
-                            (_, true) if page > i => 0..end,
-                            (_, true) => end..all.end,
-                            _ => all,
+                            (true, _) if page > i => range(r.start, last),
+                            (true, _) => range(first, r.end),
+                            (_, true) if page > i => range(first, end),
+                            (_, true) => range(end, last),
+                            _ => range(first, last),
                         }));
                     }
                     parts.retain(|p| !p.1.is_empty());
@@ -2023,7 +2035,28 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// Where it shows as selected.
     fn lit(&mut self, part: &Part) -> Result<Vec<Rect>> {
-        self.boxes(part, true)
+        if self.fixed() { Ok(Vec::new()) } else { self.boxes(part, true) }
+    }
+
+    /// And of a PDF.
+    fn shapes(&mut self, part: &Part) -> Result<Vec<pdf::Shape>> {
+        let parts = match part {
+            Part::Pdf(page, range) => std::slice::from_ref(&(*page, range.clone())).to_vec(),
+            Part::Pages(parts) => parts.clone(),
+            _ => return Ok(Vec::new()),
+        };
+        let screen = self.screen(self.at)?;
+        let places = self.places(&screen);
+        let mut out = Vec::new();
+        for (&at, place) in screen.iter().zip(&places) {
+            let Some((_, range)) = parts.iter().find(|p| p.0 == at.0) else { continue };
+            let mut shape = self.text(at.0).shape(range, place.1);
+            shape.apply_affine(hayro::kurbo::Affine::translate((place.0.x.into(), place.0.y.into())));
+            if !shape.is_empty() {
+                out.push((self.cropped(at, place), shape));
+            }
+        }
+        Ok(out)
     }
 
     fn boxes(&mut self, part: &Part, lit: bool) -> Result<Vec<Rect>> {
@@ -2036,9 +2069,9 @@ impl<'a, P: Clone> Reader<'a, P> {
         for (k, (&(i, tile), &(place, scale))) in screen.iter().zip(&places).enumerate() {
             let mut rects = match part {
                 Part::Epub(section, a, b) if *section == i => self.section(i)?.shown(tile, *a, *b, lit),
-                Part::Pdf(page, range) if *page == i => self.text(i).boxes(range, lit.then_some(scale)),
+                Part::Pdf(page, range) if *page == i => self.text(i).rects(range),
                 Part::Pages(parts) => match parts.iter().find(|p| p.0 == i) {
-                    Some((_, range)) => self.text(i).boxes(range, lit.then_some(scale)),
+                    Some((_, range)) => self.text(i).rects(range),
                     None => continue,
                 },
                 _ => continue,
@@ -2116,7 +2149,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 ((self.text(first.0).before(first.1.start), self.text(last.0).after(last.1.end)), String::new())
             }
         };
-        let selection = Selection { text: self.text_of(&part)?, rects: self.rects(&part)?, lit: self.lit(&part)?, in_note: matches!(part, Part::Note(..)), around, cfi };
+        let selection = Selection { text: self.text_of(&part)?, rects: self.rects(&part)?, lit: self.lit(&part)?, shapes: self.shapes(&part)?, in_note: matches!(part, Part::Note(..)), around, cfi };
         (self.tell)(Tell::Selection(Some(selection)));
         Ok(())
     }
@@ -2207,6 +2240,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 // finds a highlight without one by its page and text, as it does KOReader's.
                 let mut note = Note::new(kind, String::new(), text);
                 note.page = Some(*page as f64 + 1.0);
+                let range = self.text(*page).layout().covered(range);
                 note.rest.insert("letters".into(), vec![range.start, range.end].into());
                 note
             }
@@ -2593,7 +2627,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let beyond = if self.fixed() { (self.beyond(false)?, self.beyond(true)?) } else { (0.0, 0.0) };
         self.shown = self.highlights()?;
         let selected = match self.selected.clone() {
-            Some(part) => Some((self.rects(&part)?, self.lit(&part)?)),
+            Some(part) => Some((self.rects(&part)?, self.lit(&part)?, self.shapes(&part)?)),
             None => None,
         };
         let marked = [self.found.clone(), self.reached.clone(), self.spoken.clone()].map(|part| part.map_or(Ok(Vec::new()), |part| self.rects(&part)));

@@ -6,28 +6,30 @@ use std::hash::{Hash, Hasher};
 use unicode_normalization::UnicodeNormalization;
 
 /// A letter, or a few that are one glyph: where in the text, and from where to where along its piece's line, in points.
-struct Letter {
+pub(super) struct Letter {
     text: Range<usize>,
     from: f64,
     to: f64,
 }
 
 /// A piece of the text, which has an element of its own in Readest: a part of a line, or a wide space.
-struct Piece {
-    text: Range<usize>,
+pub(super) struct Piece {
+    pub text: Range<usize>,
     letters: Range<usize>,
     /// From along its line, and below it, to the page. In points.
-    place: Affine,
+    pub place: Affine,
     size: f64,
-    width: f64,
+    pub width: f64,
     stand_in: &'static StandIn,
     line: usize,
+    /// Of a tall bracket, which math fonts hang from the line, how far it goes up from there and down, in ems.
+    ink: Option<(f64, f64)>,
 }
 
 /// The clear letters Readest lays over the page, by the kind of font there: where in its box pdf.js takes their line to
 /// be, how far they go up and down from it, in ems, and how wide those from the space to the tilde are, in thousandths.
 /// They are Arial, Times New Roman and Consolas.
-struct StandIn {
+pub(super) struct StandIn {
     line: f64,
     up: f64,
     down: f64,
@@ -62,7 +64,7 @@ impl StandIn {
 }
 
 impl Piece {
-    fn blank(&self, content: &str) -> bool {
+    pub(super) fn blank(&self, content: &str) -> bool {
         content[self.text.clone()].trim().is_empty()
     }
 
@@ -76,6 +78,12 @@ impl Piece {
     fn frame(&self) -> kurbo::Rect {
         let (up, down) = self.stand_in.box_of(self.size, 100.0);
         kurbo::Rect::new(0.0, -up, self.width, down)
+    }
+
+    /// The box of the text laid over it, which is as high as its letters are large, or that of its ink.
+    pub fn run_frame(&self, from: f64, to: f64) -> kurbo::Rect {
+        let (up, down) = self.ink.unwrap_or((self.stand_in.line, 1.0 - self.stand_in.line));
+        self.place.transform_rect_bbox(kurbo::Rect::new(from, -up * self.size, to, down * self.size))
     }
 
     fn at(&self, x: f32, y: f32) -> Point {
@@ -104,7 +112,9 @@ pub struct Text {
     /// With a space where a gap shows one, and a line break after each line.
     pub content: String,
     letters: Vec<Letter>,
-    pieces: Vec<Piece>,
+    pub(super) pieces: Vec<Piece>,
+    /// Found when something is selected.
+    pub(super) layout: std::cell::OnceCell<super::layout::Layout>,
 }
 
 impl Text {
@@ -131,22 +141,30 @@ impl Text {
         gaps.min_by(|a, b| (a.1 - along).abs().total_cmp(&(b.1 - along).abs())).map_or(piece.text.start, |g| g.0)
     }
 
-    /// The gap between letters nearest to a point, as a place in `content`: in the piece there, or else the nearest
-    /// (Readest's getPdfCaretPosition).
+    /// The gap between letters nearest to a point, as a place in `content`: in the piece there, or else on the line level
+    /// with it (Readest's getPdfCaretPosition).
     pub fn place_at(&self, x: f32, y: f32) -> Option<usize> {
-        let far = |p: &Piece| {
-            let (at, frame) = (p.at(x, y), p.frame());
-            (at.x - at.x.clamp(frame.x0, frame.x1)).powi(2) + (at.y - at.y.clamp(frame.y0, frame.y1)).powi(2)
-        };
-        let nearest = || (0..self.pieces.len()).filter(|&i| !self.pieces[i].blank(&self.content)).min_by(|&a, &b| far(&self.pieces[a]).total_cmp(&far(&self.pieces[b])));
-        let piece = self.piece_at(x, y).or_else(nearest)?;
+        self.caret(x, y, &mut None)
+    }
+
+    /// While something is dragged there: in the column that was in, by the piece it was last on.
+    pub fn caret(&self, x: f32, y: f32, last: &mut Option<usize>) -> Option<usize> {
+        let layout = self.layout();
+        let piece = self.piece_at(x, y).or_else(|| Some(layout.runs[layout.beside((x.into(), y.into()), *last)?].piece))?;
+        *last = Some(piece);
         Some(self.gap_in(piece, x, y))
     }
 
-    /// The letters, word or line at a point that a selection from `base` on is pulled to. Beside all text it stays at the
-    /// end of the piece it was last in, or before that if it goes back: Readest spreads `.endOfContent` over the gaps,
-    /// right next to that piece.
+    /// The letters, word or line at a point that a selection from `base` on is pulled to. By words or lines it stays, beside
+    /// all text, at the end of the piece it was last in, or before that if it goes back: Readest spreads `.endOfContent` over
+    /// the gaps, right next to that piece.
     pub fn pulled_to(&self, x: f32, y: f32, base: usize, by: By, last: &mut Last) -> Range<usize> {
+        if by == By::Letters {
+            let mut piece = Some(last.piece);
+            let place = self.caret(x, y, &mut piece).unwrap_or(base);
+            *last = Last { piece: piece.unwrap_or_default(), back: place < base };
+            return place..place;
+        }
         let Some(piece) = self.piece_at(x, y) else {
             let place = self.pieces.get(last.piece).map_or(base, |p| if last.back { p.text.start } else { p.text.end });
             return place..place;
@@ -162,13 +180,19 @@ impl Text {
     /// all its end (Readest's getCaretPositionInText).
     pub fn place_within(&self, x: f32, y: f32) -> usize {
         let frames = || self.pieces.iter().filter(|p| !p.blank(&self.content)).map(|p| p.place.transform_rect_bbox(p.frame()));
+        let (first, last) = self.bounds();
         if frames().all(|f| f64::from(y) < f.y0) {
-            0
+            first
         } else if frames().all(|f| f64::from(y) > f.y1) {
-            self.content.trim_end().len()
+            last
         } else {
             self.place_at(x, y).unwrap_or(0)
         }
+    }
+
+    /// Where the page's text begins, and ends, as it is read.
+    pub fn bounds(&self) -> (usize, usize) {
+        self.layout().bounds().unwrap_or_default()
     }
 
     /// The text before a place, and after one: enough to look words up by.
@@ -245,9 +269,14 @@ impl Text {
         out.into_iter().map(|(_, r)| r).collect()
     }
 
-    /// Where a range is, or with a scale where it shows as selected.
-    pub fn boxes(&self, range: &Range<usize>, scale: Option<f32>) -> Vec<Rect> {
-        scale.map_or_else(|| self.rects(range), |scale| self.lit(range, scale))
+    /// How far along its piece a place is.
+    pub(super) fn along(&self, p: &Piece, place: usize) -> f64 {
+        let letter = self.letters[p.letters.clone()].iter().find(|l| l.text.end > place);
+        letter.map_or(p.width, |l| {
+            let text = &self.content[l.text.clone()];
+            let before = text.char_indices().filter(|(i, _)| l.text.start + i < place).count();
+            l.from + (l.to - l.from) * before as f64 / text.chars().count().max(1) as f64
+        })
     }
 
     fn within(&self, range: &Range<usize>) -> impl Iterator<Item = (&Piece, &Letter)> {
@@ -256,34 +285,14 @@ impl Text {
             .flat_map(move |p| self.letters[p.letters.clone()].iter().filter(move |l| l.text.start < to && l.text.end > from).map(move |l| (p, l)))
     }
 
-    /// Where a range shows as selected on a page at `scale` pixels a point: a box for each piece, a space wider at its
-    /// end if the range goes on after it.
-    pub fn lit(&self, range: &Range<usize>, scale: f32) -> Vec<Rect> {
-        self.pieces.iter().filter(|p| p.text.start < range.end && p.text.end > range.start).map(|p| {
-            let along = |place: usize| {
-                let letter = self.letters[p.letters.clone()].iter().find(|l| l.text.end > place);
-                letter.map_or(p.width, |l| {
-                    let text = &self.content[l.text.clone()];
-                    let before = text.char_indices().filter(|(i, _)| l.text.start + i < place).count();
-                    l.from + (l.to - l.from) * before as f64 / text.chars().count().max(1) as f64
-                })
-            };
-            let from = if range.start > p.text.start { along(range.start) } else { 0.0 };
-            let to = if range.end < p.text.end { along(range.end) } else { p.width };
-            let text = &self.content[p.text.clone()];
-            // Its letters are stretched to the width of those drawn, unless it is just one.
-            let own = text.chars().map(|c| p.stand_in.of(c)).sum::<f64>() * p.size;
-            let stretch = if text.chars().nth(1).is_some() && own > 0.0 { p.width / own } else { 1.0 };
-            let more = if range.end > p.text.end { p.stand_in.of(' ') * p.size * stretch } else { 0.0 };
-            p.rect(from, to + more, p.stand_in.box_of(p.size, scale.into()))
-        }).collect()
-    }
-
     /// The text of a range, its lines joined into paragraphs again (Readest's pdfText.ts).
     pub fn text_of(&self, range: &Range<usize>) -> String {
+        if let Some(sorted) = &self.layout().sorted {
+            return self.sorted_text(range, sorted);
+        }
         let mut rows: Vec<(Row, &str)> = Vec::new();
         for line in self.pieces.chunk_by(|a, b| a.line == b.line) {
-            rows.push((Row::of(line, self), ""));
+            rows.push((Row::of(line.iter(), self), ""));
             let (from, to) = (line[0].text.start.max(range.start), line[line.len() - 1].text.end.min(range.end));
             if from < to {
                 rows.last_mut().unwrap().1 = &self.content[from..to];
@@ -317,6 +326,43 @@ impl Text {
                     ""
                 }
             };
+        }
+        out.trim().to_owned()
+    }
+
+    /// The same of a page that is read in another order than its file's: its printed lines are the rows.
+    fn sorted_text(&self, range: &Range<usize>, sorted: &[usize]) -> String {
+        let layout = self.layout();
+        let slices = layout.slices(range);
+        let part = |run: usize| slices.iter().find(|s| s.run == run).map(|s| &self.content[s.text.clone()]);
+        let rows: Vec<(Row, &str)> = sorted.iter().map(|&l| (Row::of(layout.lines[l].runs.iter().map(|&r| &self.pieces[layout.runs[r].piece]), self), "")).collect();
+        let on = |k: usize| sorted.get(k).is_some_and(|&l| layout.lines[l].runs.iter().any(|&r| part(r).is_some()));
+        let pitch = pitch(&rows);
+        let mut out = String::new();
+        for k in (0..sorted.len()).filter(|&k| on(k)) {
+            let mut last: Option<kurbo::Rect> = None;
+            for &r in &layout.lines[sorted[k]].runs {
+                let Some(text) = part(r) else { continue };
+                let frame = layout.runs[r].frame;
+                let apart = last.is_some_and(|l| -super::layout::overlap_x(&frame, &l) > 0.15 * frame.height());
+                if apart && !out.ends_with(char::is_whitespace) && !text.starts_with(char::is_whitespace) {
+                    out.push(' ');
+                }
+                out += text;
+                last = Some(frame);
+            }
+            if !on(k + 1) {
+                continue;
+            }
+            match break_between(&rows[k].0, &rows[k + 1].0, &rows, pitch) {
+                Break::Paragraph => {
+                    out.truncate(out.trim_end().len());
+                    out.push('\n');
+                }
+                Break::Space => out.push(' '),
+                Break::Join => {}
+                Break::Whole => out.truncate(out.trim_end().trim_end_matches(HYPHENS).len()),
+            }
         }
         out.trim().to_owned()
     }
@@ -368,10 +414,11 @@ struct Row {
 }
 
 impl Row {
-    fn of(line: &[Piece], page: &Text) -> Self {
-        let mut row = Row { left: f32::INFINITY, right: f32::NEG_INFINITY, end: line.last().map_or(0, |p| p.text.end), ..Self::default() };
+    fn of<'a>(line: impl Iterator<Item = &'a Piece>, page: &Text) -> Self {
+        let mut row = Row { left: f32::INFINITY, right: f32::NEG_INFINITY, ..Self::default() };
         let mut longest = 0;
         for piece in line {
+            row.end = piece.text.end;
             let text = &page.content[piece.text.clone()];
             row.text += text;
             let letters = text.trim().chars().count();
@@ -472,6 +519,8 @@ pub struct TextReader {
     font: Font,
     /// By what a font's letters are known by.
     fonts: HashMap<u64, Font>,
+    /// How far up and down the ink of those goes that hang from their line, by what they are known by.
+    inks: HashMap<u64, Option<(f64, f64)>>,
 }
 
 /// What a font is told from others by, and what stands in for its letters.
@@ -486,6 +535,7 @@ struct Now {
     em: f64,
     height: f64,
     width: f64,
+    ink: Option<(f64, f64)>,
 }
 
 /// What a font is known by: the first thing its letters' names begin with.
@@ -503,7 +553,7 @@ impl Hasher for First {
 
 impl TextReader {
     pub fn new(page: Affine, view: kurbo::Rect) -> Self {
-        Self { text: Text::default(), page, view, line: 0, last: ([true; 2], 0), end: None, now: Now::default(), open: false, font: (0, &SANS), fonts: HashMap::new() }
+        Self { text: Text::default(), page, view, line: 0, last: ([true; 2], 0), end: None, now: Now::default(), open: false, font: (0, &SANS), fonts: HashMap::new(), inks: HashMap::new() }
     }
 
     fn remember(&mut self, space: bool) -> bool {
@@ -539,7 +589,7 @@ impl TextReader {
             width = stand_in.of(only) * now.height;
             self.text.letters[now.letters].to = width;
         }
-        self.text.pieces.push(Piece { text, letters: now.letters..self.text.letters.len(), place: self.placed(now.place), size: now.height, width, stand_in, line: self.line });
+        self.text.pieces.push(Piece { text, letters: now.letters..self.text.letters.len(), place: self.placed(now.place), size: now.height, width, stand_in, line: self.line, ink: now.ink });
     }
 
     /// From along and below the line that starts at `at` to the page, in points.
@@ -552,7 +602,7 @@ impl TextReader {
         let Some(at) = at else { return };
         let (from, letters, width) = (self.text.content.len(), self.text.letters.len(), self.font.1.of(' ') * self.now.height);
         self.push(" ", 0.0, width);
-        self.text.pieces.push(Piece { text: from..from + 1, letters: letters..letters + 1, place: self.placed(at), size: self.now.height, width, stand_in: self.font.1, line: self.line });
+        self.text.pieces.push(Piece { text: from..from + 1, letters: letters..letters + 1, place: self.placed(at), size: self.now.height, width, stand_in: self.font.1, line: self.line, ink: None });
     }
 
     fn end_line(&mut self) {
@@ -654,7 +704,7 @@ impl TextReader {
         if !self.open {
             // Down the page, a line starts at the top of its first letter.
             let place = if vertical { at * Affine::rotate(-std::f64::consts::FRAC_PI_2) } else { at };
-            self.now = Now { text: self.text.content.len(), letters: self.text.letters.len(), place, em, height, width: 0.0 };
+            self.now = Now { text: self.text.content.len(), letters: self.text.letters.len(), place, em, height, width: 0.0, ink: None };
             self.open = true;
         }
         let end = at * Affine::translate(if vertical { (0.0, -advance) } else { (advance, 0.0) });
@@ -713,7 +763,18 @@ impl<'a> Device<'a> for TextReader {
             };
             // Glyphs are 1000 units to the em. One down the page is as high as that.
             let advance = if vertical { 1.0 } else { f64::from(advance.unwrap_or(500.0)) / 1000.0 };
-            self.letter(&text, props.transform * glyph.transform() * Affine::scale(1000.0), advance, vertical);
+            let (at, pieces) = (props.transform * glyph.transform() * Affine::scale(1000.0), (self.open, self.text.pieces.len()));
+            self.letter(&text, at, advance, vertical);
+            // The first of a piece, set straight.
+            let [a, b, c, d, ..] = (self.page * at).as_coeffs();
+            if self.open && (!pieces.0 || pieces.1 != self.text.pieces.len()) && b == 0.0 && c == 0.0 && a > 0.0 && d < 0.0 && let Glyph::Outline(g) = &**glyph {
+                let mut id = std::hash::DefaultHasher::new();
+                g.identifier().hash(&mut id);
+                self.now.ink = *self.inks.entry(id.finish()).or_insert_with(|| {
+                    let ink = kurbo::Shape::bounding_box(&g.outline());
+                    (ink.y0 < -600.0).then_some((ink.y1 / 1000.0, -ink.y0 / 1000.0))
+                });
+            }
         }
     }
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}

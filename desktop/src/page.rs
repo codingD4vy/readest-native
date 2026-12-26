@@ -165,8 +165,6 @@ pub fn tools() -> impl Iterator<Item = &'static Tool> {
 #[derive(Clone, Copy)]
 enum Lit {
     Tint(Hsla),
-    /// It lies over the letters: those of a PDF are part of a picture.
-    Over(Hsla),
     /// The letters turn light on it.
     Turned(Hsla),
 }
@@ -175,6 +173,8 @@ enum Lit {
 struct Marks {
     highlights: Vec<Shown>,
     selection: Vec<Rect>,
+    /// Of a PDF, and its color.
+    shapes: (Vec<readest_core::pdf::Shape>, Hsla),
     lit: Lit,
     found: Vec<Rect>,
     reached: Vec<Rect>,
@@ -203,6 +203,31 @@ impl Marks {
         lists.into_iter().flatten().chain(self.highlights.iter_mut().flat_map(|h| &mut h.rects)).chain(self.ahead.iter_mut().map(|a| &mut a.0))
     }
 
+    /// What is selected on pages of a PDF.
+    fn paint_shapes(&self, pinch: Option<&crate::handles::Pinch>, origin: Point<Pixels>, window: &mut Window) {
+        use readest_core::pdf::PathEl;
+        for (seen, shape) in &self.shapes.0 {
+            let (mut seen, mut unit) = (*seen, Rect { x: 0., y: 0., width: 1., height: 1. });
+            if let Some(pinch) = pinch {
+                [&mut seen, &mut unit].into_iter().for_each(|r| pinch.place(r));
+            }
+            let at = |p: readest_core::pdf::At| origin + point(px(unit.x + p.x as f32 * unit.width), px(unit.y + p.y as f32 * unit.height));
+            let mut path = PathBuilder::fill().with_style(gpui::PathStyle::Fill(gpui::FillOptions { fill_rule: gpui::FillRule::NonZero }));
+            for part in shape.elements() {
+                match *part {
+                    PathEl::MoveTo(p) => path.move_to(at(p)),
+                    PathEl::LineTo(p) => path.line_to(at(p)),
+                    PathEl::QuadTo(by, p) => path.curve_to(at(p), at(by)),
+                    PathEl::CurveTo(a, b, p) => path.cubic_bezier_to(at(p), at(a), at(b)),
+                    PathEl::ClosePath => path.close(),
+                }
+            }
+            if let Ok(path) = path.build() {
+                within(quad(&seen, origin), window, |window| window.paint_path(path, self.shapes.1));
+            }
+        }
+    }
+
     /// Those on a tile that go over its picture, or those that go under it.
     fn paint(&self, tile: &Tile<Arc<RenderImage>>, over: bool, origin: Point<Pixels>, window: &mut Window) {
         let within_it = |r: &&Rect| tile.rect.contains(r.x + r.width / 2., r.y + r.height / 2.);
@@ -218,9 +243,9 @@ impl Marks {
         for r in self.spoken.0.iter().filter(here) {
             crate::aloud::paint_spoken(&self.spoken.1, self.spoken.2, self.opacity, quad(r, origin), window);
         }
-        for r in self.selection.iter().filter(|r| if matches!(self.lit, Lit::Over(_)) { over && within_it(r) } else { here(r) }).filter(|_| !self.t.eink) {
+        for r in self.selection.iter().filter(here).filter(|_| !self.t.eink) {
             match self.lit {
-                Lit::Tint(color) | Lit::Over(color) => window.paint_quad(fill(level(r, origin, window), color)),
+                Lit::Tint(color) => window.paint_quad(fill(level(r, origin, window), color)),
                 Lit::Turned(color) if over => window.paint_quad(fill(level(r, origin, window), color.opacity(0.35))),
                 Lit::Turned(_) => {}
             }
@@ -243,7 +268,7 @@ impl Marks {
             _ if self.t.eink => turned.extend(self.selection.iter().filter(within_it).map(|r| (r, None))),
             // A line may be on two tiles.
             Lit::Turned(color) => turned.extend(self.selection.iter().filter(|r| r.y < tile.rect.y + tile.rect.height && r.y + r.height > tile.rect.y).filter(|r| r.x < tile.rect.x + tile.rect.width && r.x + r.width > tile.rect.x).filter(|r| !tile.covers(r)).map(|r| (r, Some(color)))),
-            Lit::Tint(_) | Lit::Over(_) => {}
+            Lit::Tint(_) => {}
         }
         if !over || turned.is_empty() {
             return;
@@ -357,10 +382,20 @@ impl Readest {
     fn under_selected(&self) -> Lit {
         let (t, r) = (self.theme, self.reader.as_ref().expect("an open book"));
         match () {
-            () if r.fixed => Lit::Over(theme::hsla(0x0075ff).opacity(0.25)),
             () if t.dark => Lit::Tint(t.primary.opacity(0.4)),
             () if r.selects() => Lit::Turned(theme::hsla(if cfg!(windows) { 0x0078d7 } else { 0x3367d1 })),
             () => Lit::Tint(gpui::black().opacity(0.2157)),
+        }
+    }
+
+    /// Over a page of a PDF, which can stay white in the dark.
+    fn over_selected(&self) -> Hsla {
+        let (t, s) = (self.theme, &self.settings);
+        let dark = t.dark && (s.apply_theme_to_p_d_f || s.invert_img_color_in_dark);
+        match (t.eink, dark) {
+            (true, true) => gpui::white().opacity(0.25),
+            (true, false) => gpui::black().opacity(0.25),
+            (_, dark) => theme::hsla(0x1683d8).opacity(if dark { 0.4 } else { 0.14 }),
         }
     }
 
@@ -376,6 +411,7 @@ impl Readest {
         });
         Marks {
             selection: selected.filter(|_| noted.is_none()).map(|s| s.lit.clone()).unwrap_or_default(),
+            shapes: (selected.filter(|_| noted.is_none()).map(|s| s.shapes.clone()).unwrap_or_default(), self.over_selected()),
             highlights: page.map(|p| p.highlights.clone()).unwrap_or_default().into_iter().chain(noted).collect(),
             lit: self.under_selected(),
             found: page.map(|p| p.found.clone()).unwrap_or_default(),
@@ -449,6 +485,7 @@ impl Readest {
                     within(part, window, |window| drop(window.paint_image(whole, whole, Corners::default(), tile.image.clone(), 0, false)));
                     marks.paint(tile, true, origin, window);
                 }
+                marks.paint_shapes(pinch.as_ref(), origin, window);
                 for (ink, rect) in &ink {
                     let place = quad(rect, origin);
                     let _ = window.paint_image(place, place, Corners::default(), ink.clone(), 0, false);
@@ -512,6 +549,7 @@ impl Readest {
             highlights: note.highlights.clone(),
             selection: r.selection.as_ref().filter(|s| s.in_note).map(|s| s.lit.clone()).unwrap_or_default(),
             lit: self.under_selected(),
+            shapes: (Vec::new(), t.text),
             found: Vec::new(),
             reached: Vec::new(),
             spoken: Default::default(),
