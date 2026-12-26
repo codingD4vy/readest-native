@@ -2,7 +2,7 @@
 //! again, and the PIN before it. A backup is Readest's (its services/backupService.ts), and goes both ways.
 
 use crate::{
-    formats,
+    formats, ink::merge,
     Result,
     cloud::safe_name,
     library::{Book, Config, Library, Note, Settings, Shared, VIEW_KEYS, about, load, lock, now, save_cover, store},
@@ -27,7 +27,7 @@ pub type Told<'a> = &'a mut dyn FnMut(usize, usize, &str);
 /// Where Readest keeps those of its settings that are neither a view's nor the system's.
 const READ: &[&str] = &[
     "sideBarWidth", "isSideBarPinned", "notebookWidth", "isNotebookPinned", "notebookActiveTab", "highlightStyle", "highlightStyles", "customHighlightColors", "userHighlightColors", "defaultHighlightLabels",
-    "customTtsHighlightColors", "handwritingColor", "handwritingWidth", "handwritingTool", "handwritingMarkerColor", "handwritingMarkerWidth",
+    "customTtsHighlightColors", "handwritingColor", "handwritingWidth", "handwritingTool", "handwritingMarkerColor", "handwritingMarkerWidth", "handwritingToolsPlaces",
 ];
 /// A view's there, though here one book can't have its own.
 const VIEW_TOO: &[&str] = &["ttsRate", "ttsSentenceGap", "ttsParagraphGap", "ttsPauseAfterSentence"];
@@ -234,7 +234,7 @@ fn restore_books(library: &Shared, zip: &mut ZipArchive<File>, backup: Vec<Book>
         if backup.is_none() && here.as_ref().is_some_and(|b| b.deleted_at.is_none()) {
             continue;
         }
-        let (mut config, mut has_file) = (None, None);
+        let (mut config, mut has_file, mut drawings) = (None, None, Vec::new());
         for (i, name) in files.remove(&hash).unwrap_or_default() {
             at += 1;
             told(at, total, &format!("{hash}/{name}"));
@@ -245,11 +245,14 @@ fn restore_books(library: &Shared, zip: &mut ZipArchive<File>, backup: Vec<Book>
             let kind = name.rsplit_once('.').map(|n| n.1.to_lowercase()).unwrap_or_default();
             fs::create_dir_all(&dir).map_err(text)?;
             match name.as_str() {
-                "config.json" | "cover.png" => {
+                "config.json" | "cover.png" | "ink.json" => {
                     let mut bytes = Vec::new();
-                    let whole = file.read_to_end(&mut bytes).is_ok();
+                    let mut whole = file.read_to_end(&mut bytes).is_ok();
                     if name == "config.json" {
                         config = serde_json::from_slice::<Config>(&bytes).ok().filter(|_| whole);
+                    } else if name == "ink.json" {
+                        // As if the config had them, as one from before there was this file does.
+                        whole = merge::unpack(&bytes).filter(|_| whole).map(|notes| drawings = notes).is_some();
                     } else if whole {
                         save_cover(&dir, &bytes);
                     }
@@ -296,6 +299,9 @@ fn restore_books(library: &Shared, zip: &mut ZipArchive<File>, backup: Vec<Book>
         }
         let mut library = lock(library);
         // Notes and places go first: the row says of them that they are to be sent.
+        if !drawings.is_empty() {
+            join(config.get_or_insert_default(), Config { booknotes: drawings, ..Config::default() });
+        }
         if let Some(theirs) = config {
             let open = library.open_book(&hash)?;
             join(&mut open.config(), theirs);
@@ -312,8 +318,10 @@ pub(crate) fn join(ours: &mut Config, theirs: Config) {
     let mut notes: HashMap<String, Note> = ours.booknotes.drain(..).map(|n| (n.id.clone(), n)).collect();
     let mut order: Vec<String> = Vec::new();
     for note in &theirs.booknotes {
-        if notes.get(&note.id).is_none_or(|n| note.updated_at > n.updated_at) {
-            notes.insert(note.id.clone(), note.clone());
+        match notes.get_mut(&note.id) {
+            Some(n) if note.kind == merge::INK => *n = merge::merge(n, note),
+            Some(n) if note.updated_at <= n.updated_at => {}
+            _ => drop(notes.insert(note.id.clone(), note.clone())),
         }
     }
     order.extend(notes.keys().cloned());

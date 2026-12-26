@@ -5,7 +5,7 @@
 //!   settings.json
 //!   Books/HASH/    book.epub or .pdf, cover.png as the cloud has it, cover.jpg small, config.json
 
-use crate::{Result, cfi, dictionary::{Dictionaries, Imported}, epub, fonts::CustomFont, formats, pdf, proofread, shared};
+use crate::{Result, cfi, dictionary::{Dictionaries, Imported}, epub, fonts::CustomFont, formats, ink::merge, pdf, proofread, shared};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use crate::replica::{Replicas, Row};
@@ -244,6 +244,22 @@ impl Note {
     pub fn is_shown(&self) -> bool {
         self.deleted_at.is_none()
     }
+
+    /// This copy of a note, with what only an older one says.
+    pub fn over(&self, older: &Note) -> Note {
+        let mut all = self.clone();
+        if all.cfi.is_empty() {
+            all.cfi.clone_from(&older.cfi);
+        }
+        all.page = all.page.or(older.page);
+        all.text = all.text.or_else(|| older.text.clone());
+        all.style = all.style.or_else(|| older.style.clone());
+        all.color = all.color.or_else(|| older.color.clone());
+        for (key, value) in &older.rest {
+            all.rest.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        all
+    }
 }
 
 /// Readest's `BookConfig`: where the reader is in a book, and the notes made in it.
@@ -358,10 +374,12 @@ impl Config {
                 changed = true;
                 continue;
             };
-            let (theirs, ours) = (note.changed_at(), here.changed_at());
-            if theirs > ours || theirs == ours && note.deleted_at.is_some() && here.deleted_at.is_none() {
-                let cfi = if note.cfi.is_empty() { std::mem::take(&mut here.cfi) } else { note.cfi.clone() };
-                *here = Note { cfi, ..note };
+            if here.kind == merge::INK {
+                let both = merge::merge(here, &note);
+                changed |= both != *here;
+                *here = both;
+            } else if merge::wins(here, &note) {
+                *here = note.over(here);
                 changed = true;
             }
         }

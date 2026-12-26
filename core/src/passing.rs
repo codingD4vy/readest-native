@@ -5,10 +5,10 @@ use crate::{
     Result,
     cfi::{self, Place},
     epub::Book,
-    formats,
+    formats, ink::merge,
     library::{self, Config, Note, now},
     pdf::Pdf,
-    readwise,
+    reader::page_cfi, readwise,
     search::{Mode, Query, Rules},
     section, xpointer,
 };
@@ -18,7 +18,7 @@ use minijinja::{Environment, UndefinedBehavior, Value as Said, value::Kwargs};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::Path, sync::LazyLock};
+use std::{collections::{HashMap, HashSet}, path::Path, sync::LazyLock};
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -259,6 +259,10 @@ fn as_json(book: &library::Book, groups: &[Group], config: &Config) -> String {
                 out[key] = v.clone();
             }
         }
+        if n.rest.contains_key(merge::META) {
+            // What was erased means something only between copies of one library.
+            out[merge::META] = merge::Meta { erased: Default::default(), cleared: 0, ..merge::Meta::of(n) }.write();
+        }
         out
     }).collect();
     let mut about = json!({ "title": book.title, "author": book.author, "hash": book.hash, "format": book.format });
@@ -457,11 +461,27 @@ pub fn read(from: From, file: &Path, path: &Path, book: &library::Book) -> Resul
 const NONE: &str = "No annotations found in the file.";
 const FAILED: &str = "Failed to import annotations.";
 
+/// The strokes of a drawing that can be drawn.
+fn strokes(note: &Note) -> Vec<Value> {
+    // Far more than any drawing has: parts of a page, or some dozens of lines beside the text.
+    const FAR: f64 = 1000.0;
+    let is_dot = |d: &Value| d.as_array().and_then(|d| d.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>()).is_some_and(|d| {
+        d.len() >= 2 && d[0].abs().max(d[1].abs()) <= FAR && (0.0..=1.0).contains(&d.get(2).copied().unwrap_or(0.0))
+    });
+    let has = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty());
+    note.rest.get(merge::INK).and_then(Value::as_array).into_iter().flatten().filter(|s| {
+        has(&s["id"]) && has(&s["color"]) && s["width"].as_f64().is_some_and(|w| w > 0.0 && w <= 1.0)
+            && (s["anchor"].is_null() || has(&s["anchor"])) && (s["page"].is_null() || s["page"].is_u64()) && (s["t"].is_null() || s["t"].is_number())
+            && s["points"].as_array().is_some_and(|p| !p.is_empty() && p.iter().all(is_dot))
+    }).cloned().collect()
+}
+
 fn from_readest(text: &str, path: &Path) -> Result<Incoming> {
     let not = "This is not a Readest annotations file.";
     let parsed: Value = serde_json::from_str(text).map_err(|_| not)?;
     let entries = parsed["annotations"].as_array().filter(|_| parsed["$format"] == "readest-annotations").ok_or(not)?;
     let entries: Vec<Note> = entries.iter().filter_map(|e| Note::deserialize(e).ok()).filter(|n| !n.id.is_empty() && !n.cfi.is_empty() && ["annotation", "bookmark", "excerpt", "ink"].contains(&&*n.kind)).collect();
+    let entries: Vec<Note> = entries.into_iter().filter(|n| n.kind != merge::INK || !strokes(n).is_empty()).collect();
     if entries.is_empty() {
         return Err(NONE.into());
     }
@@ -469,7 +489,21 @@ fn from_readest(text: &str, path: &Path) -> Result<Incoming> {
     if formats::is_fixed(path) {
         let pages = Pdf::open(path).map_err(|_| FAILED)?.pages();
         let all = entries.len();
-        out.notes = entries.into_iter().filter(|n| cfi::section(&n.cfi).is_some_and(|p| p < pages)).collect();
+        let page = |s: &Value| s["page"].as_u64().map(|p| p as usize);
+        let is_there = |p: Option<usize>| p.is_some_and(|p| p < pages);
+        out.notes = entries.into_iter().filter_map(|mut n| {
+            if n.kind == merge::INK {
+                // A stroke of a page there isn't would be in the way of the next one drawn.
+                let ink: Vec<Value> = strokes(&n).into_iter().filter(|s| is_there(page(s))).collect();
+                let first = page(ink.first()?)?;
+                if !is_there(cfi::section(&n.cfi)) {
+                    n.cfi = page_cfi(first);
+                    out.moved += 1;
+                }
+                n.rest.insert(merge::INK.into(), ink.into());
+            }
+            is_there(cfi::section(&n.cfi)).then_some(n)
+        }).collect();
         out.unmatched = all - out.notes.len();
         out.notes.iter_mut().for_each(|n| n.page = cfi::section(&n.cfi).map(|p| p as f64 + 1.0));
         return Ok(out);
@@ -479,7 +513,23 @@ fn from_readest(text: &str, path: &Path) -> Result<Incoming> {
     let strict = Rules { match_case: true, match_diacritics: true, ..Rules::default() };
     for mut note in entries {
         // Only a highlight says what is at its place: a bookmark's text is for the list.
-        let expected = note.text.as_deref().filter(|_| !["bookmark", "ink"].contains(&&*note.kind)).map(squeeze).unwrap_or_default();
+        let expected = note.text.as_deref().filter(|_| note.kind != "bookmark").map(squeeze).unwrap_or_default();
+        if note.kind == merge::INK {
+            let mut ink: Vec<Value> = strokes(&note).into_iter().filter(|s| s["page"].is_null() && s["anchor"].as_str().is_none_or(|a| cfi::section(a).is_some_and(|i| i < sections))).collect();
+            let on_page = !note.cfi.contains('!') && cfi::section(&note.cfi).is_some_and(|i| i < sections);
+            if !on_page && chapters.text_at(&note.cfi).is_none() {
+                // It is listed where its first stroke is; one that is tied to nothing was on what isn't there.
+                ink.retain(|s| s["anchor"].is_string());
+                let place = ink.iter().filter_map(|s| s["anchor"].as_str()).find(|a| chapters.text_at(a).is_some());
+                note.cfi = place.unwrap_or_default().into();
+                note.text = None;
+                out.moved += usize::from(!note.cfi.is_empty());
+            }
+            let is_there = !note.cfi.is_empty() && !ink.is_empty();
+            note.rest.insert(merge::INK.into(), ink.into());
+            if is_there { out.notes.push(note) } else { out.unmatched += 1 }
+            continue;
+        }
         let there = chapters.text_at(&note.cfi);
         if there.is_some() && (expected.is_empty() || there.as_deref().map(squeeze).as_deref() == Some(&*expected)) {
             out.notes.push(note);
@@ -693,17 +743,39 @@ fn this_book<'a>(docs: &'a [Value], path: &Path, book: &library::Book) -> Option
 /// Puts these among a book's own. How many are new, or newer than what was there.
 pub fn merge(own: &mut Vec<Note>, incoming: Vec<Note>) -> usize {
     let mut count = 0;
-    for note in incoming {
+    for mut note in incoming {
         let at = now();
-        match own.iter_mut().find(|n| n.id == note.id) {
-            None => own.push(Note { updated_at: at, ..note }),
-            Some(n) if n.deleted_at.is_some() || n.updated_at < note.updated_at => {
-                let mut rest = n.rest.clone();
-                rest.extend(note.rest.clone());
-                *n = Note { updated_at: at.max(n.changed_at() + 1), deleted_at: None, rest, page: note.page.or(n.page), ..note };
+        let ids: HashSet<String> = strokes(&note).iter().map(|s| s["id"].to_string()).collect();
+        // Strokes have times of their own: a deletion from before now would take them.
+        let drawn_now = |note: &mut Note, at: u64| {
+            let ink = note.rest.get_mut(merge::INK).and_then(Value::as_array_mut).into_iter().flatten();
+            ink.filter(|s| ids.contains(&s["id"].to_string())).for_each(|s| s["t"] = at.into());
+        };
+        let Some(n) = own.iter_mut().find(|n| n.id == note.id) else {
+            drawn_now(&mut note, at);
+            if note.kind == merge::INK {
+                note.rest.entry(merge::META).or_insert_with(|| json!({}));
             }
-            Some(_) => continue,
+            own.push(Note { updated_at: at, ..note });
+            count += 1;
+            continue;
+        };
+        let later = at.max(n.changed_at() + 1);
+        if n.deleted_at.is_some() {
+            if note.kind == merge::INK {
+                let mut meta = merge::Meta::of(n);
+                let theirs = merge::Meta::of(&note);
+                (meta.wrap, meta.ratio) = (theirs.wrap.or(meta.wrap), theirs.ratio.or(meta.ratio));
+                note.rest.insert(merge::META.into(), meta.write());
+            }
+            *n = Note { deleted_at: None, ..note.over(n) };
+        } else if n.updated_at < note.updated_at {
+            *n = if note.kind == merge::INK { merge::merge(n, &note) } else { note.over(n) };
+        } else {
+            continue;
         }
+        n.updated_at = later;
+        drawn_now(n, later);
         count += 1;
     }
     count

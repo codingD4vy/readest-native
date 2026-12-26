@@ -5,6 +5,7 @@
 use crate::{
     Result,
     cloud::{Account, Cloud, Code, Devices, Error, Of},
+    ink::merge,
     library::{self, Book, Shared, lock, now},
     reader::Ask,
     replica::Row,
@@ -829,6 +830,12 @@ impl Worker {
             let mut config = open.config();
             for note in &notes {
                 config.sync.notes.insert(note.id.clone(), note.changed_at());
+                // Changed again while it was on its way: what comes back is what was sent, with a time
+                // of the cloud's that can be ahead of this one's.
+                let Some(reply) = kept.iter().find(|k| k.id == note.id && k.is_shown()) else { continue };
+                if let Some(own) = config.booknotes.iter_mut().find(|n| n.id == note.id && n.changed_at() > note.changed_at() && merge::wins(n, reply)) {
+                    own.updated_at = now().max(reply.changed_at() + 1);
+                }
             }
             config.merge_notes(kept);
         }

@@ -1,6 +1,8 @@
 //! Drawing on pages, as Readest's (its services/handwriting): what a stroke is, how it is tied to
 //! the words it marks so that it goes where they go, and how it looks.
 
+pub mod merge;
+
 use crate::section::{Image, Rect};
 use anyrender::{ImageRenderer, PaintScene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
