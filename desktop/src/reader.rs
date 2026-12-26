@@ -1199,10 +1199,12 @@ impl Readest {
         let (fixed, over) = if s.is_notebook_pinned && !self.slim { (notebook, None) } else { (None, notebook) };
         let page = ui::makes_room(page, beside);
         div().size_full().relative().flex().bg(t.base100).map(|el| {
+            // The page comes first, so that it goes out from under the sidebar when that is pinned.
+            let el = el.child(div().flex_1().min_w_0().h_full().flex().child(page).children(fixed));
             if beside > 0. {
-                el.children(side.map(|side| ui::moves("side", ui::How::From(-1., 0.), crate::motion::SIDE, side))).child(page).children(fixed)
+                el.flex_row_reverse().children(side.map(|side| ui::moves("side", ui::How::From(-1., 0.), crate::motion::SIDE, side)))
             } else {
-                el.child(page).children(fixed).when_some(side, |el, side| {
+                el.when_some(side, |el, side| {
                     if self.slim {
                         let gone = cx.listener(|this, _, _, cx| {
                             this.set(|s| s.is_side_bar_visible = false);
