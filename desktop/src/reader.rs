@@ -30,7 +30,7 @@ use readest_core::{
     sync::Do,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
     sync::{Arc, mpsc},
@@ -70,6 +70,9 @@ enum Did {
     Turn(isize),
 }
 
+/// For so long the window waits for a page of its new size.
+const IN_TIME: Duration = Duration::from_millis(30);
+
 pub struct Reader {
     pub book: Book,
     pub path: PathBuf,
@@ -89,6 +92,12 @@ pub struct Reader {
     pub page: Option<Arc<Shot>>,
     /// Its first one is still on the way to the GPU.
     pub fresh: Rc<Cell<bool>>,
+    /// The news of the book, and a sign for each page of it.
+    told: Rc<RefCell<news::UnboundedReceiver<Tell<Arc<RenderImage>>>>>,
+    came: mpsc::Receiver<()>,
+    /// When a page for the window's size was asked for, and whether the last one was there in time.
+    resized: Instant,
+    prompt: bool,
     pub style: PageStyle,
     /// What the pointer is on.
     under: Under,
@@ -199,7 +208,9 @@ impl Reader {
         };
         let mut style = app.page_style(window);
         style.settings.proofread_rules = rules.clone();
-        let (sender, mut told) = news::unbounded();
+        let (sender, told) = news::unbounded();
+        let told = Rc::new(RefCell::new(told));
+        let (comes, came) = mpsc::sync_channel(1);
         // What was read is written down on the book's own thread, which goes on for a moment after its window is gone.
         let (stats, library) = (lock(&app.library).stats.clone(), app.library.clone());
         let (hash, sync) = (book.hash.clone(), app.sync.asks());
@@ -211,7 +222,13 @@ impl Reader {
                 }
                 let _ = sync.send(Do::Changed);
             }
-            t => drop(sender.unbounded_send(t)),
+            t => {
+                let page = matches!(t, Tell::Page(_));
+                let _ = sender.unbounded_send(t);
+                if page {
+                    let _ = comes.try_send(());
+                }
+            }
         };
         let asks = reader::open(path.clone(), open, style.clone(), picture, told_of);
         let (usual, stats, hash) = (asks.clone(), lock(&app.library).stats.clone(), book.hash.clone());
@@ -221,9 +238,9 @@ impl Reader {
         })
         .detach();
         app.sync.ask(Do::Opened(book.hash.clone(), asks.clone()));
-        let teller = book.hash.clone();
+        let (teller, all) = (book.hash.clone(), told.clone());
         let news = cx.spawn_in(window, async move |this, cx| {
-            while let Some(tell) = told.next().await {
+            while let Some(tell) = futures::future::poll_fn(|cx| all.borrow_mut().poll_next_unpin(cx)).await {
                 if this.update_in(cx, |this, window, cx| this.told_by(&teller, tell, window, cx)).is_err() {
                     break;
                 }
@@ -241,7 +258,7 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), style, under: Under::Nothing, reached: None,
+            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
             bars: false, hint: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
@@ -422,6 +439,28 @@ impl Readest {
         }
     }
 
+    /// Has the window show its new size with the page that fits it, as browsers do, not with the last one: at the
+    /// edge that is pulled that would lag behind. A book that takes longer than a few frames is not waited for.
+    fn wait_for_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &mut self.reader else { return };
+        r.resized = Instant::now();
+        if !r.prompt {
+            return;
+        }
+        let (told, hash, size) = (r.told.clone(), r.book.hash.clone(), (r.style.width, r.style.height));
+        loop {
+            while let Ok(tell) = { let next = told.borrow_mut().try_recv(); next } {
+                self.told_by(&hash, tell, window, cx);
+            }
+            let Some(r) = self.reader.as_mut().filter(|r| r.page.as_ref().is_some_and(|p| p.size != size)) else { return };
+            let left = IN_TIME.saturating_sub(r.resized.elapsed());
+            if left.is_zero() || r.came.recv_timeout(left).is_err() {
+                r.prompt = false;
+                return;
+            }
+        }
+    }
+
     fn told(&mut self, tell: Tell<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
         let turns = self.turns_pages();
         let Some(r) = &mut self.reader else { return };
@@ -500,6 +539,9 @@ impl Readest {
                 // It moves with the page.
                 if let (Some(s), Some((rects, lit))) = (&mut r.selection, page.selected.clone()) {
                     (s.rects, s.lit) = (rects, lit);
+                }
+                if page.size == (r.style.width, r.style.height) {
+                    r.prompt = r.resized.elapsed() < IN_TIME;
                 }
                 r.page = Some(Arc::from(page));
                 if r.chosen.is_some() && r.shown().is_none() {
@@ -1002,9 +1044,14 @@ impl Readest {
         self.speed_entry(window, cx);
         let r = self.reader.as_mut().expect("an open book");
         if style != r.style {
+            let resized = (style.width, style.height) != (r.style.width, r.style.height);
             r.style = style.clone();
             r.ask(Ask::Style(Box::new(style)));
+            if resized && r.page.is_some() {
+                self.wait_for_page(window, cx);
+            }
         }
+        let r = self.reader.as_mut().expect("an open book");
         if std::mem::replace(&mut r.listening.shows, shows) != shows {
             r.ask(Ask::Aloud(readest_core::reader::Aloud::Shows(shows.0, shows.1)));
         }

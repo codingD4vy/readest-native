@@ -3,13 +3,16 @@
 //! seen longest ago are let go of.
 
 use gpui::{App, Asset, ImageCacheError, Img, RenderImage, Window, img};
-use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, sync::Arc, time::Instant};
+use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
 
 /// So many are kept: about 150 MB of them on a phone.
 // ponytail: counted, not weighed; by their bytes should a window ever show very large ones
 const MOST: usize = 300;
 /// So many new ones a frame has the time for.
 const PER_FRAME: usize = 2;
+/// For so long a size has to stay before a picture is made for it, if there is one of another size: a window that is
+/// pulled larger has another one with every frame.
+const SETTLED: Duration = Duration::from_millis(150);
 
 /// A picture, and how large the box is that it fills, in the screen's pixels.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -47,6 +50,36 @@ struct Kept {
     /// The frame that is drawn, and how many it was given that hadn't been drawn before.
     frame: Option<Instant>,
     new: usize,
+    /// Of each cover, the size that was drawn last.
+    last: HashMap<PathBuf, Sized>,
+    /// Since when a size has been wanted, and until when.
+    wanted: HashMap<Sized, (Instant, Instant)>,
+}
+
+impl Kept {
+    /// Whether a size is wanted for long enough now.
+    fn stays(&mut self, of: &Sized, frame: Instant) -> bool {
+        if self.all.contains_key(of) {
+            return true;
+        }
+        self.wanted.retain(|_, w| frame.duration_since(w.1) < SETTLED);
+        let wanted = self.wanted.entry(of.clone()).or_insert((frame, frame));
+        wanted.1 = frame;
+        let stays = frame.duration_since(wanted.0) >= SETTLED;
+        if stays {
+            self.wanted.remove(of);
+        }
+        stays
+    }
+}
+
+/// What there is of a cover, as long as there is none of the size that is wanted.
+fn meanwhile(of: &Sized, frame: Instant, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let last = KEPT.with_borrow(|kept| kept.last.get(&of.path).filter(|l| *l != of).cloned())?;
+    let picture = cx.fetch_asset::<Cover>(&last)??;
+    KEPT.with_borrow_mut(|kept| kept.all.insert(last, (frame, true)));
+    window.request_animation_frame();
+    Some(picture)
 }
 
 thread_local! {
@@ -55,7 +88,10 @@ thread_local! {
 
 /// Lets go of what a book's cover was, wherever it is shown.
 pub fn forget(path: &Path, cx: &mut App) {
-    let old: Vec<_> = KEPT.with_borrow_mut(|kept| kept.all.extract_if(|of, _| of.path == path).collect());
+    let old: Vec<_> = KEPT.with_borrow_mut(|kept| {
+        kept.last.remove(path);
+        kept.all.extract_if(|of, _| of.path == path).collect()
+    });
     for (of, _) in old {
         cx.remove_asset::<Cover>(&of);
     }
@@ -67,7 +103,12 @@ pub fn picture(path: &Path, wide: f32, high: f32) -> Img {
     img(move |window: &mut Window, cx: &mut App| {
         let size = |v: f32| (v * window.scale_factor()).ceil().max(1.) as u32;
         let of = Sized { path: path.clone(), wide: size(wide), high: size(high) };
-        let (frame, there) = (window.frame_time(), window.use_asset::<Cover>(&of, cx));
+        let frame = window.frame_time();
+        let settled = KEPT.with_borrow_mut(|kept| kept.stays(&of, frame));
+        if !settled && let Some(picture) = meanwhile(&of, frame, window, cx) {
+            return Some(Ok(picture));
+        }
+        let there = window.use_asset::<Cover>(&of, cx);
         let old = KEPT.with_borrow_mut(|kept| {
             if kept.frame.replace(frame) != Some(frame) {
                 kept.new = 0;
@@ -77,6 +118,9 @@ pub fn picture(path: &Path, wide: f32, high: f32) -> Img {
             let goes = waits && kept.new >= PER_FRAME;
             kept.new += (waits && !goes) as usize;
             kept.all.insert(of.clone(), (frame, drawn || waits && !goes));
+            if drawn || waits && !goes {
+                kept.last.insert(of.path.clone(), of.clone());
+            }
             if goes {
                 return None;
             }
@@ -88,11 +132,13 @@ pub fn picture(path: &Path, wide: f32, high: f32) -> Img {
             by_age.truncate(MOST / 8);
             // What this frame shows stays, however much that is.
             by_age.retain(|k| k.0 != frame && kept.all.remove(&k.1).is_some());
+            let Kept { all, last, .. } = kept;
+            last.retain(|_, of| all.contains_key(of));
             Some(by_age)
         });
         let Some(old) = old else {
             window.request_animation_frame();
-            return None;
+            return meanwhile(&of, frame, window, cx).map(Ok);
         };
         for (_, of) in old {
             if let Some(Some(picture)) = cx.fetch_asset::<Cover>(&of) {
@@ -100,7 +146,10 @@ pub fn picture(path: &Path, wide: f32, high: f32) -> Img {
             }
             cx.remove_asset::<Cover>(&of);
         }
-        there.map(|p| p.ok_or_else(|| ImageCacheError::Asset("no picture".into())))
+        match there {
+            None => meanwhile(&of, frame, window, cx).map(Ok),
+            Some(p) => Some(p.ok_or_else(|| ImageCacheError::Asset("no picture".into()))),
+        }
     })
 }
 
@@ -114,4 +163,12 @@ fn a_cover_is_as_large_as_its_box() {
     assert_eq!(of(290, 425).as_bytes(0).unwrap()[..4], [30, 20, 10, 255]);
     std::fs::remove_file(&path).unwrap();
     assert!(read(&Sized { path, wide: 1, high: 1 }).is_none());
+}
+
+#[test]
+fn a_size_has_to_stay() {
+    let (mut kept, start) = (Kept::default(), Instant::now());
+    let mut ask = |wide, at| kept.stays(&Sized { path: "a".into(), wide, high: 1 }, start + Duration::from_millis(at));
+    // A window that is pulled, while the same cover is shown elsewhere, too.
+    assert!((0..40).all(|k| !ask(100 + k as u32, k * 16) && ask(7, k * 16) == (k == 10 || k == 21 || k == 32)));
 }

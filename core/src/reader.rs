@@ -277,6 +277,8 @@ pub struct Page<P> {
     pub strip: Option<f32>,
     /// That and how much the window shows of it; how far the strip is scrolled, and how long it is.
     pub strip_seen: Option<(f32, f32)>,
+    /// The size of the window it was made for.
+    pub size: (f32, f32),
     pub scrolls: Option<(f32, f32)>,
     /// The end of the book is seen.
     pub end: bool,
@@ -432,6 +434,9 @@ pub const NOTEBOOK: &str = "notebook";
 const PART: f32 = 640.0;
 /// From the last scroll to noting the place.
 const SETTLED: Duration = Duration::from_millis(250);
+/// From the last new size or look to work for what comes next. While a window is pulled larger there is a new
+/// one with every frame, which would wait for that work, and none of it would be used.
+const SHAPED: Duration = Duration::from_millis(150);
 
 enum Doc<'a> {
     Epub(Arc<Book>),
@@ -565,7 +570,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn run(&mut self, asks: mpsc::Receiver<Ask>) {
-        let (mut queue, mut last) = (VecDeque::new(), Instant::now());
+        let (mut queue, mut last, mut shaped) = (VecDeque::new(), Instant::now(), None::<Instant>);
         loop {
             if let Err(e) = self.hear() {
                 self.aloud = None;
@@ -578,10 +583,11 @@ impl<'a, P: Clone> Reader<'a, P> {
             }
             let Some(ask) = queue.pop_front() else {
                 // Nothing to do: save, then get ready what is next, one thing at a time; then wait.
-                if !self.save() && !self.paint_ahead() && !self.number_contents() {
+                let changes = shaped.map(|at| SHAPED.saturating_sub(at.elapsed())).filter(|left| !left.is_zero());
+                if !self.save() && (changes.is_some() || !self.paint_ahead() && !self.number_contents()) {
                     // A strip that lies still for a moment: this is the place to come back to.
                     let wait = if self.moving { SETTLED.saturating_sub(last.elapsed()) } else { Duration::MAX };
-                    let wait = if self.aloud.is_some() { wait.min(aloud::LOOK) } else { wait }.min(self.reads_for());
+                    let wait = if self.aloud.is_some() { wait.min(aloud::LOOK) } else { wait }.min(self.reads_for()).min(changes.unwrap_or(Duration::MAX));
                     // ponytail: looked for, as nothing else could end a wait for the reader.
                     let wait = if self.painting.works() { wait.min(Duration::from_millis(2)) } else { wait };
                     match asks.recv_timeout(wait) {
@@ -598,6 +604,9 @@ impl<'a, P: Clone> Reader<'a, P> {
                 continue;
             };
             last = Instant::now();
+            if matches!(ask, Ask::Style(_)) {
+                shaped = Some(last);
+            }
             // Only the last of a run of window sizes, or of a drag's positions, matters.
             if let (Ask::Scroll(x, y), Some(Ask::Scroll(on_x, on_y))) = (&ask, queue.front_mut()) {
                 (*on_x, *on_y) = (*on_x + x, *on_y + y);
@@ -2591,6 +2600,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             zoom: self.zoom,
             strip: self.flows().then(|| self.window().0),
             strip_seen: self.flows().then(|| self.window()),
+            size: (self.style.width, self.style.height),
             scrolls: self.scrolled()?,
             end: self.at_end()?,
             beyond: (beyond.0.max(0.0), beyond.1.max(0.0)),

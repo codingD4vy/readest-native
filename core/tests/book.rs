@@ -568,6 +568,11 @@ fn a_book_scrolls_as_one_strip() {
     shelf.add(book);
     let ui = open(&mut shelf, &hash, scrolled.clone());
     check(&ui.page());
+    // A page says what size of window it is for: one that is pulled waits for the page that fits.
+    for width in [980.0, 940.0, 900.0] {
+        assert_eq!(ui.ask(Ask::Style(Box::new(PageStyle { width, ..scrolled.clone() }))).size, (width, scrolled.height));
+    }
+    ui.ask(Ask::Style(Box::new(scrolled.clone())));
     // A chapter starts under the line above the strip.
     let chapter = ui.ask(Ask::Contents(5));
     assert_eq!((check(&chapter), chapter.contents), (band, Some(5)));
