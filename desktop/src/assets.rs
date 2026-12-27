@@ -45,7 +45,7 @@ icons! {
     "MdPlayCircleFilled" "MdPodcasts" "MdPushPin" "MdQrCode2" "MdRefresh" "MdRemove" "MdRestartAlt" "MdSearch"
     "MdSettings" "MdSkipNext" "MdSkipPrevious" "MdSort" "MdStop" "MdSync" "MdSyncProblem" "MdTaskAlt" "MdTextDecrease"
     "MdTextIncrease" "MdTextRotateVertical" "MdVolumeUp" "MdWarning" "MdZoomIn" "MdZoomOut" "MenuArrow" "PiBookmarkSimple" "PiBooks"
-    "PiCardsThree" "PiCaretDown" "PiChartBar" "PiDotsThreeCircle" "PiDotsThreeVerticalBold" "PiExport" "PiFileCsv"
+    "PiArrowsClockwise" "PiCardsThree" "PiCaretDown" "PiChartBar" "PiDotsThreeCircle" "PiDotsThreeVerticalBold" "PiExport" "PiFileCsv"
     "PiGear" "PiHighlighter" "PiHighlighterFill" "PiMagnifyingGlass" "PiMoon" "PiNotePencil" "PiPencilSimpleLine"
     "PiPlus" "PiRobot" "PiScribbleLoop" "PiSelectionAll" "PiSelectionAllFill" "PiSparkle" "PiSpeakerHigh" "PiSpinner"
     "PiSun" "PiTranslate" "PiUserCircle" "PiUserCircleCheck" "PiX" "RiArrowDownLine" "RiArrowGoBackLine"
@@ -149,7 +149,7 @@ looks! {
     "PiMagnifyingGlass" "search" "search-outline", "PiMoon" "dark_mode" "moon-outline", "PiNotePencil" "note_alt" "create-outline",
     "PiPencilSimpleLine" "edit_square" "create-outline", "PiPlus" "add" "add-outline", "PiRobot" "smart_toy" "hardware-chip-outline",
     "PiScribbleLoop" "draw" "brush-outline", "PiSelectionAll" "select_all" "", "PiSelectionAllFill" "select_all" "",
-    "PiSparkle" "wand_stars" "sparkles-outline", "PiSpeakerHigh" "volume_up" "volume-high-outline", "PiSun" "light_mode" "sunny-outline",
+    "PiArrowsClockwise" "sync" "sync-outline", "PiSparkle" "wand_stars" "sparkles-outline", "PiSpeakerHigh" "volume_up" "volume-high-outline", "PiSun" "light_mode" "sunny-outline",
     "PiTranslate" "translate" "language-outline", "PiUserCircle" "account_circle" "person-circle-outline",
     "PiUserCircleCheck" "account_circle-fill" "person-circle", "PiX" "close" "close-outline", "RiArrowDownLine" "arrow_downward" "arrow-down-outline",
     "RiArrowGoBackLine" "undo" "arrow-undo-outline", "RiArrowGoForwardLine" "redo" "arrow-redo-outline",

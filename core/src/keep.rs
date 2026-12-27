@@ -7,6 +7,8 @@ use crate::{
     cloud::safe_name,
     library::{Book, Config, Library, Note, Settings, Shared, VIEW_KEYS, about, load, lock, now, save_cover, store},
     replica::CustomTheme,
+    services::{Prompt, Service},
+    speech::served,
 };
 use aws_lc_rs::{constant_time, pbkdf2, rand};
 use serde::{Deserialize, Serialize};
@@ -32,11 +34,11 @@ const READ: &[&str] = &[
 /// A view's there, though here one book can't have its own.
 const VIEW_TOO: &[&str] = &["ttsRate", "ttsSentenceGap", "ttsParagraphGap", "ttsPauseAfterSentence"];
 /// Only this app has these where it has them.
-const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryThemeColor", "ttsPreferredVoices", "ttsFavoriteVoices", "syncBooks", "paragraphFontScale", "flashing"];
+const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryThemeColor", "ttsPreferredVoices", "ttsFavoriteVoices", "syncBooks", "paragraphFontScale", "flashing", "translateProvider"];
 /// This device's: neither saved nor taken from a backup. Fonts and pictures have files, which a backup hasn't; and services have keys, which
 /// see to themselves.
 const DEVICE: &[&str] = &[
-    "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "kosync", "readwise", "opdsCatalogs",
+    "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "kosync", "readwise", "opdsCatalogs", "customTranslators", "translationPrompts", "customTtsServices",
     "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
 ];
 
@@ -72,8 +74,29 @@ fn outward(settings: &Settings, keys: bool) -> Value {
         c
     });
     top.insert("opdsCatalogs".into(), json!(catalogs.collect::<Vec<_>>()));
+    // Readest's names of these, without their keys as the catalogs.
+    let (mut ais, mut voices) = (settings.custom_translators.clone(), settings.custom_tts_services.clone());
+    if !keys {
+        ais.iter_mut().for_each(|s| s.api_key.clear());
+        voices.iter_mut().for_each(|s| s.api_key.clear());
+    }
+    top.extend([("customTranslators".to_owned(), json!(ais)), ("translationPrompts".to_owned(), json!(settings.translation_prompts)), ("customTTSServices".to_owned(), json!(voices))]);
     top.extend([("globalViewSettings".to_owned(), view.into()), ("globalReadSettings".to_owned(), read.into()), ("readestNative".to_owned(), ours.into())]);
     top.into()
+}
+
+/// Those of a list that are what they should be. Readest writes null for some of what isn't there.
+fn listed<T: serde::de::DeserializeOwned>(all: &Value) -> Vec<T> {
+    let plain = |v: &Value| v.as_object().map(|o| o.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>());
+    all.as_array().into_iter().flatten().filter_map(plain).filter_map(|o| serde_json::from_value(o.into()).ok()).collect()
+}
+
+/// Adds one to those there are. One that is there already is only replaced if that is wanted.
+fn put<T>(all: &mut Vec<T>, theirs: T, id: fn(&T) -> &str, over: bool) {
+    match all.iter_mut().find(|own| id(own) == id(&theirs)) {
+        Some(own) => if over { *own = theirs },
+        None => all.push(theirs),
+    }
 }
 
 /// These settings, with what a backup has of them.
@@ -110,6 +133,17 @@ fn inward(current: &Settings, backup: &Value) -> Settings {
             Some(_) => {}
             None => settings.opds_catalogs.push(theirs.named()),
         }
+    }
+    for theirs in listed::<Service>(&backup["customTranslators"]) {
+        let keyed = !theirs.api_key.is_empty();
+        put(&mut settings.custom_translators, theirs, |s| &s.id, keyed);
+    }
+    for theirs in listed::<Prompt>(&backup["translationPrompts"]) {
+        put(&mut settings.translation_prompts, theirs, |s| &s.id, true);
+    }
+    for theirs in listed::<served::Service>(&backup["customTTSServices"]) {
+        let keyed = !theirs.api_key.is_empty();
+        put(&mut settings.custom_tts_services, theirs, |s| &s.id, keyed);
     }
     for theme in backup["globalReadSettings"]["customThemes"].as_array().into_iter().flatten() {
         if let Ok(theme) = CustomTheme::deserialize(theme) {
@@ -600,6 +634,11 @@ mod tests {
         let with = super::outward(&mine, true);
         let back = super::inward(&super::Settings::default(), &with);
         assert_eq!((&*back.kosync.userkey, &*back.readwise.access_token, back.opds_catalogs[0].password.as_deref()), ("k-secret", "r-secret", Some("p-secret")));
+        // Services as Readest writes them come in, too, and go out under its names.
+        let theirs = serde_json::json!({ "customTranslators": [{ "id": "t", "type": "deepl", "name": "D", "apiKey": "t-secret", "temperature": null }], "customTTSServices": [{ "id": "v", "name": "V", "baseUrl": "u", "model": "m", "voices": null }] });
+        let some = super::inward(&mine, &theirs);
+        assert_eq!((&*some.custom_translators[0].api_key, &*some.custom_tts_services[0].name), ("t-secret", "V"));
+        assert_eq!((super::outward(&some, false)["customTranslators"][0]["apiKey"].as_str(), super::outward(&some, true)["customTTSServices"][0]["model"].as_str()), (Some(""), Some("m")));
         // One without them leaves the keys that are here.
         let kept = super::inward(&mine, &without);
         assert_eq!((&*kept.kosync.userkey, kept.opds_catalogs[0].password.as_deref(), kept.opds_catalogs.len()), ("k-secret", Some("p-secret"), 1));

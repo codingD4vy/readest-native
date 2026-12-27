@@ -66,6 +66,7 @@ mod turn;
 mod ui;
 mod upright;
 mod viewer;
+mod vim;
 #[cfg(feature = "profiler")]
 mod sweep;
 mod vocabulary;
@@ -266,6 +267,7 @@ pub struct Readest {
     pub font_wanted: Option<(String, bool)>,
     pub locks: syncing::Locks,
     pub joining: Option<settings::Joining>,
+    pub serving: Option<settings::Serving>,
     /// The reader's own instructions for the AI that explains words.
     pub prompt: Entity<field::Field>,
     /// A catalog on the web that is looked through, where the shelf is; and one that is written.
@@ -351,7 +353,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, prompt, browser: None, form: None, ruling: None,
+            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, prompt, browser: None, form: None, ruling: None,
             learning: None,
             alone: book.is_some(),
             changed: false,
@@ -396,6 +398,8 @@ impl Readest {
         if own {
             Self::hear_phone(window, cx);
             Self::watch_catalogs(cx);
+            readest_core::speech::served::keep_in(lock(&this.library).dir().join("Cache").join("voices.json"));
+            this.know_served(false, cx);
         }
         let last = || this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty() && cx.windows().len() < 2);
         match book.or_else(last) {
@@ -483,6 +487,7 @@ impl Readest {
                     self.say("Signed in. Your library is syncing.", false, cx);
                 }
                 self.account = account;
+                self.know_served(false, cx);
                 // Signing out starts the sync over: what the settings say of it changed.
                 self.reset();
             }

@@ -181,6 +181,7 @@ pub struct Reader {
     pub unfolded: Option<Box<readest_core::reader::Unfolded<Arc<RenderImage>>>>,
     pub negatives: crate::page::Negatives,
     pub strips: crate::upright::Strips,
+    pub vim: Option<crate::vim::Vim>,
     pub ruler: crate::ruler::Ruler,
     pub links: crate::integrations::Links,
     pub notebook: crate::notebook::Notebook,
@@ -223,6 +224,7 @@ impl Reader {
             let mut library = lock(&app.library);
             (library.book_path(&book), library.open_book(&book.hash)?, library.rules(&book.hash))
         };
+        let place = open.config().location.clone().unwrap_or_default();
         let mut style = app.page_style(window);
         style.settings.proofread_rules = rules.clone();
         let (sender, told) = news::unbounded();
@@ -284,9 +286,9 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
+            book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
-            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
+            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -439,6 +441,9 @@ impl Readest {
         let to = self.translates_to();
         settings.translation_enabled &= to.is_some();
         settings.translation_target_lang = to.unwrap_or_default();
+        if self.own_translator(&settings.translation_provider).is_none() {
+            settings.translation_provider = "deepl".into();
+        }
         if self.in_corner() {
             // Nor is any text under the cover in the corner.
             settings.margin_bottom_px = settings.margin_bottom_px.max(crate::player::KEEPS_CLEAR);
@@ -721,7 +726,7 @@ impl Readest {
         if !self.focus.is_focused(window) || self.reader.as_ref().is_some_and(|r| r.drawing.is_some()) && self.drawing_key(event, cx) {
             return;
         }
-        if event.keystroke.key == "escape" {
+        if event.keystroke.key == "escape" && !self.close_vim(window, cx) {
             self.reader_back(cx);
         }
     }
@@ -805,6 +810,9 @@ impl Readest {
             "onReadAloudSelection" if some => self.speak(true, cx),
             "onProofreadSelection" if some => self.proofread_selection(window, cx),
             "onAdjustTextSelection" if some => r.ask(Ask::Extend { back: pressed.ends_with("Left"), word: pressed.contains("ctrl") || pressed.contains("alt") }),
+            "onVimFind" => self.open_vim(window, cx),
+            "onVimNextMatch" | "onVimPrevMatch" => return self.vim_step(id == "onVimNextMatch"),
+            "onVimExtendSelection" => return self.vim_pulls(pressed),
             "onCloseWindow" => {
                 if !held {
                     self.leave_book(false, window, cx);
@@ -1255,6 +1263,7 @@ impl Readest {
             .when(!selecting, |el| el.children(self.render_popup(cx)))
             .children(self.render_over(window, cx))
             .when(!drawing, |el| el.children(self.render_way_back(cx)).children(self.render_results_bar(cx).or_else(|| self.render_notes_steps(cx))))
+            .children(self.render_vim())
             .children(self.render_dock(cx))
             .children(self.render_unfolded(cx))
             .children(self.reader.as_ref().and_then(|r| r.page.clone()).and_then(|p| self.render_bar(&p, cx)).map(|bar| ui::moves("page bar", ui::How::Fades, crate::motion::MENU, bar)))
@@ -1286,7 +1295,9 @@ impl Readest {
         });
         // What is over the page is of glass, if that is wanted.
         let (side_there, notebook_pinned) = (s.is_side_bar_visible, s.is_notebook_pinned && !self.slim);
-        self.theme = if beside > 0. { t } else { t.on_glass(Kind::Menu) };
+        // Apple's own contents over all of a phone aren't of glass: what lies on them is.
+        let solid = self.slim && crate::sidebar::own(&t) == Some(crate::sidebar::Own::Apple);
+        self.theme = if beside > 0. || solid { t } else { t.on_glass(Kind::Menu) };
         let side = side_there.then(|| self.render_side(window, cx).into_any_element());
         self.theme = if notebook_pinned { t } else { t.on_glass(Kind::Menu) };
         let notebook = self.render_notebook(window, cx);
@@ -1315,7 +1326,7 @@ impl Readest {
                             this.set(|s| s.is_side_bar_visible = false);
                             cx.notify();
                         });
-                        return el.child(self.sheet_shade(1.).on_mouse_down(MouseButton::Left, gone).child(self.over_sheet(1., t.base200, side, cx)));
+                        return el.child(self.sheet_shade(1.).on_mouse_down(MouseButton::Left, gone).child(if solid { self.over_solid(1., t.base200, side, cx) } else { self.over_sheet(1., t.base200, side, cx) }));
                     }
                     el.child(
                         ui::darkens(div().absolute().inset_0().occlude(), 0.2).on_mouse_down(

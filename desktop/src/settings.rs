@@ -6,11 +6,13 @@ mod font;
 mod integrations;
 mod language;
 mod layout;
+mod services;
 mod voice;
 pub use behavior::quick;
 pub use font::{FontList, face};
 pub use integrations::Joining;
 pub use language::Naming;
+pub use services::{From as AisFrom, Serving};
 
 use crate::{
     glass::Glassy, Menu, Readest,
@@ -46,6 +48,11 @@ pub enum Sub {
     Kosync,
     Readwise,
     Catalogs,
+    /// The AI services, the translators and prompts, the voices of the reader's own services, and one of these being set up.
+    Ais(AisFrom),
+    Translators,
+    Speakers,
+    Serving,
     /// Of the mods: what can be done without, and what belongs to the look that is on.
     Features,
     Look,
@@ -240,9 +247,9 @@ impl Readest {
         self.trail_to(from, title, cx, |this| this.sub = None)
     }
 
-    pub fn trail_to(&self, from: &'static str, title: &'static str, cx: &mut Context<Self>, back: impl Fn(&mut Self) + 'static) -> Div {
+    pub fn trail_to(&self, from: &'static str, title: impl Into<SharedString>, cx: &mut Context<Self>, back: impl Fn(&mut Self) + 'static) -> Div {
         let t = self.theme;
-        let name = |text: &'static str| div().line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(ui::tight(text, 18.));
+        let name = |text: SharedString| div().line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(ui::tight(text, 18.));
         // The parent's name gives way first, down to its first letter.
         let mut parent = div().min_w(px(27.));
         parent.style().flex_shrink = Some(1000.);
@@ -252,12 +259,12 @@ impl Readest {
             .flex()
             .items_center()
             .gap_2()
-            .child(parent.id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().hover(move |s| s.text_color(t.primary)).fades_in(t, 150.).child(name(from)).on_click(cx.listener(move |this, _, _, cx| {
+            .child(parent.id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().hover(move |s| s.text_color(t.primary)).fades_in(t, 150.).child(name(from.into())).on_click(cx.listener(move |this, _, _, cx| {
                 back(this);
                 cx.notify();
             })))
             .child(icon("MdChevronRight", 20., t.faint(0.4)))
-            .child(div().min_w_0().child(name(title).text_color(t.faint(0.7))))
+            .child(div().min_w_0().child(name(title.into()).text_color(t.faint(0.7))))
             .child(div().flex_1())
     }
 
@@ -429,6 +436,10 @@ impl Readest {
         let page = match tab {
             Tab::Font if let Some(Sub::Fonts(deleting)) = self.sub => self.fonts_page(deleting, cx),
             Tab::Voice if self.sub == Some(Sub::Voices) => self.voices_page(window, cx),
+            Tab::Voice if self.sub == Some(Sub::Speakers) => self.speakers_page(cx),
+            Tab::Language | Tab::Integrations if let Some(Sub::Ais(from)) = self.sub => self.ais_page(from, cx),
+            Tab::Language if self.sub == Some(Sub::Translators) => self.translators_page(cx),
+            _ if self.sub == Some(Sub::Serving) => self.serving_page(window, cx),
             Tab::Font => self.font_tab(cx),
             Tab::Layout => self.layout_tab(cx),
             Tab::Theme => match &self.theme_editor {
@@ -449,7 +460,15 @@ impl Readest {
             Tab::Mods if let Some(sub) = self.sub => self.mods_page(sub, window, cx),
             Tab::Mods => self.mods_tab(cx),
         };
-        let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + self.joining.as_ref().map_or(0, Joining::long) * 10 } else { 0 });
+        // Each page begins at its top.
+        let deep = match self.sub {
+            Some(Sub::Kosync | Sub::Readwise) => self.joining.as_ref().map_or(0, Joining::long),
+            Some(Sub::Translators) => 5,
+            Some(Sub::Ais(_)) => 6,
+            Some(Sub::Serving) => 7,
+            _ => 0,
+        };
+        let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + deep * 10 } else { 0 });
         let foot = self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx));
         // The pages of a tab are further on than the tab, and so are the tabs after it.
         let (place, seen) = ((tab as usize, id.1), window.use_keyed_state("place", cx, |_, _| ((tab as usize, id.1), gpui::ScrollHandle::new())));

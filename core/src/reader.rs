@@ -77,6 +77,10 @@ pub enum Ask {
     KoGo(crate::kosync::Progress),
     /// The end of what is selected goes on by a letter or a word, or back.
     Extend { back: bool, word: bool },
+    /// To a match of Vim's find, which is selected.
+    Find(Spot),
+    /// A key of Vim's visual mode: the end of what is selected goes on by that.
+    Motion(char),
     /// To the start of the next chapter, or of this one or the one before.
     Section(isize),
     /// A contents entry.
@@ -962,6 +966,15 @@ impl<'a, P: Clone> Reader<'a, P> {
                 };
                 if part.is_some() { self.select(part) } else { Ok(()) }
             }
+            Ask::Find(spot) => {
+                self.jumps += 1;
+                self.remember();
+                self.go(&spot)?;
+                self.selected = self.found.take();
+                self.moved()?;
+                self.select(self.selected.clone())
+            }
+            Ask::Motion(key) => self.motion(key),
             Ask::Deselect => self.select(None),
             Ask::Tap(x, y) if self.over_page.is_some() => self.tap_note(x, y),
             Ask::Tap(x, y) => self.tap(x, y),
@@ -1052,7 +1065,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 // What its pictures are drawn with is in no sheet.
                 let colors = (style.vertical, style.paper, style.ink, s.invert_img_color_in_dark, s.override_color, s.transparent_image_background, s.remove_blank_lines, &s.ignore_publisher_fonts);
                 let rules: Vec<_> = s.proofread_rules.iter().filter(|r| r.enabled && !r.only_for_tts).collect();
-                let beside = (s.translation_enabled.then_some(&s.translation_target_lang), &s.convert_chinese_variant, s.replace_quotation_marks);
+                let beside = (s.translation_enabled.then(|| s.translated_in()), &s.convert_chinese_variant, s.replace_quotation_marks);
                 (format!("{g:?} {beside:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size), String::new())
             }
             Doc::Pdf { .. } => (
@@ -2351,6 +2364,38 @@ impl<'a, P: Clone> Reader<'a, P> {
         let selection = Selection { text, sentence, rects: self.rects(&part)?, lit: self.lit(&part)?, shapes: self.shapes(&part)?, in_note: matches!(part, Part::Note(..)), around, cfi };
         self.say(Tell::Selection(Some(selection)));
         Ok(())
+    }
+
+    /// Pulls the end of what is selected on by a key of Vim's, and the page after it.
+    fn motion(&mut self, key: char) -> Result<()> {
+        match self.selected.clone() {
+            Some(Part::Epub(i, a, b)) if key == 'o' => self.select(Some(Part::Epub(i, b, a))),
+            Some(Part::Epub(i, a, b)) => {
+                let Some(to) = self.section(i)?.motion(b, key).filter(|to| *to != a) else { return Ok(()) };
+                self.select(Some(Part::Epub(i, a, to)))?;
+                let Some(point) = self.section(i)?.point_of_place(to) else { return Ok(()) };
+                let tile = (i, self.section(i)?.tile_of(point));
+                let screen = self.screen(self.at)?;
+                if self.flows() {
+                    let off = self.section(i)?.in_chapter(0, 0.0, 0.0);
+                    let Some(k) = screen.iter().position(|at| at.0 == i) else { return Ok(()) };
+                    let (place, first) = (self.places(&screen)[k].0, self.section(i)?.in_chapter(screen[k].1, 0.0, 0.0));
+                    let line = Rect { x: 0.0, y: place.y + point.1 - (first.1 - off.1), width: 1.0, height: 24.0 };
+                    self.have_in_sight(line)?;
+                    return self.show();
+                }
+                match (screen.first(), screen.last()) {
+                    (Some(first), _) if tile < *first => self.answer(Ask::TurnSelecting(-1)),
+                    (_, Some(last)) if tile > *last => self.answer(Ask::TurnSelecting(1)),
+                    _ => self.show(),
+                }
+            }
+            Some(Part::Pdf(i, r)) => {
+                let end = crate::section::motion(&self.text(i).content, r.end, key).filter(|&end| end > r.start);
+                end.map_or(Ok(()), |end| self.select(Some(Part::Pdf(i, r.start..end)))).and_then(|()| self.show())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The book's own quotation marks, for those a vertical page has.

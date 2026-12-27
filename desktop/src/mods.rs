@@ -64,6 +64,8 @@ pub struct Mods {
     pub cover_ring: bool,
     pub cover_swipes: bool,
     pub player_end: bool,
+    /// The bar at the bottom of a phone is lower, and of glass or Material no wider than its buttons.
+    pub compact_bar: bool,
 }
 
 /// Whose list of contents it is like.
@@ -73,9 +75,11 @@ pub enum Contents {
     Readest,
     Chrome,
     Firefox,
+    /// What the look has: Apple's with Liquid Glass, Google's with Material 3 Expressive.
+    Themed,
 }
 
-const CONTENTS: [(Contents, &str); 3] = [(Contents::Readest, "Readest"), (Contents::Chrome, "Chrome"), (Contents::Firefox, "Firefox")];
+const CONTENTS: [(Contents, &str); 4] = [(Contents::Readest, "Readest"), (Contents::Chrome, "Chrome"), (Contents::Firefox, "Firefox"), (Contents::Themed, "As the Look")];
 
 /// Where the cover is while the bars aren't seen.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -196,7 +200,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false }
+        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false }
     }
 }
 
@@ -350,6 +354,7 @@ impl Readest {
         let reads = [
             self.leads("Contents", named(&CONTENTS, m.contents), cx, Sub::Contents),
             self.leads("Read Aloud", if m.clean_aloud { "Only the text" } else { "All there is" }, cx, Sub::Aloud),
+            self.mod_switch("Compact Bottom Bar", "On a phone, under the page: lower, and no wider than its buttons with Liquid Glass or Material", m.compact_bar, cx, |m, on| m.compact_bar = on),
             self.mod_switch("Zoom Toward the Center", "Not toward your fingers or the pointer", m.zoom_center, cx, |m, on| m.zoom_center = on),
         ];
         let off = m.hidden.count_ones();
@@ -420,9 +425,9 @@ impl Readest {
                     .when(m.animations && t.eink && !cx.reduce_motion(), |el| el.child(says("Nothing moves in E-Ink Mode.")))
             }
             Sub::Contents => page("Contents", cx).child(ui::card([
-                ui::row("Contents Style", self.value(true, "Contents Style", named(&CONTENTS, m.contents), CONTENTS.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                ui::noted("Contents Style", "As the Look: Apple’s own with Liquid Glass, Google’s own with Material 3 Expressive", self.value(true, "Contents Style", named(&CONTENTS, m.contents), CONTENTS.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
                     this.change_mods(|m| m.contents = CONTENTS.iter().find(|s| s.1 == name).map_or(Contents::Readest, |s| s.0), cx);
-                })),
+                }), t),
                 ui::row("Contents Text Size", self.stepped("Contents Text Size", div().min_w(px(44.)).mr_3().flex().flex_row_reverse().child("%"), m.contents_size, 5., (70., 160.), cx, |this, to, cx| this.change_mods(|m| m.contents_size = to, cx))),
                 self.mod_switch("Indent Lines", "From a chapter down to what is in it", m.contents_guides, cx, |m, on| m.contents_guides = on),
                 self.mod_switch("Lines Between Entries", "", m.contents_borders, cx, |m, on| m.contents_borders = on),

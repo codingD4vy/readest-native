@@ -35,6 +35,7 @@ pub mod replica;
 pub mod ruler;
 pub mod search;
 pub mod section;
+pub mod services;
 pub mod shared;
 pub mod sheet;
 pub mod shelf;

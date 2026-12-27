@@ -46,7 +46,9 @@ pub struct Dictionaries {
     pub provider_enabled: BTreeMap<String, bool>,
     pub web_searches: Vec<WebSearch>,
     pub font_scale: f32,
-    /// `custom`, for the reader's own instructions.
+    /// The AI that is asked: `readest-cloud`, or a service of the reader's own.
+    pub context_translator_id: Option<String>,
+    /// `custom`, for the reader's own instructions, or one of the prompts for translation.
     pub context_prompt_id: Option<String>,
     pub context_system_prompt: Option<String>,
     pub context_max_output_tokens: Option<u64>,
@@ -63,6 +65,7 @@ impl Default for Dictionaries {
             provider_enabled: own.into_iter().chain(web).collect(),
             web_searches: Vec::new(),
             font_scale: 1.0,
+            context_translator_id: None,
             context_prompt_id: None,
             context_system_prompt: None,
             context_max_output_tokens: None,

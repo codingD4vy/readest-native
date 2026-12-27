@@ -55,7 +55,7 @@ impl Readest {
         let styles = options([("highlight", "Highlighter"), ("underline", "Underline"), ("strikethrough", "Strikethrough"), ("squiggly", "Squiggly"), ("outline", "Outline")]);
         div()
             .child(heading("Voices", &t).mt_0())
-            .child(card([self.leads("Voice Library", self.voice_status(), cx, super::Sub::Voices)], &t))
+            .child(card([self.leads("Voice Library", self.voice_status(), cx, super::Sub::Voices), self.speakers_row(cx)], &t))
             .child(heading("TTS Highlighting", &t))
             .child(card([
                 self.choice("Granularity", &s.tts_highlight_granularity, options([("word", "Word"), ("sentence", "Sentence")]), cx, |s, v| s.tts_highlight_granularity = v),

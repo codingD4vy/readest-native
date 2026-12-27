@@ -37,10 +37,12 @@ const MEDIA: [(&str, &str, &str); 4] = [
     ("note", "Annotations", "Highlights and notes"),
     ("font", "Fonts", "Custom font files"),
 ];
-const ACCOUNT: [(&str, &str, &str); 7] = [
+const ACCOUNT: [(&str, &str, &str); 9] = [
     ("dictionary", "Dictionaries", "Imported dictionary bundles and settings"),
     ("texture", "Backgrounds", "Custom background textures"),
     ("opds_catalog", "OPDS catalogs", "Saved catalog URLs and (encrypted) credentials"),
+    ("custom_translator", "Translators", "AI services, custom translators, prompts, and (encrypted) API keys"),
+    ("custom_tts", "TTS Services", "Custom text-to-speech services and (encrypted) API keys"),
     ("vocabulary", "Vocabulary", "Looked-up words, their sentences, and Learning / Mastered marks"),
     ("settings", "App settings", "Theme, highlight colours, and integrations (KOSync, Readwise)"),
     ("stats", "Reading statistics", "Reading time and pages read, synced across your devices and KOReader."),

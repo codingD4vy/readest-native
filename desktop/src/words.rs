@@ -52,6 +52,11 @@ pub fn label(text: &'static str) -> &'static str {
     WORDS.get().and_then(|w| w.plain(text)).unwrap_or(text)
 }
 
+/// The same for one that may be the reader's own.
+pub fn label_of(text: SharedString) -> SharedString {
+    WORDS.get().and_then(|w| w.plain(&text)).map_or(text, SharedString::from)
+}
+
 /// The reader's language: the one chosen, or their system's.
 fn own() -> String {
     CHOSEN.with_borrow(Clone::clone).filter(|c| !c.is_empty()).unwrap_or_else(|| ["LC_ALL", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|v| v.len() > 1)).unwrap_or_default())

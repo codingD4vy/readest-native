@@ -52,7 +52,7 @@ pub fn keep_in(folder: PathBuf) {
     lock(&KNOWN).folder.get_or_insert(folder);
 }
 
-/// Takes in what these texts say in a language.
+/// Takes in what these texts say in a language, by `Settings::translated_in`.
 pub fn learn(lang: &str, pairs: Vec<(String, String)>) {
     let mut known = lock(&KNOWN);
     let lines: String = pairs.iter().filter_map(|p| Some(serde_json::to_string(p).ok()? + "\n")).collect();
@@ -104,7 +104,7 @@ pub fn insert(doc: &mut HtmlDocument, s: &Settings) {
     let lang = s.translation_target_lang.as_str();
     let found: Vec<(NodeId, String, Option<String>)> = {
         let (dom, mut known) = (Dom(doc), lock(&KNOWN));
-        let known = known.of(lang);
+        let known = known.of(&s.translated_in());
         sources(dom).into_iter().map(|n| (n, text(dom, n))).filter(|(_, t)| !t.is_empty()).map(|(n, t)| {
             let said = known.get(&t).cloned();
             (n, t, said)

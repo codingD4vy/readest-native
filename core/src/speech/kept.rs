@@ -20,7 +20,8 @@ pub fn kept(say: Say, root: PathBuf, book: &str, most: u64) -> Say {
     let new = AtomicU64::new(LOOK);
     Arc::new(move |text, lang, voice| {
         let mut key = Md5::new();
-        for part in ["1", lang, voice, text] {
+        let scope = super::served::scope(voice);
+        for part in ["1", lang, voice, text, &scope].into_iter().take(if scope.is_empty() { 4 } else { 5 }) {
             key.update(part);
             key.update([0]);
         }

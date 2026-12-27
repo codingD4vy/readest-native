@@ -41,6 +41,7 @@ They are Readest's.
 | Read Aloud: start or stop, pause | T, Space |
 | Read Aloud: next or previous sentence, paragraph | Ctrl+] or Ctrl+[, with Shift for paragraphs |
 | Read Aloud from the selection | Ctrl+R |
+| Find in the book as in Vim, then go on or back; pull the selection's end | /, then N or Shift+N; H J K L, W B E, 0 $ ( ) { }, O |
 | Text size, or a PDF's zoom | Ctrl and +, −, 0 |
 | Settings | Shift+F or Ctrl+, |
 | Full screen, close the book, quit | F11, Ctrl+W, Ctrl+Q |
@@ -59,11 +60,11 @@ Sign in from the menu at the top right: with a code in the browser (the way Read
 
 ## Read Aloud
 
-The voices are Readest's online ones, asked for through its own server, so they need a sign-in and a connection. On Android the voices of the phone are there, too, and need neither.
+The voices are Readest's online ones, asked for through its own server, so they need a sign-in and a connection. On Android the voices of the phone are there, too, and need neither. With Readest's paid features, voices of your own services can read, too: OpenAI's and what speaks like it (such as Kokoro on your own computer), ElevenLabs, Fish Audio and MiMo.
 
 ## Translation
 
-The button in a book's header puts a translation under each paragraph, or in its place. It is DeepL's, asked for through Readest's own server, so it needs a sign-in. What was translated is kept in the library's folder (`Cache/translations`) and is not asked for again. Its font, size, color and strength are in Settings, Language, and Read Aloud can read the book, the translation or both.
+The button in a book's header puts a translation under each paragraph, or in its place. It is DeepL's, asked for through Readest's own server, so it needs a sign-in. What was translated is kept in the library's folder (`Cache/translations`) and is not asked for again. Its font, size, color and strength are in Settings, Language, and Read Aloud can read the book, the translation or both. Where Readest has its paid features, your own services can do it instead: DeepL with your own key, or any AI that speaks as OpenAI's does, one on your own computer, too, with prompts of your own. They are asked straight from the device, they sync as in Readest, and an AI can explain words in the Context Dictionary as well.
 
 Simplified Chinese can be read as traditional and the other way around, with OpenCC's dictionaries. That setting is there for who has a system or a book in Chinese, Japanese or Korean.
 
@@ -99,7 +100,8 @@ Settings, Mods has what Readest doesn't: all of it is off until you turn it on, 
 
 - Interface Size: menus, dialogs, the sidebar and the library from 70 to 160 %. The text of books keeps its size.
 - Features: turn off what you don't use, from Read Aloud to Statistics; its buttons, menu lines, shortcuts and settings go away, and without page thumbnails none are drawn. The sidebar can stay away from books that have no contents. “Invert Image In Dark Mode” can be put beside “Apply Theme Colors”, in the open book's menu.
-- Contents: the list in the sidebar as Chrome's or Firefox's beside a PDF, by their own stylesheets, with lines for each level and between entries, and its text from 70 to 160 %.
+- Contents: the list in the sidebar as Chrome's or Firefox's beside a PDF, by their own stylesheets, or as the look itself has such lists: Apple's with Liquid Glass (on a phone a solid sheet, with its buttons and tabs of glass over it), Google's segmented list with Material 3 Expressive; with lines for each level and between entries, and its text from 70 to 160 %.
+- Compact Bottom Bar: on a phone the bar under the page is lower, and with Liquid Glass or Material no wider than its buttons.
 - Clean Read Aloud: page numbers, the headers and footers that come again on each page, the small numbers of notes, those in brackets like [12] and the footnotes aren't read, each as you choose, and a sentence that goes over to the next page is read whole. A PDF doesn't say what is what: it is told by where a line stands, how large it is, and what the four pages before and after have in the same place. In EPUBs it goes by what the book says of its parts, and finds the page numbers and headers that were left between paragraphs.
 - Read Aloud's player as the book's cover: it floats in the page's corner and goes to its place in the bar when that comes, with a ring around it for the chapter. It can float in the middle of the left or right edge instead, tucked behind it where the margin is narrow. Tap it for the whole player, pull it left or right for a sentence, keep it there for a paragraph, hold it (or use the right button) for the button that ends it, or swipe up to that. The player can have such a button, too.
 - Zoom Toward the Center: two fingers, or Ctrl and the wheel, keep the middle of the window where it is, and not what is under them.
@@ -117,7 +119,7 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 - Word Lens
 - Web novels whose pages only a script fills, or that need a sign-in
 - Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
-- Voices without a connection on computers, Vim's keys to find something on a page
+- Voices without a connection on computers
 - Tables wider than the page are cut off. In a vertical book a chapter that is meant to go across goes down like the others.
 
 ## For developers

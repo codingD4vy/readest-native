@@ -767,7 +767,11 @@ settings! {
     ui_language: String = String::new(),
     // Books beside their translation
     translation_enabled: bool = false,
+    /// `deepl`, or `custom:` and the id of a service of the reader's own.
     translation_provider: String = "deepl".into(),
+    translation_prompt_id: String = "default".into(),
+    /// The same for the popup, which is another's in Readest, too.
+    translate_provider: String = "deepl".into(),
     /// Empty for the reader's own language, `book` for the book's. Readest calls it as it does that of the popup, in another group.
     translation_target_lang: String = String::new(),
     show_translate_source: bool = true,
@@ -829,6 +833,9 @@ settings! {
     kosync: crate::kosync::Kosync = Default::default(),
     readwise: crate::readwise::Readwise = Default::default(),
     opds_catalogs: Vec<crate::opds::Catalog> = Vec::new(),
+    custom_translators: Vec<crate::services::Service> = Vec::new(),
+    translation_prompts: Vec<crate::services::Prompt> = Vec::new(),
+    custom_tts_services: Vec<crate::speech::served::Service> = Vec::new(),
     /// `grid` or `list`.
     opds_view_mode: String = "grid".into(),
     dictionary_settings: Dictionaries = Dictionaries::default(),
@@ -897,7 +904,7 @@ const VIEW: &[&str] = &[
     "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
     "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
     "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC", "showTOCThumbnails", "noteExportConfig",
-    "translationProvider", "translationTargetLang", "showTranslateSource", "ttsReadAloudText", "translationFont", "translationFontStyle", "translationFontSize", "translationColor", "translationOpacity", "hideEmbeddedTranslation",
+    "translationProvider", "translationPromptId", "translationTargetLang", "showTranslateSource", "ttsReadAloudText", "translationFont", "translationFontStyle", "translationFontSize", "translationColor", "translationOpacity", "hideEmbeddedTranslation",
     "convertChineseVariant", "replaceQuotationMarks",
 ];
 

@@ -26,7 +26,7 @@ const fn action(id: &'static str, keys: &'static [&'static str], label: &'static
 const SECTIONS: [&str; 7] = ["General", "Navigation", "Text to Speech", "Selection", "Zoom", "Window", "Notes"];
 
 /// In the order they are asked: the first that has something to do does it.
-pub const ACTIONS: [Action; 58] = [
+pub const ACTIONS: [Action; 62] = [
     action("onSwitchSideBar", &["ctrl+Tab", "alt+Tab"], "Switch Sidebar Tab", "General"),
     action("onToggleSideBar", &["s"], "Toggle Sidebar", "General"),
     action("onOpenTableOfContents", &[], "Toggle Table of Contents", "General"),
@@ -60,6 +60,10 @@ pub const ACTIONS: [Action; 58] = [
     action("onReadAloudSelection", &["ctrl+r"], "Read Aloud Selection", "Selection"),
     action("onProofreadSelection", &["ctrl+p", "alt+p"], "Proofread Selection", "Selection"),
     action("onAdjustTextSelection", &["shift+ArrowLeft", "shift+ArrowRight", "ctrl+shift+ArrowLeft", "ctrl+shift+ArrowRight"], "Adjust Text Selection", "Selection"),
+    action("onVimFind", &["/"], "Find on Page", "Selection"),
+    action("onVimNextMatch", &["n"], "Next Match", "Selection"),
+    action("onVimPrevMatch", &["shift+n"], "Previous Match", "Selection"),
+    action("onVimExtendSelection", &["h", "l", "w", "b", "e", "j", "k", "0", "shift+$", "shift+(", "shift+)", "shift+{", "shift+}", "o"], "Extend Selection", "Selection"),
     action("onOpenFontLayoutSettings", &["shift+f", "ctrl+,"], "Open Settings", "General"),
     action("onOpenCommandPalette", &["ctrl+shift+p", "cmd+shift+p"], "Open Command Palette", "General"),
     action("onOpenShortcutsHelp", &["shift+?"], "Show Keyboard Shortcuts", "General"),
@@ -195,7 +199,10 @@ fn keys_of(a: &Action, chosen: &Chosen) -> Vec<String> {
 /// What a pressed key is for, in the order to ask.
 pub fn found(pressed: &str, chosen: &Chosen) -> Vec<&'static str> {
     let pressed = plain(pressed);
-    ACTIONS.iter().filter(|a| !hides_action(a.id) && keys_of(a, chosen).iter().any(|k| plain(k) == pressed)).map(|a| a.id).collect()
+    let mut all: Vec<_> = ACTIONS.iter().filter(|a| !hides_action(a.id) && keys_of(a, chosen).iter().any(|k| plain(k) == pressed)).map(|a| a.id).collect();
+    // Vim's have something to do only while it finds, and then the others wait.
+    all.sort_by_key(|id| !id.starts_with("onVim"));
+    all
 }
 
 /// Others that have this key, too.

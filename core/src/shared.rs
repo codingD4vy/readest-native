@@ -16,13 +16,16 @@ use std::{collections::BTreeMap, path::{Path, PathBuf}};
 pub const FONT: &str = "font";
 const DICTIONARY: &str = "dictionary";
 const CATALOG: &str = "opds_catalog";
+pub const AI: &str = "custom_translator";
+pub const PROMPTS: &str = "translation_prompt";
+pub const SPEECH: &str = "custom_tts";
 const RULES: &str = "globalViewSettings.proofreadRules";
 /// What the row of settings has besides themes, by Readest's names: its SETTINGS_WHITELIST, as far as this app has it.
-pub(crate) const SHARED: [&str; 17] = [
+pub(crate) const SHARED: [&str; 18] = [
     RULES, "globalViewSettings.userStylesheet", "globalReadSettings.customHighlightColors", "globalReadSettings.userHighlightColors",
     "globalReadSettings.defaultHighlightLabels", "globalReadSettings.customTtsHighlightColors",
     "dictionarySettings.providerOrder", "dictionarySettings.providerEnabled", "dictionarySettings.webSearches", "dictionarySettings.fontScale",
-    "dictionarySettings.contextPromptId", "dictionarySettings.contextSystemPrompt", "dictionarySettings.contextMaxOutputTokens", "dictionarySettings.saveLookupsToVocabulary",
+    "dictionarySettings.contextTranslatorId", "dictionarySettings.contextPromptId", "dictionarySettings.contextSystemPrompt", "dictionarySettings.contextMaxOutputTokens", "dictionarySettings.saveLookupsToVocabulary",
     "kosync.serverUrl", "kosync.allowSelfSignedCert", "readwise.baseUrl",
 ];
 /// These are encrypted with the reader's passphrase, and only go if that is asked for.
@@ -39,13 +42,22 @@ struct Kind {
     folder: Option<&'static str>,
 }
 
-const KINDS: [Kind; 4] = [
+const KINDS: [Kind; 7] = [
     Kind { name: FONT, list: "customFonts", fields: &["name", "family", "style", "weight", "variable", "byteSize", "downloadedAt"], secret: &[], folder: Some("Fonts") },
     Kind { name: "texture", list: "customTextures", fields: &["name", "byteSize", "downloadedAt"], secret: &[], folder: Some("Images") },
     Kind { name: DICTIONARY, list: "customDictionaries", fields: &["name", "kind", "lang", "addedAt", "unsupported", "unsupportedReason"], secret: &[], folder: Some("Dictionaries") },
     Kind {
         name: CATALOG, list: "opdsCatalogs", secret: &["username", "password"], folder: None,
         fields: &["name", "url", "description", "icon", "customHeaders", "autoDownload", "showNew", "redownloadUpdated", "disabled", "allowSelfSignedCert", "addedAt", "sortOrder"],
+    },
+    Kind {
+        name: AI, list: "customTranslators", secret: &["apiKey"], folder: None,
+        fields: &["type", "name", "baseUrl", "model", "temperature", "thinking", "disabled", "addedAt", "updatedAt"],
+    },
+    Kind { name: PROMPTS, list: "translationPrompts", secret: &[], folder: None, fields: &["name", "systemPrompt", "addedAt", "updatedAt"] },
+    Kind {
+        name: SPEECH, list: "customTtsServices", secret: &["apiKey"], folder: None,
+        fields: &["name", "baseUrl", "model", "instructions", "responseFormat", "voices", "disabled", "addedAt", "updatedAt"],
     },
 ];
 
@@ -54,7 +66,7 @@ pub fn kinds(settings: &Settings) -> Vec<&'static str> {
     [SHELF, SETTINGS].into_iter().chain(KINDS.iter().map(|k| k.name)).filter(|k| settings.syncs(k)).collect()
 }
 
-fn md5(text: &str) -> String {
+pub(crate) fn md5(text: &str) -> String {
     Md5::digest(text).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -148,6 +160,7 @@ impl Settings {
             "credentials" => is_on(category, false),
             // A dictionary's place among the others is in the settings.
             SHELF | "settings" => is_on("settings", true) || is_on(DICTIONARY, true),
+            PROMPTS => is_on(AI, true),
             _ => is_on(category, true),
         }
     }
@@ -188,6 +201,7 @@ impl Settings {
                     let there = known.and_then(|r| r.get(field));
                     match &item[field] {
                         Value::Null if field == "downloadedAt" && known.is_none() => new.push((field, now().into())),
+                        Value::Null if there.is_some_and(Value::is_number) => new.push((field, Value::Null)),
                         Value::Null => if there.and_then(Value::as_str).is_some_and(|s| !s.is_empty()) { new.push((field, "".into())) },
                         value => if there != Some(value) { new.push((field, value.clone())) },
                     }
@@ -265,8 +279,11 @@ impl Settings {
                 None => json!({ "id": row.replica_id, "contentId": row.replica_id }),
             };
             for &field in kind.fields {
-                if let Some(value) = row.get(field).filter(|v| !v.is_null()) {
-                    item[field] = value.clone();
+                match row.get(field) {
+                    // Cleared elsewhere.
+                    Some(Value::Null) if kind.secret == ["apiKey"] => _ = item.as_object_mut().map(|i| i.remove(field)),
+                    Some(value) if !value.is_null() => item[field] = value.clone(),
+                    _ => {}
                 }
             }
             if text(&item, "name").is_empty() || kind.name == CATALOG && text(&item, "url").is_empty() {
@@ -300,6 +317,9 @@ impl Settings {
                 (None, None) => number(b, "addedAt").unwrap_or(0.).total_cmp(&number(a, "addedAt").unwrap_or(0.)),
                 (a, b) => a.unwrap_or(-1.).total_cmp(&b.unwrap_or(-1.)),
             });
+        }
+        if [AI, PROMPTS, SPEECH].contains(&kind.name) {
+            items.sort_by_key(|i| i["addedAt"].as_u64());
         }
         if kind.name == DICTIONARY {
             // An order from elsewhere may lack some that are here: they go before those that come with the app.
@@ -338,6 +358,10 @@ impl Library {
             let Some(items) = all.get_mut(kind.list).and_then(Value::as_array_mut) else { continue };
             for (k, item) in items.iter_mut().enumerate().filter(|(_, i)| text(i, "contentId").is_empty()) {
                 let Some(folder) = kind.folder else {
+                    if kind.name != CATALOG {
+                        item["contentId"] = item["id"].clone();
+                        continue;
+                    }
                     item["contentId"] = catalog_id(text(item, "url")).into();
                     if item["addedAt"].is_null() {
                         item["addedAt"] = (now() - k as u64).into();

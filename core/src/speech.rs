@@ -3,6 +3,7 @@
 
 pub mod kept;
 pub mod player;
+pub mod served;
 pub mod skips;
 mod sound;
 mod spoken;
@@ -48,9 +49,16 @@ pub struct Voice {
     pub female: Option<bool>,
     /// The engine of the phone that has it, one of `ENGINES`, and its name there. None is one of Readest's online ones.
     pub own: Option<(&'static (&'static str, &'static str), &'static str)>,
+    /// `own` is a service that the reader set up, by its id and name.
+    pub served: bool,
 }
 
 impl Voice {
+    /// Whether the phone itself has it.
+    pub fn is_phones(&self) -> bool {
+        self.own.is_some() && !self.served
+    }
+
     /// Its first name, and what else it is: `Multilingual`, `Expressive`.
     pub fn name(&self) -> (&'static str, Option<&'static str>) {
         if let Some((_, name)) = self.own {
@@ -66,7 +74,7 @@ pub static VOICES: LazyLock<Vec<Voice>> = LazyLock::new(|| {
     include_str!("../data/voices.txt").lines().filter_map(|l| {
         let mut words = l.splitn(4, ' ');
         let (id, lang, female) = (words.next()?, words.next()?, words.next()?);
-        Some(Voice { id, lang, language: words.next()?, female: match female { "female" => Some(true), "male" => Some(false), _ => None }, own: None })
+        Some(Voice { id, lang, language: words.next()?, female: match female { "female" => Some(true), "male" => Some(false), _ => None }, own: None, served: false })
     }).collect()
 });
 
@@ -100,14 +108,14 @@ pub fn set_own(told: String) {
         let engine = ENGINES.iter().find(|e| id.split('_').next() == Some(e.0));
         let name = engine.map_or(id.to_owned(), |e| id.replacen(&format!("{}_", e.0), "", 1).replacen(&format!("{lang}-"), "", 1).replacen("Neural", "", 1).trim().to_owned());
         let name = keep(name.replacen("NOT_SET", "Default", 1));
-        Some(Voice { id: keep(id.into()), lang: keep(lang), language: keep(language.into()), female: None, own: Some((engine.unwrap_or(&ENGINES[0]), name)) })
+        Some(Voice { id: keep(id.into()), lang: keep(lang), language: keep(language.into()), female: None, own: Some((engine.unwrap_or(&ENGINES[0]), name)), served: false })
     }).collect();
     *own = (told, voices.leak());
 }
 
-/// Every voice there is: Readest's online ones, then the phone's own.
+/// Every voice there is: those of the reader's services, Readest's online ones, then the phone's own.
 pub fn all() -> impl Iterator<Item = &'static Voice> {
-    VOICES.iter().chain(OWN.read().unwrap_or_else(|e| e.into_inner()).1)
+    served::all().iter().chain(VOICES.iter()).chain(OWN.read().unwrap_or_else(|e| e.into_inner()).1)
 }
 
 pub fn find(id: &str) -> Option<&'static Voice> {
@@ -127,22 +135,25 @@ fn english() -> &'static str {
     &LOCALE
 }
 
-/// The voices for a language, in Readest's order: the online ones first, then each engine's; of those the book's region, then the large ones.
+/// The voices for a language, in Readest's order: those of the reader's services, the online ones first, then each engine's; of those the book's region, then the large ones.
 pub fn voices(lang: &str) -> Vec<&'static Voice> {
     let lang = if lang == "en" { english() } else { lang };
     let region = |v: &Voice| {
         let region = v.lang.split('-').nth(1).unwrap_or("");
         ["CN", "TW", "HK", "US", "GB"].iter().position(|r| *r == region).unwrap_or(9)
     };
-    let mut out: Vec<_> = all().filter(|v| base(v.lang) == base(lang)).collect();
-    out.sort_by_key(|v| (v.own.map(|o| (o.0.0 != "default", o.0.0)), !(lang.contains('-') && v.lang == lang), region(v), v.name().0));
+    // A service's are in its own order.
+    let (mut out, mut rest): (Vec<_>, Vec<_>) = all().filter(|v| base(v.lang) == base(lang) || v.lang == served::ANY).partition(|v| v.served);
+    rest.sort_by_key(|v| (v.own.map(|o| (o.0.0 != "default", o.0.0)), !(lang.contains('-') && v.lang == lang), region(v), v.name().0));
+    out.append(&mut rest);
     out
 }
 
 /// The voice for a language: the one chosen for it, or the first there is. While the `online` ones don't answer, only the phone's own are.
 pub fn voice_for(lang: &str, chosen: Option<&str>, online: bool) -> &'static str {
-    let here = |v: &&Voice| online || v.own.is_some();
-    chosen.and_then(find).filter(here).map(|v| v.id).unwrap_or_else(|| match voices(lang).into_iter().find(here).map(|v| v.id) {
+    let here = |v: &&Voice| online || v.is_phones();
+    // One of a service is only used if it is chosen.
+    chosen.and_then(find).filter(here).map(|v| v.id).unwrap_or_else(|| match voices(lang).into_iter().filter(|v| !v.served).find(here).map(|v| v.id) {
         // A child's.
         None | Some("en-US-AnaNeural") => "en-US-AriaNeural",
         Some(id) => id,
@@ -193,11 +204,15 @@ fn words_in(text: &str, words: &[Word]) -> Vec<Option<Range<usize>>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// One at a time: which voices there are is the same for all.
+    pub static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn voices_are_readests() {
+        let _alone = crate::library::lock(&ALONE);
         assert!(VOICES.len() > 300);
         assert_eq!(voice_for("en-US", None, true), "en-US-AriaNeural");
         assert_eq!(voices("en-GB")[0].lang, "en-GB");
@@ -209,6 +224,7 @@ mod tests {
 
     #[test]
     fn a_phone_has_voices_too() {
+        let _alone = crate::library::lock(&ALONE);
         set_own("en-gb-x-rjs-local\ten-GB\tEnglish (United Kingdom)\nen-US\ten-US\tEnglish (United States)\ngoogle_en-US-NovaNeural\ten_US\tEnglish (United States)\ncmn_a\tcmn-CN\tChinese (China)\n".into());
         let own = |lang| voices(lang).into_iter().filter_map(|v| Some((v.own?.0.1, v.name().0))).collect::<Vec<_>>();
         assert_eq!(own("en-GB"), [("System TTS", "en-gb-x-rjs-local"), ("System TTS", "en-US"), ("Google TTS", "Nova")]);

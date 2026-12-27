@@ -221,12 +221,16 @@ impl Readest {
         let (t, all) = (self.theme, &self.settings.dictionary_settings);
         let own = self.settings.custom_dictionaries.clone();
         let there = |id: &String| all.is_on(id) && !id.starts_with("web:") && (id.starts_with("builtin:") || own.iter().any(|d| d.id == *id && d.deleted_at.is_none() && !d.unsupported && !d.unavailable));
-        let known = |id: &String| !id.starts_with("builtin:") || [dictionary::WIKTIONARY, dictionary::WIKIPEDIA].contains(&&**id) || **id == *CONTEXT && self.account.is_some();
+        let known = |id: &String| !id.starts_with("builtin:") || [dictionary::WIKTIONARY, dictionary::WIKIPEDIA].contains(&&**id) || **id == *CONTEXT && !self.ais().is_empty();
         let asked: Vec<String> = match only {
             Some(only) => vec![only.to_owned()],
             None => all.provider_order.iter().filter(|id| there(id) && known(id)).cloned().collect(),
         };
-        let prompt = all.context_system_prompt.clone().filter(|_| all.context_prompt_id.as_deref() == Some("custom"));
+        let prompt = match all.context_prompt_id.as_deref() {
+            Some("custom") => all.context_system_prompt.clone(),
+            id => self.settings.translation_prompts.iter().find(|p| Some(&*p.id) == id).map(|p| p.system_prompt.clone()),
+        };
+        let ai = self.dictionary_ai().and_then(|id| self.settings.ais().find(|s| s.id == *id).cloned());
         let most = all.context_max_output_tokens;
         let free = WORDS.0.min(self.reader.as_ref().map_or(WORDS.0, |r| r.style.width - 2. * ROOM));
         let (place, wide) = match self.over() {
@@ -243,7 +247,7 @@ impl Readest {
         for id in asked.clone() {
             let (own, root, opened, look, sender) = (own.clone(), root.clone(), self.dictionaries.clone(), look.clone(), sender.clone());
             let (word, lang) = (words.last().cloned().unwrap_or_default(), lang.clone());
-            let (cloud, passage, prompt) = (self.sync.cloud.clone(), passage.clone(), prompt.clone());
+            let (cloud, passage, prompt, ai) = (self.sync.cloud.clone(), passage.clone(), prompt.clone(), ai.clone());
             std::thread::spawn(move || {
                 let shown = |entry: dictionary::Entry| {
                     let sheet = entry.sheet(&look, &fonts::of(&readest_core::library::Settings::default()));
@@ -252,7 +256,7 @@ impl Readest {
                 let find = || -> Result<Option<Shown>, String> {
                     if id == CONTEXT {
                         // What goes wrong is said there: it is asked for, and has its price.
-                        let entry = context::explain(&cloud, &passage, prompt.as_deref(), most).unwrap_or_else(|e| dictionary::Entry::says(&format!("Context Dictionary failed: {e}")));
+                        let entry = context::explain(&cloud, ai.as_ref(), &passage, prompt.as_deref(), most).unwrap_or_else(|e| dictionary::Entry::says(&format!("Context Dictionary failed: {e}")));
                         return Ok(Some(shown(entry)));
                     }
                     let it = opened_as(&opened, &id, &own, &root)?;
@@ -356,7 +360,7 @@ impl Readest {
         let say = crate::device::with_own_voices(Arc::new(move |text, lang, voice| cloud.say(text, lang, voice)));
         let say: speech::Say = Arc::new(move |text, lang, voice| {
             say(text, lang, voice).or_else(|e| match speech::voice_for(lang, None, false) {
-                own if speech::find(own).is_some_and(|v| v.own.is_some()) => say(text, lang, own),
+                own if speech::find(own).is_some_and(|v| v.is_phones()) => say(text, lang, own),
                 _ => Err(e),
             })
         });
@@ -411,23 +415,40 @@ impl Readest {
         })).into_any_element())
     }
 
+    /// Who translates, by the setting that says which service does; and what to say where that fails.
+    fn translating(&self, provider: &str) -> impl Fn(&[String], &str, &str) -> Result<Vec<String>, String> + Send + 'static {
+        use readest_core::{cloud::Error, services::About};
+        let (cloud, own, prompt) = (self.sync.cloud.clone(), self.own_translator(provider), self.settings.prompt().to_owned());
+        let about = self.reader.as_ref().map(|r| About { title: r.book.title.clone(), author: r.book.author.clone() }).unwrap_or_default();
+        move |texts, from, to| {
+            let said = match &own {
+                Some(own) => own.translate(texts, from, to, &prompt, &about).map_err(Error::Other),
+                None => cloud.translate(texts, from, to),
+            };
+            said.map_err(|e| match e {
+                Error::SignedOut => "Unable to fetch the translation. Please log in first and try again.".to_owned(),
+                e => format!("Unable to fetch the translation. Try again later.\n{e}"),
+            })
+        }
+    }
+
     /// Has paragraphs of the open book translated, which its thread then puts under them.
     pub fn translate_page(&mut self, texts: Vec<String>, cx: &mut Context<Self>) {
         let Some(r) = &self.reader else { return };
-        let (cloud, asks, to) = (self.sync.cloud.clone(), r.asks.clone(), r.style.settings.translation_target_lang.clone());
+        let s = &r.style.settings;
+        let (translate, asks, to, kept) = (self.translating(&s.translation_provider), r.asks.clone(), s.translation_target_lang.clone(), s.translated_in());
         self.hint("Translating...", cx);
         let work = cx.background_spawn(async move {
-            use readest_core::{bilingual, cloud::Error, reader::Ask};
+            use readest_core::{bilingual, reader::Ask};
             // More would be too much for the server at once.
             let mut trouble = None;
             for some in texts.chunks(20) {
                 let asked: Vec<String> = some.iter().map(|t| translate::given(t).to_owned()).collect();
-                let said = if trouble.is_none() { cloud.translate(&asked, "AUTO", &to) } else { Err(Error::Other(String::new())) };
+                let said = if trouble.is_none() { translate(&asked, "AUTO", &to) } else { Err(String::new()) };
                 let done = said.is_ok();
                 match said {
-                    Ok(said) => bilingual::learn(&to, some.iter().cloned().zip(said.iter().map(|t| translate::polished(t, &to))).collect()),
-                    Err(Error::SignedOut) => trouble = Some("Unable to fetch the translation. Please log in first and try again.".to_owned()),
-                    Err(e) => drop(trouble.get_or_insert_with(|| format!("Unable to fetch the translation. Try again later.\n{e}"))),
+                    Ok(said) => bilingual::learn(&kept, some.iter().cloned().zip(said.iter().map(|t| translate::polished(t, &to))).collect()),
+                    Err(e) => drop(trouble.get_or_insert(e)),
                 }
                 let _ = asks.send(Ask::Translated(some.to_vec(), done));
             }
@@ -447,16 +468,12 @@ impl Readest {
     }
 
     fn translate(&mut self, text: String, at: Vec<Rect>, cx: &mut Context<Self>) {
-        let (cloud, from, to) = (self.sync.cloud.clone(), self.settings.translate_source_lang.clone(), self.settings.translate_target_lang.clone());
+        let (translate, from, to) = (self.translating(&self.settings.translate_provider), self.settings.translate_source_lang.clone(), self.settings.translate_target_lang.clone());
         let to = if to.is_empty() { crate::words::own_lang() } else { to };
         // As Readest: on one line.
         let asked = text.replace('\n', "").trim().to_owned();
         let work = cx.background_spawn(async move {
-            use readest_core::cloud::Error;
-            cloud.translate(&[asked], &from, &to).map(|mut t| t.pop().unwrap_or_default()).map_err(|e| match e {
-                Error::SignedOut => "Unable to fetch the translation. Please log in first and try again.".to_owned(),
-                e => format!("Unable to fetch the translation. Try again later.\n{e}"),
-            })
+            translate(&[asked], &from, &to).map(|mut t| t.pop().unwrap_or_default())
         });
         let task = cx.spawn(async move |this, cx| {
             let found = work.await;
@@ -651,13 +668,16 @@ impl Readest {
                 div().child(div().text_color(theme::hsla(0xdc2626)).child(said.to_owned())).when(!why.is_empty(), |el| el.child(div().mt_1().text_xs().text_color(t.faint(0.6)).child(why.to_owned())))
             }
         };
-        let by = matches!(it.found, Some(Ok(_))).then_some("Translated by DeepL.");
+        let all = self.translators();
+        let by = all.iter().find(|a| a.0 == self.settings.translate_provider).unwrap_or(&all[0]).clone();
+        let said = if matches!(it.found, Some(Ok(_))) { format!("Translated by {}.", by.1) } else { String::new() };
+        let service = self.choose_lang("translate-by", &by.0, all, cx, |this, by| this.set(|s| s.translate_provider = by));
         let popup = frame(&t).left(px(left)).w(px(wide)).min_h(px(TRANSLATION.1)).flex().flex_col().justify_between()
             .map(|el| if up { el.bottom(px(page.1 - it.at[0].y + 12.)) } else { el.top(px(top)) })
             .child(part("Original Text", from, div().child(crate::ui::said(it.text.clone())).into_any_element(), "original"))
             .child(div().mx_4().border_t_1().border_color(t.faint(0.2)))
             .child(part("Translated Text", into, found.into_any_element(), "translated"))
-            .child(div().h_10().px_4().flex().items_center().justify_between().text_xs().text_color(t.faint(0.6)).child(by.unwrap_or_default()).child(div().text_sm().text_color(t.text).child("DeepL")));
+            .child(div().h_10().px_4().flex().items_center().justify_between().text_xs().text_color(t.faint(0.6)).child(said).child(service.text_color(t.text)));
         let is = Rect { x: left, y: if up { it.at[0].y - 12. - TRANSLATION.1 } else { top }, width: wide, height: TRANSLATION.1 };
         Some(self.with_triangle(popup, up, middle, &is, false))
     }

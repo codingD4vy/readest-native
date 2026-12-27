@@ -40,7 +40,7 @@ impl Shelf {
 
 /// Under this name Readest keeps that it is liked.
 fn key(v: &Voice) -> String {
-    format!("{}:{}", if v.own.is_some() { "native-tts" } else { ONLINE.0 }, v.id)
+    format!("{}:{}", if v.served { "custom-tts" } else if v.is_phones() { "native-tts" } else { ONLINE.0 }, v.id)
 }
 
 fn engine(v: &Voice) -> (&'static str, &'static str) {
@@ -91,6 +91,7 @@ impl Readest {
         (self.voices.female, self.voices.engine, self.voices.tried) = (None, None, None);
         self.voices.filter.update(cx, |f, cx| f.set("", cx));
         crate::device::know_voices(cx);
+        self.know_served(true, cx);
     }
 
     /// Has a voice say something, or be silent again.
@@ -108,7 +109,7 @@ impl Readest {
             // With the page that is read.
             self.ask(Ask::Sample(voice.id.into()));
         } else {
-            let lang = if voice.name().1 == Some("Multilingual") { lang } else { voice.lang };
+            let lang = if voice.name().1 == Some("Multilingual") || voice.lang == speech::served::ANY { lang } else { voice.lang };
             self.play_sample(voice.id.into(), speech::sample(lang).into(), lang.into(), cx);
         }
     }

@@ -1,5 +1,5 @@
-//! What words mean where they stand, asked of Readest's own AI, which comes with an account. After Readest's
-//! contextDictionary.ts.
+//! What words mean where they stand, asked of Readest's own AI, which comes with an account, or of a service of the reader's own.
+//! After Readest's contextDictionary.ts.
 
 use super::{Entry, no_files};
 use crate::{
@@ -45,20 +45,23 @@ pub struct Passage {
     pub author: String,
 }
 
-/// Asks. `own` are the reader's instructions, in place of Readest's.
-pub fn explain(cloud: &Cloud, p: &Passage, own: Option<&str>, most: Option<u64>) -> Result<Entry> {
+/// Asks `ai`, or else Readest's. `own` are the reader's instructions, in place of Readest's.
+pub fn explain(cloud: &Cloud, ai: Option<&crate::services::Service>, p: &Passage, own: Option<&str>, most: Option<u64>) -> Result<Entry> {
     let own = own.map(str::trim).filter(|o| !o.is_empty());
     let system = [("sourceLang", if p.lang.is_empty() { "AUTO" } else { &p.lang }), ("targetLang", &p.into), ("bookTitle", &p.title), ("bookAuthor", &p.author)]
         .iter().fold(own.unwrap_or(PROMPT).to_owned(), |text, (name, value)| text.replace(&format!("{{{{{name}}}}}"), value));
     let asked = json!({ "selectedText": p.text, "before": p.before, "after": p.after, "bookTitle": p.title, "bookAuthor": p.author }).to_string();
-    let known = format!("{system}\n{asked}\n{most:?}");
-    let of = |html: String| Entry { html, source: "Readest Cloud".into(), files: no_files() };
+    let known = format!("{system}\n{asked}\n{most:?}\n{:?}", ai.map(|a| (&a.id, &a.model)));
+    let of = |html: String| Entry { html, source: ai.map_or("Readest Cloud", |a| &a.name).into(), files: no_files() };
     let kept = || KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(html) = kept().get_or_insert_default().get(&known) {
         return Ok(of(html.clone()));
     }
     // ponytail: the answer comes whole. Readest shows it as it is written: worth it if answers take long.
-    let reply = cloud.ask_ai("dictionary", &system, &asked, most).map_err(|e| e.to_string())?;
+    let reply = match ai {
+        Some(ai) => ai.chat(&system, &asked, most)?,
+        None => cloud.ask_ai("dictionary", &system, &asked, most).map_err(|e| e.to_string())?,
+    };
     let reply = reply.rsplit_once("</think>").map_or(reply.as_str(), |r| r.1).trim();
     let html = if own.is_some() {
         if reply.is_empty() {

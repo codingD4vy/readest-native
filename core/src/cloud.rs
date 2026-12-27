@@ -407,7 +407,11 @@ impl Cloud {
 
     /// A sentence said by one of Readest's online voices, through its own server: what its website
     /// asks, too. (Its apps ask Microsoft themselves, in the name of a browser; this one doesn't.)
+    /// A voice of the reader's own services speaks by itself.
     pub fn say(&self, text: &str, lang: &str, voice: &str) -> std::result::Result<Said, Trouble> {
+        if let Some(said) = crate::speech::served::say(text, voice) {
+            return said;
+        }
         let offline = || Trouble::Offline("Readest's voices can't be reached".into());
         let token = self.token().map_err(|e| match e {
             Error::SignedOut => Trouble::Stop("Please log in to use advanced TTS features".into()),

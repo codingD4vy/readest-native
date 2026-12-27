@@ -366,7 +366,7 @@ fn spoken(text: &str, voice: &str) -> Result<Said, Trouble> {
 
 /// Says it with the phone's voice where that is one of those, and as `online` does otherwise.
 pub fn with_own_voices(online: Say) -> Say {
-    Arc::new(move |text, lang, voice| if speech::find(voice).is_some_and(|v| v.own.is_some()) { spoken(text, voice) } else { online(text, lang, voice) })
+    Arc::new(move |text, lang, voice| if speech::find(voice).is_some_and(|v| v.is_phones()) { spoken(text, voice) } else { online(text, lang, voice) })
 }
 
 /// Asks where to save a file of this name. What is written there has to be `put` then.

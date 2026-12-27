@@ -68,6 +68,8 @@ impl Readest {
             ], &t))
             .child(ui::heading("Content Sources", &t))
             .child(ui::full_card([self.service("RiRssLine", "OPDS Catalogs", match s.opds_catalogs.len() { 0 => "No catalogs".into(), 1 => "1 catalog".into(), n => format!("{n} catalogs") }, Sub::Catalogs, cx)], &t))
+            .child(ui::heading("AI", &t))
+            .child(card([self.ais_row(super::AisFrom::Integrations, cx)], &t))
     }
 
     /// Opens the page of a service, with what is typed there.

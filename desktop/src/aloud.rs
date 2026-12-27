@@ -240,6 +240,7 @@ impl Readest {
         // Only one voice is heard.
         self.stop_playing();
         self.tell_others(cx, |o, _| if o.listens().is_some() { o.aloud(Aloud::Stop) });
+        self.know_served(false, cx);
         let (cloud, s) = (self.sync.cloud.clone(), &self.settings);
         let shows = self.shows();
         let mut say: speech::Say = Arc::new(move |text, lang, voice| cloud.say(text, lang, voice));

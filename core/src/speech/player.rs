@@ -361,7 +361,7 @@ fn work(shared: &Shared, say: &Say) {
         if s.turn != turn {
             continue;
         }
-        let own = |id| find(id).is_some_and(|v| v.own.is_some());
+        let own = |id| find(id).is_some_and(|v| v.is_phones());
         if matches!(clip, Err(Trouble::Stop(_) | Trouble::Offline(_))) && s.online && s.lengths.is_empty() && !own(voice) {
             // Nothing is heard of the online voices: the phone reads with its own, where it has one for this.
             s.online = false;

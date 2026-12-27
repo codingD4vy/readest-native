@@ -819,14 +819,15 @@ pub fn said(text: impl Into<SharedString>) -> gpui::StyledText {
 
 /// A title of this size with its letters a little closer, as Tailwind's `tracking-tight` has them. GPUI
 /// has no such spacing, so each letter is put where it belongs.
-pub fn tight(text: &'static str, size: f32) -> Div {
-    let text = crate::words::label(text);
+pub fn tight(text: impl Into<SharedString>, size: f32) -> Div {
+    let text = crate::words::label_of(text.into());
     let long = text.chars().count() as f32;
     let closer = px(size * 0.025);
+    let shown = said(text.clone());
     let letters = canvas(|_, _, _| (), move |b, _, window, _| {
         let style = window.text_style();
         let shape = |text: SharedString| window.text_system().shape_line(text.clone(), px(size), &[style.to_run(text.len())], None);
-        let (line, dots) = (shape(text.into()), shape("…".into()));
+        let (line, dots) = (shape(text), shape("…".into()));
         let foot = b.center().y + (line.ascent - line.descent) / 2.;
         // Cut where there is no room for all of it.
         let room = b.size.width - closer * long;
@@ -843,7 +844,7 @@ pub fn tight(text: &'static str, size: f32) -> Div {
             let _ = window.paint_glyph(point(b.origin.x + x, foot), font, id, px(size), style.color);
         }
     });
-    div().relative().flex_none().whitespace_nowrap().mr(-closer * long).text_size(px(size)).child(div().invisible().child(text)).child(letters.absolute().inset_0())
+    div().relative().flex_none().whitespace_nowrap().mr(-closer * long).text_size(px(size)).child(div().invisible().child(shown)).child(letters.absolute().inset_0())
 }
 
 /// A box to type in.

@@ -79,13 +79,21 @@ impl Readest {
         langs.sort_by_key(|l| l.1.to_lowercase());
         langs.dedup();
         langs.splice(0..0, [("".into(), "System Language".into()), ("book".into(), "Book Language".into())]);
-        let translation = [
+        let own = self.own_translator(&s.translation_provider);
+        let service = own.as_ref().map_or("deepl", |_| &s.translation_provider);
+        let mut translation = vec![
             self.toggle_noted(can || on, "Enable Translation", note, on, cx, |s, on| s.translation_enabled = on),
             self.toggle("Show Source Text", s.show_translate_source, cx, |s, on| s.show_translate_source = on),
             self.choice("TTS Text", &s.tts_read_aloud_text, options([("both", "Source and Translated"), ("translated", "Translated Only"), ("source", "Source Only")]), cx, |s, v| s.tts_read_aloud_text = v),
-            self.choice("Translation Service", "deepl", options([("deepl", "DeepL")]), cx, |s, v| s.translation_provider = v),
+            self.choice("Translation Service", service, self.translators(), cx, |s, v| s.translation_provider = v),
             self.choice("Translate To", &s.translation_target_lang, langs, cx, |s, v| s.translation_target_lang = v),
+            self.translators_row(cx),
         ];
+        if own.is_some_and(|s| s.kind == readest_core::services::OPENAI) {
+            let prompts = options([("default", "Default")]).into_iter().chain(s.translation_prompts.iter().map(|p| (p.id.clone().into(), p.name.clone().into()))).collect();
+            let now = s.translation_prompts.iter().find(|p| p.id == s.translation_prompt_id).map_or("default", |p| &p.id);
+            translation.insert(4, self.choice("Prompt", now, prompts, cx, |s, v| s.translation_prompt_id = v));
+        }
         let color = theme::read(&s.translation_color);
         let plain = color.is_some().then(|| {
             div().id("no translation color").role(Role::Button).aria_label("Default").h_6().px_2().flex().items_center().rounded_md().capsule().text_xs().font_weight(FontWeight::SEMIBOLD).cursor_pointer().lined(&t)
@@ -117,7 +125,7 @@ impl Readest {
             let (name, badge, dead) = match id.as_str() {
                 dictionary::WIKTIONARY => ("Wiktionary".to_owned(), "Built-in", false),
                 dictionary::WIKIPEDIA => ("Wikipedia".to_owned(), "Built-in", false),
-                dictionary::CONTEXT => ("Context Dictionary".to_owned(), "", self.account.is_none()),
+                dictionary::CONTEXT => ("Context Dictionary".to_owned(), "", self.ais().is_empty()),
                 web if web.starts_with("web:") => (s.dictionary_settings.web(web)?.0, "Web", false),
                 id => {
                     let it = s.custom_dictionaries.iter().find(|d| d.id == id && d.deleted_at.is_none())?;
@@ -166,7 +174,9 @@ impl Readest {
                     .child(add("Import Dictionary").on_click(cx.listener(|this, _, _, cx| this.choose_dictionaries(cx))))
                     .child(add("Add Web Search").on_click(cx.listener(|this, _, window, cx| this.name_dictionary(None, window, cx)))),
             )
-            .children(self.account.is_some().then(|| self.context_card(cx)))
+            .child(heading("AI", &t).mt_4())
+            .child(card([self.ais_row(super::AisFrom::Dictionaries, cx)], &t))
+            .children(self.dictionary_ai().map(|ai| self.context_card(&ai, cx)))
             .child(self.tips(&[
                 "StarDict bundles need .ifo, .idx, and .dict.dz files (.syn optional).",
                 "MDict bundles use .mdx files; companion .mdd and .css files are optional.",
@@ -177,8 +187,8 @@ impl Readest {
             ]).mt_4())
     }
 
-    /// How Readest's AI is to explain words.
-    fn context_card(&self, cx: &mut Context<Self>) -> Div {
+    /// How an AI is to explain words, and which.
+    fn context_card(&self, ai: &str, cx: &mut Context<Self>) -> Div {
         let (t, d) = (self.theme, &self.settings.dictionary_settings);
         let own = d.context_prompt_id.as_deref() == Some("custom");
         let words = |text: &'static str| div().px_4().text_size(px(ui::em(11.2))).line_height(px(ui::em(15.4))).text_color(t.faint(0.65)).child(text);
@@ -188,12 +198,24 @@ impl Readest {
                 .child(words("Variables: {{sourceLang}}, {{targetLang}}, {{bookTitle}}, {{bookAuthor}}"))
         });
         let most = d.context_max_output_tokens.unwrap_or(0).to_string();
+        let all = self.ais();
+        let which = all.iter().any(|a| a.0 != readest_core::services::CLOUD).then(|| self.choice("AI Service", ai, all, cx, |s, v| s.dictionary_settings.context_translator_id = Some(v)));
+        let prompts = &self.settings.translation_prompts;
+        let prompt = match prompts.iter().find(|p| d.context_prompt_id.as_ref() == Some(&p.id)) { _ if own => "custom", Some(p) => &p.id, None => "default" };
+        let mut ways = options([("default", "Default")]);
+        ways.extend(prompts.iter().map(|p| (p.id.clone().into(), p.name.clone().into())));
+        ways.push(("custom".into(), "Custom Instructions".into()));
+        let about = if ai == readest_core::services::CLOUD {
+            "Explains the selected text as it is used in the passage, in your translation target language, using Readest Cloud AI. Turn it on above to ask with every lookup, or add the Context Dictionary tool to the selection toolbar to ask only when you tap it."
+        } else {
+            "Explains the selected text as it is used in the passage, in your translation target language. Turn it on above to ask with every lookup, or add the Context Dictionary tool to the selection toolbar to ask only when you tap it."
+        };
         div().child(heading("Context Dictionary", &t))
-            .child(words("Explains the selected text as it is used in the passage, in your translation target language, using Readest Cloud AI. Turn it on above to ask with every lookup, or add the Context Dictionary tool to the selection toolbar to ask only when you tap it.").mb_2())
-            .child(card([
-                self.choice("Prompt", if own { "custom" } else { "default" }, options([("default", "Default"), ("custom", "Custom Instructions")]), cx, |s, v| s.dictionary_settings.context_prompt_id = Some(v)),
+            .child(words(about).mb_2())
+            .child(card(which.into_iter().chain([
+                self.choice("Prompt", prompt, ways, cx, |s, v| s.dictionary_settings.context_prompt_id = Some(v)),
                 self.choice("Maximum Output Tokens", &most, options([("0", "Provider Default"), ("256", "256"), ("512", "512"), ("1024", "1024")]), cx, |s, v| s.dictionary_settings.context_max_output_tokens = v.parse().ok().filter(|n| *n > 0)),
-            ], &t))
+            ]), &t))
             .children(field)
     }
 

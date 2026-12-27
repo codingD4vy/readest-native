@@ -308,6 +308,14 @@ fn shrink_pictures(doc: &mut HtmlDocument, scale: f32) {
 }
 
 #[test]
+fn vims_keys_go_by_words_and_sentences() {
+    let text = "One two, three. Four";
+    assert_eq!([0, 3, 4].map(|at| motion(text, at, 'w')), [Some(4), Some(4), Some(9)]);
+    assert_eq!((motion(text, 1, 'e'), motion(text, 3, 'e'), motion(text, 6, 'b'), motion(text, 4, 'b')), (Some(3), Some(7), Some(4), Some(0)));
+    assert_eq!((motion(text, 1, ')'), motion(text, 18, '('), motion(text, 16, '(')), (Some(16), Some(16), Some(0)));
+}
+
+#[test]
 fn a_picture_is_made_small_by_averages() {
     // Lines one pixel wide are half as strong at half the size, not gone.
     let lines: Vec<u8> = (0..4 * 4).flat_map(|i| if i % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] }).collect();
@@ -1134,6 +1142,50 @@ impl Section {
         }
     }
 
+    /// Where a key of Vim's visual mode goes from a place.
+    pub fn motion(&mut self, from: Place, key: char) -> Option<Place> {
+        let back = matches!(key, 'h' | 'b' | '(' | '{' | '0' | 'k');
+        match key {
+            // To the end of the paragraph, or its start; from there to that of the next.
+            '{' | '}' => {
+                let (a, b) = self.unit(self.step(from, back, false)?, By::Paragraphs);
+                Some(if back { a } else { b })
+            }
+            '0' | '$' | 'j' | 'k' => {
+                let tile = self.tile_of_place(from)?;
+                self.scroll_to(tile);
+                // The letter before is on the line, where one was selected up to here.
+                let before = self.step(from, true, false).filter(|p| p.node == from.node);
+                let (start, end) = before.map_or_else(|| self.letter(from), |p| Some((p, from)))?;
+                let r = self.doc.text_rects(start.node, start.offset, end.offset).into_iter().find(|r| r.width > 0.0)?;
+                let (x, y, high) = ((r.x + r.width) as f32, r.y as f32, r.height as f32);
+                match key {
+                    '0' => self.place_at(tile, 0.5, y + high / 2.0),
+                    '$' => self.place_at(tile, self.width - 0.5, y + high / 2.0),
+                    'j' => self.place_at(tile, x, y + high * 1.6).filter(|&p| p != from && self.in_order(from, p).0 == from).or_else(|| (tile + 1 < self.tiles()).then(|| self.place_at(tile + 1, x, 1.0))?),
+                    _ => self.place_at(tile, x, y - high * 0.6).filter(|&p| p != from && self.in_order(from, p).1 == from).or_else(|| self.place_at(tile.checked_sub(1)?, x, self.height - 1.0)),
+                }
+            }
+            _ => {
+                let texts: Vec<NodeId> = { let (a, _) = self.unit(from, By::Paragraphs); self.doc.get_node(a.node).and_then(|n| n.inline_root_ancestor()).map(|block| self.texts(block.id)).unwrap_or_else(|| vec![from.node]) };
+                // In the text of its paragraph, which may be in many pieces.
+                let (mut text, mut starts) = (String::new(), Vec::new());
+                for &n in &texts {
+                    starts.push((text.len(), n));
+                    text += self.text(n).unwrap_or_default();
+                }
+                let at = starts.iter().find(|s| s.1 == from.node)?.0 + from.offset;
+                let to = motion(&text, at, key).filter(|&to| text[to.min(at)..to.max(at)].chars().any(|c| !c.is_whitespace()) || key == 'h' || key == 'l');
+                match to {
+                    // The end of a piece is before the start of the next.
+                    Some(to) => starts.iter().rev().find(|s| s.0 < to || to == 0).map(|&(start, node)| Place { node, offset: to - start }),
+                    // On to the next paragraph.
+                    None => self.step(from, back, matches!(key, 'b' | 'e' | 'w' | '(' | ')')),
+                }
+            }
+        }
+    }
+
     /// What is at a point of a tile, for ink to be tied to: a letter, or a picture or table as one.
     pub fn content_at(&self, tile: usize, x: f32, y: f32) -> Option<(Place, Place)> {
         const WHOLE: [&str; 7] = ["img", "svg", "image", "video", "canvas", "math", "table"];
@@ -1245,6 +1297,19 @@ impl Section {
             })
             .filter(|(_, from, to)| from < to)
             .collect()
+    }
+}
+
+/// Where a key of Vim's visual mode goes from a place in a text, of those that need no lines or paragraphs.
+pub fn motion(text: &str, at: usize, key: char) -> Option<usize> {
+    match key {
+        'h' | 'b' => step(text, at, true, key == 'b'),
+        'l' | 'e' => step(text, at, false, key == 'e'),
+        // To the start of the next word.
+        'w' => text.unicode_word_indices().map(|w| w.0).find(|&start| start > at),
+        ')' => text.split_sentence_bound_indices().map(|(i, s)| i + s.len()).find(|&end| end > at),
+        '(' => text.split_sentence_bound_indices().map(|s| s.0).take_while(|&start| start < at).last(),
+        _ => None,
     }
 }
 

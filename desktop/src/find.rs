@@ -125,7 +125,7 @@ fn option(label: &'static str, on: bool, off: bool, t: &Theme) -> Stateful<Div> 
 
 impl Readest {
     /// How this book is searched: it is kept with it.
-    fn rules_of_book(&self) -> Rules {
+    pub fn rules_of_book(&self) -> Rules {
         let Some(r) = &self.reader else { return Rules::default() };
         let open = lock(&self.library).open_book(&r.book.hash).ok();
         let kept = open.and_then(|o| serde_json::from_value::<Rules>(o.config().rest.get("searchConfig")?.clone()).ok());

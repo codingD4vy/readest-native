@@ -1,7 +1,7 @@
 //! The sidebar of an open book: its contents, highlights and bookmarks, and the search in it.
 
 use crate::{
-    glass::Glassy, Menu, Readest,
+    glass::{Glassy, Kind, glass, group}, Menu, Readest,
     drags_window,
     field::{Field, Typed},
     find::Finding,
@@ -298,12 +298,30 @@ struct Look {
     larger: f32,
 }
 
+/// Whose contents these are, where the reader wants what the look has of its own: Apple's lists, or Google's.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Own {
+    Apple,
+    Google,
+}
+
+pub fn own(t: &Theme) -> Option<Own> {
+    match mods().contents {
+        Contents::Themed if t.material.is_some() => Some(Own::Google),
+        Contents::Themed if glass(Kind::Menu, t).is_some() => Some(Own::Apple),
+        _ => None,
+    }
+}
+
+/// How high the tabs are that float over Apple's contents on a phone, and how far from its end.
+const TABS: (f32, f32) = (58., 8.);
+
 impl Look {
     fn now(slim: bool) -> Self {
         let m = mods();
         let larger = m.contents_size / 100.;
         let (level, arrow, text, line) = match m.contents {
-            Contents::Readest => (12., 24., if slim { 16. } else { 14. }, if slim { 24. } else { 20. }),
+            Contents::Readest | Contents::Themed => (12., 24., if slim { 16. } else { 14. }, if slim { 24. } else { 20. }),
             Contents::Chrome => (20., 14., ui::em(13.), ui::em(20.)),
             Contents::Firefox => (20., 8., ui::em(13.), ui::em(15.)),
         };
@@ -387,7 +405,7 @@ impl Side {
         let view = self.list.viewport_bounds().size;
         // By how high rows are as a rule: those out of sight weren't measured.
         let high = |line: &Line| match line {
-            Line::Entry(_) => px(38.),
+            Line::Entry(_) => px(if ui::slim() { 57. } else { 38. }),
             Line::Pages { .. } => px(self.small.wide) / self.small.across.max(1) as f32 / self.small.of.map_or(0.75, |of| of.shape) + px(20.),
         };
         let mut above = (if view.height > px(0.) { view.height } else { px(400.) } - high(&self.listed[row])) / 2.;
@@ -544,11 +562,12 @@ impl Readest {
             true => self.sheet_back("Close", 24., cx, |this, _, _| this.set(|s| s.is_side_bar_visible = false)),
             false => self.side_button(cx).occlude(),
         };
-        let header = drags_window(div().id("side-header")).h_11().flex_none().pl(px(if slim { 6. } else { 12. })).pr_2().flex().items_center().child(first).child(div().flex_1()).child(
+        let own = own(&t).filter(|_| slim);
+        let actions = 
             div()
                 .flex()
                 .items_center()
-                .gap(px(if slim { 32. } else { 16. }))
+                .gap(px(match own { Some(Own::Apple) => 8., Some(Own::Google) => 12., _ if slim => 32., _ => 16. }))
                 .child(ui::button("FiSearch", 18., if searching { "Hide Search Bar" } else { "Show Search Bar" }, &t).occlude().when(searching, |b| b.bg(t.base300.opacity(0.7))).on_click(cx.listener(
                     move |this, _, window, cx| if searching { this.close_search(window, cx) } else { this.show_search(window, cx) },
                 )))
@@ -607,8 +626,31 @@ impl Readest {
                             });
                             cx.notify();
                         })),
-                )),
-        );
+                ));
+        let title = || {
+            let (all, short) = match side.tab { Tab::Contents => ("Table of Contents", "Contents"), Tab::Notes => ("Annotations", "Annotations"), Tab::Bookmarks => ("Bookmarks", "Bookmarks") };
+            // In English there is a shorter word for it.
+            match crate::words::label(all) { said if said == all => short, said => said }
+        };
+        let header = match own {
+            // The way out and what else there is each have glass of their own, with the title between them.
+            Some(Own::Apple) => {
+                let close = cx.listener(|this, _, _, cx| {
+                    this.set(|s| s.is_side_bar_visible = false);
+                    cx.notify();
+                });
+                div().id("side-header").relative().h(px(52.)).flex_none().px_4().flex().items_center()
+                    .child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(title()))
+                    .child(group(div(), 44., 44., &t).child(div().id("Close").role(gpui::Role::Button).aria_label("Close").size_11().flex().items_center().justify_center().rounded_full().cursor_pointer().child(icon("MdClose", 24., t.text)).on_click(close)))
+                    .child(div().flex_1())
+                    .child(group(actions, 44., 32., &t))
+            }
+            Some(Own::Google) => div().id("side-header").h_16().flex_none().pl_1().pr_2().flex().items_center().gap_1()
+                .child(div().size_12().flex().items_center().justify_center().child(first))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(22.)).line_height(px(28.)).child(title()))
+                .child(actions),
+            None => drags_window(div().id("side-header")).h_11().flex_none().pl(px(if slim { 6. } else { 12. })).pr_2().flex().items_center().child(first).child(div().flex_1()).child(actions),
+        };
         let (hash, cover) = (r.book.hash.clone(), r.book.clone());
         let wide = if slim { f32::from(Self::room(window).width) } else { Self::panel_width(&self.settings.side_bar_width, window) };
         let card = div()
@@ -617,8 +659,8 @@ impl Readest {
             .px_3()
             .flex()
             .items_center()
-            .border_b_1()
-            .border_color(t.base300.opacity(0.6))
+            .when(own.is_none(), |el| el.border_b_1().border_color(t.base300.opacity(0.6)))
+            .when(own.is_some(), |el| el.px_5())
             .child(
                 // Cut off a bit above and below, where it is higher than its place.
                 div().id("View Book Cover").role(gpui::Role::Button).aria_label("View Book Cover").mr_4().flex_none().max_h_16().flex().items_center().overflow_hidden().rounded(px(2.)).raised(&t, Styled::shadow_md).cursor_pointer()
@@ -650,6 +692,18 @@ impl Readest {
         let track = ui::Track::default();
         let tab = |name: &'static str, label: &'static str, tab: Tab, cx: &mut Context<Self>| {
             let on = side.tab == tab;
+            let picture = match own {
+                // Under each its name; what is picked is tinted, or lies on a pill.
+                Some(own) => {
+                    let apple = own == Own::Apple;
+                    let color = if on { if apple { t.blue() } else { t.material.map_or(t.text, |m| m.on_picked) } } else if apple { t.text } else { t.faint(0.8) };
+                    let name = div().h(px(if apple { 26. } else { 32. })).w(px(56.)).flex().items_center().justify_center().when(on && !apple, |el| track.here(el, &t, t.base300)).child(icon(name, 24., color));
+                    let words = match label { "TOC" => match crate::words::label("Table of Contents") { "Table of Contents" => "Contents", said => said }, "Annotate" => "Annotations", _ => "Bookmarks" };
+                    div().w_full().min_w_0().flex().flex_col().items_center().gap(px(if apple { 1. } else { 4. })).child(name)
+                        .child(div().max_w_full().truncate().text_size(px(if apple { 10. } else { 12. })).line_height(px(if apple { 12. } else { 16. })).font_weight(FontWeight::MEDIUM).text_color(if apple || on { if apple { color } else { t.text } } else { color }).child(words))
+                }
+                None => div().child(icon(name, ui::big(20.), t.text)),
+            };
             div()
                 .id(label)
                 .role(gpui::Role::Tab)
@@ -657,16 +711,16 @@ impl Readest {
                 .aria_selected(on)
                 .when(!on, |el| el.tooltip(ui::tip(label, &t)))
                 .flex_1()
-                .m(px(6.))
-                .h(px(if slim { 52. } else { 40. }))
+                .m(px(if own.is_some() { 0. } else { 6. }))
+                .h(px(match own { Some(Own::Apple) => TABS.0 - 8., Some(Own::Google) => 64., _ if slim => 52., _ => 40. }))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_lg().capsule()
                 .cursor_pointer()
-                .when(on, |el| track.here(el, &t, t.base300.opacity(0.85)))
-                .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5)))).fades_in(t, 200.)
-                .child(icon(name, ui::big(20.), t.text))
+                .when(on && own != Some(Own::Google), |el| track.here(el, &t, t.base300.opacity(0.85)))
+                .when(!on && own.is_none(), |el| el.hover(move |s| s.bg(t.base300.opacity(0.5)))).fades_in(t, 200.)
+                .child(picture)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if on && slim {
                         // Back to the page, with its bars.
@@ -693,14 +747,25 @@ impl Readest {
             .child(header)
             .child(ui::at_times("search bar", search))
             .when(!short, |el| el.child(card))
-            .child(div().relative().flex_1().min_h_0().when(comes < 1., |el| el.opacity(comes)).child(ui::moves(("side body", results as usize), if results { ui::How::Fades } else { ui::How::Goes }, motion::MENU, body)))
-            .when(!results, |el| {
+            .child(div().relative().flex_1().min_h_0()
+                // The contents go on under the tabs that float over them; other lists end above.
+                .when(own == Some(Own::Apple) && !results && side.tab != Tab::Contents, |el| el.pb(px(TABS.0 + TABS.1))).when(comes < 1., |el| el.opacity(comes)).child(ui::moves(("side body", results as usize), if results { ui::How::Fades } else { ui::How::Goes }, motion::MENU, body)))
+            .when(!results && own == Some(Own::Apple), |el| {
+                let clear = gpui::linear_gradient(180., gpui::linear_color_stop(t.base200.opacity(0.), 0.), gpui::linear_color_stop(t.base200, 0.8));
+                el.child(div().absolute().left_0().right_0().bottom_0().h(px(TABS.0 + TABS.1 + 16.)).bg(clear)).child(
+                    div().absolute().left(px((wide - 304.) / 2.)).w(px(304.)).bottom(px(TABS.1)).h(px(TABS.0)).occlude().p_1().flex().rounded_full().glassy(Kind::Bar, &t)
+                        .children(track.mark("side tab", side.tab as usize, &t, t.base300, TABS.0 / 2. - 4.))
+                        .child(tab("IoIosList", "TOC", Tab::Contents, cx))
+                        .child(tab("PiNotePencil", "Annotate", Tab::Notes, cx))
+                        .child(tab("MdBookmarkBorder", "Bookmark", Tab::Bookmarks, cx)),
+                )
+            })
+            .when(!results && own != Some(Own::Apple), |el| {
                 el.child(
                     div()
                         .flex_none()
                         .flex()
-                        .border_t_1()
-                        .border_color(t.base300.opacity(0.5))
+                        .when(own.is_none(), |el| el.border_t_1().border_color(t.base300.opacity(0.5)))
                         .children(track.mark("side tab", side.tab as usize, &t, t.base300.opacity(0.85), 8.))
                         .child(tab("IoIosList", "TOC", Tab::Contents, cx))
                         .child(tab("PiNotePencil", "Annotate", Tab::Notes, cx))
@@ -725,10 +790,10 @@ impl Readest {
                 None => row,
             }
         };
-        let look = Look::now(slim);
+        let (look, own) = (Look::now(slim), own(&t));
         let lines = list(
             state.clone(),
-            cx.processor(move |this, row: usize, _, cx| {
+            cx.processor(move |this, row: usize, window, cx| {
                 let Some(r) = &this.reader else { return div().into_any_element() };
                 let i = match r.side.listed.get(row) {
                     Some(&Line::Entry(i)) => i,
@@ -744,12 +809,17 @@ impl Readest {
                 let page = r.page.as_ref();
                 let here = page.is_some_and(|p| p.contents == Some(i));
                 let inset = px(12. * (entry.depth as f32 + 1.));
-                let more = (r.contents.get(i + 1).is_some_and(|c| c.depth > entry.depth) || owns.contains(&i)).then(|| {
+                let within = r.contents.get(i + 1).is_some_and(|c| c.depth > entry.depth) || owns.contains(&i);
+                if let Some(own) = own {
+                    let open = within.then(|| r.side.unfolded.contains(&i));
+                    return slides(i, this.own_row(own, look, i, entry, here, (row == 0, row + 1 == r.side.listed.len()), r.numbers.get(i).copied(), open, 1. / window.scale_factor(), cx));
+                }
+                let more = within.then(|| {
                     let open = r.side.unfolded.contains(&i);
                     let fold = div().id("fold").role(gpui::Role::Button).aria_label(if open { "Collapse" } else { "Expand" }).flex_none().cursor_pointer();
                     let arrow = |name, size: f32, color| ui::turns(("fold", i), icon(name, size, color), if open { 0.25 } else { 0. }, &t);
                     let fold = match look.of {
-                        Contents::Readest => fold.p_3().m(px(-12.)).child(div().mx(px(-1.5)).child(arrow("Triangle", 11., t.text))),
+                        Contents::Readest | Contents::Themed => fold.p_3().m(px(-12.)).child(div().mx(px(-1.5)).child(arrow("Triangle", 11., t.text))),
                         Contents::Chrome => fold.absolute().top(px((look.line - 28.) / 2.)).left_0().size_7().flex().items_center().justify_center().rounded_full().hover(move |s| s.bg(t.text.opacity(0.08))).child(arrow("MdChevronRight", 16., t.text)),
                         Contents::Firefox => fold.absolute().left(px(-22.)).top_0().bottom_0().w(px(20.)).pl(px(2.)).pt(px(((look.line + 4. - 16.) / 2.).max(0.))).child(arrow("TreeItem", 16., t.text.opacity(0.8))),
                     };
@@ -765,7 +835,7 @@ impl Readest {
                 // One above the other, with a line between them where there is no pointer to say which it is on.
                 let rowed = |depth: usize| div().relative().w_full().pt(px(1.)).pl_2().map(|el| if slim { el.pr_4() } else { el.pr_2() }).when(look.borders, |el| el.border_b_1().border_color(t.base300))
                     .when(look.larger != 1., |el| el.text_size(px(look.text)).line_height(px(look.line))).children(look.guides(depth, &t));
-                if look.of != Contents::Readest {
+                if matches!(look.of, Contents::Chrome | Contents::Firefox) {
                     return slides(i, this.browser_row(look, i, entry, here, more, cx));
                 }
                 let number = |n: Option<u64>| div().flex_none().pl(px(2.)).pr(px(if slim { 0. } else { 4. })).text_xs().line_height(px(16.)).text_color(t.faint(0.5)).children(n.map(|n| n.to_string()));
@@ -809,6 +879,66 @@ impl Readest {
             }),
         );
         div().size_full().child(lines.size_full()).child(ui::scroll_bar("contents-bar", Scroll::List(state), ui::Bar::Plain))
+    }
+
+    /// An entry as the look itself has lists. Apple's: hairlines between the rows, what unfolds one at its end on a phone and at its
+    /// beginning on a computer, and a shade behind the picked one. Google's: its segmented list, by its ListTokens.
+    #[allow(clippy::too_many_arguments)]
+    fn own_row(&self, own: Own, look: Look, i: usize, entry: &TocItem, here: bool, (first, last): (bool, bool), number: Option<u64>, open: Option<bool>, hair: f32, cx: &mut Context<Self>) -> AnyElement {
+        let (t, slim, large) = (self.theme, self.slim, look.larger);
+        let label = SharedString::from(entry.label.clone());
+        let depth = entry.depth as f32;
+        let text = |size: f32, line: f32| move |el: Div| el.text_size(px(size * large)).line_height(px(line * large));
+        let fold = |name: &'static str, size: f32, color, to: f32, cx: &mut Context<Self>| {
+            div().id("fold").role(gpui::Role::Button).aria_label(if open == Some(true) { "Collapse" } else { "Expand" }).flex_none().size(px(size + 12.)).m(px(-6.)).flex().items_center().justify_center().cursor_pointer()
+                .child(ui::turns(("fold", i), icon(name, size, color), if open == Some(true) { to } else { 0. }, &t))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(r) = &mut this.reader {
+                        let (all, numbers) = (r.contents.clone(), r.numbers.clone());
+                        r.side.fold(i, &all, &numbers);
+                    }
+                    cx.notify();
+                }))
+        };
+        let item = div().id(i).role(gpui::Role::Button).aria_label(label.clone()).relative().w_full().flex().items_center().cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Contents(i), cx)));
+        let name = div().flex_1().min_w_0().child(ui::said(label));
+        let number = div().flex_none().children(number.map(|n| n.to_string()));
+        match (own, t.material) {
+            (Own::Google, Some(m)) => {
+                // Round at the ends of the list, and all around what is picked or pressed.
+                let (round, side) = (|end: bool| px(if end || here { 16. } else { 4. }), px(if slim { 16. } else { 8. }));
+                let (ink, quiet) = if here { (m.on_picked, m.on_picked) } else { (t.text, t.faint(0.75)) };
+                let pad = if slim { 16. } else { 12. };
+                div().w_full().px(side).pb(px(2.)).when(first, |el| el.pt_2()).when(last, |el| el.pb_4()).child(
+                    item.min_h(px(if slim { 56. } else { 40. })).pl(px(pad + 16. * depth)).pr(px(pad)).py(px(if slim { 10. } else { 6. })).gap_3().text_color(ink)
+                        .bg(if here { m.picked } else { m.card }).rounded_t(round(first)).rounded_b(round(last)).active(|s| s.rounded(px(16.))).when(!slim && !here, |el| el.hover(|s| s.rounded(px(12.))))
+                        .child(name.map(text(if slim { 16. } else { 14. }, if slim { 24. } else { 20. })))
+                        .child(number.map(text(11., 16.)).font_weight(FontWeight::MEDIUM).text_color(quiet))
+                        .children(open.map(|_| fold("MdExpandMore", 20., quiet, 0.5, cx))),
+                ).into_any_element()
+            }
+            _ if slim => {
+                let left = 20. + 16. * depth;
+                let ink = if here { t.blue() } else { t.text };
+                div().relative().w_full().when(last, |el| el.pb(px(TABS.0 + TABS.1 + 16.)))
+                    .when(here, |el| el.child(div().absolute().top(px(1.)).left_2().right_2().h(px(50. * large.max(1.))).rounded_full().bg(t.text.opacity(0.08))))
+                    .child(
+                        item.min_h(px(52. * large.max(1.))).pl(px(left)).pr_5().py(px(10.)).gap_3().text_color(ink)
+                            .child(name.map(text(17., 22.)).when(here, |el| el.font_weight(FontWeight::SEMIBOLD)))
+                            .child(number.map(text(17., 22.)).text_color(if here { ink } else { t.faint(0.55) }))
+                            .children(open.map(|_| fold("MdChevronRight", 18., t.blue(), 0.25, cx))),
+                    )
+                    .when(!last && !here, |el| el.child(div().absolute().bottom_0().left(px(left)).right_5().h(px(hair)).bg(t.text.opacity(0.2))))
+                    .into_any_element()
+            }
+            _ => div().w_full().px(px(10.)).when(first, |el| el.pt_2()).when(last, |el| el.pb_2()).child(
+                item.min_h(px(28.)).pl(px(26. + 14. * depth)).pr_2().py(px(5.)).gap_2().rounded(px(10.)).map(|el| if here { el.bg(t.text.opacity(0.1)) } else { el.hover(move |s| s.bg(t.text.opacity(0.05))) })
+                    .children(open.map(|_| div().absolute().left(px(8. + 14. * depth)).top(px(8. * large)).child(fold("MdChevronRight", 13., t.faint(0.6), 0.25, cx))))
+                    .child(name.map(text(13., 18.)).when(here, |el| el.font_weight(FontWeight::MEDIUM)))
+                    .child(number.map(text(11., 16.)).text_color(t.faint(0.55))),
+            ).into_any_element(),
+        }
     }
 
     /// An entry as a browser has it: only its name, and where the reader is has another color. A finger gets more room.
