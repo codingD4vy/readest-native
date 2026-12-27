@@ -10,6 +10,7 @@ use crate::{
 use futures::StreamExt;
 use gpui::{Anchor, AnyElement, Context, Div, Entity, FontWeight, ObjectFit, RenderImage, Role, ScrollHandle, SharedString, Stateful, Task, Window, div, img, prelude::*, px};
 use readest_core::{
+    homes::books,
     library::{Book, lock},
     opds::{self, Catalog, Feed, Group, Link, Nav, News, POPULAR, Page, Publication},
     web,
@@ -575,6 +576,22 @@ impl Readest {
         cx.notify();
     }
 
+    /// Pairs a book with BookOrbit's recording once it is on the shelf.
+    fn pair_orbit(&self, hash: String, id: u64, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        cx.background_spawn(async move {
+            for _ in 0..60 {
+                if lock(&library).book(&hash).is_some_and(|b| b.format == "EPUB" && b.downloaded_at.is_some()) {
+                    if let Err(e) = books::pair(&library, &hash, id, false) {
+                        eprintln!("BookOrbit: {e}");
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }).detach();
+    }
+
     fn get_book(&mut self, link: Link, title: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = self.browser.as_mut().filter(|b| b.getting.is_none()) else { return };
         // A shop's page, or one to borrow at, is for the browser.
@@ -587,6 +604,8 @@ impl Readest {
         let (tell, mut told) = futures::channel::mpsc::unbounded();
         let folder = to.clone();
         let from = link.href.clone();
+        // BookOrbit's own recording of it comes with it.
+        let own = b.book().and_then(|p| books::number(&self.settings.bookorbit, &sounds(p)));
         let done = apart(move || {
             let path = opds::download(&catalog, &link, &title, &folder, |part| drop(tell.unbounded_send(part)))?;
             let hash = readest_core::library::hash(&path).map_err(|e| e.to_string())?;
@@ -608,10 +627,14 @@ impl Readest {
                 }
                 match done {
                     Ok((path, hash)) => {
+                        let added = hash.clone();
                         if let Some(b) = &mut this.browser {
                             b.got.insert(from, hash);
                         }
                         this.add(vec![path], false, window, cx);
+                        if let Some(id) = own {
+                            this.pair_orbit(added, id, cx);
+                        }
                     }
                     Err(e) => this.say(e, true, cx),
                 }
@@ -826,7 +849,8 @@ impl Readest {
     }
 
     /// Puts an audiobook of a catalog on the shelf, and plays it from there.
-    fn play_from_catalog(&mut self, book: Book, cover: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn play_from_catalog(&mut self, book: Book, hrefs: Vec<String>, cover: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let book = books::own(&self.settings.bookorbit, book, &hrefs);
         let known = lock(&self.library).book(&book.hash).filter(|b| b.deleted_at.is_none()).cloned();
         let new = known.is_none();
         let book = known.unwrap_or(book);
@@ -893,8 +917,8 @@ impl Readest {
             buttons.push(div().flex().gap(px(1.)).child(get).children(arrow).into_any_element());
         }
         if let Some(book) = opds::audiobook(&b.catalog, p) {
-            let cover = p.covers.first().cloned();
-            buttons.push(ui::plate("Play", t.base200, t.text, &t).min_w(px(80.)).rounded(px(24.)).on_click(cx.listener(move |this, _, window, cx| this.play_from_catalog(book.clone(), cover.clone(), window, cx))).into_any_element());
+            let (cover, hrefs) = (p.covers.first().cloned(), sounds(p));
+            buttons.push(ui::plate("Play", t.base200, t.text, &t).min_w(px(80.)).rounded(px(24.)).on_click(cx.listener(move |this, _, window, cx| this.play_from_catalog(book.clone(), hrefs.clone(), cover.clone(), window, cx))).into_any_element());
         }
         let nothing = buttons.is_empty().then(|| div().text_sm().text_color(t.faint(0.6)).child("No downloadable format available"));
         let by: Vec<AnyElement> = p.authors.iter().enumerate().flat_map(|(i, (name, to))| {
@@ -932,4 +956,9 @@ impl Readest {
     pub fn catalogs_page(&self, cx: &mut Context<Self>) -> Div {
         div().child(self.trail("Integrations", "OPDS Catalogs", cx)).child(self.about("Browse and download books from online catalogs.")).child(self.catalogs(cx))
     }
+}
+
+/// Where the recordings of an entry are.
+fn sounds(p: &Publication) -> Vec<String> {
+    p.links.iter().filter(|l| l.gets().is_some() && l.sound().is_some()).map(|l| l.href.clone()).collect()
 }

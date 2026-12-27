@@ -140,6 +140,7 @@ impl Readest {
             Sub::Home(home) => {
                 let a = home.of(&self.settings);
                 vec![field("https://books.example.com", a.server_url.clone(), false, false), field("Your Username", a.username.clone(), false, false), field("Your Password", String::new(), true, false), field(headers, web::typed(&a.custom_headers), false, true)]
+                    .into_iter().chain((home == Home::Orbit).then(|| field("bok_…", String::new(), true, false))).collect()
             }
             Sub::Kosync => vec![
                 field("https://koreader.sync.server", k.server_url.clone(), false, false),
@@ -173,6 +174,9 @@ impl Readest {
         let self_signed = match to { Sub::Home(home) => home.of(&self.settings).allow_self_signed_cert, Sub::Shelves(_) => true, _ => k.allow_self_signed_cert };
         if let Sub::Shelves(Some(i)) = to {
             self.ask_libraries(i, cx);
+        }
+        if to == Sub::Home(Home::Orbit) {
+            self.ask_orbit(cx);
         }
         if !fields.is_empty() {
             Field::ring(&fields, cx);
@@ -269,6 +273,10 @@ impl Readest {
                     }
                 };
                 let account = homes::Account { server_url: a, username: b, password: c, custom_headers: headers, allow_self_signed_cert: form.self_signed, ..home.of(&self.settings).clone() };
+                let account = match form.fields.get(4) {
+                    Some(key) => homes::Account { rest: account.rest.clone().into_iter().chain([("apiKey".to_owned(), key.read(cx).text().trim().into())]).collect(), ..account },
+                    None => account,
+                };
                 Box::new(move || {
                     let account = home.connect(account).map_err(|e| format!("Failed to connect: {e}"))?;
                     Ok(Box::new(move |s| *home.of_mut(s) = account))

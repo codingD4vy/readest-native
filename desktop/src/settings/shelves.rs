@@ -4,7 +4,7 @@ use super::{Sub, integrations::typed};
 use crate::{Readest, Said, Transfer, integrations::apart, ui::{self, card, icon}};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AnyElement, Context, Div, FontWeight, Role, Window, div, prelude::*, px};
-use readest_core::{abs, library::{Book, lock}};
+use readest_core::{abs, homes::{Home, books}, library::{Book, Settings, lock}};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -13,13 +13,19 @@ impl Readest {
     /// Has the shelf show what is on the servers now.
     pub fn sync_shelves(&mut self, cx: &mut Context<Self>) {
         let servers: Vec<abs::Server> = lock(&self.library).settings().abs_servers.iter().filter(|s| !s.disabled).cloned().collect();
-        if servers.is_empty() || BUSY.swap(true, Relaxed) {
+        let orbit = books::syncs(&self.settings.bookorbit);
+        if servers.is_empty() && !orbit || BUSY.swap(true, Relaxed) {
             return;
         }
         let library = self.library.clone();
-        let done = apart(move || for server in servers {
-            if let Err(e) = abs::sync(&library, &server) {
-                eprintln!("{}: {e}", server.name);
+        let done = apart(move || {
+            for server in servers {
+                if let Err(e) = abs::sync(&library, &server) {
+                    eprintln!("{}: {e}", server.name);
+                }
+            }
+            if orbit && let Err(e) = books::sync(&library) {
+                eprintln!("BookOrbit: {e}");
             }
         });
         cx.spawn(async move |this, cx| {
@@ -45,7 +51,8 @@ impl Readest {
         let (library, hash) = (self.library.clone(), book.hash.clone());
         let done = apart(move || {
             let mut said = 0.;
-            abs::download(&library, &book, &mut |part| {
+            let get = if books::is_theirs(&book) { books::download } else { abs::download };
+            get(&library, &book, &mut |part| {
                 if part - said >= 0.01 {
                     said = part;
                     let _ = tell.unbounded_send(part);
@@ -98,6 +105,65 @@ impl Readest {
         }).detach();
     }
 
+    /// The same of BookOrbit.
+    pub fn ask_orbit(&mut self, cx: &mut Context<Self>) {
+        self.abs_libraries = None;
+        let account = self.settings.bookorbit.clone();
+        if !books::is_open(&account) || !books::syncs(&account) {
+            return;
+        }
+        let all = apart(move || books::client(&account).and_then(|c| books::libraries(&c)));
+        cx.spawn(async move |this, cx| {
+            let all = all.await.unwrap_or_else(|_| Err("stopped".into())).map_err(|e| eprintln!("{e}"));
+            let _ = this.update(cx, |this, cx| {
+                if this.sub == Some(Sub::Home(Home::Orbit)) {
+                    this.abs_libraries = Some(all.map(|a| a.into_iter().map(|(id, name)| (id.to_string(), name)).collect()));
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    pub fn forget_orbit(&mut self) {
+        books::forget(&self.library);
+        self.shelf.changed(&self.library);
+    }
+
+    /// Which libraries of BookOrbit are on the shelf.
+    pub fn orbit_libraries(&self, cx: &mut Context<Self>) -> Div {
+        let (t, a) = (self.theme, &self.settings.bookorbit);
+        let synced = a.rest.get("lastLibrarySyncAt").and_then(|v| v.as_u64()).map_or("Never synced".to_owned(), |at| format!("Last synced {}", crate::dialogs::when(at)));
+        let picked = books::picked(a).map(|p| p.iter().map(u64::to_string).collect());
+        div().flex().flex_col().gap_2()
+            .child(div().flex().items_center().justify_between().child(ui::heading("Libraries to Sync", &t)).child(ui::plate("Sync Now", t.base100, t.text, &t).on_click(cx.listener(|this, _, _, cx| this.sync_shelves(cx)))))
+            .child(div().px_4().text_size(px(ui::em(11.9))).text_color(t.faint(0.65)).child(synced))
+            .child(self.libraries(picked, cx, |s, next| drop(s.bookorbit.rest.insert("libraryIds".into(), next.iter().filter_map(|n| n.parse::<u64>().ok()).collect::<Vec<_>>().into()))))
+    }
+
+    /// Those that a server has, of which some are picked: all, if it isn't known which.
+    fn libraries(&self, picked: Option<Vec<String>>, cx: &mut Context<Self>, set: impl Fn(&mut Settings, Vec<String>) + Clone + 'static) -> AnyElement {
+        let t = self.theme;
+        let small = |text: &'static str| div().text_size(px(ui::em(11.9))).text_color(t.faint(0.65)).child(text);
+        match &self.abs_libraries {
+            None => div().py_4().flex().justify_center().child(ui::spinner(20., t.text, &t)).into_any_element(),
+            Some(Err(())) => div().px_4().text_sm().text_color(t.error()).child("Failed to load libraries from the server.").into_any_element(),
+            Some(Ok(all)) if all.is_empty() => div().px_4().child(small("No book libraries found on this server.")).into_any_element(),
+            Some(Ok(all)) => {
+                let picked = picked.unwrap_or_else(|| all.iter().map(|l| l.0.clone()).collect());
+                let rows: Vec<AnyElement> = all.iter().enumerate().map(|(n, (id, name))| {
+                    let (on, id, picked, set) = (picked.contains(id), id.clone(), picked.clone(), set.clone());
+                    let knob = ui::switch("Library", on, &t).on_click(cx.listener(move |this, _, _, cx| {
+                        let next: Vec<String> = if on { picked.iter().filter(|p| **p != id).cloned().collect() } else { picked.iter().cloned().chain([id.clone()]).collect() };
+                        this.set(|s| set(s, next));
+                        cx.notify();
+                    }));
+                    div().id(("library", n)).w_full().min_h(px(56.)).flex().items_center().justify_between().gap_4().child(div().flex_1().min_w_0().truncate().child(ui::said(name.clone()))).child(knob).into_any_element()
+                }).collect();
+                card(rows, &t).into_any_element()
+            }
+        }
+    }
+
     pub fn shelves_page(&self, one: Option<usize>, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let Some(form) = &self.joining else { return div() };
@@ -132,25 +198,7 @@ impl Readest {
         let t = self.theme;
         let small = |text: String| div().text_size(px(ui::em(11.9))).text_color(t.faint(0.65)).child(text);
         let synced = s.last_synced_at.map_or("Never synced".to_owned(), |at| format!("Last synced {}", crate::dialogs::when(at)));
-        let libraries = match &self.abs_libraries {
-            None => div().py_4().flex().justify_center().child(ui::spinner(20., t.text, &t)).into_any_element(),
-            Some(Err(())) => div().px_4().text_sm().text_color(t.error()).child("Failed to load libraries from the server.").into_any_element(),
-            Some(Ok(all)) if all.is_empty() => div().px_4().child(small("No book libraries found on this server.".into())).into_any_element(),
-            Some(Ok(all)) => {
-                let ids: Vec<String> = all.iter().map(|l| l.0.clone()).collect();
-                let picked = s.library_ids.clone().unwrap_or_else(|| ids.clone());
-                let rows: Vec<AnyElement> = all.iter().enumerate().map(|(n, (id, name))| {
-                    let (on, id, picked) = (picked.contains(id), id.clone(), picked.clone());
-                    let knob = ui::switch("Library", on, &t).on_click(cx.listener(move |this, _, _, cx| {
-                        let next: Vec<String> = if on { picked.iter().filter(|p| **p != id).cloned().collect() } else { picked.iter().cloned().chain([id.clone()]).collect() };
-                        this.set(|s| if let Some(s) = s.abs_servers.get_mut(i) { s.library_ids = Some(next) });
-                        cx.notify();
-                    }));
-                    div().id(("library", n)).w_full().min_h(px(56.)).flex().items_center().justify_between().gap_4().child(div().flex_1().min_w_0().truncate().child(ui::said(name.clone()))).child(knob).into_any_element()
-                }).collect();
-                card(rows, &t).into_any_element()
-            }
-        };
+        let libraries = self.libraries(s.library_ids.clone(), cx, move |s, next| if let Some(s) = s.abs_servers.get_mut(i) { s.library_ids = Some(next) });
         let (red, id) = (t.error(), s.id.clone());
         let buttons = div().pt_1().flex().items_center().justify_between()
             .child(ui::plate("Sync Now", t.base100, t.text, &t).on_click(cx.listener(|this, _, _, cx| this.sync_shelves(cx))))

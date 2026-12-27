@@ -105,7 +105,7 @@ impl Book {
     }
 
     pub fn needs_push(&self) -> bool {
-        self.synced != self.changed_at()
+        self.synced != self.changed_at() && !(self.synced == 0 && self.uploaded_at.is_none() && crate::homes::books::is_theirs(self))
     }
 
     /// A feed has no file, here or in the cloud: every device makes the book itself.
@@ -115,7 +115,12 @@ impl Book {
 
     /// It is listened to in the player, not read.
     pub fn is_audiobook(&self) -> bool {
-        self.format == "M4B" || self.format == crate::opds::AUDIO || self.is_streamed() && crate::abs::media(self) != "ebook"
+        self.format == "M4B" || self.is_distant() || self.is_streamed() && crate::abs::media(self) != "ebook"
+    }
+
+    /// An audiobook that is played from a catalog or from BookOrbit.
+    fn is_distant(&self) -> bool {
+        [crate::opds::AUDIO, crate::homes::books::AUDIO].contains(&&*self.format)
     }
 
     /// It is on an Audiobookshelf server.
@@ -125,7 +130,7 @@ impl Book {
 
     /// Readest's cloud has no file of it, and doesn't get one.
     pub fn has_no_file(&self) -> bool {
-        self.is_feed() || self.is_streamed() || self.format == crate::opds::AUDIO
+        self.is_feed() || self.is_streamed() || self.is_distant() || crate::homes::books::is_theirs(self)
     }
 
     /// Of an audiobook, in seconds.
@@ -141,7 +146,7 @@ impl Book {
     }
 
     pub fn can_open(&self) -> bool {
-        formats::NAMES.contains(&&*self.format) || self.is_streamed() || self.format == crate::opds::AUDIO
+        formats::NAMES.contains(&&*self.format) || self.is_streamed() || self.is_distant()
     }
 
     /// 0 to 1.

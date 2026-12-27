@@ -104,6 +104,7 @@ use gpui::{
 };
 use readest_core::{
     cloud::Account,
+    homes::books,
     library::{self, Library, Settings, Shared, lock},
     sync::{Do, News, Sync},
 };
@@ -739,7 +740,7 @@ impl Readest {
         if !book.can_open() {
             return self.say(format!("{} books can't be opened here yet.", book.format), true, cx);
         }
-        if book.is_streamed() && !book.is_audiobook() && book.downloaded_at.is_none() {
+        if (book.is_streamed() && !book.is_audiobook() || books::is_theirs(&book)) && book.downloaded_at.is_none() {
             self.wanted = Some(book.hash.clone());
             return self.keep_streamed(book, window, cx);
         }

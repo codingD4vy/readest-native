@@ -61,7 +61,26 @@ pub fn connect(mut a: Account) -> Result<Account> {
     if a.device_id.is_empty() {
         a.device_id = uuid::Uuid::new_v4().simple().to_string().to_uppercase();
     }
+    if a.rest.get("apiKey").and_then(Value::as_str).is_some_and(|k| !k.is_empty()) {
+        // The key opens all that the password would.
+        a.password.clear();
+    }
     Ok(a)
+}
+
+/// What each file of the library there goes by.
+pub fn hashes(a: &Account) -> Result<HashMap<u64, String>> {
+    let (mut all, mut cursor) = (HashMap::new(), String::new());
+    loop {
+        let more = if cursor.is_empty() { String::new() } else { format!("&cursor={}", crate::web::encoded(&cursor)) };
+        let page = ask(a, "GET", &format!("/plugin/catalog/manifest?size=200{more}"), None)?.good("BookOrbit")?;
+        let files = page["items"].as_array().into_iter().flatten().flat_map(|i| i["files"].as_array().into_iter().flatten());
+        all.extend(files.filter_map(|f| Some((f["id"].as_u64()?, f["fileHash"].as_str().filter(|h| !h.is_empty())?.to_owned()))));
+        match page["nextCursor"].as_str().filter(|n| page["hasNext"] == true && **n != cursor) {
+            Some(next) => cursor = next.to_owned(),
+            None => return Ok(all),
+        }
+    }
 }
 
 /// When a note was made, as the server has it, by the note's id; and until when the changes of each kind are there.

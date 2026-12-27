@@ -13,6 +13,7 @@ use crate::media_phone as souvlaki;
 use readest_core::{
     abs,
     audiobook::{self, BACK, Chapter, ON, player::{Files, Player, Track}},
+    homes::books,
     library::{Book, Shared, lock},
     opds,
     reader::{Heard, Timer},
@@ -122,7 +123,7 @@ fn open_catalogs(library: &Shared, book: &Book) -> Result<Opened, String> {
 
 /// The same of what is on an Audiobookshelf server.
 fn open_streamed(library: &Shared, book: &Book, episode: Option<&str>) -> Result<Opened, String> {
-    let tape = abs::open(library, book, episode)?;
+    let tape = if book.format == books::AUDIO { books::open(library, book)? } else { abs::open(library, book, episode)? };
     let all = tape.duration;
     let starts = if tape.chapters.is_empty() { tape.tracks.iter().map(|t| t.start).collect() } else { tape.chapters.iter().map(|c| c.start).collect() };
     let (paths, here, client) = (tape.paths, tape.here, tape.client);
@@ -172,7 +173,7 @@ impl Readest {
         let path = lock(&self.library).book_path(&book);
         let at = book.progress.map_or(0., |p| p.0);
         let (library, of, which) = (self.library.clone(), book.clone(), episode.clone());
-        let opened = crate::integrations::apart(move || if of.format == opds::AUDIO { open_catalogs(&library, &of) } else if of.is_streamed() { open_streamed(&library, &of, which.as_deref()) } else { open(path, at) });
+        let opened = crate::integrations::apart(move || if of.format == opds::AUDIO { open_catalogs(&library, &of) } else if of.is_streamed() || of.format == books::AUDIO { open_streamed(&library, &of, which.as_deref()) } else { open(path, at) });
         cx.spawn_in(window, async move |this, cx| {
             let opened = opened.await.unwrap_or_else(|_| Err("stopped".into()));
             let _ = this.update_in(cx, |this, window, cx| match opened {
@@ -271,7 +272,7 @@ impl Readest {
         a.saved = Instant::now();
         // Not what was only seen to load.
         if a.began && let Some(teller) = &mut a.teller {
-            teller.tell(a.heard.at as f64, jumped, ended);
+            teller(a.heard.at as f64, jumped, ended);
         }
         // The row of a podcast has no place of its own.
         if a.began && a.episode.is_none() {
@@ -289,7 +290,7 @@ impl Readest {
         self.keep_audiobook_place(false, false);
         if let Some(a) = self.audiobook.as_mut().filter(|a| a.began) {
             let at = a.heard.at as f64;
-            a.teller.iter_mut().for_each(|t| t.tell(at, true, true));
+            a.teller.iter_mut().for_each(|t| t(at, true, true));
         }
         self.audiobook = None;
         self.close_audiobook_sheet();

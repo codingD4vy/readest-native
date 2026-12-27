@@ -21,6 +21,9 @@ const PLAYS: [&str; 6] = ["audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "
 /// More than this wasn't listened to at one stretch between two reports.
 const LISTENED: f64 = 60.0;
 
+/// What the reader's BookOrbit goes by, which is asked the same way (`homes::books`).
+pub const ORBIT: &str = "bookorbit";
+
 /// Readest's settings of a server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -136,7 +139,8 @@ impl Client {
         if let Some(token) = &s.access_token {
             request = request.header("authorization", format!("Bearer {token}"));
         }
-        let request = headers.iter().fold(request, |r, (k, v)| r.header(*k, *v));
+        let own = s.rest.get("customHeaders").and_then(Value::as_object).into_iter().flatten().filter_map(|(k, v)| Some((k.as_str(), v.as_str()?)));
+        let request = own.chain(headers.iter().copied()).fold(request, |r, (k, v)| r.header(k, v));
         let agent = web::agent(s.allow_self_signed_cert);
         match body {
             Some(body) => agent.run(request.header("content-type", "application/json").body(body.to_string()).map_err(|e| e.to_string())?),
@@ -165,7 +169,7 @@ impl Client {
         }
         match got.status().as_u16() {
             200..300 => Ok(got),
-            status => Err(format!("Audiobookshelf request to {path} failed with status {status}")),
+            status => Err(format!("{} request to {path} failed with status {status}", self.name())),
         }
     }
 
@@ -174,7 +178,11 @@ impl Client {
         Got { status: got.status().as_u16(), body: serde_json::from_str(&text).unwrap_or_default() }
     }
 
-    fn ask(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+    fn name(&self) -> &'static str {
+        if self.now().id == ORBIT { "BookOrbit" } else { "Audiobookshelf" }
+    }
+
+    pub(crate) fn ask(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
         self.good(method, path, &[("accept", "application/json")], body).map(|got| Self::read(got).body)
     }
 
@@ -195,16 +203,16 @@ impl Client {
 
     pub fn sign_in(&self) -> Result<()> {
         let s = self.now();
-        let (Some(name), Some(password)) = (&s.username, &s.password) else { return Err("Sign in to Audiobookshelf again".into()) };
+        let (Some(name), Some(password)) = (&s.username, &s.password) else { return Err(format!("Sign in to {} again", self.name())) };
         // Not with the old token.
         self.server.lock().unwrap_or_else(|e| e.into_inner()).access_token = None;
-        let got = Self::read(self.answer("POST", "/login", &[], Some(&json!({ "username": name, "password": password })))?);
+        let got = Self::read(self.answer("POST", if s.id == ORBIT { "/api/v1/auth/login" } else { "/login" }, &[], Some(&json!({ "username": name, "password": password })))?);
         if got.status != 200 {
-            return Err(format!("Audiobookshelf refused the username or password (status {})", got.status));
+            return Err(format!("{} refused the username or password (status {})", self.name(), got.status));
         }
         let text = |v: &Value| v.as_str().map(str::to_owned);
         let user = &got.body["user"];
-        let (token, refresh, version) = (text(&user["accessToken"]).or(text(&user["token"])), text(&user["refreshToken"]), text(&got.body["serverSettings"]["version"]));
+        let (token, refresh, version) = (text(&user["accessToken"]).or(text(&user["token"])).or(text(&got.body["accessToken"])), text(&user["refreshToken"]), text(&got.body["serverSettings"]["version"]));
         self.keep(|s| (s.access_token, s.refresh_token, s.server_version) = (token.clone(), refresh.clone(), version.clone()));
         Ok(())
     }
@@ -260,12 +268,16 @@ impl Client {
     }
 
     fn cover(&self, id: &str) -> Option<Vec<u8>> {
-        let mut got = self.good("GET", &format!("/api/items/{}/cover", encoded(id)), &[("accept", "image/*")], None).ok()?;
+        self.picture(&format!("/api/items/{}/cover", encoded(id)))
+    }
+
+    pub(crate) fn picture(&self, path: &str) -> Option<Vec<u8>> {
+        let mut got = self.good("GET", path, &[("accept", "image/*")], None).ok()?;
         got.body_mut().with_config().limit(32 << 20).read_to_vec().ok()
     }
 
     /// Puts a file of the server here. `told` hears how much of it came, and stops it by saying false.
-    fn fetch(&self, path: &str, to: &Path, told: &mut dyn FnMut(u64) -> bool) -> Result<()> {
+    pub(crate) fn fetch(&self, path: &str, to: &Path, told: &mut dyn FnMut(u64) -> bool) -> Result<()> {
         let bad = |e: std::io::Error| format!("The download broke off: {e}");
         let mut got = self.good("GET", path, &[], None)?;
         let all: Option<u64> = got.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok());
@@ -480,6 +492,9 @@ pub fn episodes_of(library: &Shared, book: &Book) -> Result<Vec<Episode>> {
     Ok(all)
 }
 
+/// Tells the server what is heard: up to where, whether it was jumped there and not listened to, and whether nothing more comes.
+pub type Teller = Box<dyn FnMut(f64, bool, bool) + Send>;
+
 /// What is needed to play something of a server.
 pub struct Tape {
     pub title: String,
@@ -545,18 +560,18 @@ pub fn open(library: &Shared, book: &Book, episode: Option<&str>) -> Result<Tape
     let duration = of["duration"].as_f64().filter(|d| *d > 0.0).unwrap_or_else(|| tracks.iter().map(|t| t.duration).sum());
     let key = episode.map_or(book.hash.clone(), |e| format!("{}:{e}", book.hash));
     let own = if episode.is_none() { book.progress.map_or(0.0, |p| p.0) } else { 0.0 };
-    let teller = Teller { client: client.clone(), library: library.clone(), key: key.clone(), session: Arc::default(), last: own, duration };
+    let teller = Session { client: client.clone(), library: library.clone(), key: key.clone(), session: Arc::default(), last: own, duration };
     let mut at = own;
     match teller.begin(&source.item, episode) {
         Ok((theirs, since)) => if episode.is_some() || Played::open(library).at(&key) <= since { at = theirs },
         Err(_) if here => {}
         Err(e) => return Err(e),
     }
-    Ok(Tape { title, author, tracks, paths, here, chapters: chapters(&of["chapters"]), duration, at, teller: Teller { last: at, ..teller }, client })
+    Ok(Tape { title, author, tracks, paths, here, chapters: chapters(&of["chapters"]), duration, at, teller: { let mut own = Session { last: at, ..teller }; Box::new(move |at, jumped, ends| own.tell(at, jumped, ends)) }, client })
 }
 
 /// Tells the server what is heard, as its own apps do.
-pub struct Teller {
+struct Session {
     client: Arc<Client>,
     library: Shared,
     key: String,
@@ -565,7 +580,7 @@ pub struct Teller {
     duration: f64,
 }
 
-impl Teller {
+impl Session {
     /// Where the server has it, and since when.
     fn begin(&self, item: &str, episode: Option<&str>) -> Result<(f64, u64)> {
         // The same for this device each time.
@@ -578,7 +593,7 @@ impl Teller {
     }
 
     /// `jumped`: it wasn't listened to up to there. `ends`: nothing more comes.
-    pub fn tell(&mut self, at: f64, jumped: bool, ends: bool) {
+    fn tell(&mut self, at: f64, jumped: bool, ends: bool) {
         let listened = if jumped { 0.0 } else { (at - self.last).clamp(0.0, LISTENED) };
         self.last = at;
         let session = if ends { self.session.lock().unwrap().take() } else { self.session.lock().unwrap().clone() };

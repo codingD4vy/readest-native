@@ -2,6 +2,7 @@
 //! Grimmory. Highlights, notes and bookmarks go both ways; the status and what was read go there. After Readest's
 //! services/bookorbit and services/grimmory.
 
+pub mod books;
 mod grimmory;
 mod orbit;
 

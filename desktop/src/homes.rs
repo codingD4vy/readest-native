@@ -5,7 +5,7 @@ use crate::{Readest, integrations::apart, reader::Reader, settings::{options, ty
 use gpui::{Context, Div, Task, div, prelude::*, px};
 use readest_core::{
     Result,
-    homes::{Account, Home, Pass},
+    homes::{Account, Home, Pass, books},
     kosync::{Kosync, Progress},
     library::{Book, Shared, lock},
     reader::Ask,
@@ -173,6 +173,7 @@ impl Readest {
                     .child(self.self_signed(form.self_signed, cx))
                     .child(self.labeled("Username", &form.fields()[1], false, cx))
                     .child(self.labeled("Password", &form.fields()[2], false, cx))
+                    .children(form.fields().get(4).map(|key| self.labeled("API Key (optional)", key, false, cx)))
                     .child(headers(3, cx))
                     .child(self.tips(tips))
                     .children(self.wrong())
@@ -190,19 +191,35 @@ impl Readest {
             self.toggle_noted(true, "Sync Reading Statistics", "", a.sync_stats, cx, move |s, on| home.of_mut(s).sync_stats = on),
             self.toggle_noted(true, "Sync Reading Status", "", a.sync_book_states, cx, move |s, on| home.of_mut(s).sync_book_states = on),
         ]);
+        let shows = home == Home::Orbit && books::is_open(a);
+        if shows {
+            let on = books::syncs(a);
+            rows.push(ui::row("Libraries to Sync", ui::switch("Libraries to Sync", on, &t).on_click(cx.listener(move |this, _, _, cx| {
+                this.set(|s| drop(s.bookorbit.rest.insert("syncLibrary".into(), (!on).into())));
+                this.ask_orbit(cx);
+                if on { this.forget_orbit() } else { this.sync_shelves(cx) }
+                cx.notify();
+            }))));
+        }
         if home == Home::Orbit {
             rows.push(ui::row("Device Name", div().w(px(220.)).h_5().child(form.fields()[0].clone())));
         }
         page.child(self.about(format!("Sync as {}", a.username))).child(
             div().flex().flex_col().gap_5()
                 .child(card(rows, &t))
+                .children((shows && books::syncs(a)).then(|| self.orbit_libraries(cx)))
                 .child(self.self_signed(a.allow_self_signed_cert, cx))
                 .child(headers(1, cx))
                 .children(self.wrong())
-                .child(self.disconnects(cx, move |this| this.set(|s| {
+                .child(self.disconnects(cx, move |this| {
+                    if home == Home::Orbit {
+                        this.forget_orbit();
+                    }
+                    this.set(|s| {
                     let a = home.of_mut(s);
                     (a.password, a.userkey, a.enabled) = (String::new(), String::new(), false);
-                }))),
+                    ["apiKey", "syncLibrary", "libraryIds", "lastLibrarySyncAt"].iter().for_each(|k| drop(a.rest.remove(*k)));
+                }) })),
         )
     }
 }

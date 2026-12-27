@@ -57,7 +57,7 @@ fn a_server_is_on_the_shelf_and_knows_what_is_heard() {
 
     let mut tape = open(&library, &sound, None).unwrap();
     assert_eq!((tape.at, tape.paths.clone(), tape.tracks[1].ending.clone(), tape.chapters[1].title.clone()), (40.2, vec!["/api/items/a/file/1".to_owned(), "/api/items/a/file/2".into()], "mp3".into(), "Two".into()));
-    tape.teller.tell(70.0, false, true);
+    (tape.teller)(70.0, false, true);
     for _ in 0..100 {
         if said.lock().unwrap().iter().any(|s| s.contains("/close")) { break }
         thread::sleep(std::time::Duration::from_millis(20));

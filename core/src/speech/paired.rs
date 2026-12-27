@@ -237,6 +237,9 @@ pub fn sound_of(library: &Shared, p: &Paired, chapter: &Chapter) -> Option<Arc<R
 }
 
 pub fn client(library: &Shared, s: &Source) -> Option<Arc<abs::Client>> {
+    if s.kind == abs::ORBIT {
+        return crate::homes::books::client(&lock(library).settings().bookorbit).ok().map(Arc::new);
+    }
     let server = lock(library).settings().abs_servers.iter().find(|o| o.id == s.server_id).cloned()?;
     Some(Arc::new(abs::Client::new(server, Some(library.clone()))))
 }

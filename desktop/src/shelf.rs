@@ -19,6 +19,7 @@ use gpui::{
 };
 use readest_core::{
     audiobook, bookshelves,
+    homes::books,
     library::{Book, Criterion, Settings, Shared, lock},
     shelf::{self, Item, Section},
     sync::Do,
@@ -388,7 +389,7 @@ impl Readest {
 
     /// Sends a book to the cloud, or gets it from there.
     pub fn transfer(&mut self, book: &Book, window: &mut Window, cx: &mut Context<Self>) {
-        if book.is_streamed() {
+        if book.is_streamed() || books::is_theirs(book) {
             return self.keep_streamed(book.clone(), window, cx);
         }
         if self.account.is_none() {
@@ -1485,6 +1486,7 @@ impl Readest {
     /// Where the file of a book isn't, and what brings it there.
     fn cloud(book: &Book) -> Option<(&'static str, &'static str)> {
         match (book.uploaded_at.is_some(), book.downloaded_at.is_some()) {
+            (_, false) if books::is_theirs(book) => Some(("LiaCloudDownloadAltSolid", "Download Book")),
             _ if book.has_no_file() => None,
             (false, true) => Some(("LiaCloudUploadAltSolid", "Upload Book")),
             (true, false) => Some(("LiaCloudDownloadAltSolid", "Download Book")),
@@ -1658,7 +1660,7 @@ impl Readest {
                     let label = if book.downloaded_at.is_some() { "Upload Book" } else { "Download Book" };
                     el.child(self.pick(label, "", cx, move |this, window, cx| this.transfer(&moved, window, cx)).py(px(6.)))
                 })
-                .when(book.is_streamed() && readest_core::abs::media(&book) != "podcast", |el| {
+                .when(book.is_streamed() && readest_core::abs::media(&book) != "podcast" || books::is_theirs(&book), |el| {
                     let (book, label) = (book.clone(), if book.downloaded_at.is_some() { "Remove Download" } else { "Download Book" });
                     el.child(self.pick(label, "", cx, move |this, window, cx| match book.downloaded_at {
                         Some(_) => {
