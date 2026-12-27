@@ -170,9 +170,137 @@ fn day(ms: u64) -> String {
     jiff::Timestamp::from_millisecond(ms as i64).unwrap_or_default().to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d").to_string()
 }
 
-fn blocks_of(n: &Note, chapter: Option<&str>, headed: bool, marker: Option<&str>) -> Vec<Value> {
+/// The same as the blocks without one: what the reader begins with.
+pub const TEMPLATE: &str = "{% if chapter.title %}\n### {{ chapter.title }}\n{% endif %}\n{{ annotation.text | blockquote }}\n{% if annotation.note %}\n\n> [!NOTE]\n{{ annotation.note | blockquote }}\n{% endif %}";
+
+/// The reader's own template for a note, and the book it is of.
+#[derive(Clone, Copy)]
+pub struct Own<'a> {
+    source: &'a str,
+    book: &'a str,
+    title: &'a str,
+}
+
+/// What a book says is written as it is: none of it is taken for Markdown.
+fn escaped(text: &str) -> String {
+    text.chars().fold(String::new(), |mut out, c| {
+        if "\\`*_{}[]()#+-.!|<>~:".contains(c) { out.push('\\') }
+        out.push(c);
+        out
+    })
+}
+
+fn filled(own: Own, n: &Note, chapter: Option<&str>) -> String {
+    let web = crate::readwise::link(own.book, n);
+    crate::passing::from_template(own.source, &json!({
+        "title": escaped(own.title), "chapter": { "title": escaped(chapter.unwrap_or_default()) },
+        "annotation": {
+            "id": n.id, "cfi": n.cfi, "bookHash": own.book, "link": web, "webLink": web, "appLink": crate::readwise::app_link(own.book, n), "text": escaped(n.text.as_deref().unwrap_or_default()), "note": escaped(&n.note),
+            "style": n.style, "color": n.color, "page": n.page.map(|p| p as u64), "timestamp": n.updated_at, "createdAt": n.created_at, "updatedAt": n.updated_at,
+        }
+    }))
+}
+
+/// Words, their look, and where they lead.
+type Said = (String, Option<Value>, Option<String>);
+
+/// Markdown as Notion's blocks. Quotes have the highlight's color, `> [!NOTE]` begins a callout, and a rule is left out: those part the notes.
+fn from_markdown(text: &str, color: &str) -> Vec<Value> {
+    use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+    let (mut out, mut line, mut kind, mut more) = (Vec::new(), Vec::<Said>::new(), "paragraph", json!({}));
+    let (mut quotes, mut lists, mut link) = (0, Vec::new(), None::<String>);
+    let mut looks = [0; 3];
+    let mut ends = |line: &mut Vec<Said>, kind: &str, more: &Value| {
+        let mut all: Vec<Value> = std::mem::take(line).into_iter().flat_map(|(text, look, link)| texts(&text, look, link.as_deref())).collect();
+        if kind != "quote" {
+            if !all.is_empty() { out.extend(blocks(kind, &all, more.clone())) }
+            return;
+        }
+        let said: String = all.iter().filter_map(|t| t["text"]["content"].as_str()).collect();
+        let alert = said.strip_prefix("[!").and_then(|r| r.split_once(']')).filter(|a| !a.0.is_empty() && a.0.bytes().all(|b| b.is_ascii_alphanumeric())).map(|a| a.0.to_uppercase());
+        let Some(alert) = alert else {
+            if !all.is_empty() { out.extend(blocks("quote", &all, more.clone())) }
+            return;
+        };
+        // The mark goes, however many texts it came in, and the space after it.
+        let mut goes = alert.chars().count() + 3;
+        for t in &mut all {
+            let own = t["text"]["content"].as_str().unwrap_or_default();
+            let n = own.chars().count();
+            let left: String = own.chars().skip(goes).collect();
+            goes = goes.saturating_sub(n);
+            let left = if goes == 0 { left.trim_start().to_owned() } else { left };
+            let stop = !left.is_empty();
+            t["text"]["content"] = left.into();
+            if stop { break }
+        }
+        all.retain(|t| t["text"]["content"] != "");
+        let sign = match &*alert { "TIP" => "💡", "IMPORTANT" => "❗", "WARNING" => "⚠️", "CAUTION" => "🛑", _ => "📝" };
+        out.extend(blocks("callout", &all, json!({ "icon": { "type": "emoji", "emoji": sign }, "color": "gray_background" })));
+    };
+    for event in Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH) {
+        let empty = line.is_empty();
+        let mut says = |text: &str, code: bool| {
+            let look = (code || looks != [0; 3]).then(|| json!({ "bold": looks[0] > 0, "italic": looks[1] > 0, "strikethrough": looks[2] > 0, "code": code }));
+            match line.last_mut() {
+                Some(last) if last.1 == look && last.2 == link => last.0 += text,
+                _ => line.push((text.to_owned(), look, link.clone())),
+            }
+        };
+        match event {
+            Event::Text(t) => says(&t, false),
+            Event::Code(t) => says(&t, true),
+            Event::Html(t) | Event::InlineHtml(t) => says(&t, false),
+            Event::SoftBreak | Event::HardBreak => says("\n", false),
+            Event::Start(Tag::Strong) => looks[0] += 1,
+            Event::End(TagEnd::Strong) => looks[0] -= 1,
+            Event::Start(Tag::Emphasis) => looks[1] += 1,
+            Event::End(TagEnd::Emphasis) => looks[1] -= 1,
+            Event::Start(Tag::Strikethrough) => looks[2] += 1,
+            Event::End(TagEnd::Strikethrough) => looks[2] -= 1,
+            Event::Start(Tag::Link { dest_url, .. }) => link = Some(dest_url.to_string()).filter(|u| url::Url::parse(u).is_ok()),
+            Event::End(TagEnd::Link) => link = None,
+            Event::Start(Tag::Heading { level, .. }) if quotes == 0 => kind = match level { HeadingLevel::H1 => "heading_1", HeadingLevel::H2 => "heading_2", _ => "heading_3" },
+            Event::Start(Tag::BlockQuote(_)) => {
+                if quotes == 0 {
+                    ends(&mut line, kind, &more);
+                    (kind, more) = ("quote", json!({ "color": color }));
+                }
+                quotes += 1;
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                quotes -= 1;
+                if quotes == 0 {
+                    ends(&mut line, kind, &more);
+                    (kind, more) = ("paragraph", json!({}));
+                }
+            }
+            Event::Start(Tag::Paragraph) if quotes > 0 && !empty => says("\n\n", false),
+            Event::Start(Tag::List(first)) => {
+                if quotes == 0 { ends(&mut line, kind, &more) }
+                lists.push(first.is_some());
+            }
+            Event::End(TagEnd::List(_)) => _ = lists.pop(),
+            Event::Start(Tag::Item) if quotes == 0 => kind = if lists.last() == Some(&true) { "numbered_list_item" } else { "bulleted_list_item" },
+            Event::End(TagEnd::Paragraph) if quotes == 0 && lists.is_empty() => ends(&mut line, kind, &more),
+            Event::End(TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock | TagEnd::HtmlBlock) if quotes == 0 => {
+                ends(&mut line, kind, &more);
+                kind = "paragraph";
+            }
+            _ => {}
+        }
+    }
+    ends(&mut line, kind, &more);
+    out
+}
+
+fn blocks_of(n: &Note, chapter: Option<&str>, headed: bool, marker: Option<&str>, own: Option<Own>) -> Vec<Value> {
     let mut out = vec![json!({ "object": "block", "type": "divider", "divider": {} })];
     out.extend(blocks("paragraph", &texts(&format!("Added on {}", day(n.created_at)), Some(json!({ "italic": true, "color": "gray" })), marker), json!({})));
+    if let Some(own) = own {
+        out.extend(from_markdown(&filled(own, n, chapter), color(n)));
+        return out;
+    }
     if let Some(chapter) = chapter.filter(|c| headed && !c.is_empty()) {
         out.extend(blocks("heading_3", &texts(chapter, None, None), json!({})));
     }
@@ -184,11 +312,13 @@ fn blocks_of(n: &Note, chapter: Option<&str>, headed: bool, marker: Option<&str>
 }
 
 /// Of what a highlight's blocks were made, as Readest reckons it: its fields in this order.
-fn hash_of(n: &Note, chapter: Option<&str>, headed: bool) -> String {
+fn hash_of(n: &Note, chapter: Option<&str>, headed: bool, own: Option<Own>) -> String {
+    // With a template, what came of it: another one has the notes written anew.
+    let made = own.map(|o| format!(r#","blocks":{}"#, Value::from(blocks_of(n, chapter, headed, None, Some(o))))).unwrap_or_default();
     let own = |v: Value| v.to_string();
     crate::shared::md5(&format!(
-        r#"{{"text":{},"note":{},"color":{},"chapter":{},"createdAt":{},"includeChapterHeading":{headed}}}"#,
-        own(json!(n.text)), own(json!(n.note)), own(json!(color(n))), own(json!(chapter)), n.created_at,
+        r#"{{"text":{},"note":{},"color":{},"chapter":{},"createdAt":{},"includeChapterHeading":{headed}{}}}"#,
+        own(json!(n.text)), own(json!(n.note)), own(json!(color(n))), own(json!(chapter)), n.created_at, made,
     ))
 }
 
@@ -387,17 +517,19 @@ pub fn notes(job: &Job) -> Answer<Done> {
     let kept: Kept = load(&file).ok().flatten().filter(|k: &Kept| k.target == job.account.database_id).unwrap_or_else(|| Kept { target: job.account.database_id.clone(), ..Kept::default() });
     let mut site = Site { account: job.account, file, kept };
     let headed = job.account.include_chapter_heading;
+    let source = job.account.rest.get("customTemplate").and_then(Value::as_str).filter(|t| !t.is_empty() && job.account.rest.get("useCustomTemplate") == Some(&true.into()));
+    let own = source.map(|source| Own { source, book, title });
     let states: Vec<State> = highlights(job.notes).map(|note| {
         if note.deleted_at.is_some() || note.text.as_deref().unwrap_or_default().is_empty() {
             return State { note, hash: crate::shared::md5(r#"{"deleted":true}"#), blocks: Vec::new() };
         }
         let chapter = (job.chapter)(note);
         let chapter = chapter.as_deref();
-        let hash = hash_of(note, chapter, headed);
-        let count = blocks_of(note, chapter, headed, None).len();
+        let hash = hash_of(note, chapter, headed, own);
+        let count = blocks_of(note, chapter, headed, None, own).len();
         let link = crate::readwise::link(book, note);
         let link = format!("{link}{}notion={hash}.{count}", if link.contains('?') { '&' } else { '?' });
-        State { note, blocks: blocks_of(note, chapter, headed, Some(&link)), hash }
+        State { note, blocks: blocks_of(note, chapter, headed, Some(&link), own), hash }
     }).collect();
     let said = |changed: usize| Done { says: if changed == 0 { "No new Notion note changes to sync." } else { "Notes synced to Notion" }.into(), ..Done::default() };
     if states.is_empty() {
@@ -464,11 +596,23 @@ mod tests {
         assert_eq!(object_id("01234567-89ab-cdef-0123-456789abcdef").as_deref(), Some("0123456789abcdef0123456789abcdef"));
         let n = Note { id: "n1".into(), kind: "annotation".into(), cfi: "epubcfi(/6/4!/4)".into(), text: Some("x".repeat(4500)), note: "mine".into(), color: Some("violet".into()), created_at: 1_700_000_000_000, ..Note::default() };
         let link = format!("{}&notion=abc.5", crate::readwise::link("h", &n));
-        let mut made = blocks_of(&n, Some("One"), true, Some(&link));
+        let mut made = blocks_of(&n, Some("One"), true, Some(&link), None);
         assert_eq!((made.len(), made[3]["quote"]["rich_text"].as_array().unwrap().len(), &made[3]["quote"]["color"]), (5, 3, &json!("purple_background")));
         made.iter_mut().enumerate().for_each(|(i, b)| b["id"] = format!("b{i}").into());
         let there = groups(&made, "h");
         assert!(there["n1"][0].whole && there["n1"][0].hash == "abc" && there["n1"][0].blocks.len() == 5 && groups(&made, "other").is_empty());
         assert!(!groups(&made[..4], "h")["n1"][0].whole);
     }
+}
+
+#[test]
+fn a_template_becomes_blocks() {
+    let note = Note { text: Some("__init__ and # 1".into()), note: "Look *here*".into(), color: Some("yellow".into()), ..Note::new("annotation", "epubcfi(/6/2)".into(), String::new()) };
+    let own = |source| Own { source, book: "h", title: "A Book" };
+    // The one to begin with says what is said without it.
+    assert_eq!(blocks_of(&note, Some("One."), true, None, Some(own(TEMPLATE))), blocks_of(&note, Some("One."), true, None, None));
+    assert_ne!(hash_of(&note, None, true, Some(own(TEMPLATE))), hash_of(&note, None, true, None));
+    let all = from_markdown("# {{x}}\n\n- **a** b\n- [c](https://example.org/)\n\n---\n\n1. d\n\nplain", "default");
+    assert_eq!(all.iter().map(|b| b["type"].as_str().unwrap()).collect::<Vec<_>>(), ["heading_1", "bulleted_list_item", "bulleted_list_item", "numbered_list_item", "paragraph"]);
+    assert_eq!((&all[1]["bulleted_list_item"]["rich_text"][0]["annotations"]["bold"], &all[2]["bulleted_list_item"]["rich_text"][0]["text"]["link"]["url"]), (&json!(true), &json!("https://example.org/")));
 }

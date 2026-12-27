@@ -327,6 +327,11 @@ pub fn from_template(template: &str, data: &Value) -> String {
     }
 }
 
+/// What is wrong with a template, if anything is.
+pub fn wrong_in(template: &str) -> Option<String> {
+    Environment::new().template_from_str(&quoting(template)).err().map(|e| e.to_string())
+}
+
 /// On a line that begins as a quotation, what is put in is quoted in all of its lines.
 fn quoting(template: &str) -> String {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| {

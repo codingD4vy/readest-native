@@ -14,7 +14,7 @@ use readest_core::{
     homes::{self, Home},
     kosync::{self, Kosync},
     readwise::{self, Readwise},
-    trackers::{Account, Tracker},
+    trackers::{Account, Tracker, notion},
     web,
 };
 
@@ -156,6 +156,10 @@ impl Readest {
             Sub::Shelves(None) => vec![field("http://audiobookshelf.local:13378", String::new(), false, false), field("Your Username", String::new(), false, false), field("Your Password", String::new(), true, false)],
             Sub::Readwise => vec![field("Paste your Readwise access token", String::new(), true, false), field(readwise::SERVER, self.settings.readwise.base_url.clone().unwrap_or_default(), false, false)],
             Sub::Server(kind) if kind.ways(&self.settings).enabled => Vec::new(),
+            Sub::Tracker(Tracker::Notion) if !self.settings.notion.access_token.is_empty() => {
+                let own = self.settings.notion.rest.get("customTemplate").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).unwrap_or(notion::TEMPLATE);
+                vec![field("", own.to_owned(), false, true)]
+            }
             Sub::Tracker(tracker) if !tracker.of(&self.settings).access_token.is_empty() => Vec::new(),
             Sub::Tracker(Tracker::Hardcover) => vec![field("Paste your Hardcover access token", String::new(), true, false)],
             Sub::Tracker(Tracker::NeoDb) => vec![field("neodb.social", self.settings.neodb.server.trim_start_matches("https://").to_owned(), false, false), field("Paste your NeoDB access token", String::new(), true, false)],
@@ -179,7 +183,7 @@ impl Readest {
             }
             _ => Vec::new(),
         };
-        let connected = to == Sub::Kosync && !k.userkey.is_empty() || matches!(to, Sub::Home(home) if home.is_known(home.of(&self.settings))) || matches!(to, Sub::Shelves(Some(_)));
+        let connected = to == Sub::Kosync && !k.userkey.is_empty() || matches!(to, Sub::Home(home) if home.is_known(home.of(&self.settings))) || matches!(to, Sub::Shelves(Some(_))) || to == Sub::Tracker(Tracker::Notion) && !self.settings.notion.access_token.is_empty();
         let self_signed = match to { Sub::Home(home) => home.of(&self.settings).allow_self_signed_cert, Sub::Shelves(_) => true, _ => k.allow_self_signed_cert };
         if let Sub::Shelves(Some(i)) = to {
             self.ask_libraries(i, cx);
@@ -203,6 +207,14 @@ impl Readest {
 
     fn keep_typed(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &mut self.joining else { return };
+        if self.sub == Some(Sub::Tracker(Tracker::Notion)) {
+            let own = form.fields[0].read(cx).text().to_owned();
+            // One that can't be filled in isn't kept.
+            if readest_core::passing::wrong_in(&own).is_none() {
+                self.set(|s| drop(s.notion.rest.insert("customTemplate".into(), own.into())));
+            }
+            return cx.notify();
+        }
         if let Some(Sub::Shelves(Some(i))) = self.sub {
             let name = typed(form, 0, cx);
             return self.set(|s| if let Some(s) = s.abs_servers.get_mut(i).filter(|_| !name.is_empty()) { s.name = name });

@@ -13,7 +13,7 @@ use crate::{
 };
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, ObjectFit, RenderImage, Role, SharedString, Subscription, Task, div, img, prelude::*, px};
 use readest_core::{
-    flow,
+    flow, passing, trackers::notion,
     library::{Note, Shared, lock, now},
     reader::Ask,
     trackers::{anilist, Account, Done, Fail, Found, Job, Tracker},
@@ -424,15 +424,38 @@ impl Readest {
             Tracker::AniList => format!("Connected to {name} as {}. Last synced {last}. To track a series, open one of its chapters and choose AniList Sync, then Link Series, in the book menu.", a.username),
             _ => format!("Connected to {name}. Last synced {last}."),
         };
+        let own = tracker == Tracker::Notion && a.rest.get("useCustomTemplate") == Some(&true.into());
         let mut rows = vec![self.toggle_noted(true, "Sync Enabled", "", a.enabled, cx, move |s, on| tracker.of_mut(s).enabled = on)];
         rows.push(match tracker {
-            Tracker::Notion => self.toggle_noted(true, "Include Chapter Heading", "", a.include_chapter_heading, cx, move |s, on| tracker.of_mut(s).include_chapter_heading = on),
+            Tracker::Notion => self.toggle_noted(!own, "Include Chapter Heading", "", a.include_chapter_heading, cx, move |s, on| tracker.of_mut(s).include_chapter_heading = on),
             _ => self.toggle_noted(true, "Auto Sync", "", a.auto_sync, cx, move |s, on| tracker.of_mut(s).auto_sync = on),
         });
-        page.child(self.about(about)).child(div().flex().flex_col().gap_5().child(card(rows, &t)).child(self.disconnects(cx, move |this| {
+        if tracker == Tracker::Notion {
+            rows.push(self.toggle_noted(true, "Use Custom Template", "", own, cx, |s, on| drop(s.notion.rest.insert("useCustomTemplate".into(), on.into()))));
+        }
+        let template = self.joining.as_ref().and_then(|f| f.fields().first()).filter(|_| own).map(|field| {
+            let wrong = passing::wrong_in(field.read(cx).text());
+            div().flex().flex_col().gap(px(6.))
+                .child(div().flex().items_center().justify_between().child(ui::heading("Note Template", &t).my_0()).child(ui::link("Reset Template", t.primary).text_sm().on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(field) = this.joining.as_ref().and_then(|f| f.fields().first()).cloned() {
+                        field.update(cx, |f, cx| f.set(notion::TEMPLATE, cx));
+                    }
+                    this.set(|s| drop(s.notion.rest.insert("customTemplate".into(), notion::TEMPLATE.into())));
+                    cx.notify();
+                }))))
+                .child(ui::input(field, &t).h(px(208.)).text_xs().line_height(px(16.)).font_family(ui::MONO))
+                .children(wrong.map(|e| div().text_xs().text_color(t.error()).child(ui::said(e))))
+                .child(self.tips(&[
+                    "Each highlight is rendered as Markdown with Nunjucks, then sent to Notion as blocks",
+                    "Quotes take the highlight color, and > [!NOTE] becomes a callout",
+                    "Variables: title, chapter.title, annotation.text, annotation.note, annotation.color, annotation.style, annotation.page, annotation.timestamp, annotation.link, annotation.appLink",
+                ]))
+        });
+        page.child(self.about(about)).child(div().flex().flex_col().gap_5().child(card(rows, &t)).children(template).child(self.disconnects(cx, move |this| {
             this.set(|s| {
                 let a = tracker.of_mut(s);
-                *a = Account { server: std::mem::take(&mut a.server), include_chapter_heading: a.include_chapter_heading, ..Account::default() };
+                let rest = if tracker == Tracker::Notion { std::mem::take(&mut a.rest) } else { Default::default() };
+                *a = Account { rest, server: std::mem::take(&mut a.server), include_chapter_heading: a.include_chapter_heading, ..Account::default() };
             });
         })))
     }

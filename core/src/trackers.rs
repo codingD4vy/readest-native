@@ -4,7 +4,7 @@
 pub mod anilist;
 mod hardcover;
 mod neodb;
-mod notion;
+pub mod notion;
 mod pagebound;
 
 use crate::{
