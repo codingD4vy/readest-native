@@ -5,7 +5,7 @@
 use crate::{Result, cloud::encode, formats, library::lock};
 use aws_lc_rs::{digest, rand::SystemRandom, signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair}};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, ServerConnection, SignatureScheme, StreamOwned, client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier}, crypto::CryptoProvider, pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime}};
+use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, DistinguishedName, server::danger::{ClientCertVerified, ClientCertVerifier}, ServerConfig, ServerConnection, SignatureScheme, StreamOwned, client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier}, crypto::CryptoProvider, pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -52,6 +52,16 @@ pub struct Peer {
     seen: Instant,
 }
 
+/// A device whose books are taken without being asked about, by the certificate it showed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Paired {
+    pub fingerprint: String,
+    pub alias: String,
+    pub device_model: Option<String>,
+    pub paired_at: u64,
+}
+
 impl Peer {
     /// By what two of one name are told apart: the end of the address, as `#120`, and the system.
     pub fn tag(&self) -> String {
@@ -74,7 +84,8 @@ pub enum News {
     /// Another device is there, or no longer.
     Peers,
     /// Someone wants to send these books; [`Nearby::answer`] is waited for. What isn't a book is declined already.
-    Asks { session: String, from: String, books: Vec<Offer> },
+    /// `by`: the fingerprint of the certificate they showed the key of. One that is only said counts for nothing.
+    Asks { session: String, from: String, model: Option<String>, by: Option<String>, books: Vec<Offer> },
     /// They don't any more, or it took too long.
     Withdrawn,
     Comes { done: u64, all: u64 },
@@ -101,6 +112,8 @@ struct Session {
 struct Shared {
     me: Info,
     server: Arc<ServerConfig>,
+    /// This device's certificate and its key, which others know it by.
+    own: (CertificateDer<'static>, Vec<u8>),
     peers: Mutex<Vec<Peer>>,
     session: Mutex<Option<Session>>,
     socket: Option<UdpSocket>,
@@ -208,6 +221,31 @@ impl ServerCertVerifier for Known {
     }
 }
 
+/// Asks who comes for a certificate. Whoever has none may come, too, but isn't known by it.
+#[derive(Debug)]
+struct Anyone;
+
+impl ClientCertVerifier for Anyone {
+    fn client_auth_mandatory(&self) -> bool {
+        false
+    }
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+    fn verify_client_cert(&self, _: &CertificateDer, _: &[CertificateDer], _: UnixTime) -> std::result::Result<ClientCertVerified, rustls::Error> {
+        Ok(ClientCertVerified::assertion())
+    }
+    fn verify_tls12_signature(&self, message: &[u8], certificate: &CertificateDer, signed: &DigitallySignedStruct) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        Known(String::new()).verify_tls12_signature(message, certificate, signed)
+    }
+    fn verify_tls13_signature(&self, message: &[u8], certificate: &CertificateDer, signed: &DigitallySignedStruct) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        Known(String::new()).verify_tls13_signature(message, certificate, signed)
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        Known(String::new()).supported_verify_schemes()
+    }
+}
+
 // HTTP, as much of it as is needed.
 
 /// The first line, and what is known of the body.
@@ -277,7 +315,7 @@ fn asked(target: &str, name: &str) -> String {
 }
 
 /// Asks a device. An empty fingerprint is one that isn't known yet.
-fn ask(host: SocketAddr, tls: Option<&str>, path: &str, length: u64, mut send: impl Read, wait: Duration) -> io::Result<(u16, Vec<u8>)> {
+fn ask(own: &(CertificateDer<'static>, Vec<u8>), host: SocketAddr, tls: Option<&str>, path: &str, length: u64, mut send: impl Read, wait: Duration) -> io::Result<(u16, Vec<u8>)> {
     trait Both: Read + Write {}
     impl<T: Read + Write> Both for T {}
     let tcp = TcpStream::connect_timeout(&host, Duration::from_millis(1500))?;
@@ -287,7 +325,8 @@ fn ask(host: SocketAddr, tls: Option<&str>, path: &str, length: u64, mut send: i
         None => Box::new(tcp),
         Some(known) => {
             let config = ClientConfig::builder_with_provider(Arc::new(provider())).with_safe_default_protocol_versions().map_err(io::Error::other)?
-                .dangerous().with_custom_certificate_verifier(Arc::new(Known(known.to_owned()))).with_no_client_auth();
+                .dangerous().with_custom_certificate_verifier(Arc::new(Known(known.to_owned())))
+                .with_client_auth_cert(vec![own.0.clone()], PrivatePkcs8KeyDer::from(own.1.clone()).into()).map_err(io::Error::other)?;
             Box::new(StreamOwned::new(ClientConnection::new(Arc::new(config), ServerName::IpAddress(host.ip().into())).map_err(io::Error::other)?, tcp))
         }
     };
@@ -328,7 +367,7 @@ impl Shared {
     /// Tells a device that this one is there, and hears what it is.
     fn meet(&self, host: IpAddr, port: u16, tls: Option<&str>) -> bool {
         let me = serde_json::to_vec(&self.me).unwrap_or_default();
-        let Ok((200, answer)) = ask((host, port).into(), tls, &format!("{PATH}register"), me.len() as u64, &*me, Duration::from_secs(3)) else { return false };
+        let Ok((200, answer)) = ask(&self.own, (host, port).into(), tls, &format!("{PATH}register"), me.len() as u64, &*me, Duration::from_secs(3)) else { return false };
         let Ok(info) = serde_json::from_slice::<Info>(&answer) else { return false };
         // An answer says neither where it is nor how to talk to it.
         self.meets(Info { port, protocol: if tls.is_some() { "https" } else { "http" }.into(), ..info }, host);
@@ -377,6 +416,7 @@ impl Shared {
         let mut first = head.first.split(' ');
         let (method, target) = (first.next().unwrap_or_default(), first.next().unwrap_or_default());
         let what = target.split('?').next().unwrap_or_default().strip_prefix(PATH).unwrap_or_default();
+        let by = stream.get_ref().conn.peer_certificates().and_then(|c| c.first()).map(|c| fingerprint(c));
         let (status, answer) = {
             let mut body = body(&head, &mut stream);
             let mut said = || -> io::Result<Value> {
@@ -392,7 +432,7 @@ impl Shared {
                     }
                     (200, serde_json::to_value(&self.me).unwrap_or_default())
                 }
-                ("POST", "prepare-upload") => self.is_asked(said()?, host),
+                ("POST", "prepare-upload") => self.is_asked(said()?, host, by),
                 ("POST", "upload") => (self.takes(target, host, body), Value::Null),
                 ("POST", "cancel") => {
                     let session = asked(target, "sessionId");
@@ -419,7 +459,7 @@ impl Shared {
     }
 
     /// Asks the reader whether they want these.
-    fn is_asked(&self, said: Value, host: IpAddr) -> (u16, Value) {
+    fn is_asked(&self, said: Value, host: IpAddr, by: Option<String>) -> (u16, Value) {
         let Some(offers) = said["files"].as_object() else { return (400, Value::Null) };
         let books: Vec<Offer> = offers.iter().filter_map(|(id, f)| Some(Offer { id: id.clone(), ..serde_json::from_value(f.clone()).ok()? })).filter(|o| formats::can_open(Path::new(&o.file_name))).collect();
         if books.is_empty() {
@@ -434,7 +474,8 @@ impl Shared {
             let files = books.iter().map(|b| (b.id.clone(), (b.clone(), uuid::Uuid::new_v4().to_string(), false))).collect();
             *now = Some(Session { id: id.clone(), host, answer: Some(yes), files, got: Vec::new(), done: 0, failed: 0, ended: false });
         }
-        (self.tell)(News::Asks { session: id.clone(), from: said["info"]["alias"].as_str().unwrap_or_default().chars().take(80).collect(), books });
+        let text = |key: &str| said["info"][key].as_str().map(|t| t.chars().take(80).collect::<String>());
+        (self.tell)(News::Asks { session: id.clone(), from: text("alias").unwrap_or_default(), model: text("deviceModel"), by, books });
         let yes = answer.recv_timeout(PATIENCE);
         let mut now = lock(&self.session);
         match (now.as_mut().filter(|s| s.id == id), yes) {
@@ -532,7 +573,7 @@ impl Shared {
         }).collect();
         let offer = json!({ "info": self.me, "files": offers }).to_string();
         let gone = |e: io::Error| format!("Can't reach {} ({e})", to.info.alias);
-        let (status, answer) = ask(host, tls, &format!("{PATH}prepare-upload"), offer.len() as u64, offer.as_bytes(), PATIENCE + STUCK).map_err(gone)?;
+        let (status, answer) = ask(&self.own, host, tls, &format!("{PATH}prepare-upload"), offer.len() as u64, offer.as_bytes(), PATIENCE + STUCK).map_err(gone)?;
         match status {
             200 => {}
             204 => return Ok(0),
@@ -549,9 +590,9 @@ impl Shared {
             let Some(token) = answer["files"][i.to_string()].as_str() else { continue };
             let from = Counts { file: fs::File::open(file).map_err(|e| e.to_string())?.take(size), of: self, done: before, all, told: Instant::now() };
             let path = format!("{PATH}upload?sessionId={}&fileId={i}&token={}", encode(session), encode(token));
-            let put = ask(host, tls, &path, size, from, PATIENCE);
+            let put = ask(&self.own, host, tls, &path, size, from, PATIENCE);
             if self.cancel.load(Relaxed) {
-                let _ = ask(host, tls, &format!("{PATH}cancel?sessionId={}", encode(session)), 0, io::empty(), Duration::from_secs(3));
+                let _ = ask(&self.own, host, tls, &format!("{PATH}cancel?sessionId={}", encode(session)), 0, io::empty(), Duration::from_secs(3));
                 return Err("Cancelled".into());
             }
             match put.map_err(gone)?.0 {
@@ -620,8 +661,9 @@ impl Nearby {
     fn at(folder: &Path, alias: &str, port: u16, network: Option<Ipv4Addr>, tell: impl Fn(News) + Send + Sync + 'static) -> Result<Self> {
         let (key, certificate) = identity(&folder.join("nearby.json"))?;
         let fingerprint = fingerprint(&certificate);
+        let own = (CertificateDer::from(certificate), key);
         let server = ServerConfig::builder_with_provider(Arc::new(provider())).with_safe_default_protocol_versions().map_err(|e| e.to_string())?
-            .with_no_client_auth().with_single_cert(vec![CertificateDer::from(certificate)], PrivatePkcs8KeyDer::from(key).into()).map_err(|e| e.to_string())?;
+            .with_client_cert_verifier(Arc::new(Anyone)).with_single_cert(vec![own.0.clone()], PrivatePkcs8KeyDer::from(own.1.clone()).into()).map_err(|e| e.to_string())?;
         // Where another app has the port, any will do: it is told with the name.
         let listener = TcpListener::bind(("0.0.0.0", port)).or_else(|_| TcpListener::bind("0.0.0.0:0")).map_err(|e| e.to_string())?;
         let model = if cfg!(target_os = "android") { "Android" } else if cfg!(target_os = "macos") { "macOS" } else if cfg!(windows) { "Windows" } else { "Linux" };
@@ -630,7 +672,7 @@ impl Nearby {
             fingerprint, port: listener.local_addr().map_err(|e| e.to_string())?.port(), protocol: "https".into(), download: false, announce: None,
         };
         let shared = Arc::new(Shared {
-            me, server: Arc::new(server), peers: Mutex::default(), session: Mutex::default(), socket: network.and_then(|at| multicast(at).ok()),
+            me, own, server: Arc::new(server), peers: Mutex::default(), session: Mutex::default(), socket: network.and_then(|at| multicast(at).ok()),
             stop: AtomicBool::new(false), seen: AtomicBool::new(true), cancel: AtomicBool::new(false), tell: Box::new(tell),
         });
         let (hears, serves) = (Arc::clone(&shared), Arc::clone(&shared));
@@ -722,8 +764,8 @@ mod tests {
         };
         // What isn't a book is not even asked about.
         a.send(to.clone(), vec![file.clone(), dir.join("A/nearby.json")]);
-        let News::Asks { session, from, books } = until(&b_told, |n| matches!(n, News::Asks { .. })) else { unreachable!() };
-        assert_eq!((&*from, books.len(), books[0].size), ("A", 1, 300_000));
+        let News::Asks { session, from, by, books, .. } = until(&b_told, |n| matches!(n, News::Asks { .. })) else { unreachable!() };
+        assert_eq!((&*from, books.len(), books[0].size, by.as_ref()), ("A", 1, 300_000, Some(&a.me().fingerprint)));
         b.answer(&session, true);
         let News::Got { files, failed: 0 } = until(&b_told, |n| matches!(n, News::Got { .. })) else { panic!("it came") };
         assert_eq!((fs::read(&files[0]).unwrap().len(), files[0].file_name().unwrap().to_str()), (300_000, Some("A book - the first.epub")));

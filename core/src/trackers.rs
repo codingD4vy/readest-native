@@ -189,6 +189,10 @@ impl Tracker {
         }
     }
 
+    pub fn answers(self, account: &Account) -> Answer<()> {
+        if self == Self::Pagebound { pagebound::answers(account) } else { self.connect(account.clone()).map(drop).map_err(Fail::Other) }
+    }
+
     /// It has the notes of a book, too.
     pub fn has_notes(self) -> bool {
         matches!(self, Self::Hardcover | Self::NeoDb | Self::Notion)

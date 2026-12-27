@@ -69,7 +69,7 @@ impl Readest {
         };
         div()
             .child(
-                div().mb_6().px_4().child(div().h_8().mb(px(6.)).flex().items_center().font_weight(FontWeight::SEMIBOLD).child(ui::tight("Integrations", 18.)))
+                div().mb_6().px_4().child(div().h_8().mb(px(6.)).flex().items_center().justify_between().child(div().font_weight(FontWeight::SEMIBOLD).child(ui::tight("Integrations", 18.))).child(self.flow_button(cx)))
                     .child(div().text_sm().line_height(px(22.75)).text_color(t.faint(0.7)).child("Connect Readest to external services for sync, highlights, and catalogs.")),
             )
             .child(ui::heading("Local Network", &t))
@@ -116,6 +116,10 @@ impl Readest {
         if to == Sub::Inbox {
             self.sub = Some(to);
             return self.open_mailbox(cx);
+        }
+        if matches!(to, Sub::Flow(_)) {
+            self.sub = Some(to);
+            return self.open_flow(cx);
         }
         if to == Sub::Nearby {
             self.sub = Some(to);

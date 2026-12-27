@@ -5,6 +5,7 @@ use crate::{Readest, integrations::apart, reader::Reader, settings::{options, ty
 use gpui::{Context, Div, Task, div, prelude::*, px};
 use readest_core::{
     Result,
+    flow::{self, What},
     homes::{Account, Home, Pass, books},
     kosync::{Kosync, Progress},
     library::{Book, Shared, lock},
@@ -49,14 +50,21 @@ impl Places {
     }
 
     pub fn get(&self, book: &Book) -> Result<Option<Progress>> {
-        match self { Self::Koreader(k) => k.get(book), Self::Home(h, a, library) => h.place(a, library, book), Self::Shelf(library) => readest_core::abs::place(library, book) }
+        let got = match self { Self::Koreader(k) => k.get(book), Self::Home(h, a, library) => h.place(a, library, book), Self::Shelf(library) => readest_core::abs::place(library, book) };
+        flow::log(self.id(), true, What::Progress, Some(&book.title), got.as_ref().map(|p| p.is_some() as usize).map_err(Clone::clone));
+        got
     }
 
     pub fn put(&self, book: &Book, place: &str, percentage: f64) {
         let done = match self { Self::Koreader(k) => k.put(book, place, percentage).map(drop), Self::Home(h, a, library) => h.put(a, library, book, place, percentage), Self::Shelf(library) => readest_core::abs::put(library, book, place, percentage) };
+        flow::told(self.id(), false, What::Progress, Some(&book.title), &done);
         if let Err(e) = done {
             eprintln!("the place wasn't sent: {e}");
         }
+    }
+
+    fn id(&self) -> &'static str {
+        match self { Self::Koreader(_) => "kosync", Self::Home(h, ..) => h.key(), Self::Shelf(_) => "audiobookshelf" }
     }
 
     pub fn name(&self) -> &'static str {

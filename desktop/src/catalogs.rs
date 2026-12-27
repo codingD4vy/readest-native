@@ -10,6 +10,7 @@ use crate::{
 use futures::StreamExt;
 use gpui::{Anchor, AnyElement, Context, Div, Entity, FontWeight, ObjectFit, RenderImage, Role, ScrollHandle, SharedString, Stateful, Task, Window, div, img, prelude::*, px};
 use readest_core::{
+    flow,
     homes::books,
     library::{Book, lock},
     opds::{self, Catalog, Feed, Group, Link, Nav, News, POPULAR, Page, Publication},
@@ -268,6 +269,7 @@ impl Readest {
                     let _ = tell.unbounded_send((hash, left));
                     Ok(())
                 });
+                flow::log("opds", true, flow::What::Books, None, got.clone().map(|n| if catalog.news() == News::Download { n } else { 0 }));
                 match got {
                     Ok(count) if catalog.news() == News::Download => came += count,
                     Ok(_) => {}
@@ -607,7 +609,9 @@ impl Readest {
         // BookOrbit's own recording of it comes with it.
         let own = b.book().and_then(|p| books::number(&self.settings.bookorbit, &sounds(p)));
         let done = apart(move || {
-            let path = opds::download(&catalog, &link, &title, &folder, |part| drop(tell.unbounded_send(part)))?;
+            let path = opds::download(&catalog, &link, &title, &folder, |part| drop(tell.unbounded_send(part)));
+            flow::told("opds", true, flow::What::Books, Some(&title), &path);
+            let path = path?;
             let hash = readest_core::library::hash(&path).map_err(|e| e.to_string())?;
             Ok::<_, String>((path, hash))
         });

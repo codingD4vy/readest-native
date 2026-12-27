@@ -99,6 +99,12 @@ impl Cloud {
 
 /// Takes in what there is. The new books, which belong in the cloud.
 pub fn drain(cloud: &Cloud, device: &str, library: &Shared) -> Answer<Vec<String>> {
+    let done = drained(cloud, device, library);
+    crate::flow::log("send", true, crate::flow::What::Books, None, done.as_ref().map(Vec::len).map_err(|e| e.to_string()));
+    done
+}
+
+fn drained(cloud: &Cloud, device: &str, library: &Shared) -> Answer<Vec<String>> {
     let mut new = Vec::new();
     for _ in 0..MOST {
         let Some(item) = read::<Option<Item>>(cloud.call("POST", "send/inbox/claim", Some(&json!({ "device": device })))?, "item")? else { break };

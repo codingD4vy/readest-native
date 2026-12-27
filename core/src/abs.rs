@@ -6,6 +6,7 @@ pub mod remote;
 use crate::{
     Result,
     audiobook::{Chapter, player::Track},
+    flow::{self, What},
     kosync::Progress,
     library::{Book, Shared, lock, now},
     shared::md5,
@@ -15,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{collections::{HashMap, HashSet}, fs, io::{Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex}, thread};
 
+/// What the log calls it.
+const FLOW: &str = "audiobookshelf";
 const PAGE: usize = 100;
 const AT_ONCE: usize = 8;
 const PLAYS: [&str; 6] = ["audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/flac", "audio/webm"];
@@ -419,6 +422,12 @@ fn compared(server: &str, items: &[Value], progress: &[Value], shelf: &[Arc<Book
 
 /// Has the shelf show what is on a server.
 pub fn sync(library: &Shared, server: &Server) -> Result<()> {
+    let done = synced(library, server);
+    flow::log(FLOW, true, What::Books, None, done.clone().map(|()| 0));
+    done
+}
+
+fn synced(library: &Shared, server: &Server) -> Result<()> {
     let client = Client::new(server.clone(), Some(library.clone()));
     let mut items = Vec::new();
     for (id, _) in client.libraries()?.into_iter().filter(|l| server.library_ids.as_ref().is_none_or(|of| of.contains(&l.0))) {
@@ -598,11 +607,14 @@ impl Session {
         self.last = at;
         let session = if ends { self.session.lock().unwrap().take() } else { self.session.lock().unwrap().clone() };
         let (client, library, key, duration) = (self.client.clone(), self.library.clone(), self.key.clone(), self.duration);
+        let title = lock(&library).book(key.split(':').next().unwrap_or_default()).map(|b| b.title.clone()).unwrap_or_default();
         thread::spawn(move || {
             Played::note(&library, &key);
             let Some(id) = session else { return };
             let said = json!({ "currentTime": at, "timeListened": listened, "duration": duration });
-            if let Err(e) = client.ask("POST", &format!("/api/session/{id}/{}", if ends { "close" } else { "sync" }), Some(&said)) {
+            let done = client.ask("POST", &format!("/api/session/{id}/{}", if ends { "close" } else { "sync" }), Some(&said));
+            flow::told(FLOW, false, What::Progress, Some(&title), &done);
+            if let Err(e) = done {
                 eprintln!("{e}");
             }
         });
@@ -611,6 +623,12 @@ impl Session {
 
 /// Gets a book here whole, to be heard or read without the server. `told` hears how much of it is there, from 0 to 1.
 pub fn download(library: &Shared, book: &Book, told: &mut dyn FnMut(f32) -> bool) -> Result<()> {
+    let done = downloaded(library, book, told);
+    flow::told(FLOW, true, What::Books, Some(&book.title), &done);
+    done
+}
+
+fn downloaded(library: &Shared, book: &Book, told: &mut dyn FnMut(f32) -> bool) -> Result<()> {
     let (client, source) = Client::of(book, library)?;
     if media(book) == "ebook" {
         let (dir, to) = { let l = lock(library); (l.book_dir(&book.hash), l.book_path(book)) };

@@ -960,6 +960,7 @@ settings! {
     /// After so many pages an e-ink screen is drawn anew by itself: 0 for never.
     eink_auto_refresh_interval: u32 = 0,
     localsend_alias: String = Default::default(),
+    localsend_paired: Vec<crate::nearby::Paired> = Vec::new(),
     /// On a phone: its reader's finger or face will do instead.
     biometric_unlock_enabled: bool = false,
     open_last_books: bool = false,

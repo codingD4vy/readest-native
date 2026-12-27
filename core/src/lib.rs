@@ -16,6 +16,7 @@ pub mod edits;
 pub mod epub;
 pub mod feeds;
 pub mod flash;
+pub mod flow;
 pub mod folders;
 pub mod fonts;
 pub mod formats;

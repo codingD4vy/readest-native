@@ -8,6 +8,7 @@ use crate::{
     abs::{self, Client, Server, Tape},
     audiobook::player::Track,
     epub,
+    flow::{self, What},
     library::{Book, Shared, lock, now, save_cover},
     shared::md5,
     speech::paired::{self, Chapter, Paired, Sound, Source},
@@ -18,6 +19,8 @@ use std::{collections::{HashMap, HashSet}, fs, sync::{Arc, Mutex, atomic::{Atomi
 
 /// What the format of an audiobook there is called.
 pub const AUDIO: &str = "BOOKORBIT";
+/// What the log calls it.
+const FLOW: &str = "bookorbit";
 const ID: &str = "bookOrbitBook";
 const SOURCE: &str = "bookOrbitSource";
 const HASH: &str = "bookOrbitFileHash";
@@ -128,12 +131,14 @@ pub fn open(library: &Shared, book: &Book) -> Result<Tape> {
     let chapters = in_order(&all["chapters"]).into_iter().map(|c| crate::audiobook::Chapter { title: words(&c["title"], ""), start: seconds(&c["startMs"]), end: seconds(&c["endMs"]) }).collect();
     // One is sent at a time, and of those that wait only the last.
     let (revision, last) = (Arc::new(Mutex::new(state["revision"].as_u64().unwrap_or(0))), Arc::new(AtomicU64::new(0)));
+    let title = book.title.clone();
     let (sends, pieces, of) = (client.clone(), tracks.clone(), all["revision"].clone());
     let teller: abs::Teller = Box::new(move |at, _, _| {
         let i = pieces.iter().rposition(|t| t.start <= at.max(0.0)).unwrap_or(0);
         let within = (at.max(0.0) - pieces[i].start).min(pieces[i].duration);
         let mut said = json!({ "assetId": ids[i], "positionMs": (within * 1000.0).round() as u64, "capturedAt": jiff::Timestamp::now().to_string(), "operationId": uuid::Uuid::new_v4().to_string(), "manifestRevision": of });
         let mine = last.fetch_add(1, Ordering::Relaxed) + 1;
+        let title = title.clone();
         let (client, revision, last, place) = (sends.clone(), revision.clone(), last.clone(), place.clone());
         thread::spawn(move || {
             let mut revision = revision.lock().unwrap_or_else(|e| e.into_inner());
@@ -141,7 +146,9 @@ pub fn open(library: &Shared, book: &Book) -> Result<Tape> {
                 return;
             }
             said["baseRevision"] = (*revision).into();
-            *revision = match client.ask("PUT", &place, Some(&said)) {
+            let done = client.ask("PUT", &place, Some(&said));
+            flow::told(FLOW, false, What::Progress, Some(&title), &done);
+            *revision = match done {
                 Ok(done) => done["revision"].as_u64().unwrap_or(*revision + 1),
                 Err(e) => {
                     eprintln!("BookOrbit: {e}");
@@ -384,6 +391,12 @@ fn compared(cards: &[Value], hashes: &HashMap<u64, String>, shelf: &[Arc<Book>])
 
 /// Has the shelf show the books of the chosen libraries.
 pub fn sync(library: &Shared) -> Result<()> {
+    let done = synced(library);
+    flow::log(FLOW, true, What::Books, None, done.clone().map(|()| 0));
+    done
+}
+
+fn synced(library: &Shared) -> Result<()> {
     let a = lock(library).settings().bookorbit.clone();
     if !syncs(&a) {
         return Ok(());
@@ -435,6 +448,12 @@ pub fn sync(library: &Shared) -> Result<()> {
 
 /// Gets such a book here, and its recording with it.
 pub fn download(library: &Shared, book: &Book, told: &mut dyn FnMut(f32) -> bool) -> Result<()> {
+    let done = downloaded(library, book, told);
+    flow::told(FLOW, true, What::Books, Some(&book.title), &done);
+    done
+}
+
+fn downloaded(library: &Shared, book: &Book, told: &mut dyn FnMut(f32) -> bool) -> Result<()> {
     let (id, file) = source(book).ok_or("BookOrbit server not found")?;
     let (dir, to) = { let l = lock(library); (l.book_dir(&book.hash), l.book_path(book)) };
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;

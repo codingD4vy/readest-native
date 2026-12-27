@@ -64,6 +64,11 @@ pub fn connect(mut account: Account) -> Answer<Account> {
     Ok(account)
 }
 
+/// A session can be had still.
+pub fn answers(account: &Account) -> Answer<()> {
+    Session::renewed(account, site(account)).map(drop)
+}
+
 struct Session {
     site: Site,
     token: String,

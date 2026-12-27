@@ -41,7 +41,7 @@ const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryT
 /// see to themselves.
 const DEVICE: &[&str] = &[
     "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "keepOffline", "kosync", "readwise", "bookorbit", "grimmory", "hardcover", "neodb", "notion", "pagebound", "anilist", "opdsCatalogs", "absServers", "customTranslators", "translationPrompts", "customTtsServices",
-    "webdav", "s3", "googleDrive", "onedrive", "dropbox", "obsidian", "savedBookCoverForLockScreen", "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
+    "localsendPaired", "webdav", "s3", "googleDrive", "onedrive", "dropbox", "obsidian", "savedBookCoverForLockScreen", "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
 ];
 
 fn fields(settings: &Settings) -> Map<String, Value> {

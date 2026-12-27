@@ -2,6 +2,7 @@
 //! book say what happened (`Do`); what changed because of it comes back (`News`). What the cloud
 //! doesn't have yet is marked so on disk, so that being offline, or closing the app, loses nothing.
 
+use crate::flow::{self, What};
 use crate::{
     Result, folder,
     cloud::{Account, Cloud, Code, Devices, Error, Of},
@@ -125,6 +126,9 @@ enum Share {
     Data(String),
 }
 
+/// What the log calls Readest's cloud.
+const CLOUD: &str = "readest-cloud";
+
 fn ways_of(library: &Shared, kind: folder::Kind) -> folder::Ways {
     kind.ways(lock(library).settings()).clone()
 }
@@ -227,6 +231,20 @@ impl Shares {
                         // Books don't wait for them.
                         Err(e) => eprintln!("{}: {e}", kind.name()),
                     }
+                }
+                let of = flow::id_of(kind);
+                match &done {
+                    Ok(done) => {
+                        if ways.strategy != "receive" {
+                            flow::log(of, false, What::Progress, None, Ok(done.synced.saturating_sub(done.changed.len())));
+                            flow::log(of, false, What::Books, None, if done.no_index { Err("Failed to upload the library index".into()) } else { Ok(0) });
+                        }
+                        if ways.strategy != "send" {
+                            flow::log(of, true, What::Progress, None, Ok(done.changed.len()));
+                        }
+                        done.failed.iter().for_each(|(title, why)| flow::log(of, false, What::Books, Some(title), Err(why.clone())));
+                    }
+                    Err(e) => [true, false].into_iter().for_each(|pulls| flow::log(of, pulls, What::Books, None, Err(e.to_string()))),
                 }
                 let result = match done {
                     Ok(done) => {
@@ -658,6 +676,7 @@ impl Worker {
         (self.tell)(News::Syncing(true));
         let synced = self.library(asked);
         (self.tell)(News::Syncing(false));
+        flow::told(CLOUD, true, What::Books, None, &synced.as_ref().map(|_| ()).map_err(|e| e.to_string()));
         if let Ok(count) = synced {
             (self.tell)(News::Synced(count));
         }
@@ -1072,6 +1091,12 @@ impl Worker {
             // From here on only what is new, with a day for changes that arrive late.
             open.since = open.since.max(latest.saturating_sub(DAY));
         }
+        if place.is_some() || fraction.is_some() {
+            flow::log(CLOUD, true, What::Progress, Some(&book.title), Ok(1));
+        }
+        if news {
+            flow::log(CLOUD, true, What::Notes, Some(&book.title), Ok(1));
+        }
         // The reader goes there if it is still behind, which then is its place to send.
         let moves = place.is_some() || fraction.is_some();
         match (place, fraction) {
@@ -1094,7 +1119,9 @@ impl Worker {
             (if notes_too { config.notes_to_push() } else { Vec::new() }, (places && config.position_to_push() && !(moves && is_open)).then(|| config.clone()))
         };
         if !notes.is_empty() {
-            let kept = self.cloud.push_notes(of, &notes)?;
+            let kept = self.cloud.push_notes(of, &notes);
+            flow::log(CLOUD, false, What::Notes, Some(&book.title), kept.as_ref().map(|_| notes.len()).map_err(|e| e.to_string()));
+            let kept = kept?;
             let mut config = open.config();
             for note in &notes {
                 config.sync.notes.insert(note.id.clone(), note.changed_at());
@@ -1111,7 +1138,9 @@ impl Worker {
             }
         }
         if let Some(sent) = position {
-            let kept = self.cloud.push_position(of, &sent)?;
+            let kept = self.cloud.push_position(of, &sent);
+            flow::told(CLOUD, false, What::Progress, Some(&book.title), &kept.as_ref().map_err(|e| e.to_string()));
+            let kept = kept?;
             let mut config = open.config();
             let refused = kept.iter().any(|(hash, c)| *hash == book.hash && c.updated_at != sent.updated_at && !config.sync.configs.contains(&c.updated_at));
             if refused {
@@ -1254,6 +1283,7 @@ impl Transfers {
         };
         tell(Some(0.0));
         let mut moved = if up { self.cloud.upload_book(&book, &dir, &progress) } else { self.cloud.download_book(&book, &dir, &progress) };
+        flow::told(CLOUD, !up, What::Books, Some(&book.title), &moved.as_ref().map(|_| ()).map_err(|e| e.to_string()));
         // What Readest's cloud hasn't got, or has no room for, may be on the reader's own server.
         if moved.is_err() && self.cloud.is_premium() {
             let settings = lock(&self.library).settings().clone();
@@ -1261,6 +1291,9 @@ impl Transfers {
                 let (place, known) = (kind.place(&settings), folder::Known::default());
                 let there = folder::Folder { place: &*place, library: &self.library, known: &known, reading: &|_| None };
                 let done = if up { there.send(&book).map(|sent| sent.is_some()) } else { there.get(&book, &progress) };
+                if done != Ok(false) {
+                    flow::told(flow::id_of(kind), !up, What::Books, Some(&book.title), &done.as_ref().map_err(|e| e.to_string()));
+                }
                 match done {
                     Ok(true) => { moved = Ok(()); break }
                     Ok(false) => {}

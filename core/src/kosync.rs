@@ -104,6 +104,16 @@ impl Kosync {
         Ok(self)
     }
 
+    /// Whether it still lets the reader in. Nobody is registered by it.
+    pub fn answers(&self) -> Result<()> {
+        match self.ask("GET", "/users/auth", None, true)? {
+            (200..300, said) if said.is_object() => Ok(()),
+            (200..300, _) => Err("Not a KOReader Sync server. Check the Server URL.".into()),
+            (401, _) => Err("Invalid credentials.".into()),
+            (status, _) => Err(format!("Authorization failed with status: {status}")),
+        }
+    }
+
     /// What a book is called there: by what is in its file, or by the file's name.
     pub fn document(&self, book: &Book) -> String {
         if self.checksum_method == "filename" { hash(&self.file_name(book)) } else { book.hash.clone() }

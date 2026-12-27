@@ -118,6 +118,10 @@ impl Home {
         Ok(Account { enabled: true, ..done })
     }
 
+    pub fn answers(self, a: &Account) -> Result<()> {
+        match self { Self::Orbit => orbit::kosync(a).answers(), Self::Grimmory => grimmory::connect(a.clone()).map(drop) }
+    }
+
     /// How far the book is read there.
     pub fn place(self, a: &Account, library: &Shared, book: &Book) -> Result<Option<Progress>> {
         match self { Self::Orbit => orbit::kosync(a).get(book), Self::Grimmory => grimmory::place(a, library, book) }
@@ -136,7 +140,14 @@ impl Home {
 impl Pass {
     /// Brings the book in step, and sends what was read of any.
     pub fn run(&self) -> Result<Went> {
-        let went = match self.home { Home::Orbit => orbit::pass(self), Home::Grimmory => grimmory::pass(self) }?;
+        let went = match self.home { Home::Orbit => orbit::pass(self), Home::Grimmory => grimmory::pass(self) };
+        // A book that isn't there says nothing of how it goes.
+        if self.account.sync_notes && !went.as_ref().is_ok_and(|w| w.unmatched) {
+            for pulls in [true, false] {
+                crate::flow::log(self.home.key(), pulls, crate::flow::What::Notes, Some(&self.book.title), went.as_ref().map(|w| if pulls { w.came } else { w.sent }).map_err(Clone::clone));
+            }
+        }
+        let went = went?;
         if self.account.sync_stats {
             let sent = match self.home { Home::Orbit => orbit::stats(self), Home::Grimmory => grimmory::stats(self) };
             if let Err(e) = sent {

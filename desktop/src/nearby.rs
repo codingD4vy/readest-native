@@ -4,7 +4,7 @@
 use crate::{Readest, Said, dialogs::{Dialog, bytes}, field::{Field, Typed}, glass::{Glassy, Kind}, ui::{self, Raised, icon}, windows::Common, words};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Role, SharedString, Subscription, Window, div, prelude::*, px, relative};
-use readest_core::{library::lock, nearby::{self, Nearby, News, Offer, Peer}, phone};
+use readest_core::{flow, library::lock, nearby::{self, Nearby, News, Offer, Paired, Peer}, phone};
 use std::{cell::RefCell, net::Ipv4Addr, path::PathBuf, time::Duration};
 
 /// No more of the books of a request are named.
@@ -15,6 +15,17 @@ thread_local! {
     static IT: RefCell<Option<(Nearby, (String, Option<Ipv4Addr>))>> = const { RefCell::new(None) };
 }
 
+const TIPS: [&str; 4] = [
+    "Incoming books are added to your library after you accept each transfer request.",
+    "Only book files are accepted; other file types are declined automatically.",
+    "Devices disappear from the list when their screen turns off; keep the screen on to stay visible.",
+    "Books from paired devices are accepted automatically, without asking.",
+];
+
+pub fn runs() -> bool {
+    with(|_| ()).is_some()
+}
+
 fn with<R>(does: impl FnOnce(&Nearby) -> R) -> Option<R> {
     IT.with_borrow(|it| it.as_ref().map(|i| does(&i.0)))
 }
@@ -22,7 +33,9 @@ fn with<R>(does: impl FnOnce(&Nearby) -> R) -> Option<R> {
 /// What of it is seen in a window.
 #[derive(Default)]
 pub struct Drops {
-    asks: Option<(String, String, Vec<Offer>)>,
+    asks: Option<(String, Paired, Vec<Offer>)>,
+    /// Books of who asks are to be taken from now on without asking.
+    always: bool,
     /// From whom something comes, and how much of it is there; and how far what is sent is, and to whom.
     comes: Option<(String, f32)>,
     goes: Option<(Peer, f32)>,
@@ -101,9 +114,20 @@ impl Readest {
         let count = |n: usize| if n == 1 { "1 book".to_owned() } else { format!("{n} books") };
         match news {
             News::Peers => {}
-            News::Asks { session, from, books } => {
+            News::Asks { session, from, model, by, books } => {
+                let who = Paired { fingerprint: by.unwrap_or_default(), alias: from, device_model: model, paired_at: 0 };
+                // The plan is looked at each time: the pairing stays when it ends, but asks again.
+                if self.is_paired(&who.fingerprint) && self.sync.cloud.is_premium() {
+                    let alias = who.alias.clone();
+                    // It may have another name now.
+                    self.set(|s| s.localsend_paired.iter_mut().filter(|p| p.fingerprint == who.fingerprint).for_each(|p| (p.alias, p.device_model) = (who.alias.clone(), who.device_model.clone())));
+                    crate::device::ask("buzz", "medium");
+                    self.drops.asks = Some((session, who, books));
+                    self.answer_drop(true, cx);
+                    return self.say(format!("Receiving from paired device {alias}"), false, cx);
+                }
                 crate::device::ask("buzz", "medium");
-                self.drops.asks = Some((session, from, books));
+                (self.drops.asks, self.drops.always) = (Some((session, who, books)), false);
             }
             News::Withdrawn => {
                 if let Some((from, _)) = self.drops.comes.take() {
@@ -115,6 +139,7 @@ impl Readest {
             News::Got { files, failed } => {
                 let from = self.drops.comes.take().map(|c| c.0).unwrap_or_default();
                 let n = files.len();
+                flow::log("localsend", true, flow::What::Books, None, if failed > 0 { Err(format!("{failed} of {} files failed", n + failed)) } else { Ok(n) });
                 match (n, failed) {
                     (0, _) => self.say(format!("Transfer from {from} cancelled"), false, cx),
                     (_, 0) => {
@@ -131,6 +156,9 @@ impl Readest {
             News::Goes { done, all } => if let Some(g) = &mut self.drops.goes { g.1 = share(done, all) },
             News::Sent(sent) => {
                 let to = self.drops.goes.take().map(|g| g.0.info.alias).unwrap_or_default();
+                if !matches!(&sent, Err(e) if e == "Declined" || e == "Cancelled") {
+                    flow::log("localsend", false, flow::What::Books, None, sent.clone());
+                }
                 match sent {
                     Ok(n) => self.say(format!("Sent {} to {to}", count(n)), Said::Done, cx),
                     Err(e) if e == "Declined" => self.say(format!("{to} declined the transfer"), false, cx),
@@ -146,9 +174,15 @@ impl Readest {
     }
 
     pub fn answer_drop(&mut self, yes: bool, cx: &mut Context<Self>) {
-        let Some((session, from, _)) = self.drops.asks.take() else { return };
+        let Some((session, who, _)) = self.drops.asks.take() else { return };
         if yes {
-            self.drops.comes = Some((from, 0.));
+            self.drops.comes = Some((who.alias.clone(), 0.));
+            if std::mem::take(&mut self.drops.always) && !who.fingerprint.is_empty() && self.sync.cloud.is_premium() {
+                self.set(|s| {
+                    s.localsend_paired.retain(|p| p.fingerprint != who.fingerprint);
+                    s.localsend_paired.push(Paired { paired_at: readest_core::library::now(), ..who });
+                });
+            }
         }
         with(|it| it.answer(&session, yes));
         cx.notify();
@@ -214,7 +248,8 @@ impl Readest {
                 let picture = match p.info.device_type.as_deref() { Some("mobile") => "MdSmartphone", Some("desktop") => "MdComputer", _ => "MdDevices" };
                 let to = p.clone();
                 div().id(("peer", i)).role(Role::Button).aria_label(p.info.alias.clone()).w(px(80.)).flex().flex_col().items_center().gap_1()
-                    .child(circle(if part.is_some_and(|p| p >= 1.) { "MdCheck" } else { picture }, 64., 28.).children(part.map(|p| crate::player::ring(p, 3., &t))))
+                    .child(circle(if part.is_some_and(|p| p >= 1.) { "MdCheck" } else { picture }, 64., 28.).children(part.map(|p| crate::player::ring(p, 3., &t)))
+                        .when(part.is_none() && self.is_paired(&p.info.fingerprint), |el| el.child(div().absolute().right(px(-2.)).bottom(px(-2.)).size_5().rounded_full().flex().items_center().justify_center().bg(t.base100).lined(&t).child(icon("MdLink", 12., t.faint(0.7))))))
                     .child(div().w_full().truncate().text_center().text_xs().child(ui::said(p.info.alias.clone())))
                     .child(div().w_full().mt(px(-4.)).truncate().text_center().text_size(px(10.)).text_color(t.faint(0.6)).child(p.tag()))
                     .map(|el| match sending {
@@ -252,7 +287,17 @@ impl Readest {
                 .child(div().w_full().h(px(8.)).rounded_full().overflow_hidden().bg(t.text.opacity(0.2)).child(div().h_full().rounded_full().w(relative(part.clamp(0.02, 1.))).bg(t.text)));
             return Some(div().absolute().right_4().bottom(low).child(card).into_any_element());
         }
-        let (_, from, books) = self.drops.asks.as_ref()?;
+        let (_, who, books) = self.drops.asks.as_ref()?;
+        let from = &who.alias;
+        // Who shows no certificate can't be known again, and is always asked about.
+        let always = (!who.fingerprint.is_empty()).then(|| {
+            let (may, on) = (self.sync.cloud.is_premium(), self.drops.always);
+            div().w_full().mt_2().flex().items_start().justify_between().gap_2().text_sm()
+                .child(ui::checkbox(format!("Always accept from {from}"), on && may, &t).on_click(cx.listener(move |this, _, window, cx| {
+                    if may { this.drops.always = !on } else if this.account.is_none() { this.sign_in(window, cx) } else { this.say("Pairing devices is a Premium feature of Readest.", true, cx) }
+                    cx.notify();
+                }))).when(!may, |el| el.child(div().flex_none().px_2().rounded_full().bg(t.base200).text_xs().line_height(px(20.)).child("Premium"))).into_any_element()
+        });
         let n = books.len();
         let title = if n == 1 { format!("{from} wants to send you 1 book") } else { format!("{from} wants to send you {n} books") };
         let rows = books.iter().take(NAMED).map(|b| div().pl(px(36.)).flex().items_center().justify_between().gap_3().child(div().min_w_0().truncate().child(ui::said(b.file_name.clone())))
@@ -260,7 +305,7 @@ impl Readest {
         let more = (n > NAMED).then(|| div().pl(px(36.)).text_xs().text_color(t.faint(0.6)).child(format!("and {} more", n - NAMED)).into_any_element());
         let no = ui::plate("Cancel", t.base100, t.text, &t).on_click(cx.listener(|this, _, _, cx| this.answer_drop(false, cx)));
         let yes = ui::plate("Accept", t.text, t.base100, &t).on_click(cx.listener(|this, _, _, cx| this.answer_drop(true, cx)));
-        let alert = ui::alert(title, None, rows.chain(more), [no, yes], &t).occlude().raised(&t, Styled::shadow_2xl);
+        let alert = ui::alert(title, None, rows.chain(more).chain(always), [no, yes], &t).occlude().raised(&t, Styled::shadow_2xl);
         Some(div().absolute().left_0().right_0().bottom(low).px_4().flex().justify_center().child(ui::moves("a book drops in", ui::How::Rises(1.), crate::motion::DIALOG, alert)).into_any_element())
     }
 
@@ -283,6 +328,26 @@ impl Readest {
         self.drops.name = Some((field, typed));
     }
 
+    fn is_paired(&self, fingerprint: &str) -> bool {
+        !fingerprint.is_empty() && self.settings.localsend_paired.iter().any(|p| p.fingerprint == fingerprint)
+    }
+
+    /// Those that needn't ask.
+    fn paired_devices(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (t, all) = (self.theme, &self.settings.localsend_paired);
+        let rows: Vec<AnyElement> = all.iter().map(|p| {
+            let (since, own) = (words::said(&format!("Paired {}", crate::dialogs::when(p.paired_at).split(',').next().unwrap_or_default())), p.fingerprint.clone());
+            let note = [p.device_model.clone(), Some(since)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            div().w_full().min_h(px(56.)).flex().items_center().justify_between().gap_4()
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().child(ui::said(p.alias.clone()))).child(div().truncate().text_xs().text_color(t.faint(0.65)).child(ui::said(note))))
+                .child(ui::plate("Unpair", gpui::transparent_black(), t.text, &t).h_6().px_2().text_xs().on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|s| s.localsend_paired.retain(|p| p.fingerprint != own));
+                    cx.notify();
+                }))).into_any_element()
+        }).collect();
+        (!all.is_empty()).then(|| div().child(ui::heading("Paired Devices", &t)).child(ui::card(rows, &t)))
+    }
+
     pub fn nearby_status(&self) -> String {
         with(|it| it.me().alias.clone()).map_or_else(|| "Off".into(), |name| words::said(&format!("Visible as {name}")))
     }
@@ -302,11 +367,7 @@ impl Readest {
         });
         div().child(self.trail("Integrations", "Nearby BookDrop", cx))
             .child(div().px_4().mb_6().text_sm().line_height(px(22.75)).text_color(t.faint(0.7)).child("Drop books to nearby Readest devices, and to LocalSend apps, over your local network."))
-            .child(ui::card([switch].into_iter().chain(name).chain([self.toggle_noted(true, "Transfer Sound", "Play a sound when a transfer finishes", self.settings.localsend_sounds, cx, |s, on| s.localsend_sounds = on)]), &t)).children(seen)
-            .child(self.tips(&[
-                "Incoming books are added to your library after you accept each transfer request.",
-                "Only book files are accepted; other file types are declined automatically.",
-                "Devices disappear from the list when their screen turns off; keep the screen on to stay visible.",
-            ]).mt_6())
+            .child(ui::card([switch].into_iter().chain(name).chain([self.toggle_noted(true, "Transfer Sound", "Play a sound when a transfer finishes", self.settings.localsend_sounds, cx, |s, on| s.localsend_sounds = on)]), &t)).children(self.paired_devices(cx)).children(seen)
+            .child(self.tips(&TIPS[..if self.settings.localsend_paired.is_empty() { 3 } else { 4 }]).mt_6())
     }
 }

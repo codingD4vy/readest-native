@@ -2,6 +2,7 @@
 
 mod behavior;
 mod colors;
+pub mod flow;
 mod font;
 mod inbox;
 mod integrations;
@@ -62,6 +63,8 @@ pub enum Sub {
     Catalogs,
     Inbox,
     Nearby,
+    /// What is moved by all of them, or by one.
+    Flow(Option<&'static str>),
     /// The AI services, the translators and prompts, the voices of the reader's own services, and one of these being set up.
     Ais(AisFrom),
     Translators,
@@ -477,6 +480,7 @@ impl Readest {
             Tab::Integrations if self.sub == Some(Sub::Catalogs) => self.catalogs_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Nearby) => self.nearby_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Inbox) => self.mailbox_page(cx),
+            Tab::Integrations if let Some(Sub::Flow(one)) = self.sub => self.flow_page(one, cx),
             Tab::Integrations => self.integrations_tab(cx),
             Tab::Voice => self.voice_tab(cx),
             Tab::Custom => self.custom_tab(cx),

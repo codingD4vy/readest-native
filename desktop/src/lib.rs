@@ -303,6 +303,7 @@ pub struct Readest {
     audio: chapters::Audio,
     lens: lens::Lens,
     servers: settings::Servers,
+    flows: settings::flow::Flows,
     /// What came by itself for a series that is kept on this device.
     kept: HashSet<String>,
     /// The reader's own instructions for the AI that explains words.
@@ -393,7 +394,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, mailbox: None, drops: Default::default(), casting: Default::default(), audio: chapters::Audio::begin(book.is_none(), cx), lens: Default::default(), servers: Default::default(), kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
+            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, mailbox: None, drops: Default::default(), casting: Default::default(), audio: chapters::Audio::begin(book.is_none(), cx), lens: Default::default(), servers: Default::default(), flows: Default::default(), kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
             learning: None,
             alone: book.is_some(),
             changed: false,
@@ -1403,6 +1404,7 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
         std::process::exit(1)
     };
     let dir = dir.unwrap_or_else(|| give_up("This system names no folder for app data".into()));
+    readest_core::flow::begin(&dir);
     let Some(first) = windows::First::or_tell(&dir, &files).unwrap_or_else(|e| give_up(e)) else { return };
     let library = readest_core::keep::place(&dir).and_then(Library::open);
     let own = library.as_ref().map(Library::font_paths).unwrap_or_default();

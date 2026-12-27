@@ -13,6 +13,7 @@ use crate::{
 };
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, ObjectFit, RenderImage, Role, SharedString, Subscription, Task, div, img, prelude::*, px};
 use readest_core::{
+    flow,
     library::{Note, Shared, lock, now},
     reader::Ask,
     trackers::{anilist, Account, Done, Fail, Found, Job, Tracker},
@@ -25,6 +26,12 @@ use std::{collections::HashMap, sync::{Arc, Mutex}, time::Duration};
 pub enum What {
     Progress,
     Notes,
+}
+
+impl What {
+    fn flow(self) -> flow::What {
+        match self { Self::Progress => flow::What::Progress, Self::Notes => flow::What::Notes }
+    }
 }
 
 /// One at a time: two would each send what the other is sending.
@@ -57,7 +64,7 @@ impl Errand {
         Self { library: library.clone(), account, book: r.book.clone(), contents: r.contents.clone() }
     }
 
-    fn run<T>(&self, tracker: Tracker, by_hand: bool, does: impl FnOnce(&Job) -> Result<T, Fail>) -> Result<(Option<Value>, T), Fail> {
+    fn run<T>(&self, tracker: Tracker, (by_hand, pulls, what): (bool, bool, flow::What), does: impl FnOnce(&Job) -> Result<T, Fail>) -> Result<(Option<Value>, T), Fail> {
         let _one = ONE.lock();
         let (notes, link, dir, finished) = {
             let mut library = lock(&self.library);
@@ -73,8 +80,11 @@ impl Errand {
             self.contents.iter().rev().find(|c| c.section <= section).map(|c| c.label.clone())
         };
         let job = Job { account: &self.account, book: &self.book, notes: &notes, progress: self.book.progress, link: link.clone(), dir: &dir, by_hand, finished, chapter: &chapter };
-        let done = does(&job)?;
-        Ok((link, done))
+        let done = does(&job);
+        if !matches!(done, Err(Fail::Unmatched(_))) {
+            flow::told(tracker.key(), pulls, what, Some(&self.book.title), &done);
+        }
+        Ok((link, done?))
     }
 
     /// Remembers which book it is there, unless the reader chose another meanwhile.
@@ -128,7 +138,7 @@ impl Readest {
         for ((tracker, what), _) in r.links.tracked.drain().collect::<Vec<_>>() {
             let errand = Errand::of(&self.library, tracker.of(&self.settings).clone(), r);
             std::thread::spawn(move || {
-                if let Ok((was, done)) = errand.run(tracker, false, |job| match what { What::Progress => tracker.progress(job), What::Notes => tracker.notes(job) }) {
+                if let Ok((was, done)) = errand.run(tracker, (false, false, what.flow()), |job| match what { What::Progress => tracker.progress(job), What::Notes => tracker.notes(job) }) {
                     errand.keep(tracker, was, done.link);
                 }
             });
@@ -140,7 +150,7 @@ impl Readest {
         r.links.tracked.remove(&(tracker, what));
         let errand = Errand::of(&self.library, tracker.of(&self.settings).clone(), r);
         let sent = apart(move || -> Result<Done, Fail> {
-            let (was, mut done) = errand.run(tracker, says, |job| match what { What::Progress => tracker.progress(job), What::Notes => tracker.notes(job) })?;
+            let (was, mut done) = errand.run(tracker, (says, false, what.flow()), |job| match what { What::Progress => tracker.progress(job), What::Notes => tracker.notes(job) })?;
             errand.keep(tracker, was, done.link.take());
             done.failed.take().map_or(Ok(done), Err)
         });
@@ -174,7 +184,7 @@ impl Readest {
         let errand = Errand::of(&self.library, tracker.of(&self.settings).clone(), r);
         let hash = r.book.hash.clone();
         let found = apart(move || {
-            let (was, (link, there)) = errand.run(tracker, true, |job| tracker.pull(job))?;
+            let (was, (link, there)) = errand.run(tracker, (true, true, flow::What::Progress), |job| tracker.pull(job))?;
             errand.keep(tracker, was, Some(link));
             Ok(there)
         });

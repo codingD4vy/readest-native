@@ -9,6 +9,7 @@ use crate::{
 use futures::channel::oneshot;
 use gpui::{AnyElement, Context, FontWeight, SharedString, Task, div, prelude::*, px};
 use readest_core::{
+    flow,
     kosync::Progress,
     library::{Book, Note, lock, now},
     reader::{Ask, Tell},
@@ -300,7 +301,9 @@ impl Readest {
                 let section = readest_core::cfi::section(&n.cfi)?;
                 contents.iter().rev().find(|c| c.section <= section).map(|c| c.label.clone())
             };
-            readest_core::obsidian::sync(&vault, &dir, &book, &notes, chapter)
+            let sent = readest_core::obsidian::sync(&vault, &dir, &book, &notes, chapter);
+            flow::told("obsidian", false, flow::What::Notes, Some(&book.title), &sent);
+            sent
         });
         cx.spawn(async move |this, cx| {
             let sent = sent.await.unwrap_or_else(|_| Err("stopped".into()));
@@ -324,7 +327,11 @@ impl Readest {
             return;
         }
         let began = now();
-        let sent = apart(move || service.push(&book, &notes));
+        let sent = apart(move || {
+            let sent = service.push(&book, &notes);
+            flow::log("readwise", false, flow::What::Notes, Some(&book.title), sent.clone());
+            sent
+        });
         cx.spawn(async move |this, cx| {
             let sent = sent.await.unwrap_or_else(|_| Err("stopped".into()));
             let _ = this.update(cx, |this, cx| match sent {

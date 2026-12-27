@@ -139,6 +139,10 @@ impl There {
             for (name, value) in headers {
                 request = request.header(*name, value);
             }
+            // One with nothing in it would go in pieces otherwise, which not all take.
+            if method == "POST" && !headers.iter().any(|h| h.0 == "Content-Length") {
+                request = request.header("Content-Length", "0");
+            }
             let reply = match agent().run(request.body(body()?).map_err(|e| Trouble::Other(e.to_string()))?) {
                 Ok(reply) if reply.status().is_success() || reply.status() == 308 => return Ok(reply),
                 Ok(reply) => reply,

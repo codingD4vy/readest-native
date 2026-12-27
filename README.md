@@ -71,9 +71,9 @@ With an AI service of your own and **Enable AI Assistant** (Settings, AI Service
 
 On Android the vocabulary goes to **AnkiDroid** and back: Sync adds a note for each word you are learning, with its sentence, a voice and what a dictionary of your choice says, words that Anki counts as mature become mastered, and other decks can be taken in. Card profiles say which deck, note type and fields the words of a language or a book get. As in Readest it is one of the paid features.
 
-Settings, Integrations also has the places where you keep what you read. How far you are and your highlights go to **Hardcover** and **NeoDB**, highlights and notes to a page for each book in a **Notion** database, and to a note for each book in an **Obsidian** vault. With **BookOrbit** and **Grimmory**, library servers of your own, the place, highlights, notes and bookmarks go both ways, and the status and reading times go there. Hardcover, NeoDB and Notion are joined with an access token from their site. Which book is meant there can be put right with Link Book in the book's menu. Not there: a note template for Notion, and listing BookOrbit's books on the shelf.
+Settings, Integrations also has the places where you keep what you read. How far you are and your highlights go to **Hardcover** and **NeoDB**, how far you are to **Pagebound**, finished chapters of a manga series to **AniList**, highlights and notes to a page for each book in a **Notion** database, and to a note for each book in an **Obsidian** vault. With **BookOrbit** and **Grimmory**, library servers of your own, the place, highlights, notes and bookmarks go both ways, and the status and reading times go there. Hardcover, NeoDB and Notion are joined with an access token from their site, AniList with a client of your own (the page says how), Pagebound with your email address and password, of which only the sign-in is kept. Which book is meant there can be put right with Link Book in the book's menu. BookOrbit's library can be on the shelf, too, and its audiobooks play from there; one that a book has becomes its narrator by itself. The button beside the page's title opens **Data Flow**: what each of these brought and took on this device, and whether it answers. Not there: a note template for Notion.
 
-Settings, Integrations, **Cloud Sync** keeps the library, the places and the notes on a WebDAV server or in a bucket that speaks S3 (Cloudflare R2, AWS, MinIO, Backblaze), too, the books' files if you want that, and your own fonts. It is the folder that Readest itself writes (`Readest/library.json` and `Readest/books/`), so both apps can share it. As in Readest it is one of the paid features. The addresses and passwords stay on this device, and are in a backup only if you ask for that. Not there: Google Drive, OneDrive, Dropbox and iCloud.
+Settings, Integrations, **Cloud Sync** keeps the library, the places and the notes on a WebDAV server or in a bucket that speaks S3 (Cloudflare R2, AWS, MinIO, Backblaze), too, the books' files if you want that, and your own fonts. It is the folder that Readest itself writes (`Readest/library.json` and `Readest/books/`), so both apps can share it. As in Readest it is one of the paid features. The addresses and passwords stay on this device, and are in a backup only if you ask for that. **Google Drive**, **OneDrive** and **Dropbox** do the same through a small app that you register there yourself, for which their pages in Settings say how: Readest's own registration carries its name and isn't used here. So that folder is shared by your devices with Readest Native, but not with Readest. Not there: iCloud.
 
 ## Read Aloud
 
@@ -115,7 +115,7 @@ On Android, a page that is shared with the app from a browser becomes a book wit
 
 Books mailed to your own Readest address, or sent by its browser extension, are taken in by one of your devices; which of them do so, the address and who may write to it are in Settings, Integrations, **Send to Readest**. The address is one of Readest's paid features.
 
-Books go straight to other devices in your network, too, and come from them, once you say yes to it: **Nearby BookDrop**, which Readest and [LocalSend](https://localsend.org) understand. Choose *Send to Nearby Device* in a book's menu, or *Nearby* with several selected. As in Readest it is on by default, so others in the network see this device by its name while the app is in front; turn that off, or choose the name, in Settings, Integrations.
+Books go straight to other devices in your network, too, and come from them, once you say yes to it: **Nearby BookDrop**, which Readest and [LocalSend](https://localsend.org) understand. Choose *Send to Nearby Device* in a book's menu, or *Nearby* with several selected. As in Readest it is on by default, so others in the network see this device by its name while the app is in front; turn that off, or choose the name, in Settings, Integrations. A device that you tick *Always accept from* for isn't asked about any more; as in Readest, that is one of the paid features.
 
 ## Languages
 
@@ -154,7 +154,7 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 ## Not there yet
 
 - Web novels whose pages only a script fills, or that need a sign-in
-- Syncing with Google Drive, OneDrive, Dropbox, iCloud, AniList and Pagebound
+- Syncing with iCloud, which only Apple's own systems have
 - In a vertical book a chapter that is meant to go across goes down like the others.
 
 ## For developers
