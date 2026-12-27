@@ -19,6 +19,8 @@ pub struct Fetching {
     told: Arc<Progress>,
     failed: Option<String>,
     busy: bool,
+    /// The reader signed in, so the browser has to show each chapter.
+    signed: bool,
 }
 
 impl Drop for Fetching {
@@ -53,7 +55,7 @@ impl Readest {
             cx.notify();
         }).detach();
         url.focus_handle(cx).focus(window, cx);
-        self.dialog = Some(Dialog::Novel(Box::new(Fetching { url, title, own: false, found: None, picked: BTreeSet::new(), loading: None, told: Arc::default(), failed: None, busy: false })));
+        self.dialog = Some(Dialog::Novel(Box::new(Fetching { url, title, own: false, found: None, picked: BTreeSet::new(), loading: None, told: Arc::default(), failed: None, busy: false, signed: false })));
         cx.notify();
     }
 
@@ -64,19 +66,50 @@ impl Readest {
         }
     }
 
+    /// The browser opens there, so that the reader can sign in and go to the list.
+    fn sign_in_for_novel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(url) = self.novel_url(cx) else { return };
+        let opened = self.surf(&url, crate::browser::For::Chapters, window, cx, |this, left, _, cx| {
+            let Some(f) = this.fetching() else { return };
+            f.busy = false;
+            if let crate::browser::Left::Page(url, html) = left {
+                f.url.clone().update(cx, |f, cx| f.set(url.clone(), cx));
+                this.look_for_novel(url, Some(html), cx);
+            }
+        });
+        if let Some(f) = self.fetching() {
+            (f.busy, f.failed) = (opened.is_ok(), opened.err());
+        }
+        cx.notify();
+    }
+
     fn find_novel(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Novel(f)) = &mut self.dialog else { return };
+        if let Some(url) = self.novel_url(cx) {
+            self.look_for_novel(url, None, cx);
+        }
+    }
+
+    /// The address that is typed, unless one is being looked at.
+    fn novel_url(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let f = self.fetching()?;
         let url = f.url.read(cx).text().trim().to_owned();
         if f.busy || url.is_empty() {
-            return;
+            return None;
         }
         if !["http://", "https://"].iter().any(|s| url.to_lowercase().starts_with(s)) {
             f.failed = Some("Enter a URL starting with http:// or https://".into());
-            return cx.notify();
+            cx.notify();
+            return None;
         }
+        Some(url)
+    }
+
+    /// The novel at that address, of this page if the browser has shown it.
+    fn look_for_novel(&mut self, url: String, page: Option<String>, cx: &mut Context<Self>) {
+        let Some(f) = self.fetching() else { return };
         (f.busy, f.failed) = (true, None);
-        let (told, from) = (f.told.clone(), url.clone());
-        let got = cx.background_spawn(async move { novel::find(&url) });
+        let (told, from, signed) = (f.told.clone(), url.clone(), page.is_some());
+        let got = cx.background_spawn(async move { page.map_or_else(|| novel::find(&url), |page| novel::find_shown(&page, &url)) });
         cx.spawn(async move |this, cx| {
             let got = got.await;
             let _ = this.update(cx, |this, cx| {
@@ -86,7 +119,7 @@ impl Readest {
                 match got {
                     Ok(novel) => {
                         let all = (0..novel.chapters.len()).collect();
-                        (f.found, f.own) = (Some((Arc::new(novel), from)), false);
+                        (f.found, f.own, f.signed) = (Some((Arc::new(novel), from)), false, signed);
                         f.pick(all, cx);
                     }
                     Err(e) => f.failed = Some(e),
@@ -108,8 +141,9 @@ impl Readest {
         }
         (f.told, f.loading, f.failed) = (Arc::default(), Some(chapters.len()), None);
         let told = f.told.clone();
-        let (name, seen) = (title.clone(), told.clone());
-        let got = cx.background_spawn(async move { novel::download(&novel, &title, &chapters, &from, &seen) });
+        let (name, seen, signed) = (title.clone(), told.clone(), f.signed);
+        let home = readest_core::library::lock(&self.library).dir().to_owned();
+        let got = cx.background_spawn(async move { novel::download(&novel, &title, &chapters, &from, &seen, &|url| crate::browser::shown(url, &home, &|| seen.stop.load(Relaxed)), signed) });
         cx.spawn_in(window, async move |this, cx| {
             let mut got = std::pin::pin!(got);
             let got = loop {
@@ -141,7 +175,7 @@ impl Readest {
         let t = self.theme;
         let body = div().px_6().pt_2().pb_6().flex().flex_col().gap_4().text_sm();
         let failed = f.failed.clone().map(|e| div().text_color(t.error()).child(e));
-        let foot = |buttons: [AnyElement; 2]| div().flex().justify_end().gap_2().pt_1().children(buttons);
+        let foot = |buttons: Vec<AnyElement>| div().flex().flex_wrap().justify_end().gap_2().pt_1().children(buttons);
         let button = |label: &'static str, can: bool| ui::plate(label, t.text, t.base100, &t).gap_2().when(!can, |el| el.opacity(0.4));
         let body = match (&f.found, f.loading) {
             (_, Some(of)) => {
@@ -195,7 +229,7 @@ impl Readest {
                         }))))
                     .child(div().rounded_lg().border_1().border_color(t.base200).bg(t.base100).overflow_hidden().child(rows.h(px((many as f32 * 44.).min(256.)))))
                     .children(failed)
-                    .child(foot([
+                    .child(foot(vec![
                         ui::plate("Back", gpui::transparent_black(), t.text, &t).on_click(cx.listener(|this, _, _, cx| {
                             if let Some(f) = this.fetching() {
                                 (f.found, f.failed) = (None, None);
@@ -208,12 +242,12 @@ impl Readest {
             _ => {
                 let can = !f.busy && !f.url.read(cx).text().trim().is_empty();
                 let go = if f.busy { ui::busy_plate("Fetch Chapters", true, t.text, t.base100, &t).into_any_element() } else { button("Fetch Chapters", can).when(can, |el| el.on_click(cx.listener(|this, _, _, cx| this.find_novel(cx)))).into_any_element() };
-                body.child(div().text_color(t.faint(0.6)).child("Paste the link to a web novel’s chapter list."))
+                body.child(div().text_color(t.faint(0.6)).child("Paste the link to a web novel’s chapter list. For members-only sites, sign in with Browser, open the chapter list, then choose Use Chapter List."))
                     .child(ui::input(&f.url, &t)).children(failed)
-                    .child(foot([ui::plate("Cancel", gpui::transparent_black(), t.text, &t).on_click(cx.listener(|this, _, window, cx| {
+                    .child(foot(vec![ui::plate("Cancel", gpui::transparent_black(), t.text, &t).on_click(cx.listener(|this, _, window, cx| {
                         this.close_dialog(window, cx);
                         cx.notify();
-                    })).into_any_element(), go]))
+                    })).into_any_element(), ui::plate("Sign in with Browser", gpui::transparent_black(), t.text, &t).when(!can, |el| el.opacity(0.4)).when(can, |el| el.on_click(cx.listener(|this, _, window, cx| this.sign_in_for_novel(window, cx)))).into_any_element(), go]))
             }
         };
         self.panel("Import Web Novel", 480., body, cx)

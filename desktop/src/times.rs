@@ -120,6 +120,12 @@ impl Readest {
             // Another book beside it.
             "beside" => self.read_beside(more, window, cx),
             "library" => self.leave_book(true, window, cx),
+            "browse" => {
+                self.show_web_sources(window, cx);
+                if !more.is_empty() {
+                    self.open_source(Some(more.to_owned()), window, cx);
+                }
+            }
             "about" => self.dialog = Some(Dialog::About),
             "update" => {
                 self.update = crate::update::Update::Found(readest_core::updates::Release { version: "9.0.0".into(), notes: vec!["A change".into(), "Another, which is a good deal longer than the first and so takes more than one line of the box".into()], date: "2026-12-27".into(), page: "https://github.com/".into() });

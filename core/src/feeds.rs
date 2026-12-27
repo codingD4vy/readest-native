@@ -75,6 +75,11 @@ pub(crate) fn letters(said: &str, bytes: &[u8]) -> Option<&'static encoding_rs::
 }
 
 /// A picture on the web, if it is there.
+/// The same of an address that may be none.
+pub fn picture_at(url: &str) -> Option<Vec<u8>> {
+    picture(&Url::parse(url).ok()?)
+}
+
 pub(crate) fn picture(url: &Url) -> Option<Vec<u8>> {
     let mut answer = web::agent(false).get(url.as_str()).call().ok()?;
     answer.status().is_success().then(|| answer.body_mut().with_config().limit(16 << 20).read_to_vec().ok()).flatten()

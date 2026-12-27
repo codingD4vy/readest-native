@@ -552,6 +552,7 @@ public class ReadestActivity extends GpuiInputActivity {
                 case "widgets": Widgets.tell(it, value); break;
                 case "anki": return Anki.tell(it, value);
                 // To whichever app takes words: a dictionary, or one that translates.
+                case "browser": Browser.take(it, value); break;
                 case "define": Lookups.send(it, value); break;
                 case "lookups": return Lookups.all(it);
                 case "lookup-app": Lookups.choose(it, value); break;

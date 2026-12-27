@@ -52,6 +52,8 @@ struct Search {
     name: Entity<Field>,
     template: Entity<Field>,
     adding: bool,
+    /// An image the browser came back with, which is only taken once the reader says so here: pages can say anything.
+    picked: Option<String>,
     error: &'static str,
 }
 
@@ -520,6 +522,38 @@ impl Readest {
         .detach();
     }
 
+    /// Looks for a cover there, in the browser, where one can be picked.
+    fn browse_covers(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self.surf(url, crate::browser::For::Cover, window, cx, |this, left, _, cx| {
+            let crate::browser::Left::Image(url) = left else { return };
+            if let Some(s) = this.edit().and_then(|e| e.search.as_mut()) {
+                s.picked = Some(url);
+            }
+            cx.notify();
+        });
+        // Without one the reader's own has to do.
+        if opened.is_err() {
+            cx.open_url(url);
+        }
+    }
+
+    fn take_picked(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self.edit().and_then(|e| e.search.as_mut()).and_then(|s| s.picked.take()) else { return };
+        let read = apart(move || readest_core::feeds::picture_at(&url));
+        cx.spawn(async move |this, cx| {
+            let bytes = read.await.ok().flatten().unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                let good = crate::catalogs::decoded(&bytes).is_some();
+                this.new_cover(bytes, cx);
+                if let Some(e) = this.edit().filter(|_| good) {
+                    e.search = None;
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn new_cover(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         match crate::catalogs::decoded(&bytes) {
             Some(picture) => {
@@ -635,7 +669,7 @@ impl Readest {
                     .child(tool("MdOutlineSearch", "Search Book Covers", false, locked).when(!locked, |el| el.on_click(cx.listener(|this, _, _, cx| {
                         let (name, template) = (cx.new(|cx| Field::new("", cx)), cx.new(|cx| Field::new("https://example.com/images?q=%WORD%", cx)));
                         if let Some(e) = this.edit() {
-                            e.search = Some(Search { name, template, adding: false, error: "" });
+                            e.search = Some(Search { name, template, adding: false, picked: None, error: "" });
                         }
                         cx.notify();
                     }))))
@@ -756,12 +790,12 @@ impl Readest {
         };
         let engines = edits::ENGINES.into_iter().zip(["SiGoogle", "TbBrandBing", "SiDuckduckgo"]).map(|((label, template), name)| {
             let address = to(template);
-            tile(name, label).when(none, |el| el.opacity(0.5)).when(!none, |el| el.on_click(cx.listener(move |_, _, _, cx| cx.open_url(&address))))
+            tile(name, label).when(none, |el| el.opacity(0.5)).when(!none, |el| el.on_click(cx.listener(move |this, _, window, cx| this.browse_covers(&address, window, cx))))
         }).collect::<Vec<_>>();
         let own = self.settings.cover_search_engines.iter().map(|engine| {
             let (address, gone) = (to(&engine.url_template), engine.id.clone());
             div().w_full().flex().items_center().gap_2().pr_1()
-                .child(div().id(SharedString::from(engine.id.clone())).role(gpui::Role::Button).aria_label(engine.name.clone()).flex_1().min_w_0().min_h_11().flex().items_center().gap_3().cursor_pointer().child(icon("MdLanguage", 20., t.text)).child(div().truncate().child(crate::ui::said(engine.name.clone()))).when(!none, |el| el.on_click(cx.listener(move |_, _, _, cx| cx.open_url(&address)))))
+                .child(div().id(SharedString::from(engine.id.clone())).role(gpui::Role::Button).aria_label(engine.name.clone()).flex_1().min_w_0().min_h_11().flex().items_center().gap_3().cursor_pointer().child(icon("MdLanguage", 20., t.text)).child(div().truncate().child(crate::ui::said(engine.name.clone()))).when(!none, |el| el.on_click(cx.listener(move |this, _, window, cx| this.browse_covers(&address, window, cx)))))
                 .child(ui::button("MdClose", 16., format!("Remove {}", engine.name), &t).on_click(cx.listener(move |this, _, _, cx| {
                     this.set(|s| s.cover_search_engines.retain(|e| e.id != gone));
                     cx.notify();
@@ -770,7 +804,17 @@ impl Readest {
         }).collect::<Vec<_>>();
         let body = div().id("cover-search").px_6().pb_6().flex().flex_col().gap_4()
             .child(div().pt_3().text_center().font_weight(FontWeight::BOLD).child("Search Book Covers"))
-            .child(div().text_color(t.quiet).child("Search opens in a new tab. Download a cover image, then use Replace to choose the file."))
+            .child(div().text_color(t.quiet).child("Browse for an image, choose the cover, then confirm it in the cover panel."))
+            .children(s.picked.clone().map(|url| div().p_4().flex().flex_col().gap_3().rounded_lg().border_1().border_color(t.base300)
+                .child("Use this image as the book cover?").child(div().text_sm().text_color(t.quiet).line_clamp(3).child(crate::ui::said(url)))
+                .child(div().flex().flex_wrap().justify_end().gap_2()
+                    .child(ui::plate("Cancel", t.base100, t.text, &t).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(s) = this.edit().and_then(|e| e.search.as_mut()) {
+                            s.picked = None;
+                        }
+                        cx.notify();
+                    })))
+                    .child(ui::plate("Use this cover", t.text, t.base100, &t).on_click(cx.listener(|this, _, _, cx| this.take_picked(cx)))))))
             .child(div().flex().flex_wrap().gap_3().children(engines).child(tile("MdAdd", "Add Search Engine").on_click(cx.listener(|this, _, _, cx| {
                 if let Some(s) = this.edit().and_then(|e| e.search.as_mut()) {
                     s.adding = true;

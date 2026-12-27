@@ -25,6 +25,8 @@ pub enum Dialog {
     /// Which of them are shown: all, or those of `SHOWN`.
     Transfers(usize),
     About,
+    /// Sites books are got from.
+    Browse(crate::browser::Sources),
     /// What a newer version brings.
     Update,
     /// A look at a comic.
@@ -324,6 +326,7 @@ impl Readest {
             Dialog::Audio => self.render_audio(window, cx),
             Dialog::AudioDownloads => self.render_audio_downloads(window, cx),
             Dialog::Offline(series) => self.render_offline(series, cx),
+            Dialog::Browse(s) => self.render_web_sources(s, cx),
             Dialog::Novel(f) => self.render_novel(f, cx),
             Dialog::Feed(f) => self.render_add_feed(f, cx),
             Dialog::Quote(q) => self.render_quote(q, window, cx),

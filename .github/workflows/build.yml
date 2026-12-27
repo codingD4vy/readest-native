@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev libudev-dev fonts-dejavu
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev fonts-dejavu
       - id: rust
         run: rustup toolchain install stable --profile minimal && rustc --version && echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
       # Cargo goes by dates: with the same ones each time, what was built from vendor/ is still good.
@@ -41,17 +41,21 @@ jobs:
             target/${{ env.PROFILE }}
           key: ${{ runner.os }}-${{ env.PROFILE }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'patches/*', 'vendor.sh') }}
       - run: cargo build --profile "$PROFILE" --locked -p readest-native
+      # The browser is a workspace of its own as well: only it needs the system's one.
+      - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target/browser && cp target/browser/release/readest-browser* "target/$PROFILE/"
       # The covers in File Explorer. It is a workspace of its own.
       - if: runner.os == 'Windows'
         run: cargo test --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && cargo build --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && cp target/explorer/release/readest_thumbnail.dll "target/$PROFILE/"
       - if: runner.os == 'macOS'
-        run: desktop/mac/pack.sh "$PROFILE" && rm "target/$PROFILE/readest-native"
+        run: desktop/mac/pack.sh "$PROFILE" && rm "target/$PROFILE/readest-native" "target/$PROFILE/readest-browser"
       - uses: actions/upload-artifact@v4
         with:
           name: readest-native-${{ runner.os }}
           path: |
             target/${{ env.PROFILE }}/readest-native
             target/${{ env.PROFILE }}/readest-native.exe
+            target/${{ env.PROFILE }}/readest-browser
+            target/${{ env.PROFILE }}/readest-browser.exe
             target/${{ env.PROFILE }}/readest_thumbnail.dll
             target/${{ env.PROFILE }}/readest-native-mac.zip
       - run: cargo test --profile "$PROFILE" --locked

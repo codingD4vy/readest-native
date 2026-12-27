@@ -642,7 +642,7 @@ impl Readest {
 
     fn import_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut own = self.imports(cx);
-        let far = own.split_off(own.len() - 3);
+        let far = own.split_off(own.len() - 4);
         ui::menu(&self.theme).children(own).child(ui::rule(&self.theme)).children(far)
     }
 
@@ -652,6 +652,7 @@ impl Readest {
             self.pick("From Local File", "IoFileTray", cx, |this, window, cx| this.choose_files(false, window, cx)),
             self.pick("From Directory", "IoFileTray", cx, |this, window, cx| this.choose_files(true, window, cx)),
             self.pick("From Pasted Text", "MdContentPaste", cx, |this, window, cx| this.paste_book(window, cx)),
+            self.pick("From Web Browser", "MdLanguage", cx, |this, window, cx| this.show_web_sources(window, cx)),
             self.pick("From Web Novel", "MdMenuBook", cx, |this, window, cx| this.ask_for_novel(window, cx)),
             self.pick("From Feed URL", "MdRssFeed", cx, |this, window, cx| this.ask_for_feed(window, cx)),
             self.pick("Online Library", "LuLibrary", cx, |this, _, _| this.show_catalogs()),

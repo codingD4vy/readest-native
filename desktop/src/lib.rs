@@ -11,6 +11,7 @@ mod assets;
 mod audiobook;
 mod bar;
 mod bookshelves;
+mod browser;
 mod carry;
 mod catalogs;
 mod chapters;

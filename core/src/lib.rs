@@ -61,6 +61,7 @@ pub mod trackers;
 pub mod translate;
 pub mod turn;
 pub mod vocabulary;
+pub mod browsed;
 pub mod updates;
 pub mod web;
 pub mod xray;

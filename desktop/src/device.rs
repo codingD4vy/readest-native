@@ -253,6 +253,9 @@ fn told(what: String, value: String) {
         }
         *AROUND.lock().unwrap() = Around { cutout: Edges { top, right, bottom, left }, status, buttons: Edges { left: first, right: last, bottom: under, top: px(0.) }, keyboard, corner };
     }
+    if what == "browser" {
+        return crate::browser::heard(&value);
+    }
     let _ = WORDS.0.unbounded_send((what, value));
 }
 

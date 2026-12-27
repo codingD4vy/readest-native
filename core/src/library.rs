@@ -903,6 +903,8 @@ settings! {
     /// Words replaced in every book.
     proofread_rules: Vec<crate::proofread::Rule> = Vec::new(),
     cover_search_engines: Vec<CoverEngine> = Vec::new(),
+    /// Sites books are got from, in the browser.
+    web_sources: Vec<WebSource> = Vec::new(),
     library_book_details_pinned: bool = false,
     library_book_details_width: f32 = 480.0,
     note_export_config: crate::passing::Export = crate::passing::Export::default(),
@@ -991,6 +993,15 @@ settings! {
     last_synced_at_books: u64 = 0,
     /// When a sync last went through.
     synced_at: u64 = 0,
+}
+
+/// A site books are got from.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebSource {
+    pub id: String,
+    pub name: String,
+    pub url: String,
 }
 
 /// Where covers are looked for, besides those that are always there.

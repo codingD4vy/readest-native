@@ -16,10 +16,11 @@ Readest without a browser, in Rust: its library, reader, settings and sync, for 
 ```sh
 sh vendor.sh                                # once: fetches the page engine and patches it
 cargo run --release -p readest-native       # or: ... -p readest-native -- book.epub
+cargo build --release --manifest-path browser/Cargo.toml   # readest-browser, for books from the web: put it next to the app
 cargo test --release
 ```
 
-Linux needs `libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev`. A Windows release must be built on Windows, and one for Macs on a Mac; `.github/workflows/build.yml` makes all three. The Mac app (for Apple chips) is new and was never tried by hand; it is signed by nobody, so a Mac opens it only after System Settings, Privacy & Security, Open Anyway.
+Linux needs `libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev libudev-dev`, and `libwebkit2gtk-4.1-dev` for the browser. On Windows `explorer/` builds `readest_thumbnail.dll`, which shows covers in File Explorer once that is turned on in Settings, Behavior; it goes next to the app, too. A Windows release must be built on Windows, and one for Macs on a Mac; `.github/workflows/build.yml` makes all three. The Mac app (for Apple chips) is new and was never tried by hand; it is signed by nobody, so a Mac opens it only after System Settings, Privacy & Security, Open Anyway.
 
 For Android, `bash mobile/apk.sh aarch64` makes an APK. It has two widgets, a shelf and the book that is read now. It needs the Android SDK and NDK; `.github/workflows/android.yml` shows how. The Android app is not released yet.
 
@@ -109,7 +110,9 @@ Japanese and Chinese books whose lines go down are shown so, with the title at t
 
 A catalog can be watched for new books, every five minutes while the app runs: with **Show** it tells how many there are, with **Download** they are fetched, and with **Download updated items again** once more when the catalog says they are newer.
 
-**From Web Novel** makes a book of a novel's chapters: from the page that lists them it finds their names and order, you choose which to have, and they are fetched, four at a time, with their pictures. A chapter that can't be had gets a page that says so.
+**From Web Novel** makes a book of a novel's chapters: from the page that lists them it finds their names and order, you choose which to have, and they are fetched, four at a time, with their pictures. A chapter that only a script fills is shown to the browser first, unseen; and where a site wants you to sign in, **Sign in with Browser** opens it there: go to the list of chapters and press **Use Chapter List**. A chapter that can't be had gets a page that says so.
+
+**From Web Browser** opens a site in a window of the system's own browser (WebKitGTK on Linux, WebView2 on Windows, WebKit on a Mac, the web view on Android). Books you download there are added to the library, those in a zip file, too, and **Clip Page** keeps the page you see as a book, also one behind a sign-in. Sites can be saved in the list. Covers are found the same way: Search Book Covers opens a picture search, where you pick one. On a computer the browser is a small program of its own, `readest-browser`, that has to be next to the app and is started only for this; the app itself has no browser in it. Its cookies are kept apart from those of your browser.
 
 On Android, a page that is shared with the app from a browser becomes a book with its article.
 
@@ -153,13 +156,9 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## Not there yet
 
-- Web novels whose pages only a script fills, or that need a sign-in
 - Syncing with iCloud, which only Apple's own systems have
 - In a vertical book a chapter that is meant to go across goes down like the others.
-- Formulas (MathML), scripts in books, and a gamepad
-- Downloading several books of an OPDS catalog at once
-- A dictionary app of the reader's choice on Android, and pinning a lookup to the notebook
-- A browser of its own to get books with, looking for updates, and covers in Windows' file explorer
+- Scripts in books
 - Readest's experimental way for the AI to search a book (Reedy)
 
 ## For developers

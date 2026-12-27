@@ -1,5 +1,5 @@
 //! A novel on the web as a book: the list of its chapters on a page, and what each of them says (Readest's services/novel).
-//! Pages are asked for as they are: one that only a script fills has nothing for us, nor has one behind a sign-in.
+//! Pages are asked for as they are; those that only a script fills, or that need a sign-in, the browser has to show first.
 
 use crate::{
     Result,
@@ -315,9 +315,19 @@ fn page(url: &str, stop: &AtomicBool) -> Page {
 
 /// The novel at this address.
 pub fn find(url: &str) -> Result<Novel> {
+    let (html, at) = page(url, &AtomicBool::new(false)).map_err(|e| e.0)?;
+    find_in(&html, &at)
+}
+
+/// That of a page the browser has.
+pub fn find_shown(html: &str, at: &str) -> Result<Novel> {
+    let at = Url::parse(at).ok().filter(is_public).ok_or("Cannot import from a private or unsupported URL")?;
+    find_in(html, &at)
+}
+
+fn find_in(html: &str, at: &Url) -> Result<Novel> {
     let go_on = AtomicBool::new(false);
-    let (html, at) = page(url, &go_on).map_err(|e| e.0)?;
-    let mut novel = listed(&html, &at).ok_or("No chapter list found on this page. Open the novel’s table-of-contents page and try again.")?;
+    let mut novel = listed(html, at).ok_or("No chapter list found on this page. Open the novel’s table-of-contents page and try again.")?;
     novel.chapters.truncate(MOST);
     if (novel.guessed.0 || novel.guessed.1) && let Ok((html, _)) = page(&novel.chapters[0].url, &go_on) {
         let (title, author) = said_by_chapter(&html);
@@ -373,19 +383,39 @@ pub struct Progress {
 
 /// Those chapters as a book, in a file that is only there until it is one, and how many couldn't be had: each of these has a
 /// page that says so. None if it was stopped.
-pub fn download(novel: &Novel, title: &str, chapters: &[Chapter], from: &str, told: &Progress) -> Result<Option<(PathBuf, usize)>> {
-    made(novel, title, chapters, from, told, &|url| page(url, &told.stop), &picture)
+///
+/// `shown` is what the browser makes of a page, and where it ended up; `always` where the reader signed in, since others may
+/// only get the beginning of a chapter.
+pub fn download(novel: &Novel, title: &str, chapters: &[Chapter], from: &str, told: &Progress, shown: Fetch<Option<(String, String)>>, always: bool) -> Result<Option<(PathBuf, usize)>> {
+    made(novel, title, chapters, from, told, (&|url| page(url, &told.stop), &|url| shown(url), always), &picture)
 }
+
+type Pages<'a> = (Fetch<'a, Page>, Fetch<'a, Option<(String, String)>>, bool);
 
 type Fetch<'a, T> = &'a (dyn Fn(&str) -> T + Sync);
 
-fn made(novel: &Novel, title: &str, chapters: &[Chapter], from: &str, told: &Progress, page: Fetch<Page>, picture: &(dyn Fn(&Url) -> Option<Vec<u8>> + Sync)) -> Result<Option<(PathBuf, usize)>> {
+fn made(novel: &Novel, title: &str, chapters: &[Chapter], from: &str, told: &Progress, (page, shown, always): Pages, picture: &(dyn Fn(&Url) -> Option<Vec<u8>> + Sync)) -> Result<Option<(PathBuf, usize)>> {
     let (next, failed, room) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(PICTURES));
     let pages: Mutex<Vec<Option<String>>> = Mutex::new(vec![None; chapters.len()]);
     let pictures: Mutex<Vec<(String, Option<Vec<u8>>)>> = Mutex::default();
     let one = |chapter: &Chapter| {
-        let (html, at) = page(&chapter.url).or_else(|e| if e.1 || told.stop.load(Relaxed) { Err(e) } else { page(&chapter.url) }).ok()?;
-        let clean = prose(&html, &chapter.title, &at)?;
+        let stopped = || told.stop.load(Relaxed);
+        let by_browser = |url: &str| {
+            Url::parse(url).ok().filter(|u| is_public(u) && !stopped())?;
+            let (html, at) = shown(url)?;
+            let at = Url::parse(&at).ok().filter(is_public)?;
+            Some((prose(&html, &chapter.title, &at)?, at))
+        };
+        let (clean, at) = if always { by_browser(&chapter.url)? } else {
+            match page(&chapter.url).or_else(|e| if e.1 || stopped() { Err(e) } else { page(&chapter.url) }) {
+                Ok((html, at)) => match prose(&html, &chapter.title, &at) {
+                    Some(clean) => (clean, at),
+                    None => by_browser(at.as_str())?,
+                },
+                Err((_, true)) => return None,
+                Err(_) => by_browser(&chapter.url)?,
+            }
+        };
         Some(with_pictures(&clean, at.as_str(), |u| {
             let name = digest(u.as_str());
             let known = lock(&pictures).iter().find(|p| p.0 == name).map(|p| p.1.is_some());
@@ -484,21 +514,28 @@ mod tests {
         let novel = Novel { title: "The Tale".into(), author: "Ann".into(), chapters: chapters.clone(), ..Default::default() };
         let fetch = |url: &str| match url.rsplit('/').next().unwrap() {
             "4" => Err(("gone".to_owned(), false)),
+            "5" => Ok(("<div id=content>Loading</div>".to_owned(), Url::parse(url).unwrap())),
             n => Ok((format!("<title>t</title><nav><a href=/>Home</a></nav><div id=content><h2>Chapter {n}:  A &amp; B</h2>{}<img src=/p.png><script>no()</script></div>", format!("<p>Said {n} times, as it was a long and quiet evening in the house by the sea, where nobody spoke.</p>").repeat(4)), Url::parse(url).unwrap())),
+        };
+        // What only a script fills, the browser has; and what it was sent to at home, nobody.
+        let shown = |url: &str| match url.rsplit('/').next().unwrap() {
+            "5" => Some((format!("<div id=content>{}</div>", "<p>Written by a script, five times over, and quite long.</p>".repeat(5)), url.to_owned())),
+            _ => Some(("<div id=content>".to_owned() + &"home ".repeat(99), "http://192.168.0.1/".to_owned())),
         };
         let picture = |_: &Url| Some(b"png".to_vec());
         let told = Progress::default();
-        let (file, failed) = made(&novel, "The Tale", &chapters, "https://novel.test/", &told, &fetch, &picture).unwrap().unwrap();
+        let (file, failed) = made(&novel, "The Tale", &chapters, "https://novel.test/", &told, (&fetch, &shown, false), &picture).unwrap().unwrap();
         assert_eq!((failed, told.done.load(Relaxed), file.file_name().unwrap().to_str()), (1, 6, Some("The Tale.epub")));
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&file).unwrap()).unwrap();
         let mut read = |name: &str| std::io::read_to_string(zip.by_name(name).unwrap()).unwrap();
+        assert!(read("OEBPS/chapter5.xhtml").contains("Written by a script"));
         let (two, four, contents) = (read("OEBPS/chapter2.xhtml"), read("OEBPS/chapter4.xhtml"), read("toc.ncx"));
         assert_eq!((two.matches("Chapter 2").count(), two.matches("Said 2").count(), two.contains("no()"), two.contains("src=\"images/")), (2, 4, false, true), "{two}");
         assert!(four.contains("could not be downloaded") && four.contains("https://novel.test/4") && contents.matches("<navPoint").count() == 6 && contents.contains("A &amp; B"));
         let book = crate::library::copy_in(&file.with_file_name("lib"), &file).unwrap();
         assert_eq!((book.title.as_str(), book.author.as_str()), ("The Tale", "Ann"));
         told.stop.store(true, Relaxed);
-        assert!(made(&novel, "The Tale", &chapters, "", &told, &fetch, &picture).unwrap().is_none());
+        assert!(made(&novel, "The Tale", &chapters, "", &told, (&fetch, &shown, false), &picture).unwrap().is_none());
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
