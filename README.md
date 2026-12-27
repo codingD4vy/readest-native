@@ -69,7 +69,7 @@ With an AI service of your own and **Enable AI Assistant** (Settings, AI Service
 
 ## A server of your own
 
-Settings, Integrations, **Cloud Sync** keeps the library, the places and the notes on a WebDAV server or in a bucket that speaks S3 (Cloudflare R2, AWS, MinIO, Backblaze), too, the books' files if you want that, and your own fonts. It is the folder that Readest itself writes (`Readest/library.json` and `Readest/books/`), so both apps can share it. As in Readest it is one of the paid features. The addresses and passwords stay on this device, and are in a backup only if you ask for that. Not there: Readest's custom fonts in that folder, and Google Drive, OneDrive, Dropbox and iCloud.
+Settings, Integrations, **Cloud Sync** keeps the library, the places and the notes on a WebDAV server or in a bucket that speaks S3 (Cloudflare R2, AWS, MinIO, Backblaze), too, the books' files if you want that, and your own fonts. It is the folder that Readest itself writes (`Readest/library.json` and `Readest/books/`), so both apps can share it. As in Readest it is one of the paid features. The addresses and passwords stay on this device, and are in a backup only if you ask for that. Not there: Google Drive, OneDrive, Dropbox and iCloud.
 
 ## Read Aloud
 
