@@ -34,6 +34,7 @@ pub enum Dialog {
     /// The Read Aloud player.
     Listen(crate::aloud::View),
     Audiobook(crate::audiobook::Page),
+    Pairing,
     Settings(Tab),
     Bookshelves(Box<crate::bookshelves::Manager>),
     /// Backups, the library's place, its cache, or the PIN.
@@ -283,6 +284,7 @@ impl Readest {
             Dialog::Passphrase => self.render_passphrase(cx)?,
             Dialog::ForgetPassphrase => self.render_forget_passphrase(cx),
             &Dialog::Listen(view) => return Some(self.render_listen(view, window, cx)),
+            Dialog::Pairing => return self.render_pairing(cx),
             &Dialog::Audiobook(page) => return Some(self.render_audiobook_sheet(page, window, cx)),
             Dialog::Settings(tab) => self.render_settings(*tab, window, cx),
             Dialog::Bookshelves(m) => self.render_bookshelves(m, window, cx),

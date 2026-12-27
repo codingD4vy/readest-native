@@ -9,7 +9,7 @@ use regex::Regex;
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::{BTreeMap, HashSet, VecDeque}, fs, io, path::{Path, PathBuf}, sync::LazyLock};
+use std::{collections::{BTreeMap, HashSet, VecDeque}, fs, io, path::{Path, PathBuf}, sync::{Arc, LazyLock}};
 use url::Url;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -175,6 +175,17 @@ impl Link {
         ["epub", "azw3", "azw", "mobi", "pdf", "cbz", "fb2"].into_iter().find(|e| path.ends_with(&format!(".{e}")) || path.ends_with(".epub3") && *e == "epub" || title.split(|c: char| !c.is_alphanumeric()).any(|w| w == *e)).unwrap_or("")
     }
 
+    /// How its name ends, if it is one of an audiobook's files: those are played from the catalog, not downloaded.
+    pub fn sound(&self) -> Option<&'static str> {
+        const ALL: [(&str, &[&str]); 7] = [
+            ("m4b", &["audio/mp4", "audio/x-m4b"]), ("m4a", &["audio/m4a", "audio/x-m4a"]), ("mp3", &["audio/mpeg", "audio/mp3", "audio/x-mpeg", "audio/x-mpg", "audio/x-mp3"]),
+            ("ogg", &["audio/ogg", "audio/vorbis"]), ("flac", &["audio/flac", "audio/x-flac"]), ("aac", &["audio/aac"]), ("wav", &["audio/wav", "audio/x-wav"]),
+        ];
+        let kind = self.kind.split(';').next().unwrap_or_default().trim().to_lowercase();
+        let path = self.href.split(['?', '#']).next().unwrap_or_default().to_lowercase();
+        ALL.iter().find(|a| path.ends_with(&format!(".{}", a.0)) && (kind.is_empty() || kind.starts_with("audio/") || kind == "application/octet-stream")).or_else(|| ALL.iter().find(|a| a.1.contains(&&*kind))).map(|a| a.0)
+    }
+
     fn rank(&self) -> usize {
         ["epub", "pdf", "azw3", "azw", "mobi", "fb2", "fbz", "cbz", "txt"].iter().position(|f| *f == self.format()).unwrap_or(9)
     }
@@ -197,7 +208,7 @@ impl Publication {
     /// The ways to get it, by kind, each with its best format first.
     pub fn ways(&self) -> Vec<Vec<Link>> {
         let mut out: Vec<Vec<Link>> = Vec::new();
-        for link in self.links.iter().filter(|l| !l.href.is_empty()) {
+        for link in self.links.iter().filter(|l| !l.href.is_empty() && l.sound().is_none()) {
             let Some(way) = link.gets() else { continue };
             match out.iter_mut().find(|w| w[0].gets() == Some(way)) {
                 Some(ways) => ways.push(link.clone()),
@@ -319,6 +330,57 @@ pub fn picture(catalog: &Catalog, address: &str) -> Result<Vec<u8>> {
     get(catalog, address)?.body_mut().with_config().limit(20 << 20).read_to_vec().map_err(|e| e.to_string())
 }
 
+
+/// What the format of an audiobook in a catalog is called.
+pub const AUDIO: &str = "OPDSAUDIO";
+const TRACKS: &str = "opdsAudio";
+
+/// The row of an audiobook that is played from its catalog: it goes by where its files are.
+pub fn audiobook(catalog: &Catalog, p: &Publication) -> Option<crate::library::Book> {
+    let tracks: Vec<Value> = p.links.iter().filter(|l| l.gets().is_some() && !l.href.is_empty()).filter_map(|l| Some(serde_json::json!({ "href": l.href, "title": l.title, "ending": l.sound()? }))).collect();
+    if tracks.is_empty() {
+        return None;
+    }
+    let id = catalog.rest.get("contentId").and_then(Value::as_str).unwrap_or(&catalog.id);
+    let hash = crate::shared::md5(&serde_json::json!({ "catalogId": id, "tracks": tracks.iter().map(|t| &t["href"]).collect::<Vec<_>>() }).to_string());
+    let author = p.authors.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(" & ");
+    let now = crate::library::now();
+    let metadata = serde_json::json!({ "title": p.title, "author": author, "language": p.languages.first().cloned().unwrap_or_default(), TRACKS: { "catalogId": id, "tracks": tracks } });
+    Some(crate::library::Book { hash, format: AUDIO.into(), title: p.title.clone(), source_title: Some(p.title.clone()), author, created_at: now, updated_at: now, metadata: Some(metadata), ..Default::default() })
+}
+
+/// Such a book has no cover but the catalog's.
+pub fn cover_for(library: &crate::library::Shared, catalog: &Catalog, address: &str, hash: &str) -> Result<()> {
+    let bytes = picture(catalog, address)?;
+    let dir = crate::library::lock(library).book_dir(hash);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let id = crate::library::save_cover(&dir, &bytes);
+    crate::library::lock(library).update(hash, |b| b.cover_hash = id);
+    Ok(())
+}
+
+/// Its files, each as long as it says itself, and what opens them.
+pub fn tape(library: &crate::library::Shared, book: &crate::library::Book) -> Result<(Vec<crate::audiobook::player::Track>, crate::audiobook::player::Files)> {
+    use crate::{abs::remote::Remote, audiobook::player::{Files, Reel, Track}};
+    let of = book.meta(TRACKS).ok_or("This audiobook has no files")?;
+    let id = of["catalogId"].as_str().unwrap_or_default();
+    // One that is public plays without its catalog, too.
+    let catalog = crate::library::lock(library).settings().opds_catalogs.iter().find(|c| c.id == id || c.rest.get("contentId").and_then(Value::as_str) == Some(id)).cloned().unwrap_or_default();
+    let parts: Vec<(String, String)> = of["tracks"].as_array().into_iter().flatten().filter_map(|t| Some((t["href"].as_str()?.to_owned(), t["ending"].as_str().unwrap_or_default().to_owned()))).collect();
+    let hrefs: Vec<String> = parts.iter().map(|p| p.0.clone()).collect();
+    let files: Files = Arc::new(move |i| {
+        let (catalog, href) = (catalog.clone(), hrefs[i].clone());
+        Ok(Box::new(Remote::open(Arc::new(move |range| get_part(&catalog, &href, Some(range))))?))
+    });
+    let (mut tracks, mut start) = (Vec::new(), 0.0);
+    for (i, (_, ending)) in parts.iter().enumerate() {
+        let duration = Reel::open(files(i)?, ending)?.lasts().filter(|d| *d > 0.0).ok_or("Could not read the length of every track in this audiobook")?;
+        tracks.push(Track { start, duration, ending: ending.clone() });
+        start += duration;
+    }
+    Ok((tracks, files))
+}
+
 /// Gets a book into a folder. Says how much of it is there, 0 to 1, when that is known.
 pub fn download(catalog: &Catalog, link: &Link, title: &str, to: &Path, mut done: impl FnMut(f32)) -> Result<PathBuf> {
     let mut answer = get(catalog, &link.href)?;
@@ -361,6 +423,11 @@ fn text_at(catalog: &Catalog, address: &str) -> Result<(String, Url)> {
 }
 
 fn get(catalog: &Catalog, address: &str) -> Result<ureq::http::Response<ureq::Body>> {
+    get_part(catalog, address, None)
+}
+
+/// These bytes of it, or all.
+fn get_part(catalog: &Catalog, address: &str, range: Option<&str>) -> Result<ureq::http::Response<ureq::Body>> {
     let url = Url::parse(address).map_err(|_| "Invalid URL format")?;
     if !["http", "https"].contains(&url.scheme()) {
         return Err("Invalid URL format".into());
@@ -373,6 +440,9 @@ fn get(catalog: &Catalog, address: &str) -> Result<ureq::http::Response<ureq::Bo
             for (name, value) in &catalog.custom_headers {
                 ask = ask.header(name, value);
             }
+        }
+        if let Some(range) = range {
+            ask = ask.header("range", range);
         }
         if let Some(sign) = sign {
             ask = ask.header("authorization", sign);

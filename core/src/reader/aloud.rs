@@ -26,6 +26,8 @@ pub struct Voicing {
     pub goes_on: bool,
     /// By the book's own narrator, if it has one.
     pub narrated: bool,
+    /// What it is paired with, the folder of the books, and what asks its server.
+    pub paired: Option<(crate::speech::paired::Paired, PathBuf, Option<Arc<crate::abs::Client>>)>,
     pub skips: Skips,
 }
 
@@ -147,6 +149,10 @@ impl Reading {
 impl<P: Clone> Reader<'_, P> {
     pub(super) fn lines_of(&mut self, section: usize) -> Result<Vec<Arc<Line>>> {
         let lines = match &self.doc {
+            Doc::Epub(book) if self.narrates && let Some(p) = &self.paired => {
+                let (p, lang, skips) = (p.clone(), book.metadata.languages.first().cloned(), self.skips);
+                return Ok(p.lines(self.section(section)?, lang.as_deref(), skips).into_iter().map(Arc::new).collect());
+            }
             Doc::Epub(book) if self.narrates => {
                 let (pieces, lang) = (book.narrated(section), book.metadata.languages.first().cloned());
                 if pieces.is_empty() {
@@ -390,7 +396,13 @@ impl<P: Clone> Reader<'_, P> {
             Some((line.section, line.whole()?.0))
         });
         self.skips = v.skips;
-        self.narrates = v.narrated && matches!(&self.doc, Doc::Epub(book) if book.has_narrator());
+        // Its own narrator comes first, then the recording it is paired with.
+        let own = matches!(&self.doc, Doc::Epub(book) if book.has_narrator());
+        self.paired = match &self.doc {
+            Doc::Epub(book) if v.narrated && !own => v.paired.as_ref().and_then(|(p, folder, client)| crate::speech::paired::Pairing::of(book, p, folder, client.clone())).map(Arc::new),
+            _ => None,
+        };
+        self.narrates = v.narrated && (own || self.paired.is_some());
         self.alone.away = false;
         let from = match self.selected.clone().filter(|_| v.selection) {
             _ if now.is_some() => now,

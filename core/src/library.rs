@@ -115,7 +115,7 @@ impl Book {
 
     /// It is listened to in the player, not read.
     pub fn is_audiobook(&self) -> bool {
-        self.format == "M4B" || self.is_streamed() && crate::abs::media(self) != "ebook"
+        self.format == "M4B" || self.format == crate::opds::AUDIO || self.is_streamed() && crate::abs::media(self) != "ebook"
     }
 
     /// It is on an Audiobookshelf server.
@@ -125,7 +125,7 @@ impl Book {
 
     /// Readest's cloud has no file of it, and doesn't get one.
     pub fn has_no_file(&self) -> bool {
-        self.is_feed() || self.is_streamed()
+        self.is_feed() || self.is_streamed() || self.format == crate::opds::AUDIO
     }
 
     /// Of an audiobook, in seconds.
@@ -141,7 +141,7 @@ impl Book {
     }
 
     pub fn can_open(&self) -> bool {
-        formats::NAMES.contains(&&*self.format) || self.is_streamed()
+        formats::NAMES.contains(&&*self.format) || self.is_streamed() || self.format == crate::opds::AUDIO
     }
 
     /// 0 to 1.

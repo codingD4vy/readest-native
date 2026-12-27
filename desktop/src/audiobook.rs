@@ -14,6 +14,7 @@ use readest_core::{
     abs,
     audiobook::{self, BACK, Chapter, ON, player::{Files, Player, Track}},
     library::{Book, Shared, lock},
+    opds,
     reader::{Heard, Timer},
     speech::player,
 };
@@ -108,6 +109,17 @@ fn open(path: std::path::PathBuf, at: f64) -> Result<Opened, String> {
     Ok(Opened { named: None, teller: None, player, starts: about.chapters.iter().map(|c| c.start).collect(), chapters: about.chapters, all })
 }
 
+/// The same of an audiobook in a catalog.
+fn open_catalogs(library: &Shared, book: &Book) -> Result<Opened, String> {
+    let (tracks, files) = opds::tape(library, book)?;
+    let all: f64 = tracks.iter().map(|t| t.duration).sum();
+    lock(library).update(&book.hash, |b| b.duration = Some(all));
+    let at = book.progress.map_or(0., |p| p.0);
+    let starts = tracks.iter().map(|t| t.start).collect();
+    let player = Player::new(tracks, files, device(), if at >= all - 1. { 0. } else { at })?;
+    Ok(Opened { named: None, teller: None, player, chapters: Vec::new(), starts, all })
+}
+
 /// The same of what is on an Audiobookshelf server.
 fn open_streamed(library: &Shared, book: &Book, episode: Option<&str>) -> Result<Opened, String> {
     let tape = abs::open(library, book, episode)?;
@@ -115,7 +127,7 @@ fn open_streamed(library: &Shared, book: &Book, episode: Option<&str>) -> Result
     let starts = if tape.chapters.is_empty() { tape.tracks.iter().map(|t| t.start).collect() } else { tape.chapters.iter().map(|c| c.start).collect() };
     let (paths, here, client) = (tape.paths, tape.here, tape.client);
     let files: Files = Arc::new(move |i| {
-        if here { Ok(Box::new(File::open(&paths[i]).map_err(|e| e.to_string())?)) } else { Ok(Box::new(abs::remote::Remote::open(client.clone(), paths[i].clone())?)) }
+        if here { Ok(Box::new(File::open(&paths[i]).map_err(|e| e.to_string())?)) } else { Ok(Box::new(client.file(paths[i].clone())?)) }
     });
     let at = if tape.at >= all - 1. { 0. } else { tape.at };
     let player = Player::new(tape.tracks, files, device(), at)?;
@@ -123,7 +135,7 @@ fn open_streamed(library: &Shared, book: &Book, episode: Option<&str>) -> Result
 }
 
 /// The hidden desktop that builds are looked at on has no sound: there it goes by the clock.
-fn device() -> player::Open {
+pub fn device() -> player::Open {
     #[cfg(feature = "profiler")]
     if std::env::var_os("READEST_NATIVE_DRIVE").is_some() {
         return Box::new(|mut fill, _| {
@@ -160,7 +172,7 @@ impl Readest {
         let path = lock(&self.library).book_path(&book);
         let at = book.progress.map_or(0., |p| p.0);
         let (library, of, which) = (self.library.clone(), book.clone(), episode.clone());
-        let opened = crate::integrations::apart(move || if of.is_streamed() { open_streamed(&library, &of, which.as_deref()) } else { open(path, at) });
+        let opened = crate::integrations::apart(move || if of.format == opds::AUDIO { open_catalogs(&library, &of) } else if of.is_streamed() { open_streamed(&library, &of, which.as_deref()) } else { open(path, at) });
         cx.spawn_in(window, async move |this, cx| {
             let opened = opened.await.unwrap_or_else(|_| Err("stopped".into()));
             let _ = this.update_in(cx, |this, window, cx| match opened {
@@ -269,6 +281,8 @@ impl Readest {
     }
 
     pub fn end_audiobook(&mut self, cx: &mut Context<Self>) {
+        // A chapter that is only tried out is silent, too.
+        self.pairing.iter_mut().for_each(|p| p.hush());
         if self.audiobook.is_none() {
             return;
         }

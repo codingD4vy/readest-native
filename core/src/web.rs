@@ -30,6 +30,9 @@ pub fn encoded(text: &str) -> String {
     utf8_percent_encode(text, &PLAIN).to_string()
 }
 
+/// What a server answers.
+pub type Answer = Result<ureq::http::Response<ureq::Body>, String>;
+
 /// More headers a server wants, by name.
 pub type Headers = BTreeMap<String, String>;
 

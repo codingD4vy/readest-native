@@ -49,6 +49,7 @@ mod novel;
 #[cfg(not(target_os = "android"))]
 mod own;
 mod page;
+mod pairing;
 mod palette;
 mod parallel;
 mod player;
@@ -269,6 +270,7 @@ pub struct Readest {
     playing: Option<reader::Reader>,
     audiobook: Option<audiobook::Audiobook>,
     podcast: Option<audiobook::Podcast>,
+    pairing: Option<Box<pairing::Pairing>>,
     /// The libraries of the Audiobookshelf server that Settings show.
     abs_libraries: Option<Result<Vec<(String, String)>, ()>>,
     pub sheet: motion::Sheet,
@@ -414,7 +416,7 @@ impl Readest {
             of_shelf: (true, true),
             label: None,
             pull: None,
-            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(), playing: None, audiobook: None, podcast: None, abs_libraries: None,
+            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(), playing: None, audiobook: None, podcast: None, pairing: None, abs_libraries: None,
             pass: None, seen: None,
             came: None,
             going: None,
@@ -741,7 +743,7 @@ impl Readest {
             self.wanted = Some(book.hash.clone());
             return self.keep_streamed(book, window, cx);
         }
-        if book.downloaded_at.is_none() && !book.is_streamed() {
+        if book.downloaded_at.is_none() && !(book.has_no_file() && book.is_audiobook()) {
             if self.account.is_none() {
                 return self.sign_in(window, cx);
             }
@@ -861,6 +863,7 @@ impl Readest {
                 Dialog::SignIn(_) => self.sync.ask(Do::CancelSignIn),
                 Dialog::Conflict => self.end_conflict(),
                 Dialog::Peek => if let Some((_, seen)) = self.peek.take().and_then(|p| p.seen()) { cx.drop_image(seen, None) },
+                Dialog::Pairing => self.pairing = None,
                 Dialog::Stats => self.end_stats(),
                 // It is still seen going.
                 Dialog::Vocabulary => self.vocabulary.iter_mut().for_each(|v| v.over = None),

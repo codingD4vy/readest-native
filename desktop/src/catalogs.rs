@@ -10,7 +10,7 @@ use crate::{
 use futures::StreamExt;
 use gpui::{Anchor, AnyElement, Context, Div, Entity, FontWeight, ObjectFit, RenderImage, Role, ScrollHandle, SharedString, Stateful, Task, Window, div, img, prelude::*, px};
 use readest_core::{
-    library::lock,
+    library::{Book, lock},
     opds::{self, Catalog, Feed, Group, Link, Nav, News, POPULAR, Page, Publication},
     web,
 };
@@ -825,6 +825,31 @@ impl Readest {
             .into_any_element()
     }
 
+    /// Puts an audiobook of a catalog on the shelf, and plays it from there.
+    fn play_from_catalog(&mut self, book: Book, cover: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let known = lock(&self.library).book(&book.hash).filter(|b| b.deleted_at.is_none()).cloned();
+        let new = known.is_none();
+        let book = known.unwrap_or(book);
+        if new {
+            lock(&self.library).add(book.clone());
+            self.shelf.changed(&self.library);
+            if let (Some(cover), Some(b)) = (cover, &self.browser) {
+                let (catalog, library, hash) = (b.catalog.clone(), self.library.clone(), book.hash.clone());
+                let came = crate::integrations::apart(move || opds::cover_for(&library, &catalog, &cover, &hash));
+                cx.spawn(async move |this, cx| {
+                    let _ = came.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.shelf.changed(&this.library);
+                        cx.notify();
+                    });
+                }).detach();
+            }
+        }
+        self.browser = None;
+        self.open_book(&book.hash, window, cx);
+        cx.notify();
+    }
+
     fn render_publication(&self, b: &Browser, p: &Publication, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let wanted = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
@@ -866,6 +891,10 @@ impl Readest {
                 }))).when(open, |el| el.child(ui::drop_down(Anchor::TopRight, ui::menu(&t).children(lines))))
             });
             buttons.push(div().flex().gap(px(1.)).child(get).children(arrow).into_any_element());
+        }
+        if let Some(book) = opds::audiobook(&b.catalog, p) {
+            let cover = p.covers.first().cloned();
+            buttons.push(ui::plate("Play", t.base200, t.text, &t).min_w(px(80.)).rounded(px(24.)).on_click(cx.listener(move |this, _, window, cx| this.play_from_catalog(book.clone(), cover.clone(), window, cx))).into_any_element());
         }
         let nothing = buttons.is_empty().then(|| div().text_sm().text_color(t.faint(0.6)).child("No downloadable format available"));
         let by: Vec<AnyElement> = p.authors.iter().enumerate().flat_map(|(i, (name, to))| {

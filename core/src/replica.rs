@@ -317,7 +317,7 @@ mod tests {
         let mut a = Replicas::default();
         let at = Clock::default().next("other");
         let field = |v: Value| json!({ "v": v, "t": at, "s": "other" });
-        let fields = json!({ THEMES: field(json!([])), "kosync.password": { "c": "x", "i": "x", "s": "x", "alg": "x", "h": "x" }, "ankiProfiles": field(json!([])) });
+        let fields = json!({ THEMES: field(json!([])), "kosync.password": { "c": "x", "i": "x", "s": "x", "alg": "x", "h": "x" }, "somethingElse": field(json!([])) });
         let row: Row = serde_json::from_value(json!({ "user_id": "me", "kind": "settings", "replica_id": "singleton", "fields_jsonb": fields,
             "manifest_jsonb": null, "deleted_at_ts": null, "reincarnation": null, "updated_at_ts": at, "schema_version": 1 })).unwrap();
         a.merge(vec![row]);

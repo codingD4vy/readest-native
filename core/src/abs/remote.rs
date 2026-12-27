@@ -1,14 +1,14 @@
 //! A file on a server that is read as if it were here: piece by piece, where the server gives pieces.
 
-use super::Client;
+use crate::web::Answer;
 use std::{io::{self, Read, Seek, SeekFrom}, sync::Arc};
 use symphonia::core::io::MediaSource;
 
 const PIECE: u64 = 512 << 10;
 
 pub struct Remote {
-    client: Arc<Client>,
-    path: String,
+    /// Asks for these bytes, as a Range header says it.
+    ask: Arc<dyn Fn(&str) -> Answer + Send + Sync>,
     all: u64,
     at: u64,
     /// What is here of it, and from where on.
@@ -16,16 +16,19 @@ pub struct Remote {
 }
 
 impl Remote {
-    pub fn open(client: Arc<Client>, path: String) -> Result<Self, String> {
-        let mut new = Self { client, path, all: 0, at: 0, some: (0, Vec::new()) };
+    pub fn open(ask: Arc<dyn Fn(&str) -> Answer + Send + Sync>) -> Result<Self, String> {
+        let mut new = Self { ask, all: 0, at: 0, some: (0, Vec::new()) };
         new.fetch(0)?;
         Ok(new)
     }
 
     fn fetch(&mut self, from: u64) -> Result<(), String> {
         let range = format!("bytes={from}-{}", from + PIECE - 1);
-        let mut got = self.client.good("GET", &self.path, &[("range", &range)], None)?;
+        let mut got = (self.ask)(&range)?;
         // "bytes 0-524287/104857600"
+        if !(200..300).contains(&got.status().as_u16()) {
+            return Err(format!("The server answered with status {}", got.status().as_u16()));
+        }
         let whole = got.headers().get("content-range").and_then(|v| v.to_str().ok()?.rsplit_once('/')?.1.parse::<u64>().ok());
         // ponytail: one that gives no pieces is held in memory whole; a file once such a server turns up.
         let bytes = got.body_mut().with_config().limit(2 << 30).read_to_vec().map_err(|e| e.to_string())?;

@@ -25,6 +25,8 @@ pub struct Cut {
     pub path: Arc<str>,
     pub from: f64,
     pub to: f64,
+    /// Or it is of a recording that the book is paired with.
+    pub of: Option<Arc<crate::audiobook::player::Recording>>,
 }
 
 /// `hh:mm:ss.mmm`, `mm:ss.mmm`, or a number of hours, minutes, seconds or milliseconds.
@@ -57,11 +59,15 @@ pub fn pieces(smil: &str, at: &str) -> Vec<Piece> {
 pub struct Tape {
     book: Option<(Arc<PathBuf>, Book)>,
     file: Option<(Arc<str>, Arc<[u8]>)>,
+    paired: crate::audiobook::player::Cutter,
 }
 
 impl Tape {
     /// The samples of a part, and how many there are to a second.
     pub fn play(&mut self, cut: &Cut) -> Result<(Vec<f32>, u32), String> {
+        if cut.of.is_some() {
+            return super::paired::play(&mut self.paired, cut);
+        }
         if self.book.as_ref().is_none_or(|b| b.0 != cut.book) {
             (self.book, self.file) = (Some((cut.book.clone(), Book::open(&cut.book)?)), None);
         }

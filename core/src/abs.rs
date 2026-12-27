@@ -144,6 +144,12 @@ impl Client {
         }.map_err(|e| e.to_string())
     }
 
+    /// A file of the server that is read as if it were here.
+    pub fn file(self: &Arc<Self>, path: String) -> Result<remote::Remote> {
+        let own = self.clone();
+        remote::Remote::open(Arc::new(move |range| own.good("GET", &path, &[("range", range)], None)))
+    }
+
     /// The same, signed in anew where that is asked for.
     fn good(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&Value>) -> Result<ureq::http::Response<ureq::Body>> {
         let was = self.now().access_token;

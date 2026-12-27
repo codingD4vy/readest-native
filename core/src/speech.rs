@@ -4,6 +4,7 @@
 pub mod kept;
 pub mod narrated;
 pub mod offline;
+pub mod paired;
 pub mod player;
 pub mod roles;
 pub mod served;

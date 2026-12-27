@@ -278,6 +278,7 @@ impl Readest {
             selection,
             goes_on,
             narrated: s.tts_use_narration,
+            paired: self.paired_with(),
             skips: crate::mods::skips(),
         })));
         cx.notify();
@@ -777,7 +778,7 @@ impl Readest {
     fn listen_voices(&self, heard: &Heard, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let engine = ui::card([self.engine_row(&heard.lang, cx)], &self.theme);
         let narrates = heard.voice == NARRATOR;
-        let own = self.reader.as_ref().is_some_and(|r| r.narrated).then(|| {
+        let own = (self.reader.as_ref().is_some_and(|r| r.narrated) || self.pairs() == Some(true)).then(|| {
             let row = div().id("Book narration").role(Role::Button).aria_label("Book narration").w_full().min_h(px(56.)).flex().items_center().gap_3().cursor_pointer()
                 .child(div().flex_1().child("Book narration")).when(narrates, |el| el.child(icon("MdCheck", 20., self.theme.text)))
                 .on_click(cx.listener(move |this, _, _, cx| {

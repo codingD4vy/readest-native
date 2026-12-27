@@ -25,6 +25,49 @@ pub struct Track {
 /// Opens one of the files.
 pub type Files = Arc<dyn Fn(usize) -> Result<Box<dyn MediaSource>, String> + Send + Sync>;
 
+/// One that is taken apart: its files, and what opens them.
+pub struct Recording {
+    pub tracks: Vec<Track>,
+    pub files: Files,
+}
+
+impl PartialEq for Recording {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.files, &other.files)
+    }
+}
+
+impl std::fmt::Debug for Recording {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.tracks.fmt(f)
+    }
+}
+
+/// Gives parts of a recording: one that begins where the last ended goes on from there without a seam.
+#[derive(Default)]
+pub struct Cutter(Option<(Arc<Recording>, usize, Reel, f64)>);
+
+impl Cutter {
+    pub fn cut(&mut self, of: &Arc<Recording>, from: f64, to: f64) -> Result<(Vec<f32>, u32), String> {
+        let (mut out, mut rate, mut at) = (Vec::new(), 0, from);
+        for (i, t) in of.tracks.iter().enumerate().filter(|(_, t)| t.start < to && t.start + t.duration > from) {
+            let end = to.min(t.start + t.duration);
+            let same = self.0.take().filter(|h| Arc::ptr_eq(&h.0, of) && h.1 == i);
+            let goes_on = same.as_ref().is_some_and(|h| (h.3 - at).abs() < 0.001);
+            let mut reel = match same { Some(h) => h.2, None => Reel::open((of.files)(i)?, &t.ending)? };
+            if !goes_on {
+                reel.seek((at - t.start).max(0.0))?;
+            }
+            let some = reel.until(end - t.start);
+            if rate == 0 { rate = reel.rate }
+            out.extend(if reel.rate == rate { some } else { sound::resample(&some, reel.rate, rate) });
+            self.0 = Some((of.clone(), i, reel, end));
+            at = end;
+        }
+        if out.is_empty() { Err("There is nothing to hear here".into()) } else { Ok((out, rate)) }
+    }
+}
+
 struct Piece {
     samples: Vec<f32>,
     /// What of the recording it is.
@@ -169,7 +212,7 @@ impl Drop for Player {
 }
 
 /// A file that is read on and on.
-struct Reel {
+pub(crate) struct Reel {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     id: u32,
@@ -183,7 +226,7 @@ struct Reel {
 }
 
 impl Reel {
-    fn open(file: Box<dyn MediaSource>, ending: &str) -> Result<Self, String> {
+    pub fn open(file: Box<dyn MediaSource>, ending: &str) -> Result<Self, String> {
         let bad = |e| format!("This audio file can't be played: {e}");
         let mut hint = Hint::new();
         hint.with_extension(ending);
@@ -204,8 +247,44 @@ impl Reel {
         Ok(())
     }
 
+    /// How long it is.
+    pub fn lasts(&mut self) -> Option<f64> {
+        let track = self.format.tracks().iter().find(|t| t.id == self.id)?;
+        if let (Some(base), Some(frames)) = (self.base, track.num_frames) {
+            return base.calc_time(symphonia::core::units::Timestamp::new(frames as i64)).map(|t| t.as_nanos() as f64 / 1e9);
+        }
+        // It doesn't say: all of it is gone through.
+        let mut last = None;
+        while let Ok(Some(p)) = self.format.next_packet() { last = Some(p.pts) }
+        self.base?.calc_time(last?).map(|t| t.as_nanos() as f64 / 1e9)
+    }
+
+    /// On to about this second: to where it is quiet near it.
+    fn until(&mut self, to: f64) -> Vec<f32> {
+        const NEAR: f64 = 0.15;
+        let at = self.at.unwrap_or(self.from);
+        self.fill(to + NEAR - at);
+        let at = self.at.unwrap_or(at);
+        let place = |s: f64| ((s - at).max(0.0) * self.rate as f64) as usize;
+        let (a, b) = (place(to - NEAR).min(self.some.len()), place(to + NEAR).min(self.some.len()));
+        let cut = a + quiet_in(&self.some[a..b], self.rate, 0);
+        let rest = self.some.split_off(cut);
+        self.at = Some(at + cut as f64 / self.rate as f64);
+        std::mem::replace(&mut self.some, rest)
+    }
+
     /// The next piece, when it begins and whether it is the last. It ends where it is quiet, so that nothing is heard of the cut.
     fn next(&mut self, seconds: f64) -> (Vec<f32>, f64, bool) {
+        let ends = self.fill(seconds);
+        let cut = if ends { self.some.len() } else { quiet(&self.some, self.rate) };
+        let rest = self.some.split_off(cut);
+        let at = self.at.unwrap_or(0.0);
+        self.at = Some(at + cut as f64 / self.rate as f64);
+        (std::mem::replace(&mut self.some, rest), at, ends)
+    }
+
+    /// Reads on until there is so much. True at its end.
+    fn fill(&mut self, seconds: f64) -> bool {
         let mut ends = false;
         let mut one = Vec::new();
         while (self.some.len() as f64) < seconds * self.rate as f64 {
@@ -229,18 +308,17 @@ impl Reel {
             self.at.get_or_insert(begins + early as f64 / self.rate as f64);
             self.some.extend(one.chunks_exact(channels).skip(early).map(|c| c.iter().sum::<f32>() / channels as f32));
         }
-        let cut = if ends { self.some.len() } else { quiet(&self.some, self.rate) };
-        let rest = self.some.split_off(cut);
-        let at = self.at.unwrap_or(0.0);
-        self.at = Some(at + cut as f64 / self.rate as f64);
-        (std::mem::replace(&mut self.some, rest), at, ends)
+        ends
     }
 }
 
 /// The quietest hundredth of a second in the last half.
 fn quiet(samples: &[f32], rate: u32) -> usize {
+    quiet_in(samples, rate, samples.len() / 2)
+}
+
+fn quiet_in(samples: &[f32], rate: u32, from: usize) -> usize {
     let step = (rate as usize / 100).max(1);
-    let from = samples.len() / 2;
     let loud = |i: &usize| samples[*i..(*i + step).min(samples.len())].iter().map(|s| s * s).sum::<f32>();
     (from..samples.len().saturating_sub(step)).step_by(step).min_by(|a, b| loud(a).total_cmp(&loud(b))).map_or(samples.len(), |i| i + step / 2)
 }

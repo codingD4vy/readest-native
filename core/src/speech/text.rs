@@ -364,7 +364,7 @@ impl Section {
             let of = dom.up(n).find(|&e| dom.is(e, BLOCKS));
             block += (last.replace(of).is_some_and(|l| l != of)) as usize;
             if let Some(line) = text.whole(self.index, block, &lang) {
-                out.push(Line { cut: Some(Cut { book: file.clone(), path: p.path.as_str().into(), from: p.from, to: p.to }), ..line });
+                out.push(Line { cut: Some(Cut { book: file.clone(), path: p.path.as_str().into(), from: p.from, to: p.to, of: None }), ..line });
             }
         }
         out

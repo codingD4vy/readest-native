@@ -181,6 +181,7 @@ impl Readest {
             "syncinfo" => self.show_sync_info(cx),
             "listen" => self.dialog = Some(Dialog::Listen(match more { "chapters" => View::Chapters, "voice" => View::Voice, "roles" => View::Roles, _ => View::Main })),
             "audiobook" => self.dialog = Some(Dialog::Audiobook(match more { "chapters" => crate::audiobook::Page::Chapters, "timer" => crate::audiobook::Page::Timer, _ => crate::audiobook::Page::Speed })),
+            "pair" => self.show_pairing(cx),
             "leave" => drop(self.leave_player()),
             "contents" => self.show_tab(Tab::Contents, cx),
             "notes" => self.show_tab(Tab::Notes, cx),
@@ -200,7 +201,7 @@ impl Readest {
                     Some(_) => SettingsTab::Integrations,
                 };
                 self.dialog = Some(Dialog::Settings(self.tab));
-                if let Some(to @ (Sub::Kosync | Sub::Readwise | Sub::Inbox | Sub::Nearby | Sub::Server(_) | Sub::Home(_) | Sub::Tracker(_))) = self.sub {
+                if let Some(to @ (Sub::Kosync | Sub::Readwise | Sub::Inbox | Sub::Nearby | Sub::Server(_) | Sub::Home(_) | Sub::Tracker(_) | Sub::Shelves(_))) = self.sub {
                     self.join(to, cx);
                 }
             }

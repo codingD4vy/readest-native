@@ -1153,7 +1153,7 @@ fn voicing_at(asked: Arc<std::sync::Mutex<Vec<(String, String)>>>, takes: u64) -
     };
     Voicing {
         say: Arc::new(say), device: Box::new(device), pace: Pace { rate: 1.0, sentence_gap: 0.15, paragraph_gap: 0.3 },
-        voices: [("en".to_owned(), "en-GB-OliverNeural".to_owned())].into(), pause_after: false, by_word: true, hides: true, selection: false, goes_on: false, narrated: false, skips: Default::default(),
+        voices: [("en".to_owned(), "en-GB-OliverNeural".to_owned())].into(), pause_after: false, by_word: true, hides: true, selection: false, goes_on: false, narrated: false, paired: None, skips: Default::default(),
     }
 }
 
@@ -1312,6 +1312,49 @@ fn a_book_is_read_by_its_own_narrator() {
     ui.heard(|h| h.voice == "en-GB-OliverNeural" && !h.waits);
     assert_eq!(asked.lock().unwrap()[0].0, "The first words and the rest.");
     ui.close();
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_book_is_read_by_a_recording_it_is_paired_with() {
+    use readest_core::speech::paired::{self, Pair};
+    let (dir, mut shelf) = library();
+    let file = dir.join("bare.epub");
+    let page = |inside: &str| format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body>{inside}</body></html>"#).into_bytes();
+    write_epub(&file, &[
+        ("META-INF/container.xml", br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="p.opf"/></rootfiles></container>"#.to_vec()),
+        ("p.opf", br#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Bare</dc:title><dc:language>en</dc:language></metadata>
+            <manifest><item id="a" href="one.xhtml" media-type="application/xhtml+xml"/><item id="b" href="two.xhtml" media-type="application/xhtml+xml"/><item id="n" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/></manifest>
+            <spine><itemref idref="a"/><itemref idref="b"/></spine></package>"#.to_vec()),
+        ("nav.xhtml", br##"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="one.xhtml">Before</a></li><li><a href="two.xhtml#x">One</a></li><li><a href="two.xhtml#y">Two</a></li></ol></nav></body></html>"##.to_vec()),
+        ("one.xhtml", page("<p>Nobody recorded this page.</p>")),
+        ("two.xhtml", page(r#"<h2 id="x">One</h2><p>Twelve letters.</p><h2 id="y">Two</h2><p>It is not recorded.</p>"#)),
+    ]);
+    let book = library::copy_in(&dir, &file).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let sound = dir.join("voice.mp3");
+    std::fs::write(&sound, include_bytes!("data/voice.mp3")).unwrap();
+    let mut pairing = paired::read(vec![sound], 0).unwrap();
+    let all = pairing.files[0].duration;
+    assert!(all > 1.0 && pairing.chapters.len() == 1 && pairing.chapters[0].label == "voice", "{pairing:?}");
+    pairing.mappings = vec![Pair { ebook_chapter_id: "two.xhtml#x".into(), audio_chapter_id: pairing.chapters[0].id.clone() }];
+    let ui = open(&mut shelf, &hash, style());
+    let shelf = shelf.shared();
+    paired::keep(&shelf, &hash, Some(pairing)).unwrap();
+    let kept = paired::of(&shelf, &hash).unwrap();
+    let folder = library::lock(&shelf).book_dir(&hash).parent().unwrap().to_owned();
+    assert!(folder.join(&kept.files[0].path).is_file());
+    let asked: Arc<std::sync::Mutex<Vec<(String, String)>>> = Arc::default();
+    ui.0.send(Ask::Aloud(Aloud::Start(Box::new(Voicing { narrated: true, paired: Some((kept, folder.clone(), None)), ..voicing_at(Arc::clone(&asked), 10_000) })))).unwrap();
+    // Only the chapter that is paired, whose sentences share the recording.
+    let heard = ui.heard(|h| h.line == 1);
+    assert_eq!((heard.voice, &*heard.lines), ("media-overlay", &["One", "Twelve letters."].map(str::to_owned).to_vec()));
+    assert!((heard.all as f64 - all).abs() < 0.01 && asked.lock().unwrap().is_empty());
+    ui.close();
+    paired::keep(&shelf, &hash, None).unwrap();
+    assert!(paired::of(&shelf, &hash).is_none() && std::fs::read_dir(folder.join(&hash).join("audiobook")).unwrap().next().is_none());
     drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
 }

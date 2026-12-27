@@ -1364,6 +1364,13 @@ impl Section {
         (first, last)
     }
 
+    /// The first text in the element of this name, or after it where it has none.
+    pub(crate) fn first_text_of(&self, name: &str) -> Option<NodeId> {
+        let dom = self.dom();
+        let says = |n: &NodeId| self.doc.get_node(*n).is_some_and(|n| matches!(&n.data, NodeData::Text(t) if !t.content.trim().is_empty()));
+        dom.inside(dom.0.root_element().id).into_iter().skip_while(|&n| dom.attr(n, "id") != Some(name) && dom.attr(n, "name") != Some(name)).find_map(|n| dom.nodes(n).iter().copied().find(says))
+    }
+
     /// The text nodes' numbers in reading order.
     pub fn reading_order(&self) -> HashMap<NodeId, usize> {
         let dom = Dom(&self.doc);
