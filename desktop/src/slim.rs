@@ -25,9 +25,8 @@ pub enum Tray {
 }
 
 /// How high the bar is, with a line above its buttons, and where it floats.
-pub fn high() -> (f32, f32) {
-    if crate::mods::mods().compact_bar { (49., 48.) } else { (65., 58.) }
-}
+pub const BAR: f32 = 65.;
+const CAPSULE: f32 = 58.;
 
 pub fn trays() -> [Fade; 3] {
     std::array::from_fn(|_| Fade::new(150.))
@@ -58,8 +57,8 @@ impl Readest {
         let t = self.theme;
         let below = f32::from(self.inset.bottom + self.over_page().bottom);
         let (floats, low, track) = (crate::glass::afloat(&t), below + 12., ui::Track::default());
-        let ((bar_high, capsule), compact) = (high(), crate::mods::mods().compact_bar);
-        let gone = bar_high + if floats { low } else { below };
+        let compact = crate::mods::mods().compact_bar;
+        let gone = BAR + if floats { low } else { below };
         let open = self.reader.as_ref().is_some_and(|r| r.bars).then_some(self.tray).flatten();
         let mut panels = Vec::new();
         for (i, tray) in [Tray::Color, Tray::Progress, Tray::Font].into_iter().enumerate() {
@@ -78,9 +77,9 @@ impl Readest {
                 Tray::Font => (self.font_tray(cx), 216.),
             };
             panels.push(
-                div().absolute().left_0().right_0().bottom(px(bar_high - 1. + below - (1. - up) * high)).occlude().px_4().pt_8().pb_4()
+                div().absolute().left_0().right_0().bottom(px(BAR - 1. + below - (1. - up) * high)).occlude().px_4().pt_8().pb_4()
                     .bg(if t.eink { t.base100 } else { t.base200 }).when(t.eink, |el| el.border_t_1().border_color(t.text))
-                    .when(floats, |el| el.left(px(16.)).right(px(16.)).bottom(px(low + capsule + 8. - (1. - up) * 24.)).opacity(up).rounded(px(28.)).when(t.material.is_some(), Styled::shadow_lg).glassy(Kind::Menu, &t))
+                    .when(floats, |el| el.left(px(16.)).right(px(16.)).bottom(px(low + CAPSULE + 8. - (1. - up) * 24.)).opacity(up).rounded(px(28.)).when(t.material.is_some(), Styled::shadow_lg).glassy(Kind::Menu, &t))
                     .flex().flex_col().items_center().gap_8().child(inside),
             );
         }
@@ -89,7 +88,7 @@ impl Readest {
             ui::mute_button(name, size, label.into(), &Theme { text: if on { t.blue() } else { t.text }, ..t })
         };
         let tray = |b: Stateful<Div>, to: Tray, cx: &mut Context<Self>| {
-            b.when(floats, |b| b.w(px(if compact { 52. } else if t.material.is_some() { 64. } else { 62. })).h(px(capsule - if compact { 8. } else { 10. }))).when((floats || t.material.is_some()) && open == Some(to), |b| track.here(b, &t, t.base300)).on_click(cx.listener(move |this, _, _, cx| {
+            b.when(floats, |b| b.w(px(if t.material.is_some() { 64. } else { 62. } - if compact { 6. } else { 0. })).h(px(CAPSULE - 10.))).when((floats || t.material.is_some()) && open == Some(to), |b| track.here(b, &t, t.base300)).on_click(cx.listener(move |this, _, _, cx| {
                 this.tray = (this.tray != Some(to)).then_some(to);
                 cx.notify();
             }))
@@ -99,12 +98,12 @@ impl Readest {
         // edges, and more.
         let cell = |b: AnyElement| if floats { div().flex_1().flex().items_center().justify_center().child(b).into_any_element() } else { b };
         let wide = f32::from(self.room.width) - 32.;
-        let aside = 16. + if compact { ((wide - if beside { 224. } else { 280. }) / 2.).max(0.) } else { 0. };
-        let bar = div().absolute().left_0().right_0().bottom_0().h(px(bar_high + below)).occlude().px_8().pt(px(if compact { 8. } else { 16. })).flex().justify_between()
+        let aside = 16. + if compact { ((wide - 8. - if beside { 4. } else { 5. } * 58.) / 2.).max(0.) } else { 0. };
+        let bar = div().absolute().left_0().right_0().bottom_0().h(px(BAR + below)).occlude().px_8().pt_4().flex().map(|el| if compact { el.justify_center().gap(px(28.)) } else { el.justify_between() })
             .border_t_1().border_color(if t.eink { t.text } else { t.base300.opacity(0.5) }).bg(if t.eink { t.base100 } else { t.base200 })
             // One of glass floats.
-            .when(floats, |el| el.left(px(aside)).right(px(aside)).bottom(px(low)).h(px(capsule)).pt_0().px(px(4.)).items_center().rounded_full().when(t.material.is_some(), Styled::shadow_lg).glassy(Kind::Bar, &t))
-            .children(track.mark("tray picked", open.map_or(9, |o| o as usize), &t, t.base300, capsule / 2. - 4.))
+            .when(floats, |el| el.left(px(aside)).right(px(aside)).bottom(px(low)).h(px(CAPSULE)).pt_0().px(px(4.)).gap_0().items_center().rounded_full().when(t.material.is_some(), Styled::shadow_lg).glassy(Kind::Bar, &t))
+            .children(track.mark("tray picked", open.map_or(9, |o| o as usize), &t, t.base300, CAPSULE / 2. - 4.))
             .when(!beside, |el| {
                 el.child(cell(button("IoIosList", 23., "Table of Contents", false).on_click(cx.listener(|this, _, _, cx| {
                     this.tray = None;
@@ -119,7 +118,7 @@ impl Readest {
             .child(cell(tray(button("PiSun", 20., "Color", open == Some(Tray::Color)), Tray::Color, cx).into_any_element()))
             .child(cell(tray(button("RxSlider", 20., "Reading Progress", open == Some(Tray::Progress)), Tray::Progress, cx).into_any_element()))
             .child(cell(tray(button("RiFontFamily", 18., "Font & Layout", open == Some(Tray::Font)), Tray::Font, cx).into_any_element()))
-            .child(cell(match self.cover_slot(if compact { 34. } else { 38. }, cx) {
+            .child(cell(match self.cover_slot(38., cx) {
                 Some(slot) => div().h(px(32.)).flex().items_center().child(slot).into_any_element(),
                 None => button("MdOutlineHeadphones", 20., "Speak", heard).on_click(cx.listener(move |this, _, _, cx| {
                     this.tray = None;
@@ -129,7 +128,7 @@ impl Readest {
                     this.speak(false, cx);
                 })).into_any_element(),
             }));
-        div().id("footer").absolute().left_0().right_0().bottom(-self.inset.bottom - px((1. - shown) * gone)).h(px(bar_high + below)).children(panels).child(bar).into_any_element()
+        div().id("footer").absolute().left_0().right_0().bottom(-self.inset.bottom - px((1. - shown) * gone)).h(px(BAR + below)).children(panels).child(bar).into_any_element()
     }
 
     fn color_tray(&self, window: &Window, cx: &mut Context<Self>) -> Div {

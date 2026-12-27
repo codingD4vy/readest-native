@@ -120,8 +120,12 @@ impl Readest {
 
     pub fn pinched(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
         // What one finger began is not meant.
-        if e.phase == TouchPhase::Started && let Some(swipe) = self.reader.as_mut().and_then(|r| r.swipe.take()) {
-            self.swipe_ends(swipe, false);
+        if e.phase == TouchPhase::Started && let Some(r) = &mut self.reader {
+            // Nor what is left of the two does afterwards.
+            r.pan = None;
+            if let Some(swipe) = r.swipe.take() {
+                self.swipe_ends(swipe, false);
+            }
         }
         let Some(at) = self.reader.as_ref().map(|r| r.at(e.position)) else { return };
         let at = self.zooms_at(at);

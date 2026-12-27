@@ -17,6 +17,7 @@ mod covers;
 mod details;
 mod device;
 mod dialogs;
+mod discord;
 mod drawing;
 mod field;
 mod find;
@@ -90,7 +91,7 @@ use readest_core::{
 };
 use std::{
     rc::Rc,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -268,6 +269,8 @@ pub struct Readest {
     pub locks: syncing::Locks,
     pub joining: Option<settings::Joining>,
     pub serving: Option<settings::Serving>,
+    /// What came by itself for a series that is kept on this device.
+    kept: HashSet<String>,
     /// The reader's own instructions for the AI that explains words.
     pub prompt: Entity<field::Field>,
     /// A catalog on the web that is looked through, where the shelf is; and one that is written.
@@ -353,7 +356,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, prompt, browser: None, form: None, ruling: None,
+            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
             learning: None,
             alone: book.is_some(),
             changed: false,
@@ -503,6 +506,7 @@ impl Readest {
                     self.shelf.changed(&self.library);
                 }
                 self.rules_changed();
+                self.keep_series(cx);
             }
             News::Cover(hash) => self.shelf.cover(&self.library, hash, cx),
             News::Synced(_) => self.reset(),
@@ -733,6 +737,7 @@ impl Readest {
                     s.last_open_book = hash;
                     s.is_side_bar_visible = rests;
                 });
+                self.show_reading();
             }
             Err(e) => {
                 self.reset();

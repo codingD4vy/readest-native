@@ -334,7 +334,7 @@ impl Readest {
         let busy = self.is_busy() || others.iter().any(|o| o.read(cx).is_busy());
         // A phone's bar is under all pages.
         let keys = self.other(self.parallel.keys);
-        let low = { let r = keys.as_ref().map_or(&*self, |k| k.read(cx)); (r.phone && r.has_bars()).then(|| if r.tray.is_some() { 0. } else { r.tall - crate::slim::high().0 - f32::from(r.inset.bottom + r.over_window().bottom) }) };
+        let low = { let r = keys.as_ref().map_or(&*self, |k| k.read(cx)); (r.phone && r.has_bars()).then(|| if r.tray.is_some() { 0. } else { r.tall - crate::slim::BAR - f32::from(r.inset.bottom + r.over_window().bottom) }) };
         let presses = canvas(|_, _, _| (), {
             let cells = cells.clone();
             move |b, _, window, _| window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {

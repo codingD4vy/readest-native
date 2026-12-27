@@ -447,6 +447,7 @@ public class ReadestActivity extends GpuiInputActivity {
                 case "battery": return String.valueOf(((BatteryManager) it.getSystemService(BATTERY_SERVICE)).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
                 // The wallpaper's color, as Android has it since 12.
                 case "accent": return android.os.Build.VERSION.SDK_INT < 31 ? "" : String.format("%06x", it.getColor(android.R.color.system_accent1_500) & 0xffffff);
+                case "metered": return ((android.net.ConnectivityManager) it.getSystemService(CONNECTIVITY_SERVICE)).isActiveNetworkMetered() ? "1" : "0";
                 case "still": return Settings.Global.getFloat(it.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0 ? "1" : "0";
                 // How much more contrast the reader wants, 0 to 1, and whether nothing is to be seen through.
                 case "eyes": {

@@ -335,6 +335,11 @@ pub fn lively(touched: bool, cx: &mut App) {
     .detach();
 }
 
+/// Whether what goes over the connection costs: a phone knows.
+pub fn metered() -> bool {
+    phone() && ask("metered", "") == "1"
+}
+
 /// Asks which voices of its own the phone has; it may take a while to say.
 pub fn know_voices(cx: &mut Context<Readest>) {
     if !phone() {

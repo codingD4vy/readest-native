@@ -26,7 +26,10 @@ pub struct Pictures {
     folder: PathBuf,
     pages: Vec<String>,
     list: gpui::UniformListScrollHandle,
+    /// The comic that is to have these pages, by its hash.
+    again: String,
     busy: bool,
+    error: Option<&'static str>,
 }
 
 /// The feed that is asked for.
@@ -244,7 +247,7 @@ impl Readest {
         cx.notify();
     }
 
-    /// Readest's ComicFolder, without joining a folder to the comic it was before.
+    /// Readest's ComicFolder.
     pub fn choose_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose a folder".into()) });
         cx.spawn_in(window, async move |this, cx| {
@@ -256,7 +259,7 @@ impl Readest {
             let (from, folder) = (folder.clone(), folder);
             let pages = cx.background_spawn(async move { comic::pages_in(&from) }).await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
-                this.dialog = Some(Dialog::Comic(Pictures { folder, pages, list: Default::default(), busy: false }));
+                this.dialog = Some(Dialog::Comic(Pictures { folder, pages, list: Default::default(), again: String::new(), busy: false, error: None }));
                 cx.notify();
             });
         })
@@ -269,9 +272,17 @@ impl Readest {
         let list = gpui::uniform_list("pages", pages.len(), move |shown, _, _| shown.map(|i| div().h(px(28.)).w_full().flex().items_center().gap_1().text_sm()
             .child(div().flex_none().child(ui::said(format!("{}.", i + 1)))).child(div().min_w_0().truncate().child(ui::said(pages[i].clone())))).collect::<Vec<_>>()).track_scroll(&p.list);
         let high = (p.pages.len() as f32 * 28.).min(0.45 * ui::high());
+        let comics: Vec<_> = lock(&self.library).books().filter(|b| b.deleted_at.is_none() && b.format == "CBZ" && b.meta("identifier").and_then(|i| i.as_str()).is_some_and(|i| i.starts_with(comic::FOLDER))).cloned().collect();
+        let again = (!comics.is_empty() && !p.pages.is_empty()).then(|| {
+            let all = [("".into(), "New Comic".into())].into_iter().chain(comics.iter().map(|b| (b.hash.clone().into(), b.title.clone().into()))).collect();
+            let to = self.value(!p.busy, "Reconnect Folder", &p.again, all, cx, |this, to, _| if let Some(Dialog::Comic(p)) = &mut this.dialog { (p.again, p.error) = (to, None) });
+            ui::card([ui::row("Reconnect Folder", div().max_w(gpui::relative(0.6)).child(to))], &t)
+        });
         let body = div().px_6().pt_2().pb_6().flex().flex_col().gap_4().text_sm()
             .child(div().truncate().font_weight(FontWeight::MEDIUM).child(ui::said(p.folder.file_name().unwrap_or_default().to_string_lossy().into_owned())))
+            .children(again)
             .map(|el| if p.pages.is_empty() { el.child(div().text_color(t.error()).child("No supported images found.")) } else { el.child(list.h(px(high))) })
+            .children(p.error.map(|e| div().text_color(t.error()).child(e)))
             .child(div().flex().justify_end().gap_2()
                 .child(ui::plate("Cancel", gpui::transparent_black(), t.text, &t).on_click(cx.listener(|this, _, window, cx| {
                     this.close_dialog(window, cx);
@@ -283,19 +294,40 @@ impl Readest {
 
     fn import_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Dialog::Comic(p)) = &mut self.dialog else { return };
-        p.busy = true;
-        let (folder, pages) = (p.folder.clone(), p.pages.clone());
-        let packed = cx.background_spawn(async move { comic::pack(&folder, &pages) });
+        (p.busy, p.error) = (true, None);
+        let (folder, pages, count) = (p.folder.clone(), p.pages.clone(), p.pages.len());
+        // The comic it was before: the name it was first packed under, what it goes by, and its file.
+        let old = lock(&self.library).book(&p.again).map(|b| {
+            let name = b.original_filename.as_deref().map_or(b.title.as_str(), |n| n.strip_suffix(".cbz").unwrap_or(n)).to_owned();
+            (b.hash.clone(), (name, b.meta("identifier").and_then(|i| i.as_str()).unwrap_or_default().to_owned()))
+        });
+        let library = self.library.clone();
+        let packed = cx.background_spawn(async move {
+            let Some((hash, was)) = old else { return comic::pack(&folder, &pages, None).map_err(|e| e.to_string()) };
+            let path = { let l = lock(&library); l.book(&hash).map(|b| l.book_path(b)) }.filter(|p| p.exists()).ok_or("Download this comic before changing its pages.")?;
+            let moved = comic::moved(&path, &pages)?.ok_or("Some original pages are missing. Choose the complete folder.")?;
+            let file = comic::pack(&folder, &pages, Some(was)).map_err(|e| e.to_string())?;
+            if readest_core::library::hash(&file).map_err(|e| e.to_string())? != hash {
+                lock(&library).move_pages(&hash, &moved, count)?;
+            }
+            Ok(file)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let packed = packed.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if matches!(this.dialog, Some(Dialog::Comic(_))) {
-                    this.close_dialog(window, cx);
-                }
                 match packed {
-                    Ok(file) => this.add(vec![file], false, window, cx),
-                    Err(e) => this.say(format!("Failed to import book. {e}"), true, cx),
+                    Ok(file) => {
+                        if matches!(this.dialog, Some(Dialog::Comic(_))) {
+                            this.close_dialog(window, cx);
+                        }
+                        this.add(vec![file], false, window, cx);
+                    }
+                    Err(e) => if let Some(Dialog::Comic(p)) = &mut this.dialog {
+                        let known = ["Download this comic before changing its pages.", "Some original pages are missing. Choose the complete folder."];
+                        (p.busy, p.error) = (false, Some(known.into_iter().find(|k| *k == e).unwrap_or("Failed to import book.")));
+                    },
                 }
+                cx.notify();
             });
         })
         .detach();

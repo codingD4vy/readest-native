@@ -9,7 +9,7 @@ use regex::Regex;
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::{HashSet, VecDeque}, fs, io, path::{Path, PathBuf}, sync::LazyLock};
+use std::{collections::{BTreeMap, HashSet, VecDeque}, fs, io, path::{Path, PathBuf}, sync::LazyLock};
 use url::Url;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -88,6 +88,8 @@ pub struct Publication {
     pub authors: Vec<(String, Option<String>)>,
     pub publisher: String,
     pub published: String,
+    /// When its catalog last changed it.
+    updated: String,
     pub languages: Vec<String>,
     pub identifier: String,
     pub subjects: Vec<String>,
@@ -582,6 +584,7 @@ fn publication1(entry: Node, base: &Url) -> Publication {
         title: child_text(entry, "title"),
         authors: people.filter(|a| !a.0.is_empty()).collect(),
         publisher: child_text(entry, "publisher"),
+        updated: child_text(entry, "updated"),
         published: ["issued", "date", "published"].iter().map(|n| child_text(entry, n)).find(|t| !t.is_empty()).unwrap_or_default(),
         languages: Some(child_text(entry, "language")).filter(|l| !l.is_empty()).into_iter().collect(),
         identifier: child_text(entry, "identifier"),
@@ -668,6 +671,7 @@ fn publication2(v: &Value, base: &Url) -> Publication {
         authors: many(&m["author"]).into_iter().map(|a| (said(a), links2(&a["links"], base).into_iter().find(Link::is_catalog).map(|l| l.href))).filter(|a| !a.0.is_empty()).collect(),
         publisher: names(&m["publisher"]).join(", "),
         published: m["published"].as_str().unwrap_or_default().into(),
+        updated: m["modified"].as_str().unwrap_or_default().into(),
         languages: many(&m["language"]).into_iter().filter_map(Value::as_str).map(str::to_owned).collect(),
         identifier: m["identifier"].as_str().unwrap_or_default().into(),
         subjects: names(&m["subject"]),
@@ -710,6 +714,9 @@ pub struct Known {
     /// Those that were had, or given up.
     known_entry_ids: Vec<String>,
     pub failed_entries: Vec<Missed>,
+    /// When its catalog last changed what was had, as of then.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    entry_updated: BTreeMap<String, String>,
     /// Those that were there when the catalog was opened last; none before it was looked at for the first time.
     #[serde(skip_serializing_if = "Option::is_none")]
     seen_entry_ids: Option<Vec<String>>,
@@ -729,6 +736,11 @@ pub struct Missed {
     pub title: String,
     pub attempts: u32,
     pub last_attempt_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated: Option<String>,
+    /// It was had before, and was to be again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    update: bool,
     #[serde(flatten)]
     rest: serde_json::Map<String, Value>,
 }
@@ -745,6 +757,15 @@ impl Catalog {
     pub fn news(&self) -> News {
         let is = |name: &str| self.rest.get(name).and_then(Value::as_bool).unwrap_or(false);
         if is("autoDownload") { News::Download } else if is("showNew") { News::Show } else { News::Off }
+    }
+
+    /// Whether a book is had again when the catalog changed it.
+    pub fn gets_updates(&self) -> bool {
+        self.rest.get("redownloadUpdated").and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    pub fn set_updates(&mut self, on: bool) {
+        self.rest.insert("redownloadUpdated".into(), on.into());
     }
 
     pub fn set_news(&mut self, news: News) {
@@ -771,6 +792,10 @@ fn keep(library: &Path, id: &str, mut known: Known) -> Result<()> {
     known.catalog_id = id.to_owned();
     let extra = known.known_entry_ids.len().saturating_sub(REMEMBERED);
     known.known_entry_ids.drain(..extra);
+    if known.entry_updated.len() > REMEMBERED {
+        let there: HashSet<&String> = known.known_entry_ids.iter().collect();
+        known.entry_updated.retain(|id, _| there.contains(id));
+    }
     fs::create_dir_all(library.join("OPDS")).map_err(|e| e.to_string())?;
     crate::library::store(&known_at(library, id), &known)
 }
@@ -798,15 +823,15 @@ pub fn settle(library: &Path, id: &str, again: bool, which: Option<&str>) {
     let _ = keep(library, id, known); // Else it is still there.
 }
 
-/// A book of a catalog, and the file it is had by.
-type Offer = (String, String, Link);
+/// A book of a catalog, the file it is had by, and when it was changed.
+type Offer = (String, String, Link, String);
 
 /// Only what can be had without a word, and opened. One without a name goes by its address.
 fn offers(feed: &Feed) -> impl Iterator<Item = Offer> + '_ {
     feed.groups.iter().flat_map(|g| &g.publications).filter_map(|p| {
         let free = |open: bool| p.links.iter().filter(move |l| l.is(&format!("{ACQUISITION}/open-access")) || !open && l.is(ACQUISITION)).filter(|l| !l.href.is_empty() && !l.format().is_empty()).min_by_key(|l| l.rank());
         let link = free(true).or(free(false))?.clone();
-        Some((if p.id.is_empty() { link.href.clone() } else { p.id.clone() }, if p.title.is_empty() { "Untitled".into() } else { p.title.clone() }, link))
+        Some((if p.id.is_empty() { link.href.clone() } else { p.id.clone() }, if p.title.is_empty() { "Untitled".into() } else { p.title.clone() }, link, p.updated.clone()))
     })
 }
 
@@ -818,9 +843,22 @@ fn newest(feed: &Feed) -> Option<String> {
     ways().find(|w| w.0).or_else(|| ways().find(|w| TITLE.is_match(w.1))).or_else(|| ways().find(|w| HREF.is_match(w.2))).map(|w| w.2.clone())
 }
 
-/// The books of a catalog that aren't known: of its feed of new ones, or of all the folders in it. `whole`: a page that can't be
+/// Whether a book was changed since it was had. One of which that isn't known counts from now on.
+fn changed(all: &mut Known, id: &str, updated: &str) -> bool {
+    let when = |text: &str| text.parse::<jiff::Timestamp>().ok().or_else(|| text.get(..10)?.parse::<jiff::civil::Date>().ok()?.to_zoned(jiff::tz::TimeZone::UTC).ok().map(|z| z.timestamp()));
+    let Some(now) = when(updated) else { return false };
+    match all.entry_updated.get(id).and_then(|u| when(u)) {
+        Some(before) => now > before,
+        None => {
+            all.entry_updated.insert(id.to_owned(), updated.to_owned());
+            false
+        }
+    }
+}
+
+/// The books of a catalog that are wanted: of its feed of new ones, or of all the folders in it. `whole`: a page that can't be
 /// read is no end of the list.
-fn look(address: &str, known: &HashSet<&str>, whole: bool, open: &dyn Fn(&str) -> Result<Feed>) -> Result<Vec<Offer>> {
+fn look(address: &str, wanted: &mut dyn FnMut(&Offer) -> bool, whole: bool, open: &dyn Fn(&str) -> Result<Feed>) -> Result<Vec<Offer>> {
     let mut start = open(address)?;
     let mut seen = HashSet::from([address.to_owned()]);
     let by_folder = match newest(&start) {
@@ -851,7 +889,8 @@ fn look(address: &str, known: &HashSet<&str>, whole: bool, open: &dyn Fn(&str) -
                 }
             }
         };
-        out.extend(offers(&feed).filter(|o| !known.contains(&*o.0) && had.insert(o.0.clone())));
+        out.extend(offers(&feed).filter(|o| !had.contains(&o.0) && wanted(o)).collect::<Vec<_>>());
+        had.extend(out.iter().map(|o| o.0.clone()));
         if let Some(more) = feed.to("next").filter(|_| page < PAGES.0) && seen.insert(more.to_owned()) {
             next.push_back((None, more.to_owned(), depth, page + 1));
         }
@@ -883,7 +922,7 @@ fn checked(library: &Path, catalog: &Catalog, open: &dyn Fn(&str) -> Result<Feed
     let mut all = known(library, &catalog.id);
     let now = crate::library::now();
     if catalog.news() != News::Download {
-        let there: Vec<String> = look(&catalog.url, &HashSet::new(), true, open)?.into_iter().map(|o| o.0).collect();
+        let there: Vec<String> = look(&catalog.url, &mut |_| true, true, open)?.into_iter().map(|o| o.0).collect();
         // The reader may have opened it meanwhile. What a catalog has when it is first looked at isn't new.
         all = known(library, &catalog.id);
         let before = all.seen_entry_ids.take().filter(|_| all.seen_url.as_deref() == Some(&catalog.url)).unwrap_or_else(|| there.clone());
@@ -898,25 +937,42 @@ fn checked(library: &Path, catalog: &Catalog, open: &dyn Fn(&str) -> Result<Feed
         keep(library, &catalog.id, all)?;
         return Ok(count);
     }
-    let found = look(&catalog.url, &all.known_entry_ids.iter().map(String::as_str).collect(), false, open);
+    let again = catalog.gets_updates();
+    if !again {
+        // What failed to come again isn't wanted any more.
+        let (dropped, left) = std::mem::take(&mut all.failed_entries).into_iter().partition::<Vec<_>, _>(|m| m.update);
+        all.failed_entries = left;
+        for m in dropped {
+            if !all.known_entry_ids.contains(&m.entry_id) {
+                all.known_entry_ids.push(m.entry_id);
+            }
+        }
+    }
+    let known: HashSet<String> = all.known_entry_ids.iter().cloned().collect();
+    let found = look(&catalog.url, &mut |o| !known.contains(&o.0) || again && changed(&mut all, &o.0, &o.3), false, open);
     let waits = |m: &Missed| m.attempts >= TRIES || now.saturating_sub(m.last_attempt_at) < 60_000 << m.attempts;
     let mut wanted: Vec<Offer> = found.as_ref().map(|f| f.iter().filter(|o| !all.failed_entries.iter().any(|m| m.entry_id == o.0 && waits(m))).cloned().collect()).unwrap_or_default();
     for m in all.failed_entries.iter().filter(|m| !waits(m)) {
         if !wanted.iter().any(|w| w.0 == m.entry_id) {
-            wanted.push((m.entry_id.clone(), m.title.clone(), Link { href: m.href.clone(), ..Default::default() }));
+            wanted.push((m.entry_id.clone(), m.title.clone(), Link { href: m.href.clone(), ..Default::default() }, m.updated.clone().unwrap_or_default()));
         }
     }
     let mut count = 0;
-    for (id, title, link) in wanted {
+    for (id, title, link, updated) in wanted {
         let before = all.failed_entries.iter().position(|m| m.entry_id == id).map(|i| all.failed_entries.remove(i));
-        let attempts = before.map_or(0, |m| m.attempts) + 1;
-        match get(&link, &title) {
-            Ok(()) => {
-                count += 1;
-                all.known_entry_ids.push(id);
+        let (attempts, had) = (before.as_ref().map_or(0, |m| m.attempts) + 1, known.contains(&id) || before.is_some_and(|m| m.update));
+        let got = get(&link, &title);
+        count += got.is_ok() as usize;
+        match got {
+            Err(_) if attempts < TRIES => all.failed_entries.push(Missed { entry_id: id, href: link.href, title, attempts, updated: Some(updated).filter(|u| !u.is_empty()), update: had, last_attempt_at: crate::library::now(), ..Default::default() }),
+            _ => {
+                if !updated.is_empty() {
+                    all.entry_updated.insert(id.clone(), updated);
+                }
+                if !known.contains(&id) {
+                    all.known_entry_ids.push(id);
+                }
             }
-            Err(_) if attempts >= TRIES => all.known_entry_ids.push(id),
-            Err(_) => all.failed_entries.push(Missed { entry_id: id, href: link.href, title, attempts, last_attempt_at: crate::library::now(), ..Default::default() }),
         }
         keep(library, &catalog.id, all.clone())?;
     }
@@ -1021,6 +1077,14 @@ mod tests {
         settle(&dir, "one", false, Some("2"));
         assert_eq!(checked(&dir, &catalog, &|a| shelf(a, more), &mut get), Ok(1));
         assert_eq!((asked.join(","), known(&dir, "one").failed_entries.len()), ("Book 1,Book 2,Book 3,Book 2,Four".into(), 0));
+        // What was changed there since is had again, if that is wanted: counted from when it is first seen with a date.
+        let four = |day: &str| more.replace("</id>", &format!("</id><updated>2026-01-{day}T00:00:00Z</updated>"));
+        catalog.set_updates(true);
+        for (day, count) in [("05", 0), ("05", 0), ("04", 0), ("06", 1), ("06", 0)] {
+            assert_eq!(checked(&dir, &catalog, &|a| shelf(a, &four(day)), &mut |_, title| { assert_eq!(title, "Four"); Ok(()) }), Ok(count), "{day}");
+        }
+        catalog.set_updates(false);
+        assert_eq!(checked(&dir, &catalog, &|a| shelf(a, &four("07")), &mut none), Ok(0));
         // A catalog that can't be read says so, and what is known stays.
         catalog.url = "https://books.test/gone".into();
         assert!(checked(&dir, &catalog, &|a| shelf(a, ""), &mut none).is_err() && known(&dir, "one").known_entry_ids.len() == 4);

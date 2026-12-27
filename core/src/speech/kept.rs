@@ -13,19 +13,32 @@ use std::{
 /// After so many new bytes it is looked again how much there is.
 const LOOK: u64 = 8 << 20;
 
+/// Where what was fetched on purpose stays, whatever else comes.
+pub fn stays(root: &Path, book: &str) -> PathBuf {
+    root.with_file_name("tts-offline").join(book)
+}
+
+fn name(text: &str, lang: &str, voice: &str) -> String {
+    let mut key = Md5::new();
+    let scope = super::served::scope(voice);
+    for part in ["1", lang, voice, text, &scope].into_iter().take(if scope.is_empty() { 4 } else { 5 }) {
+        key.update(part);
+        key.update([0]);
+    }
+    key.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// `say`, but from the files in `root/book` where they have it. All books together keep to `most` bytes.
 pub fn kept(say: Say, root: PathBuf, book: &str, most: u64) -> Say {
-    let dir = root.join(book);
+    let (dir, stays) = (root.join(book), stays(&root, book));
     // The first one looks, too.
     let new = AtomicU64::new(LOOK);
     Arc::new(move |text, lang, voice| {
-        let mut key = Md5::new();
-        let scope = super::served::scope(voice);
-        for part in ["1", lang, voice, text, &scope].into_iter().take(if scope.is_empty() { 4 } else { 5 }) {
-            key.update(part);
-            key.update([0]);
+        let name = name(text, lang, voice);
+        if let Some(said) = fs::read(stays.join(&name)).ok().and_then(read) {
+            return Ok(said);
         }
-        let path = dir.join(key.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let path = dir.join(name);
         if let Some(said) = fs::read(&path).ok().and_then(read) {
             // Heard again, it is the last to go.
             let _ = fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(SystemTime::now()));
@@ -33,15 +46,39 @@ pub fn kept(say: Say, root: PathBuf, book: &str, most: u64) -> Say {
         }
         let said = say(text, lang, voice)?;
         let bytes = write(&said);
-        // Whole or not at all.
-        let half = path.with_extension("part");
-        let done = fs::create_dir_all(&dir).and_then(|()| fs::write(&half, &bytes)).and_then(|()| fs::rename(&half, &path));
-        if done.is_ok() && new.fetch_add(bytes.len() as u64, Ordering::Relaxed) >= LOOK {
+        if put(&path, &bytes).is_ok() && new.fetch_add(bytes.len() as u64, Ordering::Relaxed) >= LOOK {
             new.store(0, Ordering::Relaxed);
             sweep(&root, most);
         }
         Ok(said)
     })
+}
+
+/// Has `say` say what isn't there yet, and keeps it for good. What it gives back is empty.
+pub fn fetched(say: Say, root: &Path, book: &str) -> Say {
+    let (dir, stays) = (root.join(book), stays(root, book));
+    Arc::new(move |text, lang, voice| {
+        let name = name(text, lang, voice);
+        let to = stays.join(&name);
+        // What was heard already only moves.
+        if to.is_file() || fs::create_dir_all(&stays).and_then(|()| fs::rename(dir.join(&name), &to)).is_ok() {
+            return Ok(Said::default());
+        }
+        put(&to, &write(&say(text, lang, voice)?)).map(|()| Said::default()).map_err(|e| super::Trouble::Stop(e.to_string()))
+    })
+}
+
+/// How much is in a folder.
+pub fn size(dir: &Path) -> u64 {
+    fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum()
+}
+
+/// Whole or not at all.
+fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let half = path.with_extension("part");
+    fs::create_dir_all(path.parent().unwrap_or(path))?;
+    fs::write(&half, bytes)?;
+    fs::rename(&half, path)
 }
 
 /// How long the words are, the words, the sound.

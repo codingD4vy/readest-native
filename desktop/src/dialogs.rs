@@ -70,6 +70,8 @@ pub enum Dialog {
     /// A text to make a book of.
     Paste(crate::folders::Pasting),
     Comic(crate::folders::Pictures),
+    /// Which books of this series stay on this device.
+    Offline(String),
     Novel(Box<crate::novel::Fetching>),
     Share(Box<crate::share::Sharing>),
     SyncInfo(Option<Box<crate::share::Naming>>),
@@ -193,6 +195,64 @@ impl Readest {
         self.pick_mode(false);
     }
 
+    /// The books of a series, which of them were read and have a file here that the cloud has, too, and whether any is in the cloud.
+    fn of_series(&self, series: &str) -> (Vec<String>, u64, bool) {
+        let library = lock(&self.library);
+        let books: Vec<_> = library.books().filter(|b| b.deleted_at.is_none() && b.series().is_some_and(|s| s.0.trim() == series)).collect();
+        let read: Vec<_> = books.iter().filter(|b| readest_core::bookshelves::status(b).0 == "finished" && b.downloaded_at.is_some() && b.uploaded_at.is_some()).collect();
+        let size = read.iter().filter_map(|b| std::fs::metadata(library.book_path(b)).ok()).map(|m| m.len()).sum();
+        (read.iter().map(|b| b.hash.clone()).collect(), size, books.iter().any(|b| b.uploaded_at.is_some()))
+    }
+
+    /// Leads to that, for a series that has something of it.
+    pub fn offline_button(&self, series: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (read, _, cloud) = self.of_series(series);
+        let series = series.to_owned();
+        (cloud || !read.is_empty()).then(|| ui::button("MdOutlineDownloadForOffline", 24., "Offline", &self.theme).size_11().on_click(cx.listener(move |this, _, _, cx| {
+            this.dialog = Some(Dialog::Offline(series.clone()));
+            cx.notify();
+        })).into_any_element())
+    }
+
+    fn render_offline(&self, series: &str, cx: &mut Context<Self>) -> AnyElement {
+        let (t, (read, size, cloud)) = (self.theme, self.of_series(series));
+        let now = self.settings.keep_offline.get(series).copied().unwrap_or(0).to_string();
+        let name = series.to_owned();
+        let count = cloud.then(|| {
+            let all = [("0", "Off"), ("3", "3"), ("5", "5"), ("10", "10")].map(|o| (o.0.into(), o.1.into())).to_vec();
+            let choose = self.value(true, "Keep next unread", &now, all, cx, move |this, to, cx| {
+                let count = to.parse().unwrap_or(0);
+                this.set(|s| _ = if count == 0 { s.keep_offline.remove(&name) } else { s.keep_offline.insert(name.clone(), count) });
+                this.keep_series(cx);
+            });
+            ui::card([ui::noted("Keep next unread", if crate::device::metered() { "Waits for Wi-Fi" } else { "Downloads the next ones as you finish" }, choose, &t)], &t)
+        });
+        let finished = (!read.is_empty()).then(|| {
+            let about = format!("{} · {}", crate::words::said(&format!("{} on this device", read.len())), bytes(size));
+            let remove = ui::plate("Remove", gpui::transparent_black(), t.text, &t).on_click(cx.listener(move |this, _, _, cx| {
+                this.delete_books(&read, Way::Device, cx);
+                cx.notify();
+            }));
+            div().child(div().px_4().mb_2().text_xs().line_height(px(16.)).text_color(t.faint(0.65)).child("Your progress, notes and bookmarks stay. Only books saved in the cloud are removed, so you can download them again."))
+                .child(ui::card([ui::noted("Finished", about, remove, &t)], &t))
+        });
+        self.panel("Offline", 480., div().px_6().pt_2().pb_6().flex().flex_col().gap_4().children(count).children(finished), cx)
+    }
+
+    /// Has the next books of such series come, but not over a connection that is paid for by what goes over it. Each once: one that
+    /// was stopped or failed is the reader's to get.
+    pub fn keep_series(&mut self, _: &mut Context<Self>) {
+        if self.settings.keep_offline.is_empty() || self.account.is_none() || crate::device::metered() {
+            return;
+        }
+        let books = lock(&self.library).rows().to_vec();
+        for hash in readest_core::shelf::to_keep(&books, &self.settings.keep_offline) {
+            if self.kept.insert(hash.clone()) {
+                self.sync.ask(Do::Download(hash));
+            }
+        }
+    }
+
     pub fn render_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.write_export(window, cx);
         Some(match self.dialog.as_ref()? {
@@ -237,6 +297,7 @@ impl Readest {
             Dialog::Folder(i) => self.render_folder(i, cx),
             Dialog::Paste(p) => self.render_paste(p, cx),
             Dialog::Comic(p) => self.render_comic(p, cx),
+            Dialog::Offline(series) => self.render_offline(series, cx),
             Dialog::Novel(f) => self.render_novel(f, cx),
             Dialog::Feed(f) => self.render_add_feed(f, cx),
             Dialog::Quote(q) => self.render_quote(q, window, cx),

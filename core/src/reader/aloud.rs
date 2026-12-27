@@ -22,6 +22,10 @@ pub struct Voicing {
     pub hides: bool,
     /// From what is selected, not from the page's first sentence.
     pub selection: bool,
+    /// From where it reads now.
+    pub goes_on: bool,
+    /// By the book's own narrator, if it has one.
+    pub narrated: bool,
     pub skips: Skips,
 }
 
@@ -51,6 +55,8 @@ pub enum Aloud {
     /// To this second of the chapter, or this sentence of it.
     Seek(f32),
     Line(usize),
+    /// What there is to say of a section, each sentence with its language.
+    Text(usize, mpsc::Sender<Vec<(String, String)>>),
     /// Shows the page that is read.
     Back,
     /// Highlights what is read: the sentence, or its paragraph.
@@ -132,6 +138,14 @@ impl Reading {
 impl<P: Clone> Reader<'_, P> {
     pub(super) fn lines_of(&mut self, section: usize) -> Result<Vec<Arc<Line>>> {
         let lines = match &self.doc {
+            Doc::Epub(book) if self.narrates => {
+                let (pieces, lang) = (book.narrated(section), book.metadata.languages.first().cloned());
+                if pieces.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let file = self.file.clone();
+                return Ok(self.section(section)?.narrated(&pieces, &file, lang.as_deref()).into_iter().map(Arc::new).collect());
+            }
             Doc::Epub(book) => {
                 let lang = book.metadata.languages.first().cloned();
                 let skips = self.skips;
@@ -208,11 +222,19 @@ impl<P: Clone> Reader<'_, P> {
         if let Aloud::Start(v) = ask {
             return self.start_reading(*v);
         }
+        if let Aloud::Text(section, to) = ask {
+            let narrates = std::mem::take(&mut self.narrates);
+            let lines = self.lines_of(section);
+            self.narrates = narrates;
+            // A chapter that can't be opened has nothing to say.
+            let _ = to.send(lines.unwrap_or_default().into_iter().map(|l| (l.lang.clone(), l.spoken())).collect());
+            return Ok(());
+        }
         let Some(mut r) = self.aloud.take() else { return Ok(()) };
         r.heard = None;
         let line = r.player.now().map_or(0, |n| n.line).min(r.lines.len() - 1);
         match ask {
-            Aloud::Start(_) => {}
+            Aloud::Start(_) | Aloud::Text(..) => {}
             Aloud::Stop => return self.end_reading(),
             Aloud::Toggle => r.player.play(!r.player.now().is_some_and(|n| n.playing)),
             Aloud::Pace(pace) => r.player.set(Some(pace), None),
@@ -331,10 +353,16 @@ impl<P: Clone> Reader<'_, P> {
     }
 
     fn start_reading(&mut self, v: Voicing) -> Result<()> {
-        self.aloud = None;
+        // Where it is now, for a voice that is chosen while it reads.
+        let now = self.aloud.take().filter(|_| v.goes_on).and_then(|r| {
+            let line = r.lines.get(r.player.now()?.line)?;
+            Some((line.section, line.whole()?.0))
+        });
         self.skips = v.skips;
+        self.narrates = v.narrated && matches!(&self.doc, Doc::Epub(book) if book.has_narrator());
         self.alone.away = false;
         let from = match self.selected.clone().filter(|_| v.selection) {
+            _ if now.is_some() => now,
             Some(Part::Epub(section, a, _)) => Some((section, In::Epub(a))),
             Some(Part::Pdf(page, range)) => Some((page, In::Pdf(range.start))),
             Some(Part::Pages(parts)) => parts.first().map(|(page, range)| (*page, In::Pdf(range.start))),
@@ -470,7 +498,7 @@ impl<P: Clone> Reader<'_, P> {
             let heard = Heard {
                 playing: now.playing, waits: now.waits, at, all: lengths.iter().map(|l| l.0).sum(),
                 ready: before + lengths[now.line - chapter.start..].iter().take_while(|l| l.1).map(|l| l.0).sum::<f32>(),
-                voice: r.player.voice(&lang), lang, timer: r.timer, seconds_left: left,
+                voice: if r.lines[now.line].cut.is_some() { crate::speech::narrated::NARRATOR } else { r.player.voice(&lang) }, lang, timer: r.timer, seconds_left: left,
                 repeat: r.repeat.map_or(0, |(_, to)| 1 + to.is_some() as u8), away: !r.follows, lines: sheet.1, line: index,
                 opens: index == 0 || r.lines[now.line - 1].block != r.lines[now.line].block,
             };

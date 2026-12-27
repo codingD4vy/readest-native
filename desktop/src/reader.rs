@@ -91,6 +91,8 @@ pub struct Reader {
     /// It says where the pages of the printed book are.
     pub printed: bool,
     pub languages: Vec<String>,
+    /// It has a recording of its own.
+    pub narrated: bool,
     pub notes: Arc<Vec<Note>>,
     /// The CFI of where the reader is.
     pub place: String,
@@ -286,7 +288,7 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
+            book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
             bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
@@ -533,7 +535,8 @@ impl Readest {
         }
         let Some(r) = &mut self.reader else { return };
         match tell {
-            Tell::Opened { contents, sheets, printed, languages } => {
+            Tell::Opened { contents, sheets, printed, languages, narrated } => {
+                r.narrated = narrated;
                 r.side.sort(self.settings.sorted_t_o_c, &contents, &[]);
                 (r.contents, r.fixed, r.sheets, r.printed, r.languages) = (Arc::new(contents), sheets.is_some(), sheets, printed, languages);
                 if crate::mods::mods().no_empty_sidebar {
@@ -1151,12 +1154,14 @@ impl Readest {
 
     /// The page, with all that is over it.
     pub fn render_open(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (style, shows) = (self.page_style(window), self.shows());
+        let (mut style, shows) = (self.page_style(window), self.shows());
         let t = self.theme;
         self.speed_entry(window, cx);
         let (room, pulled) = (self.room, self.pull.is_some() || self.parallel.cell.is_some_and(|c| c.pulled));
         let r = self.reader.as_mut().expect("an open book");
         let same_window = std::mem::replace(&mut r.room, room) == room;
+        // For another zoom the book was asked already, and there the old page mustn't be seen again.
+        style.settings.zoom_level = r.style.settings.zoom_level;
         if style != r.style {
             let resized = (style.width, style.height) != (r.style.width, r.style.height);
             let colors = |s: &PageStyle| (s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark, s.settings.scrolled);

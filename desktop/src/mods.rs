@@ -354,7 +354,7 @@ impl Readest {
         let reads = [
             self.leads("Contents", named(&CONTENTS, m.contents), cx, Sub::Contents),
             self.leads("Read Aloud", if m.clean_aloud { "Only the text" } else { "All there is" }, cx, Sub::Aloud),
-            self.mod_switch("Compact Bottom Bar", "On a phone, under the page: lower, and no wider than its buttons with Liquid Glass or Material", m.compact_bar, cx, |m, on| m.compact_bar = on),
+            self.mod_switch("Compact Bottom Bar", "On a phone, under the page: its buttons stand closer together", m.compact_bar, cx, |m, on| m.compact_bar = on),
             self.mod_switch("Zoom Toward the Center", "Not toward your fingers or the pointer", m.zoom_center, cx, |m, on| m.zoom_center = on),
         ];
         let off = m.hidden.count_ones();

@@ -61,6 +61,8 @@ pub struct Form {
     /// Name, address, user, password, headers, and what it is.
     fields: [Entity<Field>; 6],
     self_signed: bool,
+    /// Whether what its catalog changed is had again; none if nothing is had by itself.
+    again: Option<bool>,
     busy: bool,
     error: Option<SharedString>,
     /// Where it was asked for.
@@ -340,6 +342,7 @@ impl Readest {
     }
 
     fn show_catalog_form(&mut self, c: Catalog, id: Option<String>, cx: &mut Context<Self>) {
+        let again = (c.news() == News::Download).then(|| c.gets_updates());
         let mut field = |hint: &'static str, text: String, kind: u8| {
             cx.new(|cx| {
                 let mut f = Field::new(hint, cx);
@@ -354,7 +357,7 @@ impl Readest {
         ];
         Field::ring(&fields, cx);
         let _typed = fields.iter().map(|f| cx.subscribe(f, |this, _, typed: &Typed, cx| if let Typed::Enter = typed { this.save_catalog(cx) })).collect();
-        self.form = Some(Form { id, fields, self_signed: c.allow_self_signed_cert, busy: false, error: None, back: self.dialog.take(), _typed });
+        self.form = Some(Form { id, fields, self_signed: c.allow_self_signed_cert, again, busy: false, error: None, back: self.dialog.take(), _typed });
         self.dialog = Some(Dialog::Catalog);
         cx.notify();
     }
@@ -381,9 +384,12 @@ impl Readest {
         }
         let old = self.settings.opds_catalogs.iter().find(|c| Some(&c.id) == form.id.as_ref()).cloned().unwrap_or_default();
         let some = |s: &str| Some(s.to_owned()).filter(|s| !s.is_empty());
-        let catalog = Catalog {
+        let mut catalog = Catalog {
             name: text[0].clone(), url: text[1].clone(), username: some(&text[2]), password: some(form.fields[3].read(cx).text()), custom_headers: headers, description: some(&text[5]), allow_self_signed_cert: form.self_signed, ..old
         };
+        if let Some(again) = form.again {
+            catalog.set_updates(again);
+        }
         (form.busy, form.error) = (true, None);
         let asked = catalog.clone();
         let found = apart(move || opds::open(&asked, &asked.url).map(|_| ()));
@@ -421,12 +427,23 @@ impl Readest {
                 cx.notify();
             })))
             .child(div().flex_1().min_w_0().child(div().text_sm().child("Allow Self-Signed Certificate")).child(div().text_xs().line_height(px(16.)).text_color(t.faint(0.6)).child("Skips certificate checks for this server. Turn it off if the server has a valid certificate")));
+        let again = form.again.map(|on| {
+            div().flex().items_center().gap_3()
+                .child(ui::switch("Download updated items again", on, &t).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(form) = &mut this.form {
+                        form.again = Some(!on);
+                    }
+                    cx.notify();
+                })))
+                .child(div().flex_1().min_w_0().child(div().text_sm().child("Download updated items again")).child(div().text_xs().line_height(px(16.)).text_color(t.faint(0.6)).child("Download a publication again when the catalog marks it as updated")))
+        });
         let body = div().px_6().pb_6().flex().flex_col().gap_4()
             .child(field("Catalog Name *", 0))
             .child(field("OPDS URL *", 1).children(form.error.clone().map(|e| div().px_1().text_xs().text_color(t.error()).child(e))))
             .child(trust).child(field("Username (optional)", 2)).child(field("Password (optional)", 3))
             .child(field("Custom Headers (optional)", 4).child(div().px_1().text_xs().text_color(t.faint(0.6)).child("Add one header per line using \"Header-Name: value\".")))
             .child(field("Description (optional)", 5))
+            .children(again)
             .child(
                 div().mt_2().flex().justify_end().gap_2()
                     .child(ui::plate("Cancel", t.base200, t.text, &t).on_click(cx.listener(|this, _, _, cx| {

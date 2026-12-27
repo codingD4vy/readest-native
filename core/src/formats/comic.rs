@@ -26,16 +26,34 @@ pub fn pages_in(folder: &Path) -> io::Result<Vec<String>> {
     Ok(pages)
 }
 
-/// Those pages as a comic, in a file that is only there until it is a book.
-pub fn pack(folder: &Path, pages: &[String]) -> io::Result<PathBuf> {
-    let title = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+/// What a comic goes by that was made of a folder.
+pub const FOLDER: &str = "urn:readest:comic-folder-";
+
+/// Where each page of a comic is among those of a folder. None if one of them isn't there.
+pub fn moved(comic: &Path, pages: &[String]) -> Result<Option<Vec<usize>>> {
+    let zip = open_zip(comic)?;
+    let mut old: Vec<_> = names_in(&zip).into_iter().filter(|n| is_picture(n)).collect();
+    old.sort_by(|a, b| in_order(a, b));
+    Ok(old.iter().map(|o| pages.iter().position(|p| p == o)).collect())
+}
+
+/// Those pages as a comic, in a file that is only there until it is a book. `was`: what it was called when it was made of this
+/// folder before, and what it goes by. The same pages make the same file, and others another one.
+pub fn pack(folder: &Path, pages: &[String], was: Option<(String, String)>) -> io::Result<PathBuf> {
+    let (title, id) = was.unwrap_or_else(|| (folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{FOLDER}{}", uuid::Uuid::new_v4())));
     let file = crate::folders::written(&format!("{}.cbz", crate::folders::safe(&title).unwrap_or("Comic".into())), &[])?;
     let mut zip = zip::ZipWriter::new(io::BufWriter::new(std::fs::File::create(&file)?));
     // Pictures are packed already.
-    let as_is = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let as_is = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).last_modified_time(zip::DateTime::default());
     zip.start_file("ComicInfo.xml", as_is)?;
     let title = title.replace('&', "&amp;").replace('<', "&lt;");
-    io::Write::write_all(&mut zip, format!("<ComicInfo><Title>{title}</Title><Web>urn:readest:comic-folder-{}</Web></ComicInfo>", uuid::Uuid::new_v4()).as_bytes())?;
+    // A book is known by a few places in its file, which may all miss a page that was added: so all of them are told of at its start.
+    let mut all = String::new();
+    for page in pages {
+        let file = folder.join(page);
+        all += &format!("{page}\n{}\n{}\n", file.metadata()?.len(), crate::library::hash(&file)?);
+    }
+    io::Write::write_all(&mut zip, format!("<ComicInfo><Title>{title}</Title><Web>{id}</Web></ComicInfo><!--{}{}-->", " ".repeat(256), crate::shared::md5(&all)).as_bytes())?;
     for page in pages {
         zip.start_file(page, as_is)?;
         io::copy(&mut std::fs::File::open(folder.join(page))?, &mut zip)?;

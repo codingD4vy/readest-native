@@ -70,6 +70,18 @@ impl Readest {
             .child(ui::full_card([self.service("RiRssLine", "OPDS Catalogs", match s.opds_catalogs.len() { 0 => "No catalogs".into(), 1 => "1 catalog".into(), n => format!("{n} catalogs") }, Sub::Catalogs, cx)], &t))
             .child(ui::heading("AI", &t))
             .child(card([self.ais_row(super::AisFrom::Integrations, cx)], &t))
+            .when(!cfg!(target_os = "android"), |el| {
+                let on = s.discord_rich_presence_enabled;
+                let row = div().w_full().px_4().py_3().flex().items_center().gap_3()
+                    .child(div().size_9().flex_none().rounded_full().flex().items_center().justify_center().bg(t.base200).child(icon("RiDiscordLine", 20., t.faint(0.7))))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child("Show on Discord").child(div().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.85))).text_color(t.faint(0.65)).child("Display what I'm reading on Discord")))
+                    .child(ui::switch("Show on Discord", on, &t).on_click(cx.listener(move |this, _, _, cx| {
+                        this.set(|s| s.discord_rich_presence_enabled = !on);
+                        this.show_reading();
+                        cx.notify();
+                    })));
+                el.child(ui::heading("Discord", &t)).child(ui::full_card([row.into_any_element()], &t))
+            })
     }
 
     /// Opens the page of a service, with what is typed there.

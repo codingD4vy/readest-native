@@ -62,6 +62,8 @@ Sign in from the menu at the top right: with a code in the browser (the way Read
 
 The voices are Readest's online ones, asked for through its own server, so they need a sign-in and a connection. On Android the voices of the phone are there, too, and need neither. With Readest's paid features, voices of your own services can read, too: OpenAI's and what speaks like it (such as Kokoro on your own computer), ElevenLabs, Fish Audio and MiMo.
 
+A book that brings its own narrator (EPUB 3 Media Overlays) is read by that recording, with each part marked as it is heard; under Voice another can read it.
+
 ## Translation
 
 The button in a book's header puts a translation under each paragraph, or in its place. It is DeepL's, asked for through Readest's own server, so it needs a sign-in. What was translated is kept in the library's folder (`Cache/translations`) and is not asked for again. Its font, size, color and strength are in Settings, Language, and Read Aloud can read the book, the translation or both. Where Readest has its paid features, your own services can do it instead: DeepL with your own key, or any AI that speaks as OpenAI's does, one on your own computer, too, with prompts of your own. They are asked straight from the device, they sync as in Readest, and an AI can explain words in the Context Dictionary as well.
@@ -80,7 +82,7 @@ Japanese and Chinese books whose lines go down are shown so, with the title at t
 
 **From Feed URL** makes a book of an RSS, Atom or JSON feed, or of the one that a page names, with a chapter for each article. New ones are fetched when it is opened and are there the next time. An article that the feed has only the beginning of is taken from its page. Pictures are kept with it, so it can be read without a connection. As in Readest, there is no file of it: the cloud keeps its address, and every device makes the book itself.
 
-A catalog can be watched for new books, every five minutes while the app runs: with **Show** it tells how many there are, with **Download** they are fetched.
+A catalog can be watched for new books, every five minutes while the app runs: with **Show** it tells how many there are, with **Download** they are fetched, and with **Download updated items again** once more when the catalog says they are newer.
 
 **From Web Novel** makes a book of a novel's chapters: from the page that lists them it finds their names and order, you choose which to have, and they are fetched, four at a time, with their pictures. A chapter that can't be had gets a page that says so.
 
@@ -92,7 +94,13 @@ The app speaks 34 languages, as Readest does and in its words: the system's, or 
 
 ## Folders
 
-**From Folder** takes in the books of a folder, by format and size, with its folders as groups if you want. They can be read where they are, without a copy: then deleting a book from the library leaves its file alone. **From Image Folder** makes one comic of the pictures in a folder, on computers. Folders can be watched for new books, which are looked for when the app starts and when it comes back to the front.
+**From Folder** takes in the books of a folder, by format and size, with its folders as groups if you want. They can be read where they are, without a copy: then deleting a book from the library leaves its file alone. **From Image Folder** makes one comic of the pictures in a folder, on computers; **Reconnect Folder** there makes one you have again, from where its pictures are now, with its place and notes kept. Folders can be watched for new books, which are looked for when the app starts and when it comes back to the front.
+
+## Series, and what others see
+
+A series can be kept on the device ahead of where you are in it: the next books of it are fetched as you go on, as many as you choose, and the files of those you finished can be removed with a button.
+
+On computers, **Settings, Integrations, Discord** shows the title and author of the open book on your Discord profile. It is off until you turn it on.
 
 ## Mods
 
@@ -101,9 +109,9 @@ Settings, Mods has what Readest doesn't: all of it is off until you turn it on, 
 - Interface Size: menus, dialogs, the sidebar and the library from 70 to 160 %. The text of books keeps its size.
 - Features: turn off what you don't use, from Read Aloud to Statistics; its buttons, menu lines, shortcuts and settings go away, and without page thumbnails none are drawn. The sidebar can stay away from books that have no contents. “Invert Image In Dark Mode” can be put beside “Apply Theme Colors”, in the open book's menu.
 - Contents: the list in the sidebar as Chrome's or Firefox's beside a PDF, by their own stylesheets, or as the look itself has such lists: Apple's with Liquid Glass (on a phone a solid sheet, with its buttons and tabs of glass over it), Google's segmented list with Material 3 Expressive; with lines for each level and between entries, and its text from 70 to 160 %.
-- Compact Bottom Bar: on a phone the bar under the page is lower, and with Liquid Glass or Material no wider than its buttons.
+- Compact Bottom Bar: on a phone the buttons under the page stand closer together, and with Liquid Glass or Material the bar is no wider than they are.
 - Clean Read Aloud: page numbers, the headers and footers that come again on each page, the small numbers of notes, those in brackets like [12] and the footnotes aren't read, each as you choose, and a sentence that goes over to the next page is read whole. A PDF doesn't say what is what: it is told by where a line stands, how large it is, and what the four pages before and after have in the same place. In EPUBs it goes by what the book says of its parts, and finds the page numbers and headers that were left between paragraphs.
-- Read Aloud's player as the book's cover: it floats in the page's corner and goes to its place in the bar when that comes, with a ring around it for the chapter. It can float in the middle of the left or right edge instead, tucked behind it where the margin is narrow. Tap it for the whole player, pull it left or right for a sentence, keep it there for a paragraph, hold it (or use the right button) for the button that ends it, or swipe up to that. The player can have such a button, too.
+- Read Aloud's player as the book's cover: it floats in the page's corner and goes to its place in the bar when that comes, with a ring around it for the chapter. It can float in the middle of the left or right edge instead. Tap it for the whole player, pull it left or right for a sentence, keep it there for a paragraph, hold it (or use the right button) for the button that ends it, or swipe up to that. The player can have such a button, too.
 - Zoom Toward the Center: two fingers, or Ctrl and the wheel, keep the middle of the window where it is, and not what is under them.
 - Material 3 Expressive: the look of Android's own apps, in the color of the wallpaper, of the open book's cover, or of the theme's page, and in one of Android's styles (Tonal, Vibrant, Expressive, Neutral). Colors are made by Material's own library (its schemes of 2025), and sizes, shapes and springs are those of Compose: buttons get squarer while they are pressed, choices are connected buttons, switches have a sign on them, work on its way is a wave, and waiting is a shape that turns into others. What is at a page's foot is a toolbar that floats. The library has a large search bar, rounder covers, a card for each line of a list, and a button over the books to import more. Icons are Google's Material Symbols. It and glass take turns.
 - Liquid Glass, used as Apple's guidelines say: what one does things with is glass that bends, blurs and lights what is behind it, and what one reads isn't, nor does glass lie on glass. Bars are groups of buttons that float over the page and the books, which fade out under them; on a phone the library's search field is at the bottom and its name is large until that scrolls away. The knobs of switches and sliders and the mark of a tab turn to glass only while they move, sheets and the sidebar float a little in from the edges, and buttons are round. There is a switch for each of these, and how tinted and how blurred it is can be set. Icons are Ionicons, as Apple's own may only be used on its systems. The optics are Morphe's for YouTube (GPL-3.0, `licenses/MORPHE-NOTICE.txt`). On Windows and Macs it only lets through what is behind it.

@@ -1058,7 +1058,10 @@ fn search_finds_words_and_leads_to_them() {
 }
 
 /// A voice that says each sentence in the same second, and a device a hundred times as fast as one is.
-fn voicing(asked: Arc<std::sync::Mutex<Vec<(String, String)>>>) -> Voicing {
+fn voicing(asked: Arc<std::sync::Mutex<Vec<(String, String)>>>) -> Voicing { voicing_at(asked, 200) }
+
+/// 10 milliseconds of sound take so many microseconds.
+fn voicing_at(asked: Arc<std::sync::Mutex<Vec<(String, String)>>>, takes: u64) -> Voicing {
     let say = move |text: &str, _: &str, voice: &str| {
         asked.lock().unwrap().push((text.to_owned(), voice.to_owned()));
         if text.starts_with("Oh dear! Oh") { return Err(Trouble::Skip) }
@@ -1069,21 +1072,21 @@ fn voicing(asked: Arc<std::sync::Mutex<Vec<(String, String)>>>) -> Voicing {
             words: words.iter().enumerate().map(|(i, w)| Word { at: 0.3 + i as f32 * each, text: w.to_string() }).collect(),
         })
     };
-    let device = |mut fill: Box<dyn FnMut(&mut [f32]) + Send>, _| {
+    let device = move |mut fill: Box<dyn FnMut(&mut [f32]) + Send>, _| {
         let on = Arc::new(());
         let weak = Arc::downgrade(&on);
         std::thread::spawn(move || {
             let mut out = [0.0; 240];
             while weak.strong_count() > 0 {
                 fill(&mut out);
-                std::thread::sleep(Duration::from_micros(200));
+                std::thread::sleep(Duration::from_micros(takes));
             }
         });
         Ok((24_000, Box::new(on) as Box<dyn Send>))
     };
     Voicing {
         say: Arc::new(say), device: Box::new(device), pace: Pace { rate: 1.0, sentence_gap: 0.15, paragraph_gap: 0.3 },
-        voices: [("en".to_owned(), "en-GB-OliverNeural".to_owned())].into(), pause_after: false, by_word: true, hides: true, selection: false, skips: Default::default(),
+        voices: [("en".to_owned(), "en-GB-OliverNeural".to_owned())].into(), pause_after: false, by_word: true, hides: true, selection: false, goes_on: false, narrated: false, skips: Default::default(),
     }
 }
 
@@ -1162,6 +1165,47 @@ fn a_book_is_read_aloud() {
     ui.0.send(Ask::Aloud(Aloud::Seek(still.all - 4.0))).unwrap();
     ui.0.send(Ask::Aloud(Aloud::Toggle)).unwrap();
     ui.until(|t| matches!(t, Tell::Aloud(None)).then_some(()));
+    ui.close();
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_book_is_read_by_its_own_narrator() {
+    let (dir, mut shelf) = library();
+    let file = dir.join("told.epub");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    let page = |inside: &str| format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body>{inside}</body></html>"#).into_bytes();
+    let par = |id: &str, from: f32, to: f32| format!(r#"<par><text src="two.xhtml#{id}"/><audio src="voice.mp3" clipBegin="{from}s" clipEnd="{to}s"/></par>"#);
+    for (name, bytes) in [
+        ("META-INF/container.xml", br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="p.opf"/></rootfiles></container>"#.to_vec()),
+        ("p.opf", br#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Told</dc:title><dc:language>en</dc:language></metadata>
+            <manifest><item id="a" href="one.xhtml" media-type="application/xhtml+xml"/><item id="b" href="two.xhtml" media-type="application/xhtml+xml" media-overlay="s"/>
+            <item id="s" href="two.smil" media-type="application/smil+xml"/><item id="v" href="voice.mp3" media-type="audio/mpeg"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>"#.to_vec()),
+        ("one.xhtml", page("<p>Nobody reads this page to you.</p>")),
+        ("two.xhtml", page(r#"<p><span id="x">The first <i>words</i></span> <span id="y">and the rest.</span></p><p>Not recorded.</p><p id="z">Another paragraph.</p>"#)),
+        ("two.smil", format!(r#"<smil xmlns="http://www.w3.org/ns/SMIL"><body>{}{}{}</body></smil>"#, par("x", 0.0, 0.4), par("y", 0.4, 0.8), par("z", 0.8, 1.2)).into_bytes()),
+        ("voice.mp3", include_bytes!("data/voice.mp3").to_vec()),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, &bytes).unwrap();
+    }
+    zip.finish().unwrap();
+    let book = library::copy_in(&dir, &file).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, style());
+    let asked: Arc<std::sync::Mutex<Vec<(String, String)>>> = Arc::default();
+    let start = |narrated: bool, goes_on: bool| ui.0.send(Ask::Aloud(Aloud::Start(Box::new(Voicing { narrated, goes_on, ..voicing_at(Arc::clone(&asked), 10_000) })))).unwrap();
+    // The page nobody reads is passed over, and no voice is asked.
+    start(true, false);
+    let heard = ui.heard(|h| h.line == 1);
+    assert_eq!((heard.voice, &*heard.lines, (heard.all * 10.0).round()), ("media-overlay", &["The first words", "and the rest.", "Another paragraph."].map(str::to_owned).to_vec(), 12.0));
+    assert!(asked.lock().unwrap().is_empty());
+    // With another voice it goes on from there, by sentences.
+    start(false, true);
+    ui.heard(|h| h.voice == "en-GB-OliverNeural" && !h.waits);
+    assert_eq!(asked.lock().unwrap()[0].0, "The first words and the rest.");
     ui.close();
     drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();

@@ -287,6 +287,9 @@ impl Player {
         let s = self.shared.lock();
         lines.map(|i| {
             let line = &s.lines[i];
+            if let Some(cut) = &line.cut {
+                return ((cut.to - cut.from) as f32, true);
+            }
             if let Some(known) = s.lengths.get(&(s.voice(&line.lang).to_owned(), i)) {
                 return (*known, true);
             }
@@ -318,6 +321,7 @@ fn after(again: Option<(usize, usize)>, next: usize) -> usize {
 fn work(shared: &Shared, say: &Say) {
     // Sentences are heard again after a jump back, or another speed.
     let mut heard: VecDeque<((String, String), Arc<Clip>)> = VecDeque::new();
+    let mut tape = super::narrated::Tape::default();
     loop {
         let mut s = shared.lock();
         while !s.quit && !s.wants() {
@@ -335,12 +339,14 @@ fn work(shared: &Shared, say: &Say) {
         let spoken = line.spoken();
         let key = (voice.to_owned(), spoken.clone());
         let clip = match heard.iter().find(|h| h.0 == key) {
+            // The narrator reads by itself, as it was recorded.
+            _ if line.cut.is_some() => tape.play(line.cut.as_ref().expect("just looked")).map(|(samples, rate)| Arc::new(Clip { samples, rate, words: Vec::new() })).map_err(Trouble::Stop),
             Some(h) => Ok(h.1.clone()),
             None => get(say, &line, &spoken, voice, &|| shared.lock().turn != turn),
         };
         let mut chunk = None;
         if let Ok(clip) = &clip {
-            if !heard.iter().any(|h| h.0 == key) {
+            if line.cut.is_none() && !heard.iter().any(|h| h.0 == key) {
                 heard.push_back((key, clip.clone()));
                 // A few minutes of speech.
                 if heard.len() > 60 {
@@ -349,8 +355,10 @@ fn work(shared: &Shared, say: &Say) {
             }
             let from = ((skip * clip.rate as f32) as usize).min(clip.samples.len().saturating_sub(1));
             let mut samples = sound::resample(&sound::stretch(&clip.samples[from..], clip.rate, pace.rate), clip.rate, device);
-            sound::fade_edges(&mut samples, device);
-            let gap = before.map_or(0.0, |b| pace.after(&b.text, (b.section, b.block) != (line.section, line.block)));
+            if line.cut.is_none() {
+                sound::fade_edges(&mut samples, device);
+            }
+            let gap = before.filter(|_| line.cut.is_none()).map_or(0.0, |b| pace.after(&b.text, (b.section, b.block) != (line.section, line.block)));
             chunk = Some(Chunk { line: at, clip: clip.clone(), samples, gap: (gap * device as f32) as usize });
         }
 

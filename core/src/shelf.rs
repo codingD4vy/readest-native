@@ -495,6 +495,8 @@ pub struct SeriesProgress {
     pub total: usize,
     pub next: Option<Arc<Book>>,
     pub started: bool,
+    /// Those still to be read, from the one it goes on with.
+    upcoming: Vec<Arc<Book>>,
 }
 
 /// Counts one release of a series, that which was read last: one language, and each number once
@@ -509,7 +511,7 @@ pub fn series_progress(books: &[Arc<Book>]) -> SeriesProgress {
     // An upload moves the time of a finished book; the one of its status stays.
     let read = |b: &Book| if is_finished(b) { b.reading_status_updated_at.unwrap_or(0) } else { b.updated_at };
     let last = series.iter().filter(|b| status(b) == "reading" || is_finished(b)).max_by_key(|b| read(b)).cloned();
-    let Some(from) = last.clone().or_else(|| series.first().cloned()) else { return SeriesProgress { finished: 0, total: 0, next: None, started: false } };
+    let Some(from) = last.clone().or_else(|| series.first().cloned()) else { return SeriesProgress { finished: 0, total: 0, next: None, started: false, upcoming: Vec::new() } };
     let tongue = |b: &Book| text(b, "language").split(['-', '_']).next().unwrap_or_default().to_lowercase();
     let same = |b: &Book| [b.format == from.format, text(b, "language") == text(&from, "language"), text(b, "translator") == text(&from, "translator"), text(b, "publisher") == text(&from, "publisher")];
     let rank = |b: &Book| if b.hash == from.hash { usize::MAX } else { same(b).into_iter().filter(|s| *s).count() + if is_finished(b) { 10 } else { 0 } };
@@ -531,8 +533,20 @@ pub fn series_progress(books: &[Arc<Book>]) -> SeriesProgress {
     let is_open = |b: &&Arc<Book>| ["unread", "reading"].contains(&&*status(b)) && (number(b).is_finite() || is_last(b));
     let at = release.iter().position(|b| is_last(b)).unwrap_or(0);
     // Those skipped on the way come once nothing is left ahead.
-    let next = release[at..].iter().find(is_open).or_else(|| release.iter().find(is_open)).cloned();
-    SeriesProgress { finished: release.iter().filter(|b| is_finished(b)).count(), total: release.len(), next, started: last.is_some() }
+    let upcoming: Vec<_> = release[at..].iter().chain(&release[..at]).filter(is_open).cloned().collect();
+    let next = upcoming.first().cloned();
+    SeriesProgress { finished: release.iter().filter(|b| is_finished(b)).count(), total: release.len(), next, started: last.is_some(), upcoming }
+}
+
+/// What isn't on this device of the next unread books of each series that is to have so many of them there (Readest's
+/// useKeepOffline). The one that is being read comes on top.
+pub fn to_keep(books: &[Arc<Book>], keep: &std::collections::BTreeMap<String, usize>) -> Vec<String> {
+    keep.iter().flat_map(|(series, count)| {
+        let of: Vec<_> = books.iter().filter(|b| b.deleted_at.is_none() && b.series().is_some_and(|s| s.0.trim() == series)).cloned().collect();
+        let upcoming = series_progress(&of).upcoming;
+        let reading = upcoming.first().is_some_and(|b| bookshelves::status(b).0 == "reading") as usize;
+        upcoming.into_iter().take(count + reading).filter(|b| b.uploaded_at.is_some() && b.downloaded_at.is_none()).map(|b| b.hash.clone()).collect::<Vec<_>>()
+    }).collect()
 }
 
 /// The folders there are, and those they are in, by name.

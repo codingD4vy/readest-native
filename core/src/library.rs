@@ -746,6 +746,8 @@ settings! {
     reverse_wheel_paging: bool = false,
     // Read Aloud
     tts_rate: f32 = 1.3,
+    /// By the book's own narrator, where it has one.
+    tts_use_narration: bool = true,
     tts_sentence_gap: f32 = 0.15,
     tts_paragraph_gap: f32 = 0.3,
     /// By language, as `en`.
@@ -838,6 +840,10 @@ settings! {
     custom_tts_services: Vec<crate::speech::served::Service> = Vec::new(),
     /// `grid` or `list`.
     opds_view_mode: String = "grid".into(),
+    /// How many of the next unread books of a series are to be on this device.
+    keep_offline: std::collections::BTreeMap<String, usize> = Default::default(),
+    /// Discord shows the book that is open.
+    discord_rich_presence_enabled: bool = false,
     dictionary_settings: Dictionaries = Dictionaries::default(),
     custom_dictionaries: Vec<Imported> = Vec::new(),
     /// When the system is told what is read: `sentence`, `paragraph` or `chapter`.
@@ -901,7 +907,7 @@ const VIEW: &[&str] = &[
     "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "disableSwipe", "disablePullDownToBookmark", "fullscreenClickArea",
     "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
     "showInstantDrawButton", "copyWithCitation", "screenOrientation", "volumeKeysToFlip", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
-    "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
+    "ttsUseNarration", "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
     "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
     "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC", "showTOCThumbnails", "noteExportConfig",
     "translationProvider", "translationPromptId", "translationTargetLang", "showTranslateSource", "ttsReadAloudText", "translationFont", "translationFontStyle", "translationFontSize", "translationColor", "translationOpacity", "hideEmbeddedTranslation",
@@ -1318,6 +1324,34 @@ impl Library {
             }
         }
         self.save_books();
+    }
+
+    /// A comic gets the pages of its folder as they are now: its place, notes and bookmarks stay on theirs. `moved` says where
+    /// each page went.
+    pub fn move_pages(&mut self, hash: &str, moved: &[usize], count: usize) -> Result<()> {
+        let page_of = |cfi: &str| {
+            let rest = cfi.strip_prefix("epubcfi(/6/")?;
+            let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+            let old = (rest[..end].parse::<usize>().ok()? / 2).checked_sub(1)?;
+            Some((*moved.get(old)?, format!("epubcfi(/6/{}{}", (moved.get(old)? + 1) * 2, &rest[end..])))
+        };
+        let open = self.open_book(hash)?;
+        {
+            let mut config = open.config();
+            if let Some((_, cfi)) = config.location.as_deref().and_then(page_of) {
+                config.location = Some(cfi);
+            }
+            if let Some(page) = config.progress.and_then(|p| moved.get((p.0 as usize).checked_sub(1)?)) {
+                config.progress = Some(((page + 1) as f64, count as f64));
+            }
+            for note in config.booknotes.iter_mut().filter(|n| n.deleted_at.is_none()) {
+                let Some((page, cfi)) = page_of(&note.cfi).filter(|n| n.1 != note.cfi) else { continue };
+                (note.cfi, note.page) = (cfi, note.page.map(|_| (page + 1) as f64));
+                // Newer than what the cloud has of it, which is of the old page.
+                note.updated_at = now().max(note.updated_at + 1);
+            }
+        }
+        open.save()
     }
 
     /// Puts a book `copy_in` copied on the shelf; one that was there stays as it is, but has its file.

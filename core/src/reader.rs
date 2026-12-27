@@ -197,7 +197,7 @@ pub enum Under {
 
 pub enum Tell<P> {
     /// `printed`: it says itself where the pages of the printed book are.
-    Opened { contents: Vec<TocItem>, sheets: Option<Sheets>, printed: bool, languages: Vec<String> },
+    Opened { contents: Vec<TocItem>, sheets: Option<Sheets>, printed: bool, languages: Vec<String>, narrated: bool },
     /// A page as a small picture.
     Thumb(usize, P),
     /// The page number of each contents entry, and how far through the book chapters start.
@@ -442,7 +442,7 @@ pub fn open<P: Clone + Send + 'static>(
             };
             thread::scope(|scope| {
                 let painting = painting::Painting::new(scope, pdf.as_ref(), &picture);
-                crate::timed!(Reader::new(doc, painting, open, style, &picture, &tell)?, "gets the first page").run(asks);
+                crate::timed!(Reader::new(doc, path.clone().into(), painting, open, style, &picture, &tell)?, "gets the first page").run(asks);
                 Ok(())
             })
         };
@@ -584,6 +584,9 @@ struct Reader<'a, P> {
     /// Up to where it has been read aloud, where the rest is hidden.
     heard_to: Option<(usize, crate::speech::text::At)>,
     skips: crate::speech::skips::Skips,
+    /// The book is read by its own narrator, from this file.
+    narrates: bool,
+    file: Arc<PathBuf>,
     aloud: Option<aloud::Reading>,
     alone: alone::State,
     timed: timed::Timed,
@@ -615,14 +618,14 @@ struct Reader<'a, P> {
 }
 
 impl<'a, P: Clone> Reader<'a, P> {
-    fn new(doc: Doc<'a>, painting: painting::Painting<P>, open: Open, style: PageStyle, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
+    fn new(doc: Doc<'a>, file: Arc<PathBuf>, painting: painting::Painting<P>, open: Open, style: PageStyle, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
         tell(Self::opened(&doc, &style));
         let vertical = matches!(&doc, Doc::Epub(book) if crate::timed!(Section::vertical(book, &style, &fonts::of(&style.settings)), "looks which way the lines go"));
         let style = Self::laid(&doc, vertical, style);
         let look = Self::look(&doc, &style);
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
-            doc, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
+            doc, file, narrates: false, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
             run: None, moving: false, went: false, aside: None, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), beside: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), vertical, picture, tell,
@@ -665,9 +668,9 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let mut contents = book.toc.clone();
                 let way = &style.settings.convert_chinese_variant;
                 contents.iter_mut().filter(|_| way != "none").for_each(|t| t.label = crate::chinese::convert(&t.label, way));
-                Tell::Opened { contents, sheets: None, printed: !book.pages.is_empty(), languages: book.metadata.languages.clone() }
+                Tell::Opened { contents, sheets: None, printed: !book.pages.is_empty(), languages: book.metadata.languages.clone(), narrated: book.has_narrator() }
             }
-            Doc::Pdf { pdf, .. } => Tell::Opened { contents: pdf.toc.clone(), sheets: Some(Sheets::of(pdf)), printed: true, languages: Vec::new() },
+            Doc::Pdf { pdf, .. } => Tell::Opened { contents: pdf.toc.clone(), sheets: Some(Sheets::of(pdf)), printed: true, languages: Vec::new(), narrated: false },
         }
     }
 

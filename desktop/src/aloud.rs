@@ -16,7 +16,7 @@ use gpui::{
 use readest_core::{
     reader::{Aloud, Ask, Heard, Timer, Voicing},
     section::Rect,
-    speech::{self, Pace, player},
+    speech::{self, Pace, narrated::NARRATOR, player},
 };
 use std::{sync::Arc, time::{Duration, Instant}};
 
@@ -237,6 +237,11 @@ impl Readest {
             self.aloud(Aloud::Stop);
             return cx.notify();
         }
+        self.begin_aloud(selection, false, cx);
+    }
+
+    /// `goes_on`: from the sentence that is read now.
+    fn begin_aloud(&mut self, selection: bool, goes_on: bool, cx: &mut Context<Self>) {
         // Only one voice is heard.
         self.stop_playing();
         self.tell_others(cx, |o, _| if o.listens().is_some() { o.aloud(Aloud::Stop) });
@@ -264,6 +269,8 @@ impl Readest {
             by_word: shows.0,
             hides: shows.1,
             selection,
+            goes_on,
+            narrated: s.tts_use_narration,
             skips: crate::mods::skips(),
         })));
         cx.notify();
@@ -656,7 +663,7 @@ impl Readest {
                     cx.notify();
                 }))
         };
-        let voice = speech::find(heard.voice).map_or("Voice", |v| v.name().0);
+        let voice = speech::find(heard.voice).map_or(if heard.voice == NARRATOR { "Book narration" } else { "Voice" }, |v| v.name().0);
         let timer = match heard.timer {
             Timer::ChapterEnd => "End of Chapter".into(),
             Timer::Minutes(_) => heard.seconds_left.map_or("Sleep Timer".into(), |s| clock(s as f32, false)),
@@ -706,11 +713,30 @@ impl Readest {
 
     fn listen_voices(&self, heard: &Heard, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let engine = ui::card([self.engine_row(&heard.lang, cx)], &self.theme);
-        div().flex().flex_col().gap_4().child(engine).child(self.voice_list(&heard.lang, Some(heard.voice), window, cx, |this, v, _| {
+        let narrates = heard.voice == NARRATOR;
+        let own = self.reader.as_ref().is_some_and(|r| r.narrated).then(|| {
+            let row = div().id("Book narration").role(Role::Button).aria_label("Book narration").w_full().min_h(px(56.)).flex().items_center().gap_3().cursor_pointer()
+                .child(div().flex_1().child("Book narration")).when(narrates, |el| el.child(icon("MdCheck", 20., self.theme.text)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !narrates {
+                        this.set(|s| s.tts_use_narration = true);
+                        this.begin_aloud(false, true, cx);
+                    }
+                    this.dialog = Some(Dialog::Listen(View::Main));
+                    cx.notify();
+                }));
+            div().child(ui::heading("Narration", &self.theme).mt_0()).child(ui::card([row.into_any_element()], &self.theme))
+        });
+        div().flex().flex_col().gap_4().children(own).child(engine).child(self.voice_list(&heard.lang, Some(heard.voice), window, cx, move |this, v, cx| {
             let Some(lang) = this.listens().map(|h| h.lang.clone()) else { return };
             let base = lang.split('-').next().unwrap_or(&lang).to_owned();
             this.set(|s| drop(s.tts_preferred_voices.insert(base, v.id.to_owned())));
-            this.aloud(Aloud::Voice(lang, v.id.to_owned()));
+            if narrates {
+                this.set(|s| s.tts_use_narration = false);
+                this.begin_aloud(false, true, cx);
+            } else {
+                this.aloud(Aloud::Voice(lang, v.id.to_owned()));
+            }
             this.dialog = Some(Dialog::Listen(View::Main));
         }))
         .pt_1()

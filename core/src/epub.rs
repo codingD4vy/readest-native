@@ -68,7 +68,7 @@ pub struct MadeItem {
 impl From<Made> for Book {
     fn from(made: Made) -> Self {
         // foliate-js numbers sections without a CFI of their own.
-        let spine = made.spine.into_iter().enumerate().map(|(i, s)| SpineItem { path: s.path, xhtml: s.xhtml, cfi: format!("/6/{}", (i + 1) * 2), size: s.size }).collect();
+        let spine = made.spine.into_iter().enumerate().map(|(i, s)| SpineItem { path: s.path, xhtml: s.xhtml, cfi: format!("/6/{}", (i + 1) * 2), size: s.size, overlay: None }).collect();
         let author = list_names(&made.metadata.authors, made.metadata.languages.first().map_or("en", |l| l));
         Self { title: made.metadata.title.clone(), author, metadata: made.metadata, spine, toc: made.toc, pages: Vec::new(), cover: made.cover, kind: made.kind, rtl: None, slots: Vec::new(), files: Files::Made(made.read) }
     }
@@ -82,6 +82,8 @@ pub struct SpineItem {
     pub cfi: String,
     /// Unpacked bytes, for progress through the book: none where it isn't in the reading order.
     pub size: u64,
+    /// Where its narrator's part in it is told.
+    pub overlay: Option<String>,
 }
 
 /// What the package document says of the book, read as foliate-js does: an edition's identity
@@ -172,6 +174,7 @@ struct ManifestItem {
     path: String,
     media_type: String,
     properties: String,
+    overlay: Option<String>,
 }
 
 impl Book {
@@ -242,6 +245,31 @@ impl Book {
         let title = metadata.title.clone();
         let author = list_names(&metadata.authors, metadata.languages.first().map_or("en", |l| l));
         Ok(Self { title, author, metadata, spine, toc, pages, cover, kind: Kind::Epub, rtl, slots: Vec::new(), files: Files::Zip(Box::new(Mutex::new(zip))) })
+    }
+
+    /// What its narrator reads of a chapter. Nothing where the book lacks the recording.
+    pub fn narrated(&self, section: usize) -> Vec<crate::speech::narrated::Piece> {
+        let Some(at) = self.spine.get(section).and_then(|s| s.overlay.as_ref()) else { return Vec::new() };
+        let mut all = self.read(at).map(|smil| crate::speech::narrated::pieces(&String::from_utf8_lossy(&smil), at)).unwrap_or_default();
+        let mut there = HashMap::new();
+        all.retain(|p| *there.entry(p.path.clone()).or_insert_with(|| self.has(&p.path)));
+        all
+    }
+
+    /// Whether it has a recording of its own: the first chapter that tells of one has it.
+    pub fn has_narrator(&self) -> bool {
+        self.spine.iter().position(|s| s.overlay.is_some()).is_some_and(|i| !self.narrated(i).is_empty())
+    }
+
+    /// Whether this file is in it, and not empty.
+    fn has(&self, path: &str) -> bool {
+        match &self.files {
+            Files::Zip(zip) => {
+                let mut zip = zip.lock().unwrap();
+                index(&zip, path).is_some_and(|i| zip.by_index_raw(i).is_ok_and(|f| f.size() > 0))
+            }
+            Files::Made(_) => false,
+        }
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
@@ -417,6 +445,7 @@ fn package(d: &Document, opf_path: &str) -> Result<(Package, Option<String>, Opt
                     path: resolve(opf_path, href).0,
                     media_type: item.attribute("media-type").unwrap_or_default().split(';').next().unwrap_or_default().trim().to_lowercase(),
                     properties: item.attribute("properties").unwrap_or_default().to_owned(),
+                    overlay: item.attribute("media-overlay").map(str::to_owned),
                 },
             );
         }
@@ -436,6 +465,7 @@ fn package(d: &Document, opf_path: &str) -> Result<(Package, Option<String>, Opt
                 xhtml: item.media_type != "text/html",
                 cfi: step(spine_node) + &step(r),
                 size: u64::from(r.attribute("linear") != Some("no")),
+                overlay: item.overlay.as_deref().and_then(|o| manifest.get(o)).map(|o| o.path.clone()),
             })
         })
         .collect();

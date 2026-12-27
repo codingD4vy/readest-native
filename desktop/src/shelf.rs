@@ -995,6 +995,7 @@ impl Readest {
                 }))
                 .into_any_element();
         }
+        let named = name.to_owned();
         let kind = match by {
             "series" => "Series:",
             "author" => "Author:",
@@ -1038,6 +1039,7 @@ impl Readest {
                             .child(div().line_clamp(2).text_ellipsis().text_size(px(16.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(name))
                             .child(div().text_xs().line_height(px(16.)).text_color(t.quiet).child(format!("{} of {} finished", s.finished, s.total))),
                     )
+                    .children(self.offline_button(&named, cx))
                     .children(next.map(|(hash, label)| {
                         div()
                             .id("continue")

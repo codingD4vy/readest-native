@@ -295,9 +295,18 @@ mod tests {
         }
         let pages = comic::pages_in(&folder).unwrap();
         assert_eq!(pages, ["2.png", "10.png", "more/1.png"]);
-        let book = comic::pack(&folder, &pages).unwrap();
+        let book = comic::pack(&folder, &pages, None).unwrap();
         let comic = comic::Comic::open(&book).unwrap();
         assert_eq!((format(&book).unwrap(), comic.metadata.title.as_str(), comic.toc.len()), ("CBZ", "Tom & Co", 4));
+        // Of the same folder again it is the same file; with more pages another one, in which the old ones are elsewhere.
+        let was = || Some(("Tom & Co".to_owned(), comic.metadata.identifiers[0].value.clone()));
+        let hash = |p: std::path::PathBuf| crate::library::hash(&p).unwrap();
+        let before = hash(book.clone());
+        assert_eq!(hash(comic::pack(&folder, &pages, was()).unwrap()), before);
+        std::fs::write(folder.join("3.png"), "png").unwrap();
+        let more = comic::pages_in(&folder).unwrap();
+        assert_eq!((comic::moved(&book, &more).unwrap(), comic::moved(&book, &more[1..]).unwrap()), (Some(vec![0, 2, 3]), None));
+        assert_ne!(hash(comic::pack(&folder, &more, was()).unwrap()), before);
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
 

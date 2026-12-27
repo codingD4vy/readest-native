@@ -2,8 +2,8 @@
 
 use std::io::Cursor;
 use symphonia::core::{
-    codecs::audio::AudioDecoderOptions, errors::Error, formats::{FormatOptions, TrackType, probe::Hint},
-    io::MediaSourceStream, meta::MetadataOptions,
+    codecs::audio::AudioDecoderOptions, errors::Error, formats::{FormatOptions, SeekMode, SeekTo, TrackType, probe::Hint},
+    io::MediaSourceStream, meta::MetadataOptions, units::Time,
 };
 
 /// One channel, and its samples a second.
@@ -30,6 +30,46 @@ pub fn decode(sound: Vec<u8>) -> Result<(Vec<f32>, u32), String> {
         out.extend(some.chunks_exact(channels).map(|c| c.iter().sum::<f32>() / channels as f32));
     }
     if out.is_empty() { Err("The voice sent no sound".into()) } else { Ok((out, rate)) }
+}
+
+/// From here to there in a file, in seconds.
+pub fn part(file: impl symphonia::core::io::MediaSource + 'static, path: &str, from: f64, to: f64) -> Result<(Vec<f32>, u32), String> {
+    let bad = |e: Error| format!("The book's sound can't be read: {e}");
+    let mut hint = Hint::new();
+    if let Some((_, ending)) = path.rsplit_once('.') {
+        hint.with_extension(ending);
+    }
+    let source = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut format = symphonia::default::get_probe().probe(&hint, source, FormatOptions::default(), MetadataOptions::default()).map_err(bad)?;
+    let track = format.default_track(TrackType::Audio).ok_or("The book's sound is empty")?;
+    let (id, params) = (track.id, track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("The book's sound is empty")?.clone());
+    let base = track.time_base;
+    let mut decoder = symphonia::default::get_codecs().make_audio_decoder(&params, &AudioDecoderOptions::default()).map_err(bad)?;
+    // A little before, as a decoder needs a moment.
+    if from > 0.2 && let Some(time) = Time::try_from_secs_f64(from - 0.1) {
+        format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(id) }).map_err(bad)?;
+        decoder.reset();
+    }
+    let (mut out, mut rate, mut some, mut begins) = (Vec::new(), params.sample_rate.unwrap_or(44_100), Vec::new(), None::<f64>);
+    while let Ok(Some(packet)) = format.next_packet() {
+        if packet.track_id != id {
+            continue;
+        }
+        let at = base.and_then(|b| b.calc_time(packet.pts)).map_or(0.0, |t| t.as_nanos() as f64 / 1e9);
+        if at >= to {
+            break;
+        }
+        let Ok(sound) = decoder.decode(&packet) else { continue };
+        begins.get_or_insert(at);
+        let channels = sound.spec().channels().count().max(1);
+        rate = sound.spec().rate();
+        some.resize(sound.samples_interleaved(), 0.0f32);
+        sound.copy_to_slice_interleaved(&mut some);
+        out.extend(some.chunks_exact(channels).map(|c| c.iter().sum::<f32>() / channels as f32));
+    }
+    let (begins, sample) = (begins.unwrap_or(from), |s: f64| (s.max(0.0) * rate as f64) as usize);
+    let (first, last) = (sample(from - begins).min(out.len()), sample(to - begins).min(out.len()));
+    if first >= last { Err("The book's sound is empty".into()) } else { Ok((out[first..last].to_vec(), rate)) }
 }
 
 /// The part with speech in it, with a little silence left on both sides.

@@ -1,11 +1,11 @@
 //! What of a book is read aloud, sentence by sentence, as Readest cuts it (foliate-js's tts.js and
 //! its own nodeFilter.ts).
 
-use super::skips::{self, Skips};
+use super::{narrated::{self, Cut}, skips::{self, Skips}};
 use crate::{cfi::Place, dom::Dom, pdf::{Text, furniture::Cuts}, section::Section};
 use blitz_dom::{NodeId, node::NodeData};
 use regex::Regex;
-use std::{ops::Range, sync::LazyLock};
+use std::{collections::HashMap, ops::Range, path::PathBuf, sync::{Arc, LazyLock}};
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -50,6 +50,8 @@ pub struct Line {
     pieces: Vec<Piece>,
     /// From here on it is of the next section: a sentence that goes over to a PDF's next page.
     over: usize,
+    /// Read by the book's narrator: where that is in the recording.
+    pub cut: Option<Cut>,
 }
 
 impl Line {
@@ -141,6 +143,18 @@ impl Gathered {
         cut
     }
 
+    /// All of it as one.
+    fn whole(&self, section: usize, block: usize, lang: &str) -> Option<Line> {
+        let (from, text) = (self.text.len() - self.text.trim_start().len(), self.text.trim());
+        let to = from + text.len();
+        let pieces = self.pieces.iter().filter(|p| p.from < to && p.from + p.len > from).map(|p| {
+            let skip = from.saturating_sub(p.from);
+            let start = p.from + skip;
+            Piece { at: p.at.on(skip), from: start - from, len: (p.from + p.len).min(to) - start }
+        });
+        (!text.is_empty()).then(|| Line { section, block, text: text.to_owned(), lang: lang.to_owned(), pieces: pieces.collect(), over: text.len(), cut: None })
+    }
+
     /// The sentences in it. Of a book's paragraph each has that as its block, of a PDF each is one.
     fn lines(&self, section: usize, block: &mut usize, each: bool, lang: &str, out: &mut Vec<Line>) {
         let before = out.len();
@@ -157,7 +171,7 @@ impl Gathered {
                 let start = p.from + skip;
                 Piece { at: p.at.on(skip), from: start - from, len: (p.from + p.len).min(to) - start }
             });
-            out.push(Line { section, block: *block, text: text.to_owned(), lang: language_of(text, lang), pieces: pieces.collect(), over: text.len() });
+            out.push(Line { section, block: *block, text: text.to_owned(), lang: language_of(text, lang), pieces: pieces.collect(), over: text.len(), cut: None });
             *block += each as usize;
         }
         *block += (!each && out.len() > before) as usize;
@@ -325,6 +339,31 @@ impl Walk<'_> {
 }
 
 impl Section {
+    /// The pieces of a chapter that its narrator reads, in the order they are read.
+    pub fn narrated(&self, pieces: &[narrated::Piece], file: &Arc<PathBuf>, book: Option<&str>) -> Vec<Line> {
+        let of = book.and_then(tidy);
+        let lang = of.clone().unwrap_or_else(|| "en".into());
+        let dom = self.dom();
+        let named: HashMap<&str, NodeId> = dom.inside(dom.0.root_element().id).into_iter().filter_map(|n| Some((dom.attr(n, "id")?, n))).collect();
+        let (mut out, mut block, mut last) = (Vec::new(), 0, None);
+        for p in pieces {
+            let Some(&n) = named.get(&*p.id) else { continue };
+            let mut walk = Walk { dom, book: of.clone(), skips: Skips::default(), now: Gathered::default(), lang: lang.clone(), out: Vec::new() };
+            walk.walk(n, &lang);
+            walk.end_block();
+            let mut parts = walk.out.into_iter();
+            let Some((mut text, lang)) = parts.next() else { continue };
+            parts.for_each(|p| text.join(p.0));
+            // What is of one paragraph is one block, however small the pieces are.
+            let of = dom.up(n).find(|&e| dom.is(e, BLOCKS));
+            block += (last.replace(of).is_some_and(|l| l != of)) as usize;
+            if let Some(line) = text.whole(self.index, block, &lang) {
+                out.push(Line { cut: Some(Cut { book: file.clone(), path: p.path.as_str().into(), from: p.from, to: p.to }), ..line });
+            }
+        }
+        out
+    }
+
     /// The sentences of a chapter, in order.
     pub fn lines(&self, book: Option<&str>, skips: Skips) -> Vec<Line> {
         let of = book.and_then(tidy);

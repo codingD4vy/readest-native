@@ -32,6 +32,8 @@ const REST: Duration = Duration::from_millis(400);
 /// How large the cover is over the page, how far from its edges, and what of the page's foot that takes.
 const OVER: f32 = 44.;
 const EDGE: (f32, f32) = (16., 12.);
+/// From the side of the page, where it is in the middle of that.
+const BESIDE: f32 = 8.;
 pub const KEEPS_CLEAR: f32 = EDGE.1 + OVER + 6.;
 
 /// What a finger on the cover is about to do.
@@ -68,8 +70,6 @@ pub struct Beat {
     slides: Spring,
     /// How much the button over it says that this is it.
     strong: Cell<Spring>,
-    /// How far it came out from the edge that it is tucked behind.
-    out: Cell<Spring>,
     /// Where there is room for it in the bar.
     slot: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -77,7 +77,7 @@ pub struct Beat {
 impl Default for Beat {
     fn default() -> Self {
         let still = Spring::at(0.);
-        Self { plays: still, nudge: (still, false, false), place: still, from: None, grip: None, slides: still, strong: Cell::new(still), out: Cell::new(still), slot: Rc::default() }
+        Self { plays: still, nudge: (still, false, false), place: still, from: None, grip: None, slides: still, strong: Cell::new(still), slot: Rc::default() }
     }
 }
 
@@ -119,7 +119,7 @@ impl Beat {
 
     /// Whether there is another picture to come.
     pub fn moves(&self) -> bool {
-        self.plays.now().2 || self.nudge.0.now().2 || self.place.now().2 || self.slides.now().2 || self.strong.get().now().2 || self.out.get().now().2 || self.from.as_ref().is_some_and(|f| f.1.now().2)
+        self.plays.now().2 || self.nudge.0.now().2 || self.place.now().2 || self.slides.now().2 || self.strong.get().now().2 || self.from.as_ref().is_some_and(|f| f.1.now().2)
     }
 
     /// Other words are marked. `goes`: on the page they were on; `strip`: that may only have moved.
@@ -329,25 +329,18 @@ impl Readest {
 
     /// The cover: over the page's corner, and as the bars come (`shown`) on its way to its room in there.
     pub fn render_cover_player(&mut self, shown: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (edge, outer, place) = (self.cover_edge(), self.outer(), mods().cover_place);
+        let (edge, place) = (self.cover_edge(), mods().cover_place);
         let r = self.reader.as_ref()?;
-        let (page, beat) = (r.area.get(), &r.listening.beat);
+        let page = r.area.get();
         let free = match place {
             Place::Corner => point(page.size.width - px(edge + OVER / 2.), page.size.height - px(EDGE.1 + OVER / 2.)),
-            // In the margin beside the text; where that is too narrow for all of it, partly behind the window's edge, as far as
-            // that is the page's. A finger brings it out.
+            // In the middle of the margin beside the text; where that is too narrow for it, at the edge, with room for a finger to
+            // pull it either way.
             side => {
                 let [left, _, wide, _] = r.text_area();
                 let (is_left, all) = (side == Place::Left, f32::from(page.size.width));
                 let margin = if is_left { left } else { all - left - wide };
-                let hides = if if is_left { outer.left } else { outer.right } { -OVER * 0.45 } else { 4. };
-                let rests = if margin > OVER + 8. { (margin - OVER) / 2. } else { (margin - OVER - 4.).max(hides) };
-                let mut out = beat.out.get();
-                let held = beat.grip.is_some() || self.menu == Some(Menu::Ends);
-                let (part, _) = out.run(held as u8 as f32, motion::TAB);
-                beat.out.set(out);
-                let part = if motion::redux().is_some() { part } else { held as u8 as f32 };
-                let x = rests + (rests.max(EDGE.0) - rests) * part + OVER / 2.;
+                let x = if margin > OVER + 2. * BESIDE { (margin - OVER) / 2. } else { BESIDE } + OVER / 2.;
                 point(px(if is_left { x } else { all - x }), page.size.height / 2.)
             }
         };
@@ -494,7 +487,8 @@ impl Readest {
 
     /// The finger is here now; None when it is gone unheard.
     fn cover_pulled(&mut self, to: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let Some(grip) = self.reader.as_mut().and_then(|r| r.listening.beat.grip.as_mut()) else { return };
+        let Some(r) = &mut self.reader else { return };
+        let (page, Some(grip)) = (r.area.get(), &mut r.listening.beat.grip) else { return };
         let Some(to) = to else {
             // Taken away, by the system or as it left the window: that is no press.
             grip.does = Does::Nothing;
@@ -502,14 +496,16 @@ impl Readest {
         };
         grip.by = to - grip.from;
         let (x, y) = (f32::from(grip.by.x), f32::from(grip.by.y));
+        // Beside the page's edge there isn't as much room to pull it.
+        let aside = ASIDE.min(0.6 * f32::from(if x < 0. { grip.from.x - page.left() } else { page.right() - grip.from.x }));
         let was = grip.does;
         grip.does = match was {
-            Does::Opens | Does::Nothing if mods().cover_swipes && x.abs() > 8. && x.abs() > y.abs() => Does::Skips { on: x > 0., far: x.abs() > ASIDE, long: false },
+            Does::Opens | Does::Nothing if mods().cover_swipes && x.abs() > 8. && x.abs() > y.abs() => Does::Skips { on: x > 0., far: x.abs() > aside, long: false },
             Does::Opens if x.hypot(y) > 8. => Does::Nothing,
             Does::Skips { long, on, .. } => {
                 // It has to be brought back before it skips again.
-                let long = long && on == (x > 0.) && x.abs() > ASIDE / 2.;
-                Does::Skips { on: x > 0., far: x.abs() > ASIDE || long, long }
+                let long = long && on == (x > 0.) && x.abs() > aside / 2.;
+                Does::Skips { on: x > 0., far: x.abs() > aside || long, long }
             }
             Does::Ends(_) => Does::Ends(y < -UP),
             does => does,

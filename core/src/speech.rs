@@ -2,6 +2,8 @@
 //! and no book in it, so that every app of ours can use it with its own voices and its own sound.
 
 pub mod kept;
+pub mod narrated;
+pub mod offline;
 pub mod player;
 pub mod served;
 pub mod skips;

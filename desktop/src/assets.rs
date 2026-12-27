@@ -39,7 +39,7 @@ icons! {
     "MdKeyboardDoubleArrowRight" "MdLabelOff" "MdLabelOutline" "MdContentPaste" "MdRssFeed" "MdFolderOpen" "MdLanguage" "MdLibraryBooks" "MdLock" "MdLockOpen"
     "MdManageSearch" "MdMenu" "MdMenuBook" "MdNewLabel" "MdNightlightRound" "MdOpenInNew" "MdOutlineArrowOutward"
     "MdOutlineAutoMode" "MdOutlineCancel" "MdOutlineCheck" "MdOutlineCloudDownload" "MdOutlineCloudUpload"
-    "MdOutlineDarkMode" "MdOutlineDelete" "MdOutlineDragIndicator" "MdOutlineEdit" "MdOutlineHeadphones"
+    "MdOutlineDarkMode" "MdOutlineDelete" "MdOutlineDragIndicator" "MdOutlineDownloadForOffline" "MdOutlineEdit" "MdOutlineHeadphones"
     "MdOutlineInfo" "MdOutlineLightMode" "MdOutlineMenu" "MdOutlinePause" "MdOutlinePushPin" "MdOutlineScreenRotation"
     "MdOutlineSearch" "MdOutlineSensors" "MdOutlineTextRotationNone" "MdDeleteSweep" "MdPause" "MdPauseCircleFilled" "MdPlayArrow"
     "MdPlayCircleFilled" "MdPodcasts" "MdPushPin" "MdQrCode2" "MdRefresh" "MdRemove" "MdRestartAlt" "MdSearch"
@@ -128,7 +128,7 @@ looks! {
     "MdOutlineAutoMode" "motion_mode" "", "MdOutlineCancel" "cancel" "close-circle-outline", "MdOutlineCheck" "check" "checkmark-outline",
     "MdOutlineCloudDownload" "cloud_download" "cloud-download-outline", "MdOutlineCloudUpload" "cloud_upload" "cloud-upload-outline",
     "MdOutlineDarkMode" "dark_mode" "moon-outline", "MdOutlineDelete" "delete" "trash-outline",
-    "MdOutlineDragIndicator" "drag_indicator" "reorder-three-outline", "MdOutlineEdit" "edit" "pencil-outline",
+    "MdOutlineDownloadForOffline" "download_for_offline" "arrow-down-circle-outline", "MdOutlineDragIndicator" "drag_indicator" "reorder-three-outline", "MdOutlineEdit" "edit" "pencil-outline",
     "MdOutlineHeadphones" "headphones" "headset-outline", "MdOutlineInfo" "info" "information-circle-outline",
     "MdOutlineLightMode" "light_mode" "sunny-outline", "MdOutlineMenu" "menu" "menu-outline", "MdOutlinePause" "pause" "pause-outline",
     "MdOutlinePushPin" "keep" "pin-outline", "MdOutlineScreenRotation" "mobile_rotate" "", "MdOutlineSearch" "search" "search-outline",
@@ -141,7 +141,7 @@ looks! {
     "MdSkipPrevious" "skip_previous-fill" "play-skip-back", "MdSort" "sort" "swap-vertical-outline", "MdStop" "stop-fill" "stop",
     "MdSync" "sync" "sync-outline", "MdSyncProblem" "sync_problem" "", "MdTaskAlt" "task_alt" "checkmark-circle-outline",
     "MdTextDecrease" "text_decrease" "", "MdTextIncrease" "text_increase" "", "MdTextRotateVertical" "text_rotate_vertical" "", "MdVolumeUp" "volume_up" "volume-high-outline",
-    "MdWarning" "warning-fill" "warning", "MdZoomIn" "zoom_in" "", "MdZoomOut" "zoom_out" "", "PiBookmarkSimple" "bookmark" "bookmark-outline",
+    "MdWarning" "warning-fill" "warning", "MdZoomIn" "zoom_in" "", "MdZoomOut" "zoom_out" "", "PiArrowsClockwise" "sync" "sync-outline", "PiBookmarkSimple" "bookmark" "bookmark-outline",
     "PiBooks" "library_books" "library-outline", "PiCardsThree" "style" "albums-outline", "PiCaretDown" "keyboard_arrow_down" "chevron-down-outline",
     "PiChartBar" "bar_chart" "stats-chart-outline", "PiDotsThreeCircle" "more_horiz" "ellipsis-horizontal-circle-outline",
     "PiDotsThreeVerticalBold" "more_vert" "ellipsis-vertical", "PiExport" "ios_share" "share-outline", "PiFileCsv" "csv" "document-text-outline",
@@ -149,7 +149,7 @@ looks! {
     "PiMagnifyingGlass" "search" "search-outline", "PiMoon" "dark_mode" "moon-outline", "PiNotePencil" "note_alt" "create-outline",
     "PiPencilSimpleLine" "edit_square" "create-outline", "PiPlus" "add" "add-outline", "PiRobot" "smart_toy" "hardware-chip-outline",
     "PiScribbleLoop" "draw" "brush-outline", "PiSelectionAll" "select_all" "", "PiSelectionAllFill" "select_all" "",
-    "PiArrowsClockwise" "sync" "sync-outline", "PiSparkle" "wand_stars" "sparkles-outline", "PiSpeakerHigh" "volume_up" "volume-high-outline", "PiSun" "light_mode" "sunny-outline",
+    "PiSparkle" "wand_stars" "sparkles-outline", "PiSpeakerHigh" "volume_up" "volume-high-outline", "PiSun" "light_mode" "sunny-outline",
     "PiTranslate" "translate" "language-outline", "PiUserCircle" "account_circle" "person-circle-outline",
     "PiUserCircleCheck" "account_circle-fill" "person-circle", "PiX" "close" "close-outline", "RiArrowDownLine" "arrow_downward" "arrow-down-outline",
     "RiArrowGoBackLine" "undo" "arrow-undo-outline", "RiArrowGoForwardLine" "redo" "arrow-redo-outline",

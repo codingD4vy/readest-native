@@ -69,9 +69,7 @@ pub struct About {
 
 /// A new id, as Readest makes them.
 pub fn new_id() -> String {
-    let mut id = crate::library::id() + &crate::library::id() + "00000000000000000000000000000000";
-    id.retain(|c| c.is_ascii_hexdigit());
-    format!("{}-{}-4{}-a{}-{}", &id[..8], &id[8..12], &id[13..16], &id[17..20], &id[20..32])
+    uuid::Uuid::new_v4().to_string()
 }
 
 /// Requests that a model refused a field of: it isn't sent again.
