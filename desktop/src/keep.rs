@@ -65,6 +65,8 @@ pub struct Pin {
     error: Option<&'static str>,
     /// It shakes, for having been wrong.
     shaken: Option<Instant>,
+    /// The phone knows its reader otherwise, and (`Some(true)`) is looking: then there is nothing else to see.
+    looks: Option<bool>,
 }
 
 impl Keep {
@@ -75,7 +77,7 @@ impl Keep {
 
 impl Pin {
     pub fn new(what: PinFor) -> Self {
-        Self { what, typed: Default::default(), at: if what == PinFor::Set { 1 } else { 0 }, error: None, shaken: None }
+        Self { what, typed: Default::default(), at: if what == PinFor::Set { 1 } else { 0 }, error: None, shaken: None, looks: None }
     }
 
     fn fields(&self) -> &'static [usize] {
@@ -111,6 +113,13 @@ impl Readest {
             .when(!locked, |el| el.child(line("Set PIN…", cx, || Keep::Pin(Pin::new(PinFor::Set))).tooltip(ui::tip("Require a 4-digit PIN to open Readest", &t))))
             .when(locked, |el| {
                 el.child(line("Change PIN…", cx, || Keep::Pin(Pin::new(PinFor::Change)))).child(line("Disable PIN…", cx, || Keep::Pin(Pin::new(PinFor::Disable))))
+                    .when(crate::device::recognizes(), |el| {
+                        let on = self.settings.biometric_unlock_enabled;
+                        el.child(ui::item("Unlock with biometrics", ui::check(on), &t).on_click(cx.listener(move |this, _, _, cx| {
+                            this.set(|s| s.biometric_unlock_enabled = !on);
+                            cx.notify();
+                        })))
+                    })
             })
     }
 
@@ -631,6 +640,33 @@ impl Readest {
         true
     }
 
+    /// Once for all windows.
+    fn unlock(&mut self, cx: &mut Context<Self>) {
+        cx.global_mut::<Common>().locked = false;
+        self.lock = None;
+        cx.defer(|cx| each(cx, |this, window, cx| {
+            this.lock = None;
+            this.focus.focus(window, cx);
+            cx.notify();
+        }));
+    }
+
+    /// Has the phone look for its reader's finger or face, if that will do.
+    pub fn recognize(&mut self) {
+        let Some(pin) = self.lock.as_mut().filter(|_| self.settings.biometric_unlock_enabled && crate::device::recognizes()) else { return };
+        pin.looks = Some(true);
+        crate::device::ask("biometric", &["Unlock Readest", "Cancel"].map(crate::words::label).join("\n"));
+    }
+
+    pub fn recognized(&mut self, is_reader: bool, cx: &mut Context<Self>) {
+        match &mut self.lock {
+            Some(_) if is_reader => self.unlock(cx),
+            Some(pin) => pin.looks = Some(false),
+            None => {}
+        }
+        cx.notify();
+    }
+
     fn submit_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = lock(&self.library).settings().clone();
         let Some(pin) = self.pin() else { return };
@@ -661,18 +697,13 @@ impl Readest {
             return;
         }
         if what == PinFor::Unlock {
-            // Once for all windows.
-            cx.global_mut::<Common>().locked = false;
-            self.lock = None;
-            cx.defer(|cx| each(cx, |this, window, cx| {
-                this.lock = None;
-                this.focus.focus(window, cx);
-                cx.notify();
-            }));
-            return;
+            return self.unlock(cx);
         }
         let done = keep::set_pin(&mut lock(&self.library), (what != PinFor::Disable).then_some(&*new));
         self.reset();
+        if what != PinFor::Change {
+            self.set(|s| s.biometric_unlock_enabled = what == PinFor::Set && crate::device::recognizes());
+        }
         self.close_dialog(window, cx);
         if let Err(e) = done {
             self.say(e, true, cx);
@@ -797,11 +828,17 @@ impl Readest {
             .items_center()
             .justify_center()
             .px_6()
-            .child(div().mb_2().text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("Enter your PIN"))
-            .child(div().mb_8().max_w(px(384.)).text_center().text_color(t.faint(0.6)).child("Readest is locked. Enter your 4-digit PIN to continue."))
-            .child(self.dots(pin, 0, window, cx))
-            .child(div().mt_4().child(self.pin_error(pin)))
-            .child(div().mt_10().max_w(px(384.)).text_center().text_xs().line_height(px(20.)).text_color(t.faint(0.4)).child("Forgetting your PIN locks you out of this device. You'll need to clear the app's data to reset it."))
+            .when(pin.looks != Some(true), |el| {
+                el.child(div().mb_2().text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("Enter your PIN"))
+                    .child(div().mb_8().max_w(px(384.)).text_center().text_color(t.faint(0.6)).child("Readest is locked. Enter your 4-digit PIN to continue."))
+                    .child(self.dots(pin, 0, window, cx))
+                    .child(div().mt_4().child(self.pin_error(pin)))
+                    .children(pin.looks.map(|_| ui::plate("Use biometrics", gpui::transparent_black(), t.text, &t).mt_2().h_10().font_weight(FontWeight::MEDIUM).on_click(cx.listener(|this, _, _, cx| {
+                        this.recognize();
+                        cx.notify();
+                    }))))
+                    .child(div().mt_10().max_w(px(384.)).text_center().text_xs().line_height(px(20.)).text_color(t.faint(0.4)).child("Forgetting your PIN locks you out of this device. You'll need to clear the app's data to reset it."))
+            })
             .into_any_element()
     }
 }

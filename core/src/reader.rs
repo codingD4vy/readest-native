@@ -14,7 +14,7 @@ use crate::{
     ink::Dot,
     library::{Config, Note, Open, now},
     pdf::{self, By, Last, Painter, Pdf, Text, take_out_paper},
-    section::{Image, Link, Noted, Rect, Section},
+    section::{Image, Link, Noted, Rect, Section, Wide},
     style::{self, Geometry, PageStyle},
     xpointer::Layout,
 };
@@ -105,6 +105,8 @@ pub enum Ask {
     Forward,
     /// A PDF larger than the window: moves over it.
     Scroll(f32, f32),
+    /// A table that is wider than the page: its section, which it is there, and how far it goes on.
+    Slide(usize, usize, (f32, f32)),
     /// To so far from the strip's start.
     ScrollTo(f32),
     /// A PDF's size, 1 where it fits the window. What was at the first of these points is then at the other.
@@ -286,6 +288,8 @@ pub struct Page<P> {
     pub ahead: Vec<(Rect, bool)>,
     /// Where lines of text are, for a ruler to go by where there is one.
     pub columns: Vec<crate::ruler::Column>,
+    /// Tables that scroll in place.
+    pub wide: Vec<Wide>,
     /// The note over the page.
     pub note: Option<Popup<P>>,
     /// What is drawn on the page, and where that picture goes; and what is picked of it.
@@ -732,6 +736,10 @@ impl<'a, P: Clone> Reader<'a, P> {
                 (*on_x, *on_y) = (*on_x + x, *on_y + y);
                 continue;
             }
+            if let (Ask::Slide(i, k, (x, y)), Some(Ask::Slide(j, l, on))) = (&ask, queue.front_mut()) && (&*j, &*l) == (i, k) {
+                *on = (on.0 + x, on.1 + y);
+                continue;
+            }
             let superseded = queue.front().is_some_and(|next| {
                 matches!(
                     (&ask, next),
@@ -897,6 +905,11 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.pulled = Some(Instant::now());
                 self.moving |= self.flows();
                 self.pass()
+            }
+            Ask::Slide(section, which, by) => {
+                let Some(tiles) = self.sections.get_mut(&section).and_then(|s| s.slide(which, by)) else { return Ok(()) };
+                self.pictures.retain(|k, _| k.0 != section || !tiles.contains(&k.1));
+                self.show()
             }
             Ask::Sample(voice) => self.sample(voice),
             Ask::Spread(on) => {
@@ -2914,6 +2927,12 @@ impl<'a, P: Clone> Reader<'a, P> {
         let (all, results) = self.results_here(&screen)?;
         let found = if self.results.is_empty() { found } else { all };
         let columns = self.columns(&screen, &places)?;
+        let mut wide = Vec::new();
+        if !self.fixed() {
+            for (&(i, tile), &(place, scale)) in screen.iter().zip(&places) {
+                wide.extend(self.section(i)?.wide(tile).into_iter().map(|w| Wide { rect: w.rect.placed(scale, place.x, place.y), ..w }));
+            }
+        }
         let ((number, numbers), printed, contents) = (self.told_number()?, self.printed()?, self.contents_entry());
         let left = self.left(contents)?;
         let (i, part) = self.progress()?;
@@ -2935,7 +2954,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         };
         Ok(Page {
             selected,
-            ink, picked, drawn: self.ink.drawn, board: self.board()?, undoes: (self.next_change(false)?.is_some(), self.next_change(true)?.is_some()), tiles, number, numbers, printed, left, progress, found, results, reached, spoken, ahead, columns, back,
+            ink, picked, drawn: self.ink.drawn, board: self.board()?, undoes: (self.next_change(false)?.is_some(), self.next_change(true)?.is_some()), tiles, number, numbers, printed, left, progress, found, results, reached, spoken, ahead, columns, wide, back,
             note: self.popup(),
             contents,
             highlights: self.shown.iter().cloned().chain(ended).collect(),

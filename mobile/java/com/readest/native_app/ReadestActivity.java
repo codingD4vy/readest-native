@@ -380,6 +380,16 @@ public class ReadestActivity extends GpuiInputActivity {
         }
     }
 
+    /** Has the system look for its reader's finger or face; not for the screen's own PIN, as Readest has one of its own. */
+    @android.annotation.TargetApi(29)
+    private void recognize(String[] says) {
+        new android.hardware.biometrics.BiometricPrompt.Builder(this).setTitle(says[0]).setNegativeButton(says[1], getMainExecutor(), (d, which) -> tell("recognized", "")).build()
+            .authenticate(new android.os.CancellationSignal(), getMainExecutor(), new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                @Override public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult result) { tell("recognized", "1"); }
+                @Override public void onAuthenticationError(int code, CharSequence why) { tell("recognized", ""); }
+            });
+    }
+
     /** Asks which app gets it. */
     private void share(Intent what) {
         startActivity(Intent.createChooser(what.setAction(Intent.ACTION_SEND), null));
@@ -477,6 +487,13 @@ public class ReadestActivity extends GpuiInputActivity {
                     it.getWindow().getDecorView().setSystemGestureExclusionRects(at.length < 4 ? java.util.Collections.emptyList()
                         : java.util.Collections.singletonList(new android.graphics.Rect(px(at[0], dense), px(at[1], dense), px(at[2], dense), px(at[3], dense))));
                 }); break;
+                // Whether the phone knows its reader's finger or face; with a title and what cancels it, it looks for one.
+                case "biometric": {
+                    if (android.os.Build.VERSION.SDK_INT < 29) break;
+                    if (it.getSystemService(android.hardware.biometrics.BiometricManager.class).canAuthenticate() != android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS) break;
+                    if (!value.isEmpty()) it.runOnUiThread(() -> it.recognize(value.split("\n")));
+                    return "1";
+                }
                 // And as a web page does when a finger rests on text.
                 case "held": it.runOnUiThread(() -> it.getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)); break;
             }

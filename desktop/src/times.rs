@@ -111,7 +111,8 @@ impl Readest {
                 let lines = r.listening.heard.as_ref().map(|h| h.lines.clone()).unwrap_or_else(|| (0..40).map(|i| format!("This is sentence {i} of a chapter.")).collect::<Vec<_>>().into());
                 let marked = |x: f32, y: usize, width: f32| readest_core::section::Rect { x, y: 47. + 28. * y as f32, width, height: 24. };
                 r.listening.speaks(vec![marked(120., line * 2, 230.), marked(20., line * 2 + 1, 80. + 30. * (line % 5) as f32)], true, false);
-                r.listening.hears(Some(Box::new(Heard { playing, waits: false, at: part * 300., all: 300., ready: (part * 300. + 40.).min(300.), lang: "en".into(), voice: "", timer: Timer::Off, seconds_left: None, repeat: 0, away: false, lines, line, opens: true })));
+                r.listening.hears(Some(Box::new(Heard { playing, waits: false, at: part * 300., all: 300., ready: (part * 300. + 40.).min(300.), lang: "en".into(), voice: "en-US-AriaNeural", timer: Timer::Off, seconds_left: None, repeat: 0, away: false, section: 3, sections: r.contents.last().map_or(1, |c| c.section + 1), lines, line, opens: true })));
+                self.fetch_chapters(cx);
             },
             // Another book beside it.
             "beside" => self.read_beside(more, window, cx),
@@ -150,13 +151,17 @@ impl Readest {
             "rules" => self.show_rules(cx),
             "shortcuts" => self.dialog = Some(Dialog::Shortcuts),
             "number" => self.ask(readest_core::reader::Ask::Number(more.parse().unwrap_or(1))),
+            // The first table that is wider than the page, so far to the side.
+            "slide" => if let Some(w) = self.reader.as_ref().and_then(|r| r.page.as_ref()?.wide.first()) {
+                self.ask(readest_core::reader::Ask::Slide(w.section, w.which, (more.parse().unwrap_or(0.), 0.)));
+            },
             "bars" => if let Some(r) = &mut self.reader { r.bars = !r.bars },
             "vocabulary" => self.show_vocabulary(window, cx),
             "speed" => self.speed_read(cx),
             "clear" => self.dialog = Some(Dialog::Clear(3)),
             "web" => self.dialog = Some(Dialog::Web("https://example.com/".into())),
             "syncinfo" => self.show_sync_info(cx),
-            "listen" => self.dialog = Some(Dialog::Listen(View::Main)),
+            "listen" => self.dialog = Some(Dialog::Listen(if more == "chapters" { View::Chapters } else { View::Main })),
             "contents" => self.show_tab(Tab::Contents, cx),
             "notes" => self.show_tab(Tab::Notes, cx),
             "bookmarks" => self.show_tab(Tab::Bookmarks, cx),

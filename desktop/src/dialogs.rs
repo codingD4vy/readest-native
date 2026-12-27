@@ -171,6 +171,7 @@ impl Readest {
                 self.sync.ask(Do::Purge(hash.clone()));
                 continue;
             }
+            let _ = std::fs::remove_dir_all(readest_core::speech::kept::stays(&cx.global::<crate::windows::Common>().root.join("Cache").join("tts"), hash));
             if way == Way::Purge {
                 for of in ["tts", "page-thumbnails"] {
                     let _ = std::fs::remove_dir_all(cx.global::<crate::windows::Common>().root.join("Cache").join(of).join(hash));

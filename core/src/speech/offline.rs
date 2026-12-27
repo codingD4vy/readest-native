@@ -56,7 +56,7 @@ struct Now {
     known: Known,
     runs: Option<(usize, usize, usize)>,
     failed: HashSet<usize>,
-    voices: HashMap<String, String>,
+    voices: BTreeMap<String, String>,
     /// Another one, and what is under way is of no use any more.
     turn: u64,
     tries: u32,
@@ -94,7 +94,7 @@ impl Shared {
 
 impl Downloads {
     /// `say` asks the voices' service, `root` is where `kept` has the sound, and `tell` is called whenever something changed.
-    pub fn new(say: Say, root: &Path, book: &str, lang: String, voices: HashMap<String, String>, lines: Lines, tell: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn new(say: Say, root: &Path, book: &str, lang: String, voices: BTreeMap<String, String>, lines: Lines, tell: impl Fn() + Send + Sync + 'static) -> Self {
         let dir = kept::stays(root, book);
         let known = fs::read(dir.join("chapters.json")).ok().and_then(|k| serde_json::from_slice(&k).ok()).unwrap_or_default();
         let now = Now { known, runs: None, failed: HashSet::new(), voices, turn: 0, tries: 0, bytes: 0, quit: false };
@@ -168,8 +168,10 @@ impl Downloads {
     }
 
     /// Other voices are chosen: what is under way begins anew.
-    pub fn speak(&self, voices: HashMap<String, String>) {
-        self.change(|now| (now.voices, now.turn, now.runs, now.failed) = (voices, now.turn + 1, None, HashSet::new()));
+    pub fn speak(&self, voices: &BTreeMap<String, String>) {
+        if lock(&self.0.now).voices != *voices {
+            self.change(|now| (now.voices, now.turn, now.runs, now.failed) = (voices.clone(), now.turn + 1, None, HashSet::new()));
+        }
     }
 }
 
@@ -275,7 +277,7 @@ mod tests {
         let begin = || {
             let (tell, told) = std::sync::mpsc::channel();
             let lines: Lines = Box::new(|section| Some((0..section).map(|i| ("en-US".to_owned(), format!("Sentence {i} of {section}"))).collect()));
-            (Downloads::new(say.clone(), &root, "book", "en-US".into(), HashMap::new(), lines, move || _ = tell.send(())), told)
+            (Downloads::new(say.clone(), &root, "book", "en-US".into(), BTreeMap::new(), lines, move || _ = tell.send(())), told)
         };
         let until = |d: &Downloads, told: &std::sync::mpsc::Receiver<()>, c: &Chapter, state: State| while d.state(c) != state { told.recv_timeout(Duration::from_secs(5)).expect("it goes on") };
         let (d, told) = begin();
@@ -288,7 +290,7 @@ mod tests {
         let heard = kept::kept(say.clone(), root.clone(), "book", 1);
         assert_eq!(heard("Sentence 3 of 4", "en-US", "en-US-AriaNeural").unwrap().sound, b"Sentence 3 of 4");
         assert!(heard("Something else", "en-US", "en-US-AriaNeural").is_err());
-        d.speak([("en".to_owned(), "en-US-GuyNeural".to_owned())].into());
+        d.speak(&[("en".to_owned(), "en-US-GuyNeural".to_owned())].into());
         assert_eq!(d.state(&all[0]), State::None);
         d.fetch([all[1].clone()]);
         until(&d, &told, &all[1], State::Runs { done: 0, all: 2 });

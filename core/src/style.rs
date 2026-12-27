@@ -300,6 +300,8 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
         table {{ max-width: {width}px; }}
         table:has(> colgroup) {{ table-layout: fixed; }}
         td, th {{ overflow-wrap: break-word; }}
+        .scroll-wrapper {{ display: block; overflow: auto; max-width: 100%; max-height: {page}; scrollbar-width: thin; }}
+        .scroll-wrapper > table {{ display: table !important; }}
         pre, code {{ white-space: pre-wrap !important; }}
         p {{ display: block; }}
         sup img, img[class*=\"gaiji\"] {{ height: 1em; }}
@@ -330,6 +332,7 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
         seven = size * 3.0,
         paper = hex(style.paper),
         cell = height * 0.8,
+        page = if g.scrolled { "none".into() } else { format!("{height}px") },
     );
     if s.override_font {
         css += &format!(

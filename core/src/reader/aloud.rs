@@ -81,6 +81,9 @@ pub struct Heard {
     pub repeat: u8,
     /// Another page is shown than the one that is read.
     pub away: bool,
+    /// The section that is read, and how many the book has.
+    pub section: usize,
+    pub sections: usize,
     /// The chapter's sentences, and which of them it is.
     pub lines: Arc<Vec<String>>,
     pub line: usize,
@@ -499,7 +502,7 @@ impl<P: Clone> Reader<'_, P> {
                 playing: now.playing, waits: now.waits, at, all: lengths.iter().map(|l| l.0).sum(),
                 ready: before + lengths[now.line - chapter.start..].iter().take_while(|l| l.1).map(|l| l.0).sum::<f32>(),
                 voice: if r.lines[now.line].cut.is_some() { crate::speech::narrated::NARRATOR } else { r.player.voice(&lang) }, lang, timer: r.timer, seconds_left: left,
-                repeat: r.repeat.map_or(0, |(_, to)| 1 + to.is_some() as u8), away: !r.follows, lines: sheet.1, line: index,
+                repeat: r.repeat.map_or(0, |(_, to)| 1 + to.is_some() as u8), away: !r.follows, section: of, sections: self.sections_of_book(), lines: sheet.1, line: index,
                 opens: index == 0 || r.lines[now.line - 1].block != r.lines[now.line].block,
             };
             self.say(Tell::Aloud(Some(Box::new(heard.clone()))));

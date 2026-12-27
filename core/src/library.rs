@@ -858,6 +858,8 @@ settings! {
     pin_code_enabled: bool = false,
     pin_code_hash: Option<String> = None,
     pin_code_salt: Option<String> = None,
+    /// On a phone: its reader's finger or face will do instead.
+    biometric_unlock_enabled: bool = false,
     open_last_books: bool = false,
     open_book_in_new_window: bool = true,
     /// Folders whose books are read where they are; those of them that are looked through for new ones; and those of these whose books

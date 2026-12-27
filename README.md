@@ -64,6 +64,8 @@ The voices are Readest's online ones, asked for through its own server, so they 
 
 A book that brings its own narrator (EPUB 3 Media Overlays) is read by that recording, with each part marked as it is heard; under Voice another can read it.
 
+With Readest's paid features, **Offline Audio** in the player fetches chapters ahead, one after the other while the book is open, so that they can be heard without a connection. What is still to come goes on the next time.
+
 ## Translation
 
 The button in a book's header puts a translation under each paragraph, or in its place. It is DeepL's, asked for through Readest's own server, so it needs a sign-in. What was translated is kept in the library's folder (`Cache/translations`) and is not asked for again. Its font, size, color and strength are in Settings, Language, and Read Aloud can read the book, the translation or both. Where Readest has its paid features, your own services can do it instead: DeepL with your own key, or any AI that speaks as OpenAI's does, one on your own computer, too, with prompts of your own. They are asked straight from the device, they sync as in Readest, and an AI can explain words in the Context Dictionary as well.
@@ -128,7 +130,7 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 - Web novels whose pages only a script fills, or that need a sign-in
 - Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
 - Voices without a connection on computers
-- Tables wider than the page are cut off. In a vertical book a chapter that is meant to go across goes down like the others.
+- In a vertical book a chapter that is meant to go across goes down like the others.
 
 ## For developers
 

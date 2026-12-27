@@ -12,6 +12,7 @@ mod bar;
 mod bookshelves;
 mod carry;
 mod catalogs;
+mod chapters;
 mod color;
 mod covers;
 mod details;
@@ -415,6 +416,7 @@ impl Readest {
         this.pass = None;
         if locked {
             this.blink(cx);
+            this.recognize();
         }
         this
     }

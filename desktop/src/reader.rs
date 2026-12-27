@@ -163,6 +163,8 @@ pub struct Reader {
     /// A finger slides over the page; and pulled it down for a bookmark.
     pub swipe: Option<crate::turn::Swipe>,
     pub pan: Option<crate::turn::Pan>,
+    /// The table that the finger, or what it threw, scrolls: its section, and which it is there.
+    pub slides_on: Option<(usize, usize)>,
     pub pulled: Option<crate::page::Pulled>,
     /// The screen's light, which a finger can set along the page's edge.
     pub light: crate::device::Light,
@@ -290,7 +292,7 @@ impl Reader {
         Ok(Self {
             book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
-            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
+            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -653,6 +655,7 @@ impl Readest {
                 let over = heard.is_none();
                 r.listening.hears(heard);
                 self.show_media(window, cx);
+                self.fetch_chapters(cx);
                 if over && matches!(self.dialog, Some(Dialog::Listen(_))) {
                     self.close_dialog(window, cx);
                 }
@@ -1075,6 +1078,9 @@ impl Readest {
             return;
         }
         let at = r.at(e.position);
+        if on_note.is_none() && !command && r.slides_table(e, (x, y), at, window) {
+            return;
+        }
         // The ruler goes with a finger that begins on it.
         if touch && on_note.is_none() && (r.swipe.is_some() || e.touch_phase == TouchPhase::Started && y != 0. && self.settings.reading_ruler_enabled && r.ruler.has(r.down(at))) {
             return self.swiped(e, (x, y), at, window, cx);

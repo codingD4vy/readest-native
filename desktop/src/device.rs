@@ -340,6 +340,11 @@ pub fn metered() -> bool {
     phone() && ask("metered", "") == "1"
 }
 
+/// Whether the phone knows its reader's finger or face.
+pub fn recognizes() -> bool {
+    phone() && ask("biometric", "") == "1"
+}
+
 /// Asks which voices of its own the phone has; it may take a while to say.
 pub fn know_voices(cx: &mut Context<Readest>) {
     if !phone() {
@@ -517,6 +522,7 @@ impl Readest {
                         "add" => this.add_all(files(), false, window, cx),
                         "link" => this.open_link(value, window, cx),
                         "failed" => this.say(value, true, cx),
+                        "recognized" => this.recognized(value == "1", cx),
                         "volume" => {
                             let by = if value == "up" { -1 } else { 1 };
                             match this.hears(cx) {

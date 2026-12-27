@@ -98,6 +98,26 @@ pub struct Pan {
     far: Option<(f32, f32)>,
 }
 
+impl Reader {
+    /// A table that is wider than the page scrolls in place, and the page has nothing of that. One that takes all of a page lets
+    /// a finger go on to the next from its edge, as in Readest's scrollable.ts.
+    pub fn slides_table(&mut self, e: &ScrollEvent, (x, y): (f32, f32), at: (f32, f32), window: &Window) -> bool {
+        let touch = e.source == ScrollSource::Touch;
+        if !touch || e.touch_phase == TouchPhase::Started {
+            self.slides_on = self.page.as_ref().and_then(|p| {
+                let w = p.wide.iter().find(|w| w.rect.contains(at.0, at.1))?;
+                let leaves = touch && p.strip.is_none() && w.beyond.1 > 4. && if x > 0. { w.at.0 <= 1. } else { w.at.0 >= w.beyond.0 - 1. };
+                let takes = if x.abs() > y.abs() { w.beyond.0 > 4. && !leaves } else { w.beyond.1 > 4. };
+                takes.then_some((w.section, w.which))
+            });
+        }
+        let Some((section, which)) = self.slides_on else { return false };
+        let free = window.free_scroll();
+        self.ask(Ask::Slide(section, which, if touch { (-f32::from(free.x), -f32::from(free.y)) } else { (-x, -y) }));
+        true
+    }
+}
+
 impl Swipe {
     fn went(&mut self, by: f32) {
         self.far += by;

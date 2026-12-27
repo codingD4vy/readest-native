@@ -36,6 +36,7 @@ pub enum View {
     Speed,
     Voice,
     Timer,
+    Chapters,
 }
 
 /// What is dragged in the player, and how far along it is.
@@ -68,13 +69,14 @@ pub struct Listening {
     waits: Option<Instant>,
     /// The first is heard of it.
     pub begins: bool,
+    pub fetched: Option<crate::chapters::Fetched>,
 }
 
 impl Listening {
     pub fn new() -> Self {
         Self {
             heard: None, spoken: Vec::new(), ahead: Vec::new(), shows: Default::default(), sheet: ListState::new(0, ListAlignment::Top, px(200.)).measure_all(), line: usize::MAX, glide: Roll::default(), put: 0., looks: None, held: None,
-            over: false, since: Instant::now(), card: Fade::new(300.), beat: Beat::default(), waits: None, begins: false,
+            over: false, since: Instant::now(), card: Fade::new(300.), beat: Beat::default(), waits: None, begins: false, fetched: None,
         }
     }
 
@@ -253,13 +255,7 @@ impl Readest {
             let root = cx.global::<crate::windows::Common>().root.join("Cache").join("tts");
             say = speech::kept::kept(say, root, &r.book.hash, (s.tts_cache_megabytes as u64) << 20);
         }
-        say = crate::device::with_own_voices(say);
-        // Words that are only said another way.
-        let rules: Vec<_> = self.reader.iter().flat_map(|r| &r.rules).filter(|r| r.only_for_tts && r.enabled).cloned().collect();
-        if !rules.is_empty() {
-            let plain = say;
-            say = Arc::new(move |text, lang, voice| plain(&readest_core::proofread::said(&rules, text), lang, voice));
-        }
+        let say = self.as_said(crate::device::with_own_voices(say));
         self.aloud(Aloud::Start(Box::new(Voicing {
             say,
             device: player::device(),
@@ -274,6 +270,12 @@ impl Readest {
             skips: crate::mods::skips(),
         })));
         cx.notify();
+    }
+
+    /// With the words that are only said another way.
+    pub fn as_said(&self, say: speech::Say) -> speech::Say {
+        let rules: Vec<_> = self.reader.iter().flat_map(|r| &r.rules).filter(|r| r.only_for_tts && r.enabled).cloned().collect();
+        if rules.is_empty() { say } else { Arc::new(move |text, lang, voice| say(&readest_core::proofread::said(&rules, text), lang, voice)) }
     }
 
     fn play_button(&self, disc: bool, across: f32, pad: f32, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -340,18 +342,14 @@ impl Readest {
             .child(line(r.listening.beat.place(), if t.eink { t.text } else { t.primary }));
         let row = div().h(px(CARD)).flex().items_center().text_color(t.text);
         let row = if minimal {
-            let speed = div().id("speed").role(Role::Button).aria_label("Playback settings").w(px(56.)).flex().justify_center().text_sm().font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.faint(0.7)).cursor_pointer().child(rate(s.tts_rate));
+            let marks = div().id("Highlight").role(Role::Button).aria_label("Highlight").tooltip(ui::tip("Highlight", &t)).w(px(56.)).p_1().flex().justify_center().cursor_pointer().child(icon("PiPencilSimpleLine", 26., t.faint(0.7)))
+                .on_click(cx.listener(|this, _, window, cx| _ = this.reader_action("onTTSHighlightSentence", "", false, window, cx)));
             let time = div().id("time").role(Role::Button).aria_label("Open Read Aloud player").min_w(px(56.)).flex().flex_col().items_center().cursor_pointer()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(format!("-{}", clock(left, false))))
                 .children(timer.map(|s| div().text_xs().text_color(t.faint(0.6)).child(s)));
             let play = self.play_button(false, 26., 4., cx).relative().when(waiting, |el| el.child(ring(34., &t)));
-            let to = |this: &mut Self, cx: &mut Context<Self>| {
-                this.dialog = Some(Dialog::Listen(View::Main));
-                cx.notify();
-            };
             row.justify_between().px_3()
-                .child(speed.on_click(cx.listener(move |this, _, _, cx| to(this, cx))))
+                .child(marks)
                 .child(self.step_button("MdKeyboardDoubleArrowLeft", 26., 4., "Previous Paragraph", false, false, cx))
                 .child(self.step_button("MdKeyboardArrowLeft", 26., 4., "Previous Sentence", false, true, cx))
                 .child(play)
@@ -518,7 +516,7 @@ impl Readest {
     pub fn render_listen(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let Some(heard) = self.listens().cloned() else { return self.shade(cx).into_any_element() };
-        let title = match view { View::Main => "", View::Speed => "Speed", View::Voice => "Select Voice", View::Timer => "Set Timeout" };
+        let title = match view { View::Main => "", View::Speed => "Speed", View::Voice => "Select Voice", View::Timer => "Set Timeout", View::Chapters => "Offline Audio" };
         let back = glyph("MdArrowBackIosNew", 19., 6., "Go Back", &t).on_click(cx.listener(|this, _, _, cx| {
             this.dialog = Some(Dialog::Listen(View::Main));
             cx.notify();
@@ -538,6 +536,7 @@ impl Readest {
             View::Main => self.listen_main(&heard, window, cx).into_any_element(),
             View::Speed => div().pt_2().pb_4().child(self.speeds(cx)).into_any_element(),
             View::Voice => ui::scrolls(div().flex_1(), div().id("voices").pb_4().px(px(2.)).child(self.listen_voices(&heard, window, cx))).into_any_element(),
+            View::Chapters => self.listen_chapters(&heard, window, cx).into_any_element(),
             View::Timer => ui::scrolls(div().flex_1(), div().id("times").pb_4().children(TIMES.map(|(timer, name)| {
                 div().id(name).role(Role::Button).aria_label(name).w_full().px_2().py_2().flex().items_center().gap_2().rounded_lg().cursor_pointer().text_sm()
                     .child(div().size_6().flex().items_center().justify_center().when(timer == heard.timer, |el| el.child(icon("MdCheck", 16., t.text))))
@@ -561,7 +560,7 @@ impl Readest {
                 part,
                 self.shade(cx),
                 ui::dialog_box(420., &t)
-                    .map(|el| if view == View::Voice { el.h(high) } else { el.max_h(high) })
+                    .map(|el| if matches!(view, View::Voice | View::Chapters) { el.h(high) } else { el.max_h(high) })
                     .children(head)
                     .child(div().flex_1().min_h_0().px_4().flex().flex_col().child(body))
                     .when(view == View::Main, |el| el.child(div().absolute().top_1().right_3().child(close))),
@@ -673,7 +672,8 @@ impl Readest {
         let tiles = div().w_full().flex().gap_2()
             .child(tile("Speed", div().text_sm().font_weight(FontWeight::SEMIBOLD).child(rate(self.settings.tts_rate)).into_any_element(), "Speed".into(), View::Speed, cx))
             .child(tile("Voice", glyph("RiVoiceAiFill"), voice.into(), View::Voice, cx))
-            .child(tile("Sleep Timer", glyph("MdAlarm"), SharedString::from(timer), View::Timer, cx));
+            .child(tile("Sleep Timer", glyph("MdAlarm"), SharedString::from(timer), View::Timer, cx))
+            .child(tile("Highlight", glyph("PiPencilSimpleLine"), "Highlight".into(), View::Main, cx).on_click(cx.listener(|this, _, window, cx| _ = this.reader_action("onTTSHighlightSentence", "", false, window, cx))));
 
         div().w_full().pt_4().pb_4().flex().flex_col().items_center().gap_4()
             .child(div().w_full().flex().items_center().gap_3()
@@ -685,6 +685,7 @@ impl Readest {
             .child(scrubber)
             .child(transport)
             .child(tiles)
+            .children(self.offline_tile(heard, cx))
             .children(self.end_button(cx))
     }
 

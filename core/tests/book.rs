@@ -1170,14 +1170,56 @@ fn a_book_is_read_aloud() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn write_epub(file: &Path, all: &[(&str, Vec<u8>)]) {
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(file).unwrap());
+    for (name, bytes) in all {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn a_table_wider_than_the_page_scrolls_in_place() {
+    let (dir, _) = library();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("wide.epub");
+    let row = |r: usize, n: usize| format!("<tr>{}</tr>", (0..n).map(|i| format!("<td>unbreakable{r}x{i}</td>")).collect::<String>());
+    let rows = |count: usize, n: usize| (0..count).map(|r| row(r, n)).collect::<String>();
+    let page = format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body><p>Before.</p><table>{}</table><p>Between.</p><table id="w">{}</table><p id="after">After it.</p></body></html>"#, rows(2, 2), rows(3, 20));
+    write_epub(&file, &[
+        ("META-INF/container.xml", br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="p.opf"/></rootfiles></container>"#.to_vec()),
+        ("p.opf", br#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Wide</dc:title></metadata><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>"#.to_vec()),
+        ("a.xhtml", page.into_bytes()),
+    ]);
+    let book = Arc::new(Book::open(&file).unwrap());
+    let mut section = Section::load(&book, 0, &style(), &readest_core::fonts::of(&Settings::default())).unwrap();
+    let all = section.wide(0);
+    let [w] = &all[..] else { panic!("one of the two is wide: {all:?}") };
+    assert!(w.beyond.0 > 500.0 && w.beyond.1 < 1.0 && w.rect.x >= 0.0 && w.rect.x + w.rect.width <= style().width, "{w:?}");
+    // What is after it is where it was, for a CFI, too.
+    let after = section.block_of("after").unwrap();
+    assert!(section.cfi(after.0, after.1).unwrap().contains("/4/10[after]"), "{:?}", section.cfi(after.0, after.1));
+    // The last word of a row comes into sight, and the first goes.
+    let (first, _) = section.word_at(0, w.rect.x + 20.0, w.rect.y + 12.0).unwrap();
+    let last = section.paint(0);
+    assert_eq!(section.slide(0, (99_999.0, 0.0)), Some(0..=0));
+    assert_eq!(section.slide(0, (10.0, 0.0)), None);
+    assert!(section.wide(0)[0].at.0 > 500.0 && section.paint(0).pixels != last.pixels);
+    let end = readest_core::cfi::Place { offset: first.offset + 5, ..first };
+    assert!(section.rects(0, first, end).is_empty());
+    let (a, b) = section.word_at(0, w.rect.x + w.rect.width - 40.0, w.rect.y + 12.0).unwrap();
+    assert_eq!(section.text_of(a, b), "unbreakable0x19");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_book_is_read_by_its_own_narrator() {
     let (dir, mut shelf) = library();
     let file = dir.join("told.epub");
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
     let page = |inside: &str| format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body>{inside}</body></html>"#).into_bytes();
     let par = |id: &str, from: f32, to: f32| format!(r#"<par><text src="two.xhtml#{id}"/><audio src="voice.mp3" clipBegin="{from}s" clipEnd="{to}s"/></par>"#);
-    for (name, bytes) in [
+    write_epub(&file, &[
         ("META-INF/container.xml", br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="p.opf"/></rootfiles></container>"#.to_vec()),
         ("p.opf", br#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Told</dc:title><dc:language>en</dc:language></metadata>
             <manifest><item id="a" href="one.xhtml" media-type="application/xhtml+xml"/><item id="b" href="two.xhtml" media-type="application/xhtml+xml" media-overlay="s"/>
@@ -1186,11 +1228,7 @@ fn a_book_is_read_by_its_own_narrator() {
         ("two.xhtml", page(r#"<p><span id="x">The first <i>words</i></span> <span id="y">and the rest.</span></p><p>Not recorded.</p><p id="z">Another paragraph.</p>"#)),
         ("two.smil", format!(r#"<smil xmlns="http://www.w3.org/ns/SMIL"><body>{}{}{}</body></smil>"#, par("x", 0.0, 0.4), par("y", 0.4, 0.8), par("z", 0.8, 1.2)).into_bytes()),
         ("voice.mp3", include_bytes!("data/voice.mp3").to_vec()),
-    ] {
-        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
-        std::io::Write::write_all(&mut zip, &bytes).unwrap();
-    }
-    zip.finish().unwrap();
+    ]);
     let book = library::copy_in(&dir, &file).unwrap();
     let hash = book.hash.clone();
     shelf.add(book);

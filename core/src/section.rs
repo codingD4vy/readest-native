@@ -14,7 +14,7 @@ use crate::{
 };
 use anyrender::{ImageRenderer, PaintScene, Scene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{BaseDocument, DocumentConfig, FontContext, NodeId, Point, StyleThreading, node::NodeData};
+use blitz_dom::{Attribute, BaseDocument, DocumentConfig, FontContext, LocalName, Namespace, NodeId, Point, QualName, StyleThreading, node::NodeData, ns};
 use blitz_html::HtmlDocument;
 use peniko::Blob;
 use blitz_traits::{
@@ -330,6 +330,8 @@ pub struct Section {
     height: f32,
     scale: f32,
     vertical: bool,
+    /// The boxes of tables that are wider than their column, and scroll in place.
+    wide: Vec<NodeId>,
     /// How long the strip is, when it is one.
     strip: Option<f32>,
     /// Where the fragments asked for are.
@@ -435,6 +437,49 @@ fn settle(doc: &mut HtmlDocument) {
     }
 }
 
+/// A table that scrolls in place: where the box it is in is on a tile, how far it went there, and how far it can.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wide {
+    pub section: usize,
+    pub which: usize,
+    pub rect: Rect,
+    pub at: (f32, f32),
+    pub beyond: (f32, f32),
+}
+
+/// Puts each table that is wider than its column in a box of its own, which scrolls (Readest's scrollable.ts).
+fn box_tables(doc: &mut HtmlDocument) -> Vec<NodeId> {
+    // What a browser lays out a little too wide isn't meant to scroll.
+    const TOLERANCE: f32 = 4.0;
+    let dom = Dom(&*doc);
+    // Its own box is no wider than the column here: its cells tell how wide it is, and lie in it as they do in no row.
+    let mut ends: HashMap<NodeId, (f32, f32)> = HashMap::new();
+    for &cell in doc.query_selector_all("td, th").unwrap_or_default().iter() {
+        let (Some(table), Some(node)) = (dom.up(cell).find(|&n| dom.tag(n) == "table"), doc.get_node(cell)) else { continue };
+        let (l, e) = (node.final_layout(), ends.entry(table).or_insert((f32::MAX, 0.0)));
+        *e = (e.0.min(l.location.x), e.1.max(l.location.x + l.size.width));
+    }
+    let wide: Vec<(NodeId, f32)> = doc.query_selector_all("table").unwrap_or_default().iter().filter_map(|&n| {
+        let room = dom.up(n).skip(1).filter_map(|p| Some(doc.get_node(p)?.final_layout().content_box_width())).find(|w| *w > 0.0)?;
+        let &(left, right) = ends.get(&n)?;
+        (left + right > room + TOLERANCE).then_some((n, left + right))
+    }).collect();
+    for &(n, needs) in &wide {
+        let own = Dom(doc).attr(n, "style").unwrap_or_default().trim_end_matches(';').to_owned();
+        crate::dom::set(doc, n, "style", &format!("{own}; min-width: {needs}px !important; max-width: none !important"));
+    }
+    let (html, plain) = (|n: &str| QualName::new(None, ns!(html), LocalName::from(n)), |n: &str| QualName::new(None, Namespace::default(), LocalName::from(n)));
+    let mut change = doc.mutate();
+    wide.into_iter().map(|(n, _)| {
+        // No CFI counts it.
+        let attributes = [("class", "scroll-wrapper"), (crate::marked::SKIP, "")].map(|(k, v)| Attribute { name: plain(k), value: v.into() }).to_vec();
+        let wraps = change.create_element(html("div"), attributes);
+        change.insert_nodes_before(n, &[wraps]);
+        change.append_children(wraps, &[n]);
+        wraps
+    }).collect()
+}
+
 impl Section {
     pub fn load(book: &Arc<Book>, index: usize, style: &PageStyle, fonts: &FontContext) -> Result<Self> {
         let item = book.spine.get(index).ok_or("No such chapter")?;
@@ -530,13 +575,17 @@ impl Section {
 
     fn laid_out(mut doc: HtmlDocument, book: &Book, index: usize, style: &PageStyle, g: &Geometry) -> Self {
         settle(&mut doc);
+        let wide = if style.vertical { Vec::new() } else { box_tables(&mut doc) };
+        if !wide.is_empty() {
+            settle(&mut doc);
+        }
         tint_pictures(&mut doc, style);
         shrink_pictures(&mut doc, style.scale);
         // Tiles and strips end on whole device pixels, or the letters of the next would be drawn differently.
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
         let height = strip.map_or(g.high, |length| length.min((g.high * style.scale).round() / style.scale));
         let base_cfi = book.spine[index].cfi.clone();
-        Self { index, doc, width: g.tile, height, scale: style.scale, vertical: style.vertical, strip, fragments: HashMap::new(), links: None, base_cfi, sources: None }
+        Self { index, doc, width: g.tile, height, scale: style.scale, vertical: style.vertical, wide, strip, fragments: HashMap::new(), links: None, base_cfi, sources: None }
     }
 
     /// How many tiles the chapter takes.
@@ -648,10 +697,52 @@ impl Section {
         let (width, height) = (self.width, self.height);
         self.text_between(start, end)
             .into_iter()
-            .flat_map(|(node, a, b)| self.doc.text_rects(node, a, b))
-            .map(|r| Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 })
+            .flat_map(|(node, a, b)| self.doc.text_rects(node, a, b).into_iter().map(move |r| (node, r)))
+            .filter_map(|(node, r)| self.within(node, Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 }))
             .filter(|r| r.width > 0.0 && r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height)
             .collect()
+    }
+
+    /// What of a box shows, where what it is in scrolls.
+    fn within(&self, node: NodeId, r: Rect) -> Option<Rect> {
+        if self.wide.is_empty() {
+            return Some(r);
+        }
+        let Some(wraps) = self.dom().up(node).chain(self.doc.get_node(node)?.parent.into_iter().flat_map(|p| self.dom().up(p))).find(|n| self.wide.contains(n)) else { return Some(r) };
+        let b = self.doc.get_client_bounding_rect(wraps)?;
+        let (x, y) = (r.x.max(b.x as f32), r.y.max(b.y as f32));
+        let (right, low) = ((r.x + r.width).min((b.x + b.width) as f32), (r.y + r.height).min((b.y + b.height) as f32));
+        (right > x && low > y).then_some(Rect { x, y, width: right - x, height: low - y })
+    }
+
+    /// The tables on a tile that scroll in place.
+    pub fn wide(&mut self, tile: usize) -> Vec<Wide> {
+        if self.wide.is_empty() {
+            return Vec::new();
+        }
+        self.scroll_to(tile);
+        self.wide.iter().enumerate().filter_map(|(which, &n)| {
+            let (r, node) = (self.doc.get_client_bounding_rect(n)?, self.doc.get_node(n)?);
+            let rect = Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 };
+            let (at, beyond) = (node.scroll_offset(), (node.scroll_width() - node.client_width(), node.scroll_height() - node.client_height()));
+            let seen = rect.x + rect.width > 0.0 && rect.x < self.width && rect.y + rect.height > 0.0 && rect.y < self.height;
+            seen.then_some(Wide { section: self.index, which, rect, at: (at.x as f32, at.y as f32), beyond })
+        }).collect()
+    }
+
+    /// Scrolls one of them. The tiles it is on, if it moved.
+    pub fn slide(&mut self, which: usize, (x, y): (f32, f32)) -> Option<std::ops::RangeInclusive<usize>> {
+        let &n = self.wide.get(which)?;
+        let was = *self.doc.get_node(n)?.scroll_offset();
+        self.doc.scroll_by(n, x.into(), y.into(), blitz_dom::ScrollBehavior::Instant);
+        if *self.doc.get_node(n)?.scroll_offset() == was {
+            return None;
+        }
+        self.links = None;
+        self.scroll_to(0);
+        let r = self.doc.get_client_bounding_rect(n)?;
+        let tile = |y: f64| self.tile_of((r.x as f32, y as f32));
+        Some(tile(r.y)..=tile(r.y + r.height))
     }
 
     /// Where a range is on `tile`, or where it shows as selected: as high as its lines, and a space wider at the end of
@@ -666,7 +757,7 @@ impl Section {
         for (node, a, b) in self.text_between(start, end) {
             let size = self.doc.get_node(node).and_then(|n| n.primary_styles().or(self.doc.get_node(n.parent?)?.primary_styles()).map(|s| s.get_font().font_size.computed_size().px()));
             let rects = self.doc.line_rects(node, a, b).into_iter().filter(|r| r.width > 0.0);
-            all.extend(rects.map(|r| (Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 }, size.unwrap_or_default())));
+            all.extend(rects.filter_map(|r| Some((self.within(node, Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 })?, size.unwrap_or_default()))));
         }
         for i in 1..all.len() {
             let (r, next) = (all[i - 1].0, all[i].0);

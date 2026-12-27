@@ -255,7 +255,7 @@ pub fn step_picture(beat: &Beat, name: &'static str, across: f32, color: Hsla, o
 }
 
 /// How far the chapter is, around something: from the top on, as a clock goes.
-fn ring(part: f32, wide: f32, t: &Theme) -> impl IntoElement {
+pub fn ring(part: f32, wide: f32, t: &Theme) -> impl IntoElement {
     let (full, rest, gaps) = (if t.eink { t.text } else { t.primary }, t.text.opacity(0.15), t.material.is_some());
     canvas(|_, _, _| (), move |b, _, window, _| {
         let (r, middle) = (f32::from(b.size.width) / 2. - wide / 2., b.center());
