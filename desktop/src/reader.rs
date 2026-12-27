@@ -190,6 +190,7 @@ pub struct Reader {
     pub links: crate::integrations::Links,
     pub notebook: crate::notebook::Notebook,
     pub xray: crate::xray::Seen,
+    pub chats: crate::chat::Chats,
     /// A paragraph or a word is seen by itself.
     pub solo: Option<crate::solo::Solo>,
     /// A picture or a table is seen by itself; and the file of the picture a menu is about.
@@ -293,7 +294,7 @@ impl Reader {
         Ok(Self {
             book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
-            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
+            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 

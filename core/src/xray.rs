@@ -14,7 +14,7 @@ use std::{collections::{HashMap, HashSet}, path::Path, sync::Mutex};
 use unicode_normalization::UnicodeNormalization;
 
 pub use extract::{Ai, Done, Order, genders, update};
-pub use text::{Mention, Mentions, count, mentions, place_of};
+pub use text::{Mention, Mentions, Passage, Story, count, mentions, passages, place_of};
 
 pub const TYPES: [&str; 7] = ["character", "location", "organization", "artifact", "term", "event", "concept"];
 

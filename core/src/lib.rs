@@ -5,6 +5,7 @@ pub mod book_data;
 pub mod bookshelves;
 pub mod cfi;
 pub mod chinese;
+pub mod chat;
 pub mod cloud;
 pub mod dictionary;
 mod dom;

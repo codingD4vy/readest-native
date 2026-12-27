@@ -13,6 +13,7 @@ mod bookshelves;
 mod carry;
 mod catalogs;
 mod chapters;
+mod chat;
 mod color;
 mod covers;
 mod details;

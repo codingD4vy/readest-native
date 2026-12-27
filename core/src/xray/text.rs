@@ -169,6 +169,15 @@ impl Story {
         if story.is_empty() { there } else { story }
     }
 
+    /// What the contents call the chapter.
+    pub fn label(&self, i: usize) -> String {
+        let toc = match &self.of {
+            Of::Chapters(book) => &book.toc,
+            Of::Pages(pdf) => &pdf.toc,
+        };
+        toc.iter().rev().find(|t| t.section <= i).map_or_else(|| format!("Section {}", i + 1), |t| t.label.clone())
+    }
+
     pub fn text(&mut self, i: usize) -> Rc<Text> {
         if let Some(known) = self.seen.get(&i) {
             return known.clone();

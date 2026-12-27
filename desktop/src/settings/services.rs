@@ -218,6 +218,13 @@ impl Readest {
             .child(self.about("Set up AI models with your own API key once, and use them for translation and Context Dictionary"))
             .child(card(rows, &t))
             .when(premium, |el| el.child(self.adds("Add AI Service", Kind::Ai, cx)))
+            .when(premium, |el| {
+                let ways = &self.settings.ai_settings;
+                el.child(ui::heading("AI Assistant", &t).mt_4()).child(card([
+                    self.toggle_noted(true, "Enable AI Assistant", "Talk about a book in its notebook, with a service of your own", ways.enabled, cx, |s, on| s.ai_settings.enabled = on),
+                    self.toggle_noted(true, "Spoiler Protection", "It knows only what you have read.", ways.spoiler_protection, cx, |s, on| s.ai_settings.spoiler_protection = on),
+                ], &t))
+            })
             .child(self.tips(&[
                 "Readest Cloud AI works with Context Dictionary, not translation, and uses your weekly AI credits",
                 "To use your own service for Context Dictionary, choose it in Dictionaries",
