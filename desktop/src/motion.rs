@@ -610,15 +610,14 @@ mod tests {
 
     #[test]
     fn a_slow_frame_is_not_skipped() {
-        tick(Instant::now());
+        let start = Instant::now();
+        tick(start);
         let since = Moment::now();
-        std::thread::sleep(Duration::from_millis(120));
         // An idle app, then a slow first frame: the way has only begun.
-        tick(Instant::now());
+        tick(start + Duration::from_millis(120));
         assert!((0.0339..0.035).contains(&since.past()), "{}", since.past());
-        std::thread::sleep(Duration::from_millis(5));
-        tick(Instant::now());
-        assert!(since.past() < 0.034 + 0.034);
+        tick(start + Duration::from_millis(125));
+        assert!((0.0385..0.04).contains(&since.past()), "{}", since.past());
         CLOCK.set(None);
     }
 

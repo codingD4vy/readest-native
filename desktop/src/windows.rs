@@ -62,7 +62,8 @@ pub fn begin(library: Library, root: PathBuf, files: Vec<PathBuf>, first: Option
     }
     #[cfg(windows)]
     {
-        crate::words::speak(&lock(&cx.global::<Common>().library).settings().ui_language.clone(), cx);
+        let language = lock(&cx.global::<Common>().library).settings().ui_language.clone();
+        crate::words::speak(&language, cx);
         tray(cx);
     }
     cx.on_window_closed(|cx, _| {
