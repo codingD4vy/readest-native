@@ -383,7 +383,9 @@ impl Readest {
                 "onCloseWindow" => {
                     if !held {
                         self.stays(window, cx);
-                        window.remove_window();
+                        if !crate::windows::hides(window, cx) {
+                            window.remove_window();
+                        }
                     }
                     true
                 }

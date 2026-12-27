@@ -41,6 +41,8 @@ mod nearby;
 mod notebook;
 mod notes;
 mod novel;
+#[cfg(not(target_os = "android"))]
+mod own;
 mod page;
 mod palette;
 mod parallel;
@@ -66,6 +68,8 @@ mod texture;
 mod theme;
 mod themes;
 mod times;
+#[cfg(windows)]
+mod tray;
 mod turn;
 mod ui;
 mod upright;
@@ -319,7 +323,7 @@ impl Readest {
             let this = cx.weak_entity();
             window.on_window_should_close(cx, move |window, cx| {
                 let _ = this.update(cx, |this, cx| this.stays(window, cx));
-                true
+                !windows::hides(window, cx)
             });
         }
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();

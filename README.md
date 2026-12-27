@@ -60,7 +60,7 @@ Sign in from the menu at the top right: with a code in the browser (the way Read
 
 ## Read Aloud
 
-The voices are Readest's online ones, asked for through its own server, so they need a sign-in and a connection. On Android the voices of the phone are there, too, and need neither. With Readest's paid features, voices of your own services can read, too: OpenAI's and what speaks like it (such as Kokoro on your own computer), ElevenLabs, Fish Audio and MiMo.
+The voices are Readest's online ones, asked for through its own server, so they need a sign-in and a connection. The voices that the system has itself are there, too, and need neither: a phone's, those of Windows and of a Mac, and on Linux eSpeak's, if `espeak-ng` is installed. They also read when nothing is heard of the others. With Readest's paid features, voices of your own services can read, too: OpenAI's and what speaks like it (such as Kokoro on your own computer), ElevenLabs, Fish Audio and MiMo.
 
 A book that brings its own narrator (EPUB 3 Media Overlays) is read by that recording, with each part marked as it is heard; under Voice another can read it.
 
@@ -135,7 +135,6 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 - Word Lens
 - Web novels whose pages only a script fills, or that need a sign-in
 - Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
-- Voices without a connection on computers
 - In a vertical book a chapter that is meant to go across goes down like the others.
 
 ## For developers

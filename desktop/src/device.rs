@@ -345,12 +345,13 @@ pub fn recognizes() -> bool {
     phone() && ask("biometric", "") == "1"
 }
 
-/// Asks which voices of its own the phone has; it may take a while to say.
+/// Asks which voices of its own the phone has, or the computer; it may take a while to say.
 pub fn know_voices(cx: &mut Context<Readest>) {
-    if !phone() {
-        return;
-    }
-    let told = crate::integrations::apart(|| ask("voices", ""));
+    #[cfg(not(target_os = "android"))]
+    let voices = crate::own::voices;
+    #[cfg(target_os = "android")]
+    let voices = || ask("voices", "");
+    let told = crate::integrations::apart(voices);
     cx.spawn(async move |this, cx| {
         if let Ok(told) = told.await && !told.starts_with('!') {
             speech::set_own(told);
@@ -360,7 +361,13 @@ pub fn know_voices(cx: &mut Context<Readest>) {
     .detach();
 }
 
-/// What one of the phone's own voices makes of a text.
+/// What a voice of the phone's own, or of the computer's, makes of a text.
+#[cfg(not(target_os = "android"))]
+fn spoken(text: &str, voice: &str) -> Result<Said, Trouble> {
+    Ok(Said { sound: crate::own::say(text, voice).map_err(Trouble::Offline)?, words: Vec::new() })
+}
+
+#[cfg(target_os = "android")]
 fn spoken(text: &str, voice: &str) -> Result<Said, Trouble> {
     // The voice's id ends with the line.
     let path = ask("say", &format!("{voice}\n{text}"));

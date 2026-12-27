@@ -261,6 +261,9 @@ impl Readest {
         }
         let say = self.as_said(crate::device::with_own_voices(say));
         self.tell_cast();
+        // For when nothing is heard of the online ones.
+        static ASKED: std::sync::Once = std::sync::Once::new();
+        ASKED.call_once(|| crate::device::know_voices(cx));
         let s = &self.settings;
         self.aloud(Aloud::Start(Box::new(Voicing {
             say,

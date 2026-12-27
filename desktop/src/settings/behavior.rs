@@ -114,6 +114,40 @@ impl Readest {
             ], t))
             .child(heading("Device", t))
             .child(card(device, t))
+            .children(self.with_windows(cx))
+    }
+
+    /// The icon by the clock, and the start with Windows.
+    #[cfg(windows)]
+    fn with_windows(&self, cx: &mut Context<Self>) -> Option<Div> {
+        use crate::tray::Tray;
+        let (t, now) = (self.theme, Tray::read());
+        let row = |label: &'static str, note: &'static str, can: bool, on: bool, change: fn(&mut Tray), cx: &mut Context<Self>| {
+            let knob = ui::switch_if(can, false, label, on, &t).when(can, |el| el.on_click(cx.listener(move |this, _, _, cx| {
+                let mut new = Tray::read();
+                change(&mut new);
+                if new.keep().is_err() {
+                    this.say("Could not update the system tray settings", true, cx);
+                }
+                crate::windows::tray(cx);
+                cx.notify();
+            })));
+            if note.is_empty() { ui::row(label, knob) } else { ui::noted(label, note, knob, &t) }
+        };
+        let tray = [
+            row("Show Tray Icon", "", true, now.icon, |t| t.icon ^= true, cx),
+            row("Close to Tray", "Keep running when the main window is closed", now.icon, now.closes_to_it, |t| t.closes_to_it ^= true, cx),
+        ];
+        let start = [
+            row("Launch at Sign-In", "", true, now.launches, |t| t.launches ^= true, cx),
+            row("Start in Tray", "Only when launched at sign-in", now.icon && now.launches, now.starts_in_it, |t| t.starts_in_it ^= true, cx),
+        ];
+        Some(gpui::div().child(heading("System Tray", &t)).child(card(tray, &t)).child(heading("Startup", &t)).child(card(start, &t)))
+    }
+
+    #[cfg(not(windows))]
+    fn with_windows(&self, _: &mut Context<Self>) -> Option<Div> {
+        None
     }
 
     /// One thing a page turner does, and the key for it.

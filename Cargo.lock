@@ -5597,6 +5597,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "uuid",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "x11rb",
  "zbus 5.19.0",

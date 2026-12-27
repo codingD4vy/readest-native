@@ -60,6 +60,11 @@ pub fn begin(library: Library, root: PathBuf, files: Vec<PathBuf>, first: Option
         })
         .detach();
     }
+    #[cfg(windows)]
+    {
+        crate::words::speak(&lock(&cx.global::<Common>().library).settings().ui_language.clone(), cx);
+        tray(cx);
+    }
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
@@ -130,6 +135,8 @@ pub fn open_shelf(files: Vec<PathBuf>, cx: &mut App) {
     match find(cx, |r| !r.alone) {
         Some(window) => {
             let _ = window.update(cx, |this, window, cx| {
+                #[cfg(windows)]
+                seen(window, true);
                 window.activate_window();
                 this.add(files, true, window, cx);
             });
@@ -176,6 +183,8 @@ fn open(book: Option<String>, files: Vec<PathBuf>, cx: &mut App) {
         window_decorations: Some(WindowDecorations::Client),
         window_min_size: Some(size(px(360.), px(360.))),
         app_id: Some("readest-native".into()),
+        #[cfg(windows)]
+        show: !(cx.windows().is_empty() && starts_unseen()),
         // Another window may have the focus while this one is read in and scrolled.
         inactive_frame_interval: None,
         ..Default::default()
@@ -202,7 +211,9 @@ pub fn close(window: &mut Window, cx: &mut App) {
     if let Some(Some(this)) = window.root::<Readest>() {
         this.update(cx, |this, cx| this.stays(window, cx));
     }
-    window.remove_window();
+    if !hides(window, cx) {
+        window.remove_window();
+    }
 }
 
 impl Readest {
@@ -331,6 +342,78 @@ pub fn on_top(window: &Window, on: bool) {
     let Ok(RawWindowHandle::Win32(h)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) else { return };
     // SAFETY: the handle is of a window that is open, as it was just asked for it on its own thread.
     unsafe { SetWindowPos(h.hwnd.get() as _, if on { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+}
+
+/// Shows a window again that was closed to the icon by the clock, or hides it.
+#[cfg(windows)]
+fn seen(window: &Window, on: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow};
+    let Ok(RawWindowHandle::Win32(h)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) else { return };
+    let h = h.hwnd.get() as _;
+    // SAFETY: as in `on_top`.
+    unsafe {
+        if !on {
+            ShowWindow(h, SW_HIDE);
+        } else if IsIconic(h) != 0 {
+            ShowWindow(h, SW_RESTORE);
+        } else if IsWindowVisible(h) == 0 {
+            ShowWindow(h, SW_SHOW);
+        }
+        if on {
+            SetForegroundWindow(h);
+        }
+    }
+}
+
+/// Started with Windows, and to the icon.
+#[cfg(windows)]
+fn starts_unseen() -> bool {
+    static FIRST: AtomicBool = AtomicBool::new(true);
+    let t = crate::tray::Tray::read();
+    FIRST.swap(false, Ordering::Relaxed) && t.icon && t.starts_in_it && crate::tray::is_there() && std::env::args().any(|a| a == crate::tray::STARTED)
+}
+
+/// Shows the icon by the clock, or takes it away, as the reader chose.
+#[cfg(windows)]
+pub fn tray(cx: &mut App) {
+    use crate::tray::{Does, QUITS, Tray, hide, show};
+    if !Tray::read().icon {
+        hide();
+        // Without it there is no way back to a hidden window.
+        for window in all(cx) {
+            let _ = window.update(cx, |_, window, _| seen(window, true));
+        }
+        return;
+    }
+    let (sender, mut told) = mpsc::unbounded();
+    show(["Show Readest", "Quit Readest"].map(crate::words::said), move |does| drop(sender.unbounded_send(does)));
+    cx.spawn(async move |cx| {
+        while let Some(does) = told.next().await {
+            cx.update(|cx| match does {
+                Does::Show => open_shelf(Vec::new(), cx),
+                Does::Quit => {
+                    QUITS.store(true, Ordering::Relaxed);
+                    cx.quit();
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Whether the last window, asked to close, only hides, as the reader may want it on Windows.
+pub fn hides(window: &Window, cx: &App) -> bool {
+    #[cfg(windows)]
+    {
+        let t = crate::tray::Tray::read();
+        if t.icon && t.closes_to_it && crate::tray::is_there() && !crate::tray::QUITS.load(Ordering::Relaxed) && cx.windows().len() == 1 {
+            seen(window, false);
+            return true;
+        }
+    }
+    let _ = (window, cx);
+    false
 }
 
 /// ponytail: X11 only; on Wayland no app can ask for that.
