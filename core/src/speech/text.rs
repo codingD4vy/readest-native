@@ -55,6 +55,12 @@ pub struct Line {
 }
 
 impl Line {
+    /// One that is nowhere in a book.
+    #[cfg(test)]
+    pub fn plain(section: usize, block: usize, text: &str, lang: &str) -> Self {
+        Self { section, block, text: text.into(), lang: lang.into(), pieces: Vec::new(), over: text.len(), cut: None }
+    }
+
     /// For a voice, or to show: with single spaces.
     pub fn spoken(&self) -> String {
         self.text.split_whitespace().collect::<Vec<_>>().join(" ")

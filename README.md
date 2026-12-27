@@ -66,6 +66,8 @@ A book that brings its own narrator (EPUB 3 Media Overlays) is read by that reco
 
 With Readest's paid features, **Offline Audio** in the player fetches chapters ahead, one after the other while the book is open, so that they can be heard without a connection. What is still to come goes on the next time.
 
+**Multi-role Narration**, under Voice in the player, gives a book's characters voices of their own. A quote is read by whoever is named next to it, in any language, going by punctuation and names alone; above each sentence in the player the name says who that is, and picks someone else. With an AI service of your own (one of Readest's paid features) *Find Speakers* asks it about the quotes that have no name next to them, and adds the people it finds. It sends that service the text around those quotes.
+
 ## Translation
 
 The button in a book's header puts a translation under each paragraph, or in its place. It is DeepL's, asked for through Readest's own server, so it needs a sign-in. What was translated is kept in the library's folder (`Cache/translations`) and is not asked for again. Its font, size, color and strength are in Settings, Language, and Read Aloud can read the book, the translation or both. Where Readest has its paid features, your own services can do it instead: DeepL with your own key, or any AI that speaks as OpenAI's does, one on your own computer, too, with prompts of your own. They are asked straight from the device, they sync as in Readest, and an AI can explain words in the Context Dictionary as well.

@@ -143,6 +143,18 @@ struct Finder<'s> {
     g: Geometry,
     width: f32,
     notes: &'s mut margin::Notes,
+    /// The page lies on its side.
+    vertical: bool,
+}
+
+/// How a line that lies on its side stands on the screen, but for where. As Readest keeps them, strokes of a vertical book
+/// are given as it stands, by all of the box of what they mark.
+fn stood(dots: &[Dot]) -> Vec<Dot> {
+    dots.iter().map(|d| Dot { x: -d.y, y: d.x, ..*d }).collect()
+}
+
+fn laid(dots: Vec<Dot>) -> Vec<Dot> {
+    dots.into_iter().map(|d| Dot { x: d.y, y: -d.x, ..d }).collect()
 }
 
 /// A stroke as it is tied to what it marks.
@@ -315,7 +327,8 @@ impl Finder<'_> {
     }
 
     fn tie(&mut self, dots: &[Dot], center: (f32, f32), before: Option<Span>) -> Option<Pinned> {
-        let note = self.note(dots, &ink::bounds(dots), center.1);
+        // Readest has none beside lines that go down.
+        let note = if self.vertical { None } else { self.note(dots, &ink::bounds(dots), center.1) };
         note.or_else(|| self.mark(dots, center, before).map(|(span, shape, dots)| Pinned { to: To::Text(span), shape: shape.name(), edge: None, dots }))
     }
 
@@ -334,8 +347,12 @@ impl Finder<'_> {
                     .or_else(|| self.span(&samples, true, Self::exactly))
                     .or_else(|| self.span(&samples, true, Self::covered))
             };
-            let shape = if flat { Shape::Flow } else { Shape::Box };
-            let tied = covered.and_then(|s| Some((s, shape, shape.tie(&path, &self.lines(s))?)));
+            let tied = if self.vertical {
+                covered.zip(near).and_then(|(s, near)| self.standing(s, near, dots))
+            } else {
+                let shape = if flat { Shape::Flow } else { Shape::Box };
+                covered.and_then(|s| Some((s, shape, shape.tie(&path, &self.lines(s))?)))
+            };
             if tied.is_some() {
                 return tied;
             }
@@ -343,7 +360,7 @@ impl Finder<'_> {
         // Beside the text: a bar along its lines, or a note.
         let nearest = self.toward((dots[0].x as f32, dots[0].y as f32), center)?;
         let room = self.room(nearest)?;
-        if ink::is_bar(&b, room.height) {
+        if !self.vertical && ink::is_bar(&b, room.height) {
             let x = b.x + b.width / 2.0;
             let (top, bottom) = (b.y + room.height / 2.0, b.y + b.height - room.height / 2.0);
             let ends = self.toward((x, top), (center.0, top)).zip(self.toward((x, bottom), (center.0, bottom)));
@@ -363,7 +380,22 @@ impl Finder<'_> {
         });
         let at = before.filter(|s| shows(self, *s)).unwrap_or(nearest);
         let shape = if self.section.is_letter(at) { Shape::Note } else { Shape::Box };
+        if self.vertical {
+            let all = ink::whole(&self.lines(at))?.upright(0.0);
+            return Some((at, shape, shape.tie(&stood(dots), &[all])?));
+        }
         Some((at, shape, shape.tie(dots, &self.lines(at))?))
+    }
+
+    /// Ties a line on a vertical page to what it covers.
+    fn standing(&mut self, span: Span, near: Span, dots: &[Dot]) -> Option<(Span, Shape, Vec<Dot>)> {
+        let (dots, line) = (stood(dots), self.room(near)?.width);
+        let all = ink::whole(&self.lines(span))?.upright(0.0);
+        Some(if ink::is_flat(&ink::bounds(&dots), line) {
+            (span, Shape::Flow, Shape::Flow.tie(&ink::dense(&dots, f64::from(line) / 2.0), &[all])?)
+        } else {
+            (span, Shape::Box, Shape::Box.tie(&dots, &[all])?)
+        })
     }
 }
 
@@ -511,6 +543,9 @@ impl<P: Clone> Reader<'_, P> {
             return Ok(sheets.into_iter().map(|(at, rect)| ((rect.x, rect.y), self.traces_on(at, rect))).collect());
         }
         let page = Rect { x: 0.0, y: 0.0, width: self.style.width, height: self.style.height };
+        // As the page stands, if it lies on its side.
+        let vertical = self.style.vertical;
+        let wide = if vertical { page.height } else { page.width };
         let (mut out, mut loose, g) = (Vec::new(), Vec::new(), Geometry::new(&self.style));
         for here in self.sections_here()? {
             let mut tied = Vec::new();
@@ -520,7 +555,8 @@ impl<P: Clone> Reader<'_, P> {
                 let Some(anchor) = &s.anchor else {
                     // Tied to nothing, it stays where it was drawn; a strip has no such place.
                     if !self.flows() {
-                        loose.push(line(&s, page.width, on(page, &s.points)));
+                        let dots = if vertical { laid(on(page.upright(0.0), &s.points)) } else { on(page, &s.points) };
+                        loose.push(line(&s, wide, dots));
                     }
                     continue;
                 };
@@ -537,7 +573,7 @@ impl<P: Clone> Reader<'_, P> {
                 let tile = self.section(here.section)?.tile_of((room.x + room.width / 2.0, room.y + room.height / 2.0));
                 let shows = if self.flows() { here.tiles.first() } else { here.tiles.iter().find(|t| t.0 == tile) };
                 let Some((_, place)) = shows else { continue };
-                if s.is_note() && letter.height > 0.0 {
+                if s.is_note() && letter.height > 0.0 && !vertical {
                     if let Some(note) = notes.iter_mut().find(|n| n.id == drawing) {
                         note.strokes.push(s);
                         continue;
@@ -553,8 +589,14 @@ impl<P: Clone> Reader<'_, P> {
                     notes.push(margin::Note { id: drawing, strokes: vec![s], frame, wrap });
                     continue;
                 }
-                let parts = Shape::read(s.shape.as_deref(), by_letter).place(&s.points, &lines);
-                tied.extend(parts.into_iter().filter(|p| !p.is_empty()).map(|p| line(&s, page.width, p)));
+                let shape = Shape::read(s.shape.as_deref(), by_letter);
+                let parts = if vertical {
+                    let all = ink::whole(&lines).unwrap_or_default().upright(0.0);
+                    shape.place(&s.points, &[all]).into_iter().map(laid).collect()
+                } else {
+                    shape.place(&s.points, &lines)
+                };
+                tied.extend(parts.into_iter().filter(|p| !p.is_empty()).map(|p| line(&s, wide, p)));
             }
             if !notes.is_empty() || self.ink.margins.contains_key(&here.section) {
                 let by_words = self.section(here.section)?.wraps_by_words();
@@ -758,10 +800,10 @@ impl<P: Clone> Reader<'_, P> {
             let mut notes = self.ink.margins.remove(&section).unwrap_or_default();
             let pinned = match self.sections_here()?.into_iter().find(|h| h.section == section) {
                 Some(here) => {
-                    let (flows, g) = (self.flows(), Geometry::new(&self.style));
+                    let (flows, g, vertical) = (self.flows(), Geometry::new(&self.style), self.style.vertical);
                     let of = self.section(section)?;
                     let order = of.reading_order();
-                    let mut finder = Finder { section: of, here, flows, order, g, width: window.width, notes: &mut notes };
+                    let mut finder = Finder { section: of, here, flows, order, g, width: window.width, notes: &mut notes, vertical };
                     let pinned = finder.tie(&dots, (window.width / 2.0, window.height / 2.0), burst.as_ref().and_then(|l| l.span));
                     pinned.and_then(|p| Some(match p.to {
                         To::Text(span) => (finder.section.cfi(span.0, span.1)?, Some(span), None, Pinned { to: To::Text(span), ..p }),
@@ -771,7 +813,12 @@ impl<P: Clone> Reader<'_, P> {
                 None => None,
             };
             self.ink.margins.insert(section, notes);
-            (stroke.points, stroke.width) = (few, broad / f64::from(window.width));
+            (stroke.points, stroke.width) = if self.style.vertical {
+                // Of the page as it stands: from its left, and down.
+                (few.iter().map(|d| Dot { x: 1.0 - d.y, y: d.x, ..*d }).collect(), broad / f64::from(window.height))
+            } else {
+                (few, broad / f64::from(window.width))
+            };
             let (mut span, mut joins) = (None, None);
             if let Some((anchor, at, joined, p)) = pinned {
                 (stroke.anchor, stroke.shape, stroke.edge, stroke.points) = (Some(anchor), p.shape, p.edge, p.dots);

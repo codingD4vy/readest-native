@@ -357,6 +357,13 @@ impl Config {
             own.insert(pages.into(), theirs[pages].clone());
         }
         self.sync.view |= number(&own, pages) != number(&theirs, pages) || number(&own, css) > number(&theirs, css);
+        // Who speaks in it goes as a whole, too, on its own clock.
+        let (roles, none) = ("ttsRoles", json!(0));
+        let changed = |v: &Map<String, Value>| v.get(roles).map(|r| r.get("updatedAt").unwrap_or(&none).as_u64().unwrap_or(0));
+        self.sync.view |= changed(&own) > changed(&theirs);
+        if changed(&theirs) > changed(&own) {
+            own.insert(roles.into(), theirs[roles].clone());
+        }
         if number(&theirs, css) > number(&own, css) {
             for key in ["userStylesheet", "userUIStylesheet", css] {
                 // Without its own, it has everyone's.
@@ -852,6 +859,10 @@ settings! {
     tts_cache: bool = true,
     tts_cache_megabytes: u32 = 200,
     tts_pause_after_sentence: bool = false,
+    /// Those who speak in a book, each with a voice of their own.
+    tts_roles: crate::speech::roles::Roles = Default::default(),
+    /// The AI service that finds who speaks.
+    speaker_translator_id: String = String::new(),
     /// The shelves and custom themes, and what of them the cloud hasn't got.
     replicas: Replicas = Replicas::default(),
     /// Asked for as the app starts: its hash, and the salt of that.
@@ -923,7 +934,7 @@ const VIEW: &[&str] = &[
 ];
 
 /// Those that are only ever the book's.
-const BOOK: &[&str] = &["isGlobal", "translationEnabled", "imageViewerGesture", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "writingMode", "splitWidePages", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins", "trimComicMargins"];
+const BOOK: &[&str] = &["isGlobal", "translationEnabled", "imageViewerGesture", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "writingMode", "splitWidePages", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins", "trimComicMargins", "ttsRoles"];
 
 pub(crate) const VIEW_KEYS: [&[&str]; 2] = [VIEW, BOOK];
 
@@ -1202,7 +1213,7 @@ impl Library {
         let mut own = config.rest.get(OWN).and_then(Value::as_object).cloned().unwrap_or_default();
         let mut travels = false;
         for (key, value) in fields(&after).into_iter().filter(|(k, v)| was.get(k) != Some(v)) {
-            travels |= key == "referencePageCount";
+            travels |= matches!(key.as_str(), "referencePageCount" | "ttsRoles");
             if key == "userStylesheet" && !before.is_global {
                 own.insert("userStylesheetsUpdatedAt".into(), now().into());
                 travels = true;

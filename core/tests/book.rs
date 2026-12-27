@@ -915,6 +915,15 @@ fn a_vertical_book_stands_upright() {
     assert!(two == "two" && below.x == at.x && below.y > at.y + at.height, "{two} {below:?}");
     let (three, beside) = word(524.0, 30.0).unwrap();
     assert!(three == "Three" && (at.x - beside.x - 40.0).abs() < 1.0, "{three} {beside:?}");
+    // An underline goes along the words, at their left; it is kept as it stands, in parts of their box.
+    let under: Vec<Dot> = (0..20).map(|i| Dot { x: f64::from(at.x) - 3.0, y: f64::from(at.y + 2.0 + (below.y + below.height - at.y - 4.0) * i as f32 / 19.0), force: None }).collect();
+    let drawn = ui.ask(Ask::Draw(under, false, "#ff0000".into(), 3.0)).ink.first().expect("ink").1;
+    assert!((drawn.x + drawn.width / 2.0 - at.x + 3.0).abs() < 2.0 && (drawn.y - at.y).abs() < 4.0 && drawn.height > below.y - at.y, "{at:?} {drawn:?}");
+    let mut large = style.clone();
+    large.settings.default_font_size *= 1.5;
+    let moved = ui.ask(Ask::Style(Box::new(large))).ink.first().expect("ink").1;
+    assert!(moved.height > drawn.height * 1.2 && moved.width < 12.0, "{drawn:?} {moved:?}");
+    ui.ask(Ask::Style(Box::new(style.clone())));
     // A picture stands as it is in the book, 30 px to the left of the line before it.
     let black = |x: usize, y: usize| tile.image.pixels[(y * 600 + x) * 4..][..4] == [0, 0, 0, 255];
     let all: Vec<(usize, usize)> = (0..800).flat_map(|y| (0..600).map(move |x| (x, y))).filter(|&(x, y)| x < 500 && black(x, y)).collect();

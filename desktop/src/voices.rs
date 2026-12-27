@@ -39,7 +39,7 @@ impl Shelf {
 }
 
 /// Under this name Readest keeps that it is liked.
-fn key(v: &Voice) -> String {
+pub fn key(v: &Voice) -> String {
     format!("{}:{}", if v.served { "custom-tts" } else if v.is_phones() { "native-tts" } else { ONLINE.0 }, v.id)
 }
 
@@ -66,7 +66,7 @@ fn name_of(lang: &str) -> String {
 
 impl Readest {
     /// The language voices are chosen for in Settings: the open book's, or the reader's.
-    fn voice_lang(&self) -> String {
+    pub fn voice_lang(&self) -> String {
         let book = self.reader.as_ref().and_then(|r| r.languages.first()).map(|l| base(l).to_lowercase());
         let own = || self.voices.lang.clone().unwrap_or_else(|| {
             let said = ["LC_ALL", "LANG"].iter().find_map(|v| std::env::var(v).ok()).map(|v| base(&v).to_owned());
@@ -271,7 +271,7 @@ impl Readest {
 
     /// No voice is tried where no list is seen.
     pub fn hush(&mut self) {
-        let seen = matches!(self.dialog, Some(crate::dialogs::Dialog::Listen(crate::aloud::View::Voice))) || matches!(self.dialog, Some(crate::dialogs::Dialog::Settings(_))) && self.sub == Some(Sub::Voices);
+        let seen = matches!(self.dialog, Some(crate::dialogs::Dialog::Listen(crate::aloud::View::Voice | crate::aloud::View::RoleVoice))) || matches!(self.dialog, Some(crate::dialogs::Dialog::Settings(_))) && self.sub == Some(Sub::Voices);
         if !seen {
             self.voices.tried = None;
             if self.voices.listed != self.settings.tts_favorite_voices {

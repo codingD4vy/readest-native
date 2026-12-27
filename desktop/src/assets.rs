@@ -100,7 +100,7 @@ looks! {
     "LuFolderPlus" "create_new_folder" "", "LuLibrary" "local_library" "library-outline", "LuSparkles" "wand_stars" "sparkles-outline",
     "LuTrash2" "delete" "trash-outline", "MdAdd" "add" "add-outline", "MdAlarm" "alarm" "alarm-outline", "MdArrowBack" "arrow_back" "arrow-back-outline",
     "MdArrowBackIosNew" "arrow_back_ios_new" "chevron-back-outline", "MdArrowDropDown" "arrow_drop_down" "chevron-down-outline",
-    "MdArrowUpward" "arrow_upward" "arrow-up-outline", "MdBookmarkBorder" "bookmark" "bookmark-outline", "MdCalendarMonth" "calendar_month" "calendar-outline",
+    "MdArrowDropDown" "arrow_drop_down" "caret-down", "MdArrowUpward" "arrow_upward" "arrow-up-outline", "MdBookmarkBorder" "bookmark" "bookmark-outline", "MdCalendarMonth" "calendar_month" "calendar-outline",
     "MdCallMerge" "call_merge" "git-merge-outline", "MdCheck" "check" "checkmark-outline", "MdCheckCircle" "check_circle-fill" "checkmark-circle",
     "MdCheckCircleOutline" "check_circle" "checkmark-circle-outline", "MdChecklist" "checklist" "checkbox-outline", "MdChevronLeft" "chevron_left" "chevron-back-outline",
     "MdChevronRight" "chevron_right" "chevron-forward-outline", "MdClose" "close" "close-outline", "MdCloudDownload" "cloud_download-fill" "cloud-download",

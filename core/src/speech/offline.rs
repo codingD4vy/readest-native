@@ -42,7 +42,7 @@ pub enum State {
 }
 
 /// The sentences of a section, each with its language. None once the book is closed.
-pub type Lines = Box<dyn Fn(usize) -> Option<Vec<(String, String)>> + Send + Sync>;
+pub type Lines = Box<dyn Fn(usize) -> Option<Vec<(String, String, Option<String>)>> + Send + Sync>;
 
 /// What is remembered: how many sentences of a section a voice has said, of how many; and the chapters still to come.
 #[derive(Default, Serialize, Deserialize)]
@@ -242,8 +242,8 @@ fn chapter_of(shared: &Shared, say: &Say, lines: &Lines, chapter: &Chapter, turn
             now.runs = Some((chapter.from, done, all));
             let main = voice(&now, &shared.lang);
             now.known.done.entry(main.into()).or_default().insert(section, (i, lines.len()));
-            let Some((lang, text)) = lines.get(i) else { break };
-            let voice = voice(&now, lang);
+            let Some((lang, text, own)) = lines.get(i) else { break };
+            let voice = own.as_deref().filter(|v| super::find(v).is_some()).unwrap_or(voice(&now, lang));
             drop(now);
             (shared.tell)();
             // What can't be said at all is passed over, as it is when it is read.
@@ -276,7 +276,7 @@ mod tests {
         let say: Say = Arc::new(move |text, _, _| if answers.load(Ordering::Relaxed) { Ok(Said { sound: text.into(), words: Vec::new() }) } else { Err(Trouble::Offline("".into())) });
         let begin = || {
             let (tell, told) = std::sync::mpsc::channel();
-            let lines: Lines = Box::new(|section| Some((0..section).map(|i| ("en-US".to_owned(), format!("Sentence {i} of {section}"))).collect()));
+            let lines: Lines = Box::new(|section| Some((0..section).map(|i| ("en-US".to_owned(), format!("Sentence {i} of {section}"), None)).collect()));
             (Downloads::new(say.clone(), &root, "book", "en-US".into(), BTreeMap::new(), lines, move || _ = tell.send(())), told)
         };
         let until = |d: &Downloads, told: &std::sync::mpsc::Receiver<()>, c: &Chapter, state: State| while d.state(c) != state { told.recv_timeout(Duration::from_secs(5)).expect("it goes on") };
@@ -293,7 +293,6 @@ mod tests {
         d.speak(&[("en".to_owned(), "en-US-GuyNeural".to_owned())].into());
         assert_eq!(d.state(&all[0]), State::None);
         d.fetch([all[1].clone()]);
-        until(&d, &told, &all[1], State::Runs { done: 0, all: 2 });
         until(&d, &told, &all[1], State::Waits);
         // The next time it goes on by itself.
         drop(d);

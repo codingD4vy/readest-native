@@ -49,6 +49,7 @@ mod passing;
 mod proofread;
 mod quote;
 mod reader;
+mod roles;
 mod ruler;
 mod settings;
 mod share;
@@ -274,6 +275,7 @@ pub struct Readest {
     pub serving: Option<settings::Serving>,
     mailbox: Option<settings::Mailbox>,
     drops: nearby::Drops,
+    casting: roles::Casting,
     /// What came by itself for a series that is kept on this device.
     kept: HashSet<String>,
     /// The reader's own instructions for the AI that explains words.
@@ -364,7 +366,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, mailbox: None, drops: Default::default(), kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
+            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, mailbox: None, drops: Default::default(), casting: Default::default(), kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
             learning: None,
             alone: book.is_some(),
             changed: false,
@@ -791,6 +793,7 @@ impl Readest {
     }
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_role();
         // What is over a dialog goes first.
         if self.learning.take().is_some() {
             return cx.notify();

@@ -415,8 +415,8 @@ impl Readest {
         } else if matches!(self.dialog, Some(Dialog::Vocabulary)) && self.leave_word() {
         } else if self.sub.is_some() && matches!(self.dialog, Some(Dialog::Settings(_))) {
             self.sub = None;
-        } else if let Some(Dialog::Listen(view)) = &mut self.dialog && *view != crate::aloud::View::Main {
-            *view = crate::aloud::View::Main;
+        } else if let Some(Dialog::Listen(view)) = self.dialog && view != crate::aloud::View::Main {
+            self.listen_back(view);
         } else if self.dialog.is_some() {
             self.close_dialog(window, cx);
         } else {

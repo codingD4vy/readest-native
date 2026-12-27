@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::pdf::furniture::{AROUND, Sheet, cuts};
-use crate::speech::{Pace, Say, player::{Open as Device, Player}, skips::Skips, text::{At as In, Line, across, lines_of_page}};
+use crate::speech::{Pace, Say, player::{Open as Device, Player}, roles::{Cast, Speech}, skips::Skips, text::{At as In, Line, across, lines_of_page}};
 
 /// How often it looks where the voice is.
 pub(super) const LOOK: Duration = Duration::from_millis(30);
@@ -55,8 +55,12 @@ pub enum Aloud {
     /// To this second of the chapter, or this sentence of it.
     Seek(f32),
     Line(usize),
-    /// What there is to say of a section, each sentence with its language.
-    Text(usize, mpsc::Sender<Vec<(String, String)>>),
+    /// What there is to say of a section, each sentence with its language, or the parts of it that have a voice of their own.
+    Text(usize, mpsc::Sender<Vec<(String, String, Option<String>)>>),
+    /// The paragraphs of a section.
+    Paragraphs(usize, mpsc::Sender<Vec<String>>),
+    /// Who speaks in the book for themselves; nobody, if that is off.
+    Cast(Arc<Cast>),
     /// Shows the page that is read.
     Back,
     /// Highlights what is read: the sentence, or its paragraph.
@@ -86,6 +90,8 @@ pub struct Heard {
     pub sections: usize,
     /// The chapter's sentences, and which of them it is.
     pub lines: Arc<Vec<String>>,
+    /// In which of them someone begins to speak.
+    pub told: Arc<HashMap<usize, Vec<Speech>>>,
     pub line: usize,
     /// It is the first of its paragraph.
     pub opens: bool,
@@ -104,7 +110,7 @@ pub(super) struct Reading {
     seen: Option<(usize, Option<Range<usize>>)>,
     place: (At, (f32, f32)),
     heard: Option<Heard>,
-    sheet: Option<(usize, Arc<Vec<String>>)>,
+    sheet: Option<(usize, Arc<Vec<String>>, Arc<HashMap<usize, Vec<Speech>>>)>,
     told: bool,
     began: bool,
     timer: Timer,
@@ -230,14 +236,36 @@ impl<P: Clone> Reader<'_, P> {
             let lines = self.lines_of(section);
             self.narrates = narrates;
             // A chapter that can't be opened has nothing to say.
-            let _ = to.send(lines.unwrap_or_default().into_iter().map(|l| (l.lang.clone(), l.spoken())).collect());
+            let lines = lines.unwrap_or_default();
+            let _ = to.send((0..lines.len()).flat_map(|i| {
+                let l = &lines[i];
+                let parts = if self.cast.characters.is_empty() { Vec::new() } else { self.cast.parts(&lines, i) };
+                let one = parts.is_empty().then(|| (l.lang.clone(), l.spoken(), None));
+                let single = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+                one.into_iter().chain(parts.into_iter().map(move |(at, voice)| (l.lang.clone(), single(&l.text[at]), voice)))
+            }).collect());
+            return Ok(());
+        }
+        if let Aloud::Paragraphs(section, to) = ask {
+            let narrates = std::mem::take(&mut self.narrates);
+            let lines = self.lines_of(section);
+            self.narrates = narrates;
+            let _ = to.send(crate::speech::roles::paragraphs(&lines.unwrap_or_default()));
+            return Ok(());
+        }
+        if let Aloud::Cast(cast) = ask {
+            self.cast = cast.clone();
+            if let Some(r) = &mut self.aloud {
+                r.player.cast(cast);
+                (r.sheet, r.heard) = (None, None);
+            }
             return Ok(());
         }
         let Some(mut r) = self.aloud.take() else { return Ok(()) };
         r.heard = None;
         let line = r.player.now().map_or(0, |n| n.line).min(r.lines.len() - 1);
         match ask {
-            Aloud::Start(_) | Aloud::Text(..) => {}
+            Aloud::Start(_) | Aloud::Text(..) | Aloud::Paragraphs(..) | Aloud::Cast(_) => {}
             Aloud::Stop => return self.end_reading(),
             Aloud::Toggle => r.player.play(!r.player.now().is_some_and(|n| n.playing)),
             Aloud::Pace(pace) => r.player.set(Some(pace), None),
@@ -388,6 +416,7 @@ impl<P: Clone> Reader<'_, P> {
             None => 0,
         };
         let player = Player::new(v.say, v.device, v.pace, v.voices, v.pause_after)?;
+        player.cast(self.cast.clone());
         player.read(lines.clone(), at);
         if v.selection {
             self.select(None)?;
@@ -494,7 +523,11 @@ impl<P: Clone> Reader<'_, P> {
             let of = r.lines[now.line].section;
             let sheet = match r.sheet.take().filter(|s| s.0 == of && s.1.len() == chapter.len()) {
                 Some(sheet) => sheet,
-                None => (of, Arc::new(r.lines[chapter.clone()].iter().map(|l| l.spoken()).collect())),
+                None => {
+                    let (lines, narrated) = (&r.lines[chapter.clone()], r.lines[now.line].cut.is_some());
+                    let told = if self.cast.characters.is_empty() || narrated { HashMap::new() } else { self.cast.told(lines) };
+                    (of, Arc::new(lines.iter().map(|l| l.spoken()).collect()), Arc::new(told))
+                }
             };
             r.sheet = Some(sheet.clone());
             let lang = r.lines[now.line].lang.clone();
@@ -502,7 +535,7 @@ impl<P: Clone> Reader<'_, P> {
                 playing: now.playing, waits: now.waits, at, all: lengths.iter().map(|l| l.0).sum(),
                 ready: before + lengths[now.line - chapter.start..].iter().take_while(|l| l.1).map(|l| l.0).sum::<f32>(),
                 voice: if r.lines[now.line].cut.is_some() { crate::speech::narrated::NARRATOR } else { r.player.voice(&lang) }, lang, timer: r.timer, seconds_left: left,
-                repeat: r.repeat.map_or(0, |(_, to)| 1 + to.is_some() as u8), away: !r.follows, section: of, sections: self.sections_of_book(), lines: sheet.1, line: index,
+                repeat: r.repeat.map_or(0, |(_, to)| 1 + to.is_some() as u8), away: !r.follows, section: of, sections: self.sections_of_book(), lines: sheet.1, told: sheet.2, line: index,
                 opens: index == 0 || r.lines[now.line - 1].block != r.lines[now.line].block,
             };
             self.say(Tell::Aloud(Some(Box::new(heard.clone()))));

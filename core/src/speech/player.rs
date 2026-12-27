@@ -1,7 +1,7 @@
 //! Plays sentences one after the other, and knows at any time which word is heard. A thread gets the
 //! next ones ready ahead of time; the sound device takes them from there.
 
-use super::{Pace, Say, Trouble, find, sound, text::Line, voice_for, words_in};
+use super::{Pace, Say, Trouble, find, roles::Cast, sound, text::Line, voice_for, words_in};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
     collections::{HashMap, VecDeque}, ops::Range,
@@ -73,6 +73,8 @@ struct State {
     again: Option<(usize, usize)>,
     pace: Pace,
     voices: HashMap<String, String>,
+    /// Those who speak in the book with a voice of their own.
+    cast: Arc<Cast>,
     /// Readest's voices answer, as far as is known.
     online: bool,
     device: u32,
@@ -98,6 +100,15 @@ impl State {
         (self.next, self.skip, self.skipped, self.trouble) = (line, skip, 0, None);
         self.turn += 1;
         self.now = (line < self.lines.len()).then_some((line, skip, None));
+    }
+
+    /// What is ready may be the wrong next one, the one that is heard isn't.
+    fn rest_anew(&mut self) {
+        if let Some((line, ..)) = self.now {
+            self.chunks.truncate(self.chunks.front().is_some_and(|c| c.line == line) as usize);
+            (self.next, self.turn) = (after(self.again, line + !self.chunks.is_empty() as usize), self.turn + 1);
+            self.skip = 0.0;
+        }
     }
 
     fn voice(&self, lang: &str) -> &'static str {
@@ -165,7 +176,7 @@ impl Player {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 lines: Vec::new(), whole: false, next: 0, skip: 0.0, turn: 0, chunks: VecDeque::new(), pos: 0, now: None, playing: false, pause_after,
-                again: None, pace, voices, online: true, device: 0, skipped: 0, trouble: None, lengths: HashMap::new(), speech: (0.0, 0.0), quit: false,
+                again: None, pace, voices, cast: Arc::default(), online: true, device: 0, skipped: 0, trouble: None, lengths: HashMap::new(), speech: (0.0, 0.0), quit: false,
             }),
             changed: Condvar::new(),
         });
@@ -247,6 +258,14 @@ impl Player {
         });
     }
 
+    /// From the next sentence on, these speak for themselves.
+    pub fn cast(&self, cast: Arc<Cast>) {
+        self.change(|s| {
+            s.cast = cast;
+            s.rest_anew();
+        });
+    }
+
     pub fn pause_after(&self, on: bool) {
         self.change(|s| s.pause_after = on);
     }
@@ -255,12 +274,7 @@ impl Player {
     pub fn repeat(&self, lines: Option<(usize, usize)>) {
         self.change(|s| {
             s.again = lines;
-            // What is ready may be the wrong next one, the one that is heard isn't.
-            if let Some((line, ..)) = s.now {
-                s.chunks.truncate(s.chunks.front().is_some_and(|c| c.line == line) as usize);
-                (s.next, s.turn) = (after(s.again, line + !s.chunks.is_empty() as usize), s.turn + 1);
-                s.skip = 0.0;
-            }
+            s.rest_anew();
         });
     }
 
@@ -332,17 +346,20 @@ fn work(shared: &Shared, say: &Say) {
         }
         let (turn, at, line, pace, device, skip) = (s.turn, s.next, s.lines[s.next].clone(), s.pace, s.device, s.skip);
         let voice = s.voice(&line.lang);
+        let parts = if line.cut.is_some() || s.cast.characters.is_empty() { Vec::new() } else { s.cast.parts(&s.lines, at) };
         // Its pause belongs before it, but goes by the sentence before.
         let before = s.chunks.back().map(|c| c.line).or(s.now.as_ref().map(|n| n.0).filter(|&n| n != at)).map(|b| s.lines[b].clone());
         drop(s);
 
         let spoken = line.spoken();
-        let key = (voice.to_owned(), spoken.clone());
+        let voices = parts.iter().map(|p| p.1.as_deref().unwrap_or(voice)).collect::<Vec<_>>().join(" ");
+        let key = (if parts.is_empty() { voice.to_owned() } else { voices }, spoken.clone());
         let clip = match heard.iter().find(|h| h.0 == key) {
             // The narrator reads by itself, as it was recorded.
             _ if line.cut.is_some() => tape.play(line.cut.as_ref().expect("just looked")).map(|(samples, rate)| Arc::new(Clip { samples, rate, words: Vec::new() })).map_err(Trouble::Stop),
             Some(h) => Ok(h.1.clone()),
-            None => get(say, &line, &spoken, voice, &|| shared.lock().turn != turn),
+            None if parts.is_empty() => get(say, &line.text, &line.lang, voice, &|| shared.lock().turn != turn).map(Arc::new),
+            None => in_parts(say, &line, &parts, voice, &pace, &|| shared.lock().turn != turn).map(Arc::new),
         };
         let mut chunk = None;
         if let Ok(clip) = &clip {
@@ -404,20 +421,45 @@ fn work(shared: &Shared, say: &Say) {
     }
 }
 
+/// A sentence with more than one voice in it, or another than the reading one.
+fn in_parts(say: &Say, line: &Line, parts: &[(Range<usize>, Option<String>)], voice: &str, pace: &Pace, stale: &dyn Fn() -> bool) -> Result<Clip, Trouble> {
+    let mut whole: Option<(Clip, &str)> = None;
+    for (at, own) in parts {
+        let text = &line.text[at.clone()];
+        let own = own.as_deref().filter(|v| find(v).is_some());
+        // Whose voice doesn't answer is read as the rest is.
+        let mut clip = own.and_then(|v| get(say, text, &line.lang, v, stale).ok()).map_or_else(|| get(say, text, &line.lang, voice, stale), Ok)?;
+        clip.words.iter_mut().for_each(|w| w.1 = w.1.start + at.start..w.1.end + at.start);
+        whole = Some((match whole {
+            None => clip,
+            Some((mut all, before)) => {
+                // As between two sentences.
+                all.samples.resize(all.samples.len() + (pace.after(before, false) * pace.rate * all.rate as f32) as usize, 0.0);
+                let from = all.seconds();
+                all.samples.extend(if clip.rate == all.rate { clip.samples } else { sound::resample(&clip.samples, clip.rate, all.rate) });
+                all.words.extend(clip.words.into_iter().map(|(t, w)| (t + from, w)));
+                all
+            }
+        }, text));
+    }
+    whole.map(|w| w.0).ok_or(Trouble::Skip)
+}
+
 /// Asks the voice, three times if it must, unless it is no longer wanted.
-fn get(say: &Say, line: &Line, spoken: &str, voice: &str, stale: &dyn Fn() -> bool) -> Result<Arc<Clip>, Trouble> {
+fn get(say: &Say, text: &str, lang: &str, voice: &str, stale: &dyn Fn() -> bool) -> Result<Clip, Trouble> {
     let mut last = Trouble::Skip;
+    let spoken = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for attempt in 1..=3 {
-        match super::spoken::say(say, spoken, &line.lang, voice) {
+        match super::spoken::say(say, &spoken, lang, voice) {
             Ok(said) => {
                 let (samples, rate) = sound::decode(said.sound).map_err(|_| Trouble::Skip)?;
                 let part = sound::speech(&samples, rate);
                 let lead = part.start as f32 / rate as f32;
                 // Some voices count from the first word, not from the beginning.
                 let late = (lead - said.words.first().map_or(lead, |w| w.at)).max(0.0);
-                let places = words_in(&line.text, &said.words);
+                let places = words_in(text, &said.words);
                 let words = said.words.iter().zip(places).filter_map(|(w, p)| Some(((w.at + late - lead).max(0.0), p?))).collect();
-                return Ok(Arc::new(Clip { samples: samples[part].to_vec(), rate, words }));
+                return Ok(Clip { samples: samples[part].to_vec(), rate, words });
             }
             Err(Trouble::Offline(e)) => last = Trouble::Offline(e),
             Err(e) => return Err(e),

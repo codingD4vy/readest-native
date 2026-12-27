@@ -37,6 +37,10 @@ pub enum View {
     Voice,
     Timer,
     Chapters,
+    /// The characters of the book, one of them, and the voices for that one.
+    Roles,
+    Role,
+    RoleVoice,
 }
 
 /// What is dragged in the player, and how far along it is.
@@ -256,6 +260,8 @@ impl Readest {
             say = speech::kept::kept(say, root, &r.book.hash, (s.tts_cache_megabytes as u64) << 20);
         }
         let say = self.as_said(crate::device::with_own_voices(say));
+        self.tell_cast();
+        let s = &self.settings;
         self.aloud(Aloud::Start(Box::new(Voicing {
             say,
             device: player::device(),
@@ -517,9 +523,11 @@ impl Readest {
     pub fn render_listen(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let Some(heard) = self.listens().cloned() else { return self.shade(cx).into_any_element() };
-        let title = match view { View::Main => "", View::Speed => "Speed", View::Voice => "Select Voice", View::Timer => "Set Timeout", View::Chapters => "Offline Audio" };
-        let back = glyph("MdArrowBackIosNew", 19., 6., "Go Back", &t).on_click(cx.listener(|this, _, _, cx| {
-            this.dialog = Some(Dialog::Listen(View::Main));
+        let title = match view { View::Main => "", View::Speed => "Speed", View::Voice => "Select Voice", View::Timer => "Set Timeout", View::Chapters => "Offline Audio", View::Roles => "Multi-role Narration", View::RoleVoice => "Select Voice", View::Role => "" };
+        let name = SharedString::from(if view == View::Role { self.role_name() } else { title.into() });
+        let title = || if view == View::Role { ui::said(name.clone()).into_any_element() } else { name.clone().into_any_element() };
+        let back = glyph("MdArrowBackIosNew", 19., 6., "Go Back", &t).on_click(cx.listener(move |this, _, _, cx| {
+            this.listen_back(view);
             cx.notify();
         }));
         // The words that are read take more of the window.
@@ -527,10 +535,11 @@ impl Readest {
         let head = (view != View::Main).then(|| {
             // Only a sheet that has the whole window has an arrow.
             if self.slim && self.sheet.rest(part) != 0. {
-                return self.trail_to("Read Aloud", title, cx, |this| this.dialog = Some(Dialog::Listen(View::Main)));
+                let from = match view { View::Roles => "Select Voice", View::Role => "Multi-role Narration", _ => "Read Aloud" };
+                return self.trail_to(from, name.clone(), cx, move |this| this.listen_back(view));
             }
             div().relative().flex_none().h(px(44.)).px_1().flex().items_center()
-                .child(div().absolute().inset_0().flex().items_center().justify_center().font_weight(FontWeight::BOLD).child(title))
+                .child(div().absolute().inset_0().flex().items_center().justify_center().font_weight(FontWeight::BOLD).child(title()))
                 .child(back)
         });
         let body = match view {
@@ -538,6 +547,10 @@ impl Readest {
             View::Speed => div().pt_2().pb_4().child(self.speeds(cx)).into_any_element(),
             View::Voice => ui::scrolls(div().flex_1(), div().id("voices").pb_4().px(px(2.)).child(self.listen_voices(&heard, window, cx))).into_any_element(),
             View::Chapters => self.listen_chapters(&heard, window, cx).into_any_element(),
+            View::Roles | View::Role | View::RoleVoice => {
+                let page = match view { View::Roles => self.roles_page(cx), View::Role => self.role_page(cx), _ => self.role_voices(window, cx) };
+                ui::scrolls(div().flex_1(), div().id(("roles", view as usize)).pb_4().px(px(2.)).child(page)).into_any_element()
+            }
             View::Timer => ui::scrolls(div().flex_1(), div().id("times").pb_4().children(TIMES.map(|(timer, name)| {
                 div().id(name).role(Role::Button).aria_label(name).w_full().px_2().py_2().flex().items_center().gap_2().rounded_lg().cursor_pointer().text_sm()
                     .child(div().size_6().flex().items_center().justify_center().when(timer == heard.timer, |el| el.child(icon("MdCheck", 16., t.text))))
@@ -561,7 +574,7 @@ impl Readest {
                 part,
                 self.shade(cx),
                 ui::dialog_box(420., &t)
-                    .map(|el| if matches!(view, View::Voice | View::Chapters) { el.h(high) } else { el.max_h(high) })
+                    .map(|el| if matches!(view, View::Voice | View::Chapters | View::Roles | View::Role | View::RoleVoice) { el.h(high) } else { el.max_h(high) })
                     .children(head)
                     .child(div().flex_1().min_h_0().px_4().flex().flex_col().child(body))
                     .when(view == View::Main, |el| el.child(div().absolute().top_1().right_3().child(close))),
@@ -581,7 +594,8 @@ impl Readest {
         let chapter = r.page.clone().map(|p| r.chapter(p.contents)).unwrap_or_default();
         let (lines, line) = (heard.lines.clone(), heard.line);
         let (rows, looked) = (lines.len(), l.looked_at());
-        let sheet = gpui::list(l.sheet.clone(), move |i, _, _| {
+        let told = heard.told.clone();
+        let sheet = gpui::list(l.sheet.clone(), cx.processor(move |this, i: usize, _, cx| {
             if i == 0 || i > rows {
                 return div().h(px(SHEET / 2.)).into_any_element();
             }
@@ -589,9 +603,10 @@ impl Readest {
             div().w_full().child(
                 div().w_full().rounded(px(12.)).px(px(56.)).py(px(9.)).text_center().text_size(px(14.)).line_height(px(19.25))
                     .map(|el| if i == line { el.font_weight(FontWeight::SEMIBOLD).text_color(t.text).when(!t.eink, |el| el.bg(t.base200)) } else { el.text_color(t.faint(if looked == Some(i) { 0.7 } else { 0.4 })) })
-                    .child(SharedString::from(lines[i].clone())),
+                    .children(told.get(&i).map(|told| this.tellers(told, i, cx)))
+                    .child(ui::said(lines[i].clone())),
             ).into_any_element()
-        });
+        }));
         let mist = |angle: f32| {
             let clear = t.base100.opacity(0.);
             div().absolute().left_0().right_0().h(px(SHEET * 0.16)).bg(linear_gradient(angle, linear_color_stop(clear, 0.), linear_color_stop(t.base100, 1.)))
@@ -729,7 +744,7 @@ impl Readest {
                 }));
             div().child(ui::heading("Narration", &self.theme).mt_0()).child(ui::card([row.into_any_element()], &self.theme))
         });
-        div().flex().flex_col().gap_4().children(own).child(engine).child(self.voice_list(&heard.lang, Some(heard.voice), window, cx, move |this, v, cx| {
+        div().flex().flex_col().gap_4().children(own).children((!narrates).then(|| self.roles_row(cx))).child(engine).child(self.voice_list(&heard.lang, Some(heard.voice), window, cx, move |this, v, cx| {
             let Some(lang) = this.listens().map(|h| h.lang.clone()) else { return };
             let base = lang.split('-').next().unwrap_or(&lang).to_owned();
             this.set(|s| drop(s.tts_preferred_voices.insert(base, v.id.to_owned())));
