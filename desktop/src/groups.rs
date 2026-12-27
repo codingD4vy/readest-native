@@ -73,7 +73,7 @@ pub fn names(field: &Entity<Field>, save: Stateful<Div>) -> Div {
 /// What there is to pick, two and two.
 pub fn cells(all: impl IntoIterator<Item = AnyElement>) -> Div {
     let mut all = all.into_iter().peekable();
-    div().mt_4().when(all.peek().is_some(), |el| el.mb(px(-8.))).flex().flex_wrap().mx(px(-4.)).children(all.map(|el| div().w(relative(0.5)).px_1().pb_2().child(el)))
+    div().when(all.peek().is_some(), |el| el.mb(px(-8.))).flex().flex_wrap().mx(px(-4.)).children(all.map(|el| div().w(relative(0.5)).px_1().pb_2().child(el)))
 }
 
 pub fn cell(id: impl Into<SharedString>, name: &'static str, label: impl Into<SharedString>, mark: Option<&'static str>, t: &Theme) -> Stateful<Div> {
@@ -86,21 +86,23 @@ pub fn cell(id: impl Into<SharedString>, name: &'static str, label: impl Into<Sh
 
 impl Readest {
     /// A box in the middle of the window with only its title over it. Esc or a press beside it closes it.
-    pub fn plain_box(&self, title: &'static str, body: Div, sure: Stateful<Div>, cx: &mut Context<Self>) -> AnyElement {
+    /// The `list` in it scrolls, between what is above it and the buttons.
+    pub fn plain_box(&self, title: &'static str, body: Div, list: Vec<AnyElement>, sure: Stateful<Div>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let wide = (f32::from(self.room.width) * if self.slim { 0.95 } else { 0.7 }).clamp(256., 440.);
         let high = px(self.tall * 0.85);
-        let foot = div().mt_6().p_2().flex().justify_end().gap_8()
+        let foot = div().flex_none().mt_6().p_2().flex().justify_end().gap_8()
             .child(div().id("Cancel").role(Role::Button).aria_label("Cancel").cursor_pointer().child("Cancel").on_click(cx.listener(|this, _, window, cx| {
                 this.close_dialog(window, cx);
                 cx.notify();
             })))
             .child(sure);
-        let inside = div().id(title).max_h(high).p_6().text_size(px(16.)).line_height(px(24.))
-            .child(div().text_center().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child(title))
-            .child(body).child(foot);
+        let inside = div().max_h(high).p_6().flex().flex_col().text_size(px(16.)).line_height(px(24.))
+            .child(div().flex_none().text_center().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child(title))
+            .child(body.flex_none())
+            .when(!list.is_empty(), |el| el.child(ui::scrolls(div().mt_4(), div().id(title).child(cells(list))))).child(foot);
         self.shade(cx).flex().items_center().justify_center()
-            .child(ui::springs(crate::motion::DIALOG, ui::dialog_box(wide, &t).max_h(high).when(!t.eink, |el| el.shadow_xl()).child(ui::scrolls(div().max_h(high), inside))))
+            .child(ui::springs(crate::motion::DIALOG, ui::dialog_box(wide, &t).max_h(high).when(!t.eink, |el| el.shadow_xl()).child(inside)))
             .into_any_element()
     }
 
@@ -167,7 +169,8 @@ impl Readest {
             name = format!("{}/{name}", g.path);
         }
         if !g.all.contains(&name) {
-            g.all.push(name.clone());
+            // First, where it is seen at once.
+            g.all.insert(0, name.clone());
         }
         if !parent(&name).is_empty() {
             g.path = parent(&name).into();
@@ -263,7 +266,7 @@ impl Readest {
             Some(group) => el.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.put_in_group(Some(group.clone()), window, cx))),
             None => el.opacity(0.5),
         });
-        self.plain_box("Group Books", div().child(can).children(naming).children(way).child(cells(shown)), sure, cx)
+        self.plain_box("Group Books", div().child(can).children(naming).children(way), shown, sure, cx)
     }
 }
 

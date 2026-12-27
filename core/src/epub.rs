@@ -2,9 +2,10 @@
 
 use crate::{Result, formats};
 use percent_encoding::percent_decode_str;
+use regex::Regex;
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, fs::File, io::{BufReader, Read}, path::Path, sync::Mutex};
+use std::{collections::HashMap, fs::File, io::{BufReader, Read}, path::Path, sync::{LazyLock, Mutex}};
 use zip::ZipArchive;
 
 /// No file in a book unpacks to more than this (a zip bomb would).
@@ -502,6 +503,9 @@ fn find<'a, 'i>(n: Node<'a, 'i>, name: &'static str) -> Option<Node<'a, 'i>> {
 fn xml<T>(bytes: &[u8], f: impl FnOnce(&Document) -> T) -> Result<T> {
     // ponytail: &nbsp; is the one HTML entity seen in package and nav files; the parser knows XML's five.
     let text = decode(bytes).replace("&nbsp;", "\u{a0}");
+    // Comments go: `--` is not allowed inside one, and KindleUnpack copies the title into one of the package's.
+    static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)(<!\[CDATA\[.*?\]\]>)|<!--.*?-->").unwrap());
+    let text = COMMENT.replace_all(&text, "$1");
     let options = ParsingOptions { allow_dtd: true, ..Default::default() };
     let d = Document::parse_with_options(text.trim_start(), options).map_err(|e| format!("Bad XML: {e}"))?;
     Ok(f(&d))
@@ -553,4 +557,10 @@ fn read(zip: &mut ZipArchive<BufReader<File>>, path: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     entry.take(MAX_FILE).read_to_end(&mut bytes).map_err(|e| format!("{path}: {e}"))?;
     Ok(bytes)
+}
+
+#[test]
+fn a_comment_may_have_dashes_in_it() {
+    let text = xml(b"<a><!-- War -- and Peace --><b>x</b><c><![CDATA[<!-- y -->]]></c></a>", |d| texts(d.root())).unwrap();
+    assert_eq!(text, "x<!-- y -->");
 }

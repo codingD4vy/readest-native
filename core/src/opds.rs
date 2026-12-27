@@ -38,12 +38,13 @@ impl Catalog {
 }
 
 /// Name, address, what it says of itself, and its picture, of those that Readest knows.
-pub const POPULAR: [(&str, &str, &str, &str); 5] = [
+pub const POPULAR: [(&str, &str, &str, &str); 6] = [
     ("Project Gutenberg", "https://m.gutenberg.org/ebooks.opds/", "World's largest collection of free ebooks", "🏛️"),
     ("Standard Ebooks", "https://standardebooks.org/feeds/opds", "Free and liberated ebooks, carefully produced for the true book lover", "📚"),
     ("ManyBooks", "https://manybooks.net/opds/index.php", "Over 50,000 free ebooks", "📖"),
     ("Unglue.it", "https://unglue.it/api/opds/", "Free ebooks from authors who have \"unglued\" their books", "🔓"),
     ("Fireside Folio", "https://firesidefolio.com/opds/catalog", "Free public-domain books, comics, magazines and puzzles", "🔥"),
+    ("RedLectern", "https://redlectern.com/opds", "Free classic books in 22 languages", "🏮"),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]

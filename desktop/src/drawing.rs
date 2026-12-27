@@ -500,7 +500,25 @@ impl Readest {
                     _ => el.bottom(relative(1.)).mb_2().left(px((bar.0 - WIDE) / 2.)),
                 })
                 .when(!colors.is_empty(), |el| el.child(div().flex().children(colors)))
-                .child(self.width_slider(at, cx))
+                .child(if marker {
+                    // One whose end is reached stays there to be pressed.
+                    let step = |name: &'static str, label: &'static str, by: f64, cx: &mut Context<Self>| {
+                        let to = ((width + by) * 2000.).round() / 2000.;
+                        let can = to >= f64::from(widths.0) - 1e-6 && to <= f64::from(widths.1) + 1e-6;
+                        ui::mute_button(name, 16., label.into(), &t).size(px(44.)).flex_none().rounded_full().when(!can, |el| el.opacity(0.4)).on_click(cx.listener(move |this, _, _, cx| {
+                            if can {
+                                this.set(|s| s.handwriting_marker_width = to);
+                                cx.notify();
+                            }
+                        }))
+                    };
+                    div().flex().items_center().justify_between().mx(px(-8.))
+                        .child(step("FiMinus", "Decrease", -0.0005, cx))
+                        .child(self.width_slider(at, 84., cx))
+                        .child(step("FiPlus", "Increase", 0.0005, cx))
+                } else {
+                    div().child(self.width_slider(at, 160., cx))
+                })
         });
         Some(
             floats(&t).absolute().left(px(left)).top(px(top)).w(px(bar.0)).h(px(bar.1)).rounded(px(24.)).p(px(3.)).flex().items_center().gap(px(2.))
@@ -621,7 +639,7 @@ impl Readest {
         Some(div().absolute().inset_0().occlude().on_any_mouse_down(close).child(paper).into_any_element())
     }
 
-    fn width_slider(&self, at: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn width_slider(&self, at: f32, wide: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let this = cx.entity().downgrade();
         let line = canvas(|_, _, _| (), move |b, _, window, cx| {
@@ -662,7 +680,7 @@ impl Readest {
                 }
             });
         });
-        div().id("pen-size").role(gpui::Role::Slider).aria_label("Pen Size").relative().w(px(160.)).h_4().cursor_pointer().child(line.size_full()).child(crate::ui::finger())
+        div().id("pen-size").role(gpui::Role::Slider).aria_label("Pen Size").relative().w(px(wide)).h_4().cursor_pointer().child(line.size_full()).child(crate::ui::finger())
     }
 }
 

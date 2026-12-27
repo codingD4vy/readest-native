@@ -80,6 +80,8 @@ pub enum Ask {
     Section(isize),
     /// A contents entry.
     Contents(usize),
+    /// The reader looks at another window: how long the page takes them is not known.
+    LooksAway,
     /// Small pictures of these pages, from 0, which are kept in this folder. Those asked for before are no longer wanted.
     Thumbs(PathBuf, Vec<usize>),
     Go(Spot),
@@ -729,6 +731,10 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.go_to_place(to, None)?;
                 self.moved()
             }
+            Ask::LooksAway => {
+                self.look_away();
+                return Ok(());
+            }
             Ask::Thumbs(folder, pages) => {
                 self.thumbs = (folder, pages.into());
                 return Ok(());
@@ -1292,8 +1298,10 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     fn halved(&self, page: usize) -> bool {
         self.splits() && {
-            let whole = self.crop_of_page(page);
-            whole.width > whole.height
+            // A tall page of which only something wide is left once it is trimmed stays whole.
+            let Doc::Pdf { pdf, .. } = &self.doc else { return false };
+            let (page_wide, whole) = (pdf.size(page), self.crop_of_page(page));
+            page_wide.0 > page_wide.1 && whole.width > whole.height
         }
     }
 

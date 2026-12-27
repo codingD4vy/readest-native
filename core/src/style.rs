@@ -61,7 +61,10 @@ impl Geometry {
             return Self { scrolled: true, note: false, columns: 1, left: 0.0, tile: width, text_left, text_width, text_top: 0.0, text_height, beside };
         }
         let wide = (width / s.max_inline_size.max(100.0)).ceil().max(1.0) as usize;
-        let columns = wide.min(s.max_column_count.max(1));
+        // On a computer there are two only once each gets two thirds of the most: a window goes through every width.
+        let one = !crate::phone() && width > s.max_inline_size && width < s.max_inline_size * 4.0 / 3.0;
+        let most_columns = if one { 1 } else { s.max_column_count.max(1) };
+        let columns = wide.min(most_columns);
         let n = columns as f32;
         let own_gap = Some(s.column_gap_px).filter(|g| *g > 0.0 && columns > 1);
         let quarter = |margin: f32| margin / 4.0 + gap * width / 4.0;
@@ -69,7 +72,7 @@ impl Geometry {
         // gap of its own, the text's outer edges stay where they are (foliate-js's getColumnGapHostTracks).
         let outer = |margin: f32| own_gap.map_or((n - 1.0) * quarter(margin), |own| (2.0 * quarter(margin) - own / 2.0).max(0.0));
         let more = own_gap.map_or(0.0, |own| own - quarter(left) - quarter(right));
-        let most = s.max_inline_size * s.max_column_count as f32 - gap * width + more;
+        let most = s.max_inline_size * if one { 1.0 } else { s.max_column_count as f32 } - gap * width + more;
         let middle = (width - left - right - outer(left) - outer(right)).min(most).max(50.0);
         let all = left + middle + right;
         let spare = ((width - all - outer(left) - outer(right)) / 2.0).max(0.0);
@@ -560,6 +563,9 @@ pub mod tests {
         assert!((g.left + g.text_left - 37.8).abs() < 1.0, "{g:?}");
         assert!((g.text_width - 533.2).abs() < 1.0, "{g:?}");
         assert_eq!(Geometry::new(&style(700.0, false)).columns, 1);
+        // Two columns wait until each has two thirds of the most.
+        let (one, two) = (Geometry::new(&style(950.0, false)), Geometry::new(&style(970.0, false)));
+        assert!(one.columns == 1 && two.columns == 2 && one.text_width <= 720.0, "{one:?}");
     }
 
     #[test]

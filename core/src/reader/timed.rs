@@ -86,6 +86,11 @@ impl<P: Clone> Reader<'_, P> {
         self.was_read(read);
     }
 
+    /// The page goes on being read, but not how fast.
+    pub(super) fn look_away(&mut self) {
+        (self.timed.stand, self.timed.screen) = (None, None);
+    }
+
     /// If one page came after the other, that one was read: so many words in so long.
     fn time_page(&mut self) -> Result<()> {
         let Doc::Epub(book) = &self.doc else { return Ok(()) };

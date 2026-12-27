@@ -1,6 +1,6 @@
 //! Tags of the books that are picked: Readest's TaggingModal. Nothing changes before Confirm, and only on these books.
 
-use crate::{Readest, dialogs::Dialog, field::{Field, Typed}, groups::{act, acts, cell, cells, names}, ui};
+use crate::{Readest, dialogs::Dialog, field::{Field, Typed}, groups::{act, acts, cell, names}, ui};
 use gpui::{AnyElement, Context, Entity, Focusable, Subscription, Window, div, prelude::*, px};
 use readest_core::{library::{Book, lock, now}, sync::Do};
 
@@ -137,6 +137,6 @@ impl Readest {
         let sure = div().id("Confirm").role(gpui::Role::Button).aria_label("Confirm").text_color(blue).child("Confirm")
             .map(|el| if changed { el.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.put_tags(window, cx))) } else { el.opacity(0.5) });
         let none = (g.tags.is_empty() && !g.naming).then(|| div().mt_4().text_center().text_size(px(14.)).line_height(px(20.)).text_color(t.quiet).child("No tags yet"));
-        self.plain_box("Tag Books", div().child(can).children(naming).children(none).child(cells(shown)), sure, cx)
+        self.plain_box("Tag Books", div().child(can).children(naming).children(none), shown, sure, cx)
     }
 }

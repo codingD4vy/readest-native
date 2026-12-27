@@ -16,7 +16,7 @@ pub const PEN_COLORS: [&str; 5] = ["#1a1a1a", "#1f6feb", "#c2410c", "#15803d", "
 pub const MARKER_COLORS: [&str; 5] = ["#facc15", "#4ade80", "#f472b6", "#60a5fa", "#fb923c"];
 /// The finest and the broadest there are, as a part of the page's width.
 pub const PEN_WIDTHS: (f32, f32) = (0.0005, 0.016);
-pub const MARKER_WIDTHS: (f32, f32) = (0.02, 0.045);
+pub const MARKER_WIDTHS: (f32, f32) = (0.005, 0.045);
 /// A pen is no broader on a page wider than this: the text isn't larger there either.
 const WIDEST: f64 = 600.0;
 /// How much of the text under a marker is covered.

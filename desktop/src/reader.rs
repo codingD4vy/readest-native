@@ -2097,13 +2097,14 @@ impl Readest {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .rounded(px(12.))
+                    .rounded_full()
+                    .pr_2()
                     .bg(t.base200)
                     .font_weight(FontWeight::SEMIBOLD)
                     .raised(&t, Styled::shadow_lg)
                     .glassy(Kind::Bar, &t)
-                    .child(div().id("way back").px_3().max_w(px(420.)).truncate().cursor_pointer().child(label).on_click(go))
-                    .child(div().id("wave").px_2().cursor_pointer().child(icon("MdClose", 18., t.text)).on_click(close)),
+                    .child(div().id("way back").pl_5().pr_3().h_full().flex().items_center().max_w(px(420.)).truncate().cursor_pointer().child(label).on_click(go))
+                    .child(ui::mute_button("MdClose", 18., "Close".into(), &t).ml(px(6.)).size_8().flex_none().rounded_full().hover(move |s| s.bg(t.base300)).on_click(close)),
             ),
         )
     }

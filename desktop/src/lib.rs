@@ -307,6 +307,13 @@ impl Readest {
                 this.sync.ask(this.reader.as_ref().map_or(Do::Library, |r| Do::Book(r.book.hash.clone())));
             }
             this.links_active(active, cx);
+            // The focus may only go from one part of a window to another.
+            if !active && this.reader.is_some() {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                    let _ = this.update_in(cx, |this, window, _| if let Some(r) = this.reader.as_ref().filter(|_| !window.is_window_active()) { r.ask(readest_core::reader::Ask::LooksAway) });
+                }).detach();
+            }
         })
         .detach();
         let mut shelf = shelf::Shelf::new(window, cx);
