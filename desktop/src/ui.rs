@@ -456,13 +456,12 @@ pub fn rule(t: &Theme) -> Div {
 
 /// A line of a menu, with an icon or a check mark (or room for one), 40 high; 44 in a narrow window.
 pub fn item(label: impl Into<SharedString>, name: &'static str, t: &Theme) -> Stateful<Div> {
-    let warm = t.material.filter(|_| name == "MdCheck");
     let picture = match name {
         "" => Check(false, t.text).into_any_element(),
-        "MdCheck" => Check(true, warm.map_or(t.text, |m| m.on_warm)).into_any_element(),
+        "MdCheck" => Check(true, t.text).into_any_element(),
         _ => icon(name, big(16.), t.text).into_any_element(),
     };
-    item_over(label, Some(picture), warm.map_or(t.on_glass(Kind::Menu).base300, |m| m.warm), t).when_some(warm, |el, m| el.bg(m.warm).text_color(m.on_warm))
+    item_with(label, Some(picture), t)
 }
 
 /// Apple's slider, whose knob turns to glass while it is held.
@@ -632,11 +631,7 @@ impl RenderOnce for AtTimes {
 }
 
 pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>, t: &Theme) -> Stateful<Div> {
-    item_over(label, icon, t.on_glass(Kind::Menu).base300, t)
-}
-
-fn item_over(label: impl Into<SharedString>, icon: Option<impl IntoElement>, hover: Hsla, t: &Theme) -> Stateful<Div> {
-    let label = label.into();
+    let (label, hover) = (label.into(), t.on_glass(Kind::Menu).base300);
     let hidden = crate::mods::hides(&label);
     div()
         .id(label.clone())
@@ -996,10 +991,11 @@ pub fn drop_by(gap: f32, anchor: Anchor, menu: impl IntoElement) -> impl IntoEle
 /// And this far to the right, if there is room.
 #[track_caller]
 pub fn drop_from(gap: f32, anchor: Anchor, aside: f32, menu: impl IntoElement) -> impl IntoElement {
+    let (at, gap) = if crate::glass::covers() { (div().absolute().top(px(-4.)), 0.) } else { (div().absolute().bottom_0(), gap) };
     let at = match anchor {
-        Anchor::TopRight => div().absolute().right_0().bottom_0(),
-        Anchor::TopCenter => div().absolute().left_1_2().bottom_0(),
-        _ => div().absolute().left_0().bottom_0(),
+        Anchor::TopRight => at.right_0(),
+        Anchor::TopCenter => at.left_1_2(),
+        _ => at.left_0(),
     };
     let margin = if slim() { 16. } else { 8. };
     at.child(deferred(anchored().anchor(anchor).offset(point(px(aside), px(0.))).snap_to_window_with_margin(px(margin)).child(div().pt(px(gap)).child(springs(motion::MENU, menu)))).with_priority(2))
@@ -1298,6 +1294,14 @@ impl Readest {
             this.menu = None;
             does(this, window, cx);
         })
+    }
+
+    /// The same for one of several, of which one is chosen: Material fills that one.
+    pub fn choose(
+        &self, label: impl Into<SharedString>, on: bool, cx: &mut Context<Self>,
+        does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        self.pick(label, check(on), cx, does).when_some(self.theme.material.filter(|_| on), |el, m| el.bg(m.picked).text_color(m.on_picked))
     }
 
     /// One that leaves it open: what it does is seen, and may be undone at once.

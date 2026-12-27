@@ -20,7 +20,8 @@ pub struct Mods {
     /// Not both.
     pub material: bool,
     pub material_from: Source,
-    /// How lively the colors are that are made of it.
+    /// How lively the colors are that are made of it. It was another name until Android's own became what it is at first.
+    #[serde(rename = "materialColors")]
     pub material_style: Style,
     /// The library as Material's expressive apps have it.
     pub material_library: bool,
@@ -80,6 +81,9 @@ pub enum Source {
     /// The accent of the theme color.
     Theme,
 }
+
+/// How everything looks. Only one at a time.
+const LOOKS: [&str; 3] = ["Readest", "Material 3 Expressive", "Liquid Glass"];
 
 /// Android's own ways to make colors of one.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -174,7 +178,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Vibrant, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true }
+        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true }
     }
 }
 
@@ -304,91 +308,130 @@ impl Readest {
             .child(ui::card(rows, &self.theme))
     }
 
-    pub fn mods_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// What there is, by what one is after: how it looks, how it reads, and what one doesn't need.
+    pub fn mods_tab(&self, cx: &mut Context<Self>) -> Div {
         let (t, m) = (&self.theme, mods());
         let percent = (m.interface_size * 100.).round();
         // In steps, as a slider would go away from under the pointer as everything grows.
         let size = self.stepped("Interface Size", div().min_w(px(44.)).mr_3().flex().flex_row_reverse().child("%"), percent, 5., (70., 160.), cx, |this, to, cx| this.change_mods(|m| m.interface_size = to / 100., cx));
-        // From half as fast to twice, what is usual in the middle.
-        let speed = self.slider("Animation Speed", (m.animation_speed.log2() + 1.) / 2., 0.05, cx, |_, to| {
-            let speed = (2f32.powf(to * 2. - 1.) * 100.).round() / 100.;
-            let mut new = mods();
-            new.animation_speed = speed;
-            MODS.set(Some(new));
-        });
-        let kept = self.kept(format!("{:.2}×", m.animation_speed), speed, cx);
-        let mut moves = vec![self.mod_switch("Animations Redux", "Springy menus, dialogs and panels, and books that move", m.animations, cx, |m, on| m.animations = on)];
-        if m.animations {
-            moves.push(ui::row("Animation Speed", kept));
-            moves.push(self.mod_switch("Extended Animations", "All goes over into its new look when you change a theme, a size or a mod. It asks more of the device", m.more_animations, cx, |m, on| m.more_animations = on));
-        }
-        let mut glass = vec![self.mod_switch("Liquid Glass", if crate::glass::DRAWN { "Bends and blurs what is behind it" } else { "Lets through what is behind it; it doesn't bend that on this system yet" }, m.liquid_glass, cx, |m, on| (m.liquid_glass, m.material) = (on, m.material && !on))];
-        if m.liquid_glass {
-            glass.push(self.mod_switch("Glass Bars", "They float over the page", m.glass_bars, cx, |m, on| m.glass_bars = on));
-            glass.push(self.mod_switch("Glass Menus and Dialogs", "", m.glass_menus, cx, |m, on| m.glass_menus = on));
-            glass.push(self.mod_switch("Glass Buttons", "They are round. Switches and sliders turn to glass while you move them", m.glass_buttons, cx, |m, on| m.glass_buttons = on));
-            glass.push(self.mod_switch("Glass Library", "Search and buttons float over your books in groups. On a phone the search field is at the bottom", m.glass_library, cx, |m, on| m.glass_library = on));
-            glass.push(self.mod_switch("Rounded Icons", "Ionicons, which look like Apple's. Apple allows its own only on its systems", m.look_icons, cx, |m, on| m.look_icons = on));
-            glass.push(self.mod_slider("Glass Tint", m.glass_tint, 60., "%", cx, |m, to| m.glass_tint = to));
-            glass.push(self.mod_slider("Glass Blur", m.glass_blur, 18., " px", cx, |m, to| m.glass_blur = to));
-        }
-        let mut material = vec![self.mod_switch("Material 3 Expressive", "Google's colors, shapes and springs. It turns on Animations Redux, which moves it", m.material, cx, |m, on| (m.material, m.liquid_glass, m.animations) = (on, m.liquid_glass && !on, m.animations || on))];
+        let now = if m.material { LOOKS[1] } else if m.liquid_glass { LOOKS[2] } else { LOOKS[0] };
+        let mut looks = vec![ui::row("Look", self.value(true, "Look", now, LOOKS.map(|l| (l.into(), l.into())).to_vec(), cx, |this, name, cx| {
+            this.change_mods(|m| {
+                (m.material, m.liquid_glass) = (name == LOOKS[1], name == LOOKS[2]);
+                // Material's own things move.
+                m.animations |= m.material;
+            }, cx);
+        }))];
         if m.material {
-            let now = SOURCES.iter().find(|s| s.0 == m.material_from).map_or("", |s| s.1);
-            let from = SOURCES.map(|s| (s.1.into(), s.1.into())).to_vec();
-            material.push(ui::row("Colors From", self.value(true, "Colors From", now, from, cx, |this, name, cx| {
-                this.change_mods(|m| m.material_from = SOURCES.iter().find(|s| s.1 == name).map_or(Source::System, |s| s.0), cx);
-            })));
-            let style = STYLES.iter().find(|s| s.0 == m.material_style).map_or("", |s| s.1);
-            material.push(ui::row("Color Style", self.value(true, "Color Style", style, STYLES.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
-                this.change_mods(|m| m.material_style = STYLES.iter().find(|s| s.1 == name).map_or(Style::Vibrant, |s| s.0), cx);
-            })));
-            material.push(self.mod_switch("Google's Icons", "Material Symbols, instead of Readest's", m.look_icons, cx, |m, on| m.look_icons = on));
-            material.push(self.mod_switch("Expressive Library", "A large search bar, a button to import over the books, and shelves in rounder shapes", m.material_library, cx, |m, on| m.material_library = on));
+            looks.push(self.leads("Material Options", format!("{}, {}", named(&STYLES, m.material_style), named(&SOURCES, m.material_from)), cx, Sub::Look));
+        } else if m.liquid_glass {
+            looks.push(self.leads("Glass Options", format!("{}% tint, {} px blur", m.glass_tint, m.glass_blur), cx, Sub::Look));
         }
-        let mut aloud = vec![self.mod_switch("Clean Read Aloud", "Reads only the text of the book, and sentences whole from page to page. It counts from the next time you start it", m.clean_aloud, cx, |m, on| m.clean_aloud = on)];
-        if m.clean_aloud {
-            aloud.push(self.mod_switch("Skip Page Numbers and Headers", "And the names of the author and the chapter over each page", m.aloud_furniture, cx, |m, on| m.aloud_furniture = on));
-            aloud.push(self.mod_switch("Skip Small Note Numbers", "The raised ones that lead to notes", m.aloud_marks, cx, |m, on| m.aloud_marks = on));
-            aloud.push(self.mod_switch("Skip Numbers in Brackets", "[12], where it is as large as the text", m.aloud_brackets, cx, |m, on| m.aloud_brackets = on));
-            aloud.push(self.mod_switch("Skip Footnotes", "", m.aloud_notes, cx, |m, on| m.aloud_notes = on));
-        }
-        let style = CONTENTS.iter().find(|s| s.0 == m.contents).map_or("", |s| s.1);
-        let contents = vec![
-            ui::row("Contents Style", self.value(true, "Contents Style", style, CONTENTS.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
-                this.change_mods(|m| m.contents = CONTENTS.iter().find(|s| s.1 == name).map_or(Contents::Readest, |s| s.0), cx);
-            })),
-            self.mod_switch("Indent Lines", "From a chapter down to what is in it", m.contents_guides, cx, |m, on| m.contents_guides = on),
-            self.mod_switch("Lines Between Entries", "", m.contents_borders, cx, |m, on| m.contents_borders = on),
-            ui::row("Contents Text Size", self.stepped("Contents Text Size", div().min_w(px(44.)).mr_3().flex().flex_row_reverse().child("%"), m.contents_size, 5., (70., 160.), cx, |this, to, cx| this.change_mods(|m| m.contents_size = to, cx))),
+        looks.push(self.leads("Motion", if m.animations { "Redux" } else { "Readest" }, cx, Sub::Motion));
+        looks.push(ui::noted("Interface Size", "Book text stays the same", size, t));
+        let reads = [
+            self.leads("Contents", named(&CONTENTS, m.contents), cx, Sub::Contents),
+            self.leads("Read Aloud", if m.clean_aloud { "Only the text" } else { "All there is" }, cx, Sub::Aloud),
+            self.mod_switch("Zoom Toward the Center", "Not toward your fingers or the pointer", m.zoom_center, cx, |m, on| m.zoom_center = on),
         ];
         let off = m.hidden.count_ones();
         let tidy = [
             self.leads("Features", if off == 0 { "All shown".to_owned() } else { format!("{off} hidden") }, cx, Sub::Features),
             self.mod_switch("Hide Empty Sidebar", "For books without contents", m.no_empty_sidebar, cx, |m, on| m.no_empty_sidebar = on),
-            self.mod_switch("Invert Image in View Options", "Moves “Invert Image In Dark Mode” from Settings to the open book's menu, beside “Apply Theme Colors”", m.invert_in_menu, cx, |m, on| m.invert_in_menu = on),
+            self.mod_switch("Invert Image in View Options", "In the open book's menu, not in Settings", m.invert_in_menu, cx, |m, on| m.invert_in_menu = on),
         ];
         div()
-            .child(ui::heading("Interface", t).mt_0())
-            .child(ui::card([ui::noted("Interface Size", "Book text stays the same", size, t)], t))
-            .child(ui::heading("Declutter", t))
-            .child(ui::card(tidy, t))
-            .child(ui::heading("Contents", t))
-            .child(ui::card(contents, t))
-            .child(ui::heading("Pages", t))
-            .child(ui::card([self.mod_switch("Zoom Toward the Center", "With two fingers, or Ctrl and the mouse wheel. Else what is under them stays there", m.zoom_center, cx, |m, on| m.zoom_center = on)], t))
-            .child(ui::heading("Read Aloud", t))
-            .child(ui::card(aloud, t))
-            .child(ui::heading("Material 3 Expressive", t))
-            .child(ui::card(material, t))
-            .child(ui::heading("Glass", t))
-            .child(ui::card(glass, t))
-            .when(m.liquid_glass, |el| el.child(self.notice(window, cx)))
-            .child(ui::heading("Motion", t))
-            .child(ui::card(moves, t))
-            .when(m.animations && cx.reduce_motion(), |el| el.child(div().mt_2().pl_4().text_xs().text_color(t.faint(0.65)).child("Your system asks apps not to animate, so nothing moves.")))
-            .when(m.animations && t.eink && !cx.reduce_motion(), |el| el.child(div().mt_2().pl_4().text_xs().text_color(t.faint(0.65)).child("Nothing moves in E-Ink Mode.")))
+            .child(ui::heading("Look", t).mt_0()).child(ui::card(looks, t))
+            .child(ui::heading("Reading", t)).child(ui::card(reads, t))
+            .child(ui::heading("Declutter", t)).child(ui::card(tidy, t))
     }
+
+    /// A page that the tab leads to.
+    pub fn mods_page(&self, sub: Sub, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (t, m) = (&self.theme, mods());
+        let page = |title: &'static str, cx: &mut Context<Self>| div().child(self.trail("Mods", title, cx).mt(px(-16.)));
+        let says = |text: &'static str| div().mt_2().pl_4().text_xs().text_color(t.faint(0.65)).child(text);
+        match sub {
+            Sub::Look if m.material => {
+                let from = self.value(true, "Colors From", named(&SOURCES, m.material_from), SOURCES.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                    this.change_mods(|m| m.material_from = SOURCES.iter().find(|s| s.1 == name).map_or(Source::System, |s| s.0), cx);
+                });
+                let style = self.value(true, "Color Style", named(&STYLES, m.material_style), STYLES.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                    this.change_mods(|m| m.material_style = STYLES.iter().find(|s| s.1 == name).map_or(Style::Tonal, |s| s.0), cx);
+                });
+                page("Material", cx)
+                    .child(ui::heading("Colors", t).mt_0())
+                    .child(ui::card([ui::row("Colors From", from), ui::noted("Color Style", "Tonal is what Android uses by itself", style, t)], t))
+                    .child(ui::heading("Parts", t))
+                    .child(ui::card([
+                        self.mod_switch("Expressive Library", "Large search bar, import button, round shapes", m.material_library, cx, |m, on| m.material_library = on),
+                        self.mod_switch("Google's Icons", "Material Symbols, instead of Readest's", m.look_icons, cx, |m, on| m.look_icons = on),
+                    ], t))
+            }
+            Sub::Look if m.liquid_glass => page("Glass", cx)
+                .child(ui::heading("Parts", t).mt_0())
+                .child(ui::card([
+                    self.mod_switch("Glass Library", "Search and buttons float over your books", m.glass_library, cx, |m, on| m.glass_library = on),
+                    self.mod_switch("Glass Bars", "They float over the page", m.glass_bars, cx, |m, on| m.glass_bars = on),
+                    self.mod_switch("Glass Menus and Dialogs", "", m.glass_menus, cx, |m, on| m.glass_menus = on),
+                    self.mod_switch("Glass Buttons", "Round, with switches and sliders like Apple's", m.glass_buttons, cx, |m, on| m.glass_buttons = on),
+                    self.mod_switch("Rounded Icons", "Ionicons, which look like Apple's", m.look_icons, cx, |m, on| m.look_icons = on),
+                ], t))
+                .child(ui::heading("The Glass", t))
+                .child(ui::card([
+                    self.mod_slider("Glass Tint", m.glass_tint, 60., "%", cx, |m, to| m.glass_tint = to),
+                    self.mod_slider("Glass Blur", m.glass_blur, 18., " px", cx, |m, to| m.glass_blur = to),
+                ], t))
+                .when(!crate::glass::DRAWN, |el| el.child(says("On this system it lets through what is behind it, and doesn't bend that yet.")))
+                .child(self.notice(window, cx)),
+            Sub::Motion => {
+                // From half as fast to twice, what is usual in the middle.
+                let speed = self.slider("Animation Speed", (m.animation_speed.log2() + 1.) / 2., 0.05, cx, |_, to| {
+                    let speed = (2f32.powf(to * 2. - 1.) * 100.).round() / 100.;
+                    let mut new = mods();
+                    new.animation_speed = speed;
+                    MODS.set(Some(new));
+                });
+                let mut rows = vec![self.mod_switch("Animations Redux", "Springy menus, dialogs, panels and books", m.animations, cx, |m, on| m.animations = on)];
+                if m.animations {
+                    rows.push(ui::row("Animation Speed", self.kept(format!("{:.2}×", m.animation_speed), speed, cx)));
+                    rows.push(self.mod_switch("Extended Animations", "Themes, sizes and mods change smoothly", m.more_animations, cx, |m, on| m.more_animations = on));
+                }
+                page("Motion", cx).child(ui::card(rows, t))
+                    .when(m.animations && cx.reduce_motion(), |el| el.child(says("Your system asks apps not to animate, so nothing moves.")))
+                    .when(m.animations && t.eink && !cx.reduce_motion(), |el| el.child(says("Nothing moves in E-Ink Mode.")))
+            }
+            Sub::Contents => page("Contents", cx).child(ui::card([
+                ui::row("Contents Style", self.value(true, "Contents Style", named(&CONTENTS, m.contents), CONTENTS.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                    this.change_mods(|m| m.contents = CONTENTS.iter().find(|s| s.1 == name).map_or(Contents::Readest, |s| s.0), cx);
+                })),
+                ui::row("Contents Text Size", self.stepped("Contents Text Size", div().min_w(px(44.)).mr_3().flex().flex_row_reverse().child("%"), m.contents_size, 5., (70., 160.), cx, |this, to, cx| this.change_mods(|m| m.contents_size = to, cx))),
+                self.mod_switch("Indent Lines", "From a chapter down to what is in it", m.contents_guides, cx, |m, on| m.contents_guides = on),
+                self.mod_switch("Lines Between Entries", "", m.contents_borders, cx, |m, on| m.contents_borders = on),
+            ], t)),
+            Sub::Aloud => {
+                let clean = self.mod_switch("Clean Read Aloud", "Whole sentences, from page to page", m.clean_aloud, cx, |m, on| m.clean_aloud = on);
+                let page = page("Read Aloud", cx).child(ui::card([clean], t)).child(says("It counts from the next time you start it."));
+                if !m.clean_aloud {
+                    return page;
+                }
+                page.child(ui::heading("Skip", t)).child(ui::card([
+                    self.mod_switch("Page Numbers and Headers", "Author and chapter over each page, too", m.aloud_furniture, cx, |m, on| m.aloud_furniture = on),
+                    self.mod_switch("Small Note Numbers", "The raised ones that lead to notes", m.aloud_marks, cx, |m, on| m.aloud_marks = on),
+                    self.mod_switch("Numbers in Brackets", "[12], where it is as large as the text", m.aloud_brackets, cx, |m, on| m.aloud_brackets = on),
+                    self.mod_switch("Footnotes", "", m.aloud_notes, cx, |m, on| m.aloud_notes = on),
+                ], t))
+            }
+            Sub::Features => self.features_page(cx),
+            // Of a look that isn't on any more.
+            _ => self.mods_tab(cx),
+        }
+    }
+}
+
+/// What one of some choices is called.
+fn named<T: Copy + PartialEq>(all: &[(T, &'static str)], now: T) -> &'static str {
+    all.iter().find(|a| a.0 == now).map_or("", |a| a.1)
 }
 
 /// What isn't read aloud.

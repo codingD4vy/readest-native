@@ -1561,15 +1561,18 @@ impl Readest {
         let r = self.reader.as_ref().expect("an open book");
         let marked = r.page.as_ref().is_some_and(|p| p.bookmarked);
         let act = |name: &'static str, size: f32, label: &'static str| ui::button(name, size, label, &t).occlude();
-        let close = ui::round("WinClose", 24., 16., "Close Book", &t).occlude().bg(t.base200.opacity(0.35)).on_click(cx.listener(|this, _, window, cx| this.leave_book(false, window, cx)));
+        // A glass is enough behind them.
+        let back = t.base200.opacity(if glass(Kind::Bar, &t).is_some() { 0. } else { 0.35 });
+        let close = ui::round("WinClose", 24., 16., "Close Book", &t).occlude().bg(back).on_click(cx.listener(|this, _, window, cx| this.leave_book(false, window, cx)));
         let own = self.window_buttons(window).is_some();
         let turn = |name: &'static str, label: &'static str, area: gpui::WindowControlArea, does: fn(&mut Window)| {
-            ui::round(name, 24., 16., label, &t).occlude().bg(t.base200.opacity(0.35)).window_control_area(area).when(!cfg!(windows), |b| b.on_click(move |_, w, _| does(w)))
+            ui::round(name, 24., 16., label, &t).occlude().bg(back).window_control_area(area).when(!cfg!(windows), |b| b.on_click(move |_, w, _| does(w)))
         };
         let whole = window.is_maximized() || window.is_fullscreen();
         // A bar of glass floats.
         let floats = glass(Kind::Bar, &t).is_some();
-        let group = move |el: Div| if floats { el.h(px(36.)).px_2().items_center().rounded_full().glassy(Kind::Bar, &t) } else { el };
+        let high = if self.slim { 40. } else { 36. };
+        let group = move |el: Div, button: f32| if floats { crate::glass::group(el, high, button, &t) } else { el };
         drags_window(div().id("header"))
             .occlude()
             .on_hover(cx.listener(Self::left))
@@ -1597,7 +1600,7 @@ impl Readest {
                 )
             })
             .child(
-                group(div())
+                group(div(), 32.)
                     .when(!floats, |el| el.bg(t.material.map_or(t.base100, |m| m.bar)))
                     .flex()
                     .gap(px(if floats { 8. } else { 16. }))
@@ -1616,7 +1619,7 @@ impl Readest {
                     .flex()
                     .items_center()
                     .gap(px(if floats { 8. } else { 16. }))
-                    .child(group(div())
+                    .child(group(div(), 32.)
                     .flex()
                     .items_center()
                     .gap(px(if floats { 8. } else { 16. }))
@@ -1629,7 +1632,7 @@ impl Readest {
                             .when(self.menu == Some(Menu::Page), |el| el.child(ui::drop_by(6., Anchor::TopRight, self.page_menu(cx)))),
                     ))
                     .child(
-                        group(div())
+                        group(div(), 24.)
                             .flex()
                             .gap_2()
                             .when(own, |el| {

@@ -974,7 +974,17 @@
  struct Layer {
      primitives: SmallVec<[Range<usize>; 1]>,
      bounds: Bounds<ScaledPixels>,
-@@ -65,10 +97,94 @@
+@@ -53,6 +85,9 @@
+ pub struct Scene {
+     pub(crate) paint_operations: Vec<PaintOperation>,
+     primitive_bounds: BoundsTree,
++    /// The order of the glass that was painted last, and what was painted since.
++    glass_order: Option<DrawOrder>,
++    since_glass: Vec<Bounds<ScaledPixels>>,
+     layer_stack: Vec<usize>,
+     layers: VecDeque<Layer>,
+     pub shadows: Vec<Shadow>,
+@@ -65,13 +100,99 @@
      pub surfaces: Vec<PaintSurface>,
      pub native_views: Vec<PaintNativeView>,
      animations: Vec<SpriteAnimation>,
@@ -1069,7 +1079,12 @@
      pub fn clear(&mut self) {
          self.paint_operations.clear();
          self.primitive_bounds.clear();
-@@ -84,6 +200,10 @@
++        self.glass_order = None;
++        self.since_glass.clear();
+         self.layer_stack.clear();
+         self.layers.clear();
+         self.paths.clear();
+@@ -84,6 +205,10 @@
          self.surfaces.clear();
          self.native_views.clear();
          self.animations.clear();
@@ -1080,7 +1095,7 @@
      }
  
      /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
-@@ -94,7 +214,13 @@
+@@ -94,7 +219,13 @@
          mut animation: SpriteAnimation,
      ) {
          sprite.animation = SpriteAnimationId(self.animations.len() as u32);
@@ -1095,7 +1110,14 @@
          if self.try_insert_primitive(sprite.into()) {
              self.animations.push(animation);
          }
-@@ -168,7 +294,7 @@
+@@ -162,13 +293,11 @@
+             self.insert_layer_around_native_views(layer);
+             return;
+         }
+-        let order =
+-            self.primitive_bounds
+-                .insert(layer.bounds, layer.max_kind, layer.max_shared_kind);
++        let order = self.order_of(layer.bounds, layer.max_kind, layer.max_shared_kind);
          for index in layer.primitives.into_iter().flatten() {
              if let PaintOperation::Primitive(primitive) = &self.paint_operations[index] {
                  let primitive = primitive.clone();
@@ -1104,7 +1126,7 @@
              }
          }
      }
-@@ -185,8 +311,9 @@
+@@ -185,8 +314,9 @@
              let PaintOperation::Primitive(primitive) = &self.paint_operations[index] else {
                  continue;
              };
@@ -1116,18 +1138,52 @@
                  self.insert_layer_part(std::mem::take(&mut part));
                  self.insert_layer_part(vec![primitive]);
              } else {
-@@ -213,7 +340,7 @@
-             .primitive_bounds
-             .insert(bounds, max_kind, max_shared_kind);
+@@ -209,11 +339,12 @@
+             max_kind = max_kind.max(kind);
+             max_shared_kind = max_shared_kind.min(kind.max_shared_kind());
+         }
+-        let order = self
+-            .primitive_bounds
+-            .insert(bounds, max_kind, max_shared_kind);
++        let order = match first {
++            Primitive::Surface(PaintSurface { glass: Some(glass), .. }) => self.order_of_glass(*glass),
++            _ => self.order_of(bounds, max_kind, max_shared_kind),
++        };
          for primitive in primitives {
 -            self.push_primitive(primitive, order);
 +            self.push_primitive(primitive, order, None);
          }
      }
  
-@@ -222,7 +349,10 @@
+@@ -221,8 +352,36 @@
+         self.try_insert_primitive(primitive.into());
      }
  
++    fn order_of(&mut self, bounds: Bounds<ScaledPixels>, kind: PrimitiveKind, shared: PrimitiveKind) -> DrawOrder {
++        if self.glass_order.is_some() {
++            self.since_glass.push(bounds);
++        }
++        self.primitive_bounds.insert(bounds, kind, shared)
++    }
++
++    /// Glass is seen over all that was painted before it, wherever that is, so that several of them are drawn at once:
++    /// each time that some are, all that is behind them has to be drawn to where it can be read from. Another one is
++    /// drawn with the last as long as nothing was painted since where it is. Their shadows may lie on one another.
++    fn order_of_glass(&mut self, glass: Glass) -> DrawOrder {
++        let [x, y, w, h] = glass.shape.map(ScaledPixels);
++        let shape = Bounds::new(crate::point(x, y), crate::size(w, h));
++        let with_last = self.glass_order.filter(|_| !self.since_glass.iter().any(|b| b.intersects(&shape)));
++        let order = with_last.unwrap_or_else(|| {
++            self.since_glass.clear();
++            let far = ScaledPixels(1e6);
++            let all = Bounds::new(crate::point(-far, -far), crate::size(far * 2., far * 2.));
++            self.primitive_bounds.insert(all, PrimitiveKind::Surface, PrimitiveKind::Surface.max_shared_kind())
++        });
++        self.glass_order = Some(order);
++        self.since_glass.push(shape);
++        order
++    }
++
      /// Returns whether the primitive was kept, rather than clipped away.
 -    fn try_insert_primitive(&mut self, primitive: Primitive) -> bool {
 +    fn try_insert_primitive(&mut self, mut primitive: Primitive) -> bool {
@@ -1137,7 +1193,7 @@
          let clipped_bounds = primitive.clipped_bounds();
          if clipped_bounds.is_empty() {
              return false;
-@@ -235,7 +365,8 @@
+@@ -235,24 +394,32 @@
              layer.bounds = layer.bounds.join(&clipped_bounds);
              layer.max_kind = layer.max_kind.max(kind);
              layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
@@ -1147,11 +1203,17 @@
              let index = self.paint_operations.len();
              match layer.primitives.last_mut() {
                  Some(range) if range.end == index => range.end += 1,
-@@ -245,14 +376,20 @@
-             let order = self
-                 .primitive_bounds
-                 .insert(clipped_bounds, kind, kind.max_shared_kind());
+                 _ => layer.primitives.push(index..index + 1),
+             }
+         } else {
+-            let order = self
+-                .primitive_bounds
+-                .insert(clipped_bounds, kind, kind.max_shared_kind());
 -            self.push_primitive(primitive.clone(), order);
++            let order = match &primitive {
++                Primitive::Surface(PaintSurface { glass: Some(glass), .. }) => self.order_of_glass(*glass),
++                _ => self.order_of(clipped_bounds, kind, kind.max_shared_kind()),
++            };
 +            self.push_primitive(primitive.clone(), order, self.clip());
          }
          self.paint_operations
@@ -1170,7 +1232,7 @@
          match primitive {
              Primitive::Shadow(shadow) => self.shadows.push(Shadow { order, ..shadow }),
              Primitive::Quad(quad) => self.quads.push(Quad { order, ..quad }),
-@@ -299,6 +436,8 @@
+@@ -299,6 +466,8 @@
                  }
                  PaintOperation::StartLayer => self.push_layer(),
                  PaintOperation::EndLayer => self.pop_layer(),
@@ -1179,7 +1241,7 @@
              }
          }
      }
-@@ -477,15 +616,21 @@
+@@ -477,15 +646,21 @@
              Self::MonochromeSprite => Self::Underline,
              Self::SubpixelSprite => Self::MonochromeSprite,
              Self::PolychromeSprite => Self::SubpixelSprite,
@@ -1201,7 +1263,7 @@
  }
  
  #[derive(Clone)]
-@@ -504,6 +649,99 @@
+@@ -504,6 +679,99 @@
  
  #[expect(missing_docs)]
  impl Primitive {
@@ -1301,7 +1363,7 @@
      pub(crate) fn kind(&self) -> PrimitiveKind {
          match self {
              Primitive::Shadow(_) => PrimitiveKind::Shadow,
-@@ -803,6 +1041,7 @@
+@@ -803,6 +1071,7 @@
      allow(dead_code)
  )]
  #[allow(missing_docs)]
@@ -1309,7 +1371,7 @@
  pub enum PrimitiveBatch {
      Shadows(Range<usize>),
      Quads(Range<usize>),
-@@ -1164,12 +1403,99 @@
+@@ -1164,12 +1433,99 @@
      }
  }
  

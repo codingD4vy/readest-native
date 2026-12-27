@@ -1,7 +1,7 @@
 //! The library: covers in a grid or a list, found, grouped and picked as in Readest.
 
 use crate::{
-    glass::{Glassy, Kind},
+    glass::{Glassy, Kind, glass},
     Menu, Readest,
     dialogs::Dialog,
     drags_window,
@@ -412,6 +412,7 @@ impl Readest {
             self.render_stream("shelf", &self.shelf.sections, &rows, &scroll, (high, cell), false, cx).into_any_element()
         };
         let searching = !self.shelf.search.read(cx).text().trim().is_empty();
+        let out = self.goes_out(cx);
         let shelf = div()
             .h_full()
             .flex_1()
@@ -424,11 +425,12 @@ impl Readest {
             .when(self.floats(cx) == 0., |el| el.child(self.render_shelf_header(window, cx)))
             .when(self.shelf.is_open() && !searching, |el| el.child(self.render_group_header(cx)))
             .when(searching && !self.shelf.all.on, |el| el.child(self.render_to_contents(cx)))
-            .child(div().relative().flex_1().min_h_0().child(body).children(self.render_way_up()).when(!texts, |el| el.child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain))))
+            // Under bars of glass it goes on to the edges of a phone's screen.
+            .child(div().relative().flex_1().min_h_0().mt(-out.top).mb(-out.bottom).child(body).children(self.render_way_up()).when(!texts, |el| el.child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain))))
             .when(self.floats(cx) > 0., |el| {
                 let fade = |angle: f32| div().absolute().left_0().right_0().bg(gpui::linear_gradient(angle, gpui::linear_color_stop(t.base200.opacity(0.8), 0.), gpui::linear_color_stop(t.base200.opacity(0.), 1.)));
                 // What goes under them fades out, as at the edges that Apple's scroll views have there.
-                el.child(fade(180.).top_0().h(px(self.header() + 12.))).when(self.search_is_low() && self.shelf.picked.is_none(), |el| el.child(fade(0.).bottom_0().h(px(76.))))
+                el.child(fade(180.).top(-out.top).h(out.top + px(self.header() + 12.))).when(self.search_is_low() && self.shelf.picked.is_none(), |el| el.child(fade(0.).bottom(-out.bottom).h(out.bottom + px(76.))))
                     .child(div().absolute().top_0().left_0().right_0().child(self.render_shelf_header(window, cx)))
             })
             .when(self.search_is_low() && self.shelf.picked.is_none(), |el| {
@@ -459,6 +461,11 @@ impl Readest {
         if alone && crate::glass::library(&self.theme) { self.header() } else { 0. }
     }
 
+    /// How far the books go on beyond the room that a phone leaves.
+    pub fn goes_out(&self, cx: &App) -> gpui::Edges<Pixels> {
+        if self.floats(cx) > 0. { self.inset } else { Default::default() }
+    }
+
     pub fn header(&self) -> f32 {
         if crate::material::library(&self.theme) { 64. } else if self.slim || crate::glass::library(&self.theme) { 52. } else { 44. }
     }
@@ -468,7 +475,7 @@ impl Readest {
         let (t, picking, small) = (self.theme, self.shelf.picked.is_some(), ui::wide() <= 480.);
         let adds = div()
             .relative()
-            .child(self.bar_icon("PiPlus", ui::exact(20.), "Import Books", Menu::Import(false), faint, cx).size_6())
+            .child(self.bar_icon("PiPlus", ui::exact(20.), "Import Books", Menu::Import(false), faint, cx).when(!crate::glass::library(&t), |el| el.size_6()))
             .when(self.menu == Some(Menu::Import(false)), |el| el.child(ui::drop_down(Anchor::TopCenter, self.import_menu(cx))));
         let picks = ui::button(if picking { "PiSelectionAllFill" } else { "PiSelectionAll" }, ui::exact(24.), "Select Books", &t)
             .map(|el| if crate::glass::library(&t) { el } else if small { el.ml_2().w(px(30.)) } else { el.ml_4() })
@@ -538,7 +545,7 @@ impl Readest {
         let (t, slim, shelf) = (self.theme, self.slim, &self.shelf);
         let (picking, apart, low) = (shelf.picked.is_some(), crate::glass::library(&t), self.search_is_low());
         // Buttons that belong together share a capsule.
-        let group = move || div().flex().items_center().when(apart, |el| el.occlude().h(px(if slim { 40. } else { 36. })).px_2().gap_2().rounded_full().glassy(Kind::Bar, &t));
+        let group = move || if apart { crate::glass::group(div(), if slim { 40. } else { 36. }, 32., &t).occlude().gap_2() } else { div().flex().items_center() };
         let actions = (apart && !shelf.all.on).then(|| group().children(self.shelf_actions(t.text, cx)));
         // The name that was large goes up into the bar as that scrolls away.
         let name = low.then(|| {
@@ -604,12 +611,14 @@ impl Readest {
     ) -> Stateful<Div> {
         let t = self.theme;
         let open = self.menu.as_ref() == Some(&menu);
+        // On glass it has no edge of its own.
+        let glass = glass(Kind::Bar, &t).is_some();
         let button = if open { ui::mute_button(name, size, label.into(), &Theme { text: color, ..t }) } else { ui::button(name, size, label, &Theme { text: color, ..t }) };
         button
             .occlude()
             .border_1()
-            .border_color(if open { t.faint(0.08) } else { gpui::transparent_black() })
-            .when(open, |b| b.bg(t.base300.opacity(0.5)))
+            .border_color(if open && !glass && t.material.is_none() { t.faint(0.08) } else { gpui::transparent_black() })
+            .when(open, |b| b.bg(match t.material { Some(m) => m.picked, None if glass => t.text.opacity(0.1), None => t.base300.opacity(0.5) }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = Some(menu.clone());
                 let s = &this.settings;
@@ -640,11 +649,11 @@ impl Readest {
         let low = px(if self.slim { 4. } else { 6. });
         let mode = |label: &'static str, mode: &'static str, cx: &mut Context<Self>| {
             let on = s.library_view_mode == mode;
-            self.pick(label, ui::check(on), cx, move |this, _, _| this.set(|s| s.library_view_mode = mode.into())).py(low)
+            self.choose(label, on, cx, move |this, _, _| this.set(|s| s.library_view_mode = mode.into())).py(low)
         };
         let group = |label: &'static str, by: &'static str, cx: &mut Context<Self>| {
             let on = s.library_group_by == by;
-            self.pick(label, ui::check(on), cx, move |this, _, _| {
+            self.choose(label, on, cx, move |this, _, _| {
                 this.set(|s| s.library_group_by = by.into());
                 this.shelf.open = None;
             })

@@ -21,15 +21,12 @@ pub struct Material {
     /// What counts most over a page, and what is on that.
     pub strong: Hsla,
     pub on_strong: Hsla,
-    /// What is picked in a menu, and what is on that.
-    pub warm: Hsla,
-    pub on_warm: Hsla,
     /// A field to search in, and what else lies above a bar.
     pub high: Hsla,
 }
 
 /// The color it all comes from, whether it is dark, how lively and in how much contrast it is, and what that makes.
-type Made = ((u32, bool, Style, u32), [Hsla; 18]);
+type Made = ((u32, bool, Style, u32), [Hsla; 16]);
 
 thread_local! {
     /// What is known of pictures: none for one that says nothing.
@@ -86,7 +83,7 @@ fn color_of(picture: &Path) -> Option<u32> {
     Some(u32::from_be_bytes([0, c.red, c.green, c.blue]))
 }
 
-fn make(seed: u32, dark: bool, style: Style, contrast: f32, spec: SpecVersion) -> [Hsla; 18] {
+fn make(seed: u32, dark: bool, style: Style, contrast: f32, spec: SpecVersion) -> [Hsla; 16] {
     let [_, r, g, b] = seed.to_be_bytes();
     let variant = match style { Style::Tonal => Variant::TonalSpot, Style::Vibrant => Variant::Vibrant, Style::Expressive => Variant::Expressive, Style::Neutral => Variant::Neutral };
     let s = DynamicScheme::from_spec(Hct::new(Rgb::new(r, g, b)), variant, dark, Some(contrast.into()), Platform::Phone, spec);
@@ -94,7 +91,7 @@ fn make(seed: u32, dark: bool, style: Style, contrast: f32, spec: SpecVersion) -
         // The page's, panels', and controls' shades, text and quieter text, and what is pressed.
         s.surface(), s.surface_container(), s.surface_container_highest(), s.on_surface(), s.on_surface_variant(), s.primary(),
         s.on_primary(), s.secondary_container(), s.on_secondary_container(), s.surface_container_low(), s.surface_container(), s.surface_bright(), s.outline(),
-        s.primary_container(), s.on_primary_container(), s.tertiary_container(), s.on_tertiary_container(), s.surface_container_high(),
+        s.primary_container(), s.on_primary_container(), s.surface_container_high(),
     ].map(|c| hsla(u32::from_be_bytes([0, c.red, c.green, c.blue])))
 }
 
@@ -112,8 +109,8 @@ impl Theme {
             _ => make(seed, self.dark, style, contrast, SpecVersion::Spec2025),
         };
         MADE.set(Some((of, all)));
-        let [base100, base200, base300, text, quiet, primary, on_primary, picked, on_picked, menu, bar, card, outline, strong, on_strong, warm, on_warm, high] = all;
-        Self { base100, solid: base100, base200, base300, text, quiet, primary, material: Some(Material { on_primary, picked, on_picked, menu, bar, card, outline, strong, on_strong, warm, on_warm, high }), ..self }
+        let [base100, base200, base300, text, quiet, primary, on_primary, picked, on_picked, menu, bar, card, outline, strong, on_strong, high] = all;
+        Self { base100, solid: base100, base200, base300, text, quiet, primary, material: Some(Material { on_primary, picked, on_picked, menu, bar, card, outline, strong, on_strong, high }), ..self }
     }
 }
 

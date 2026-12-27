@@ -4,7 +4,8 @@
 //! The numbers are those of Morphe's LiquidGlassEngine, LiquidGlassCapsule and LiquidGlassMenus, Copyright 2026 Morphe,
 //! GPL-3.0 with the terms of `licenses/MORPHE-NOTICE.txt`: https://github.com/MorpheApp/morphe-patches/pull/6768.
 //! Changed: the tint is of the theme's color, menus are tinted where text would be hard to read, too, and more is
-//! blurred behind menus and bars, as there is text there.
+//! blurred behind menus and bars, as there is text there, in the dark it is lighter than what is behind it, and what
+//! `glass.wgsl` says.
 
 use crate::{material::between, mods::{eyes, mods}, theme::Theme};
 use gpui::{Bounds, BoxShadow, Glass, Hsla, Pixels, Rgba, Styled, Window, fill, hsla, point, px, size, white};
@@ -49,7 +50,7 @@ pub fn glass(kind: Kind, t: &Theme) -> Option<Glass> {
     let tint = m.glass_tint / 100.;
     // Clear glass is clear everywhere.
     let readable = (tint / 0.2).min(1.);
-    let c = Rgba::from(t.solid);
+    let c = Rgba::from(if t.dark { between(t.solid, t.text, 0.12) } else { t.solid });
     let solid = eyes().1;
     let tint = match kind {
         // With less transparency it is frosted, and what is behind it only a hint of color.
@@ -77,6 +78,16 @@ pub fn glass(kind: Kind, t: &Theme) -> Option<Glass> {
         alpha: 1.,
         ..Default::default()
     })
+}
+
+/// Buttons that belong together, on a glass of their own this high. One alone is on a disc.
+pub fn group(el: gpui::Div, high: f32, button: f32, t: &Theme) -> gpui::Div {
+    el.flex().items_center().h(px(high)).px(px((high - button) / 2.)).rounded_full().glassy(Kind::Bar, t)
+}
+
+/// Whether menus come out of the place of their button and over it, as on Apple's phones.
+pub fn covers() -> bool {
+    crate::ui::slim() && wants(Kind::Menu)
 }
 
 /// Whether what is at a page's foot floats over it: of glass, or as a toolbar of Material's.
@@ -157,6 +168,7 @@ impl Theme {
             return self;
         }
         let through = |c: Hsla, a: f32| c.opacity(a);
-        Self { base100: through(self.solid, 0.45), base200: through(self.solid, 0.18), base300: self.text.opacity(0.11), ..self }
+        // A card is lighter than what it is on, in the dark, too.
+        Self { base100: if self.dark { self.text.opacity(0.07) } else { through(self.solid, 0.45) }, base200: through(self.solid, 0.18), base300: self.text.opacity(0.11), ..self }
     }
 }

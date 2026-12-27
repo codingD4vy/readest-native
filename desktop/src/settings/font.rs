@@ -81,7 +81,7 @@ impl Readest {
 
     fn font_line(&self, name: SharedString, on: bool, cx: &mut Context<Self>, set: Set) -> Div {
         let (t, face) = (&self.theme, face(&name));
-        let line = self.pick(name.clone(), ui::check(on), cx, move |this, _, _| {
+        let line = self.choose(name.clone(), on, cx, move |this, _, _| {
             this.fonts = None;
             this.set(|s| set(s, name.to_string()));
         });

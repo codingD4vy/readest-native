@@ -311,7 +311,7 @@ impl Readest {
                     })),
             )
             .child(div().relative().child(opens(self.word_button("MdSort", "Sort by"), "Sort by", cx)).when(sorts, |el| {
-                let rows = SORTS.map(|(id, label)| self.pick(label, ui::check(id == sorted), cx, move |this, _, _| if let Some(v) = &mut this.vocabulary { v.sort = id.into() }));
+                let rows = SORTS.map(|(id, label)| self.choose(label, id == sorted, cx, move |this, _, _| if let Some(v) = &mut this.vocabulary { v.sort = id.into() }));
                 el.child(ui::drop_from(4., Anchor::TopRight, 0., ui::menu(&t).min_w(px(192.)).children(rows)))
             }))
             .child(div().relative().child(self.word_button("PiExport", "Export").map(|el| if some { opens(el, "Export", cx) } else { el.opacity(0.4).cursor_default() })).when(exports, |el| {
@@ -408,7 +408,7 @@ impl Readest {
             let every = [Source { id: String::new(), label: "All Books".into(), hashes: Default::default() }];
             let rows: Vec<_> = every.iter().chain(&l.books).cloned().map(|b| {
                 let on = b.id == now.map_or("", |n| &n.id);
-                self.pick(b.label.clone(), ui::check(on), cx, move |this, _, _| {
+                self.choose(b.label.clone(), on, cx, move |this, _, _| {
                     if let Some(v) = &mut this.vocabulary {
                         (v.book, v.filter.books) = (b.id.clone(), Some(b.hashes.clone()).filter(|h| !h.is_empty()));
                     }

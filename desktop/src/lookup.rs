@@ -676,7 +676,7 @@ impl Readest {
         let lines = open.then(|| {
             let lines: Vec<_> = all.into_iter().map(|(value, label)| {
                 let set = set.clone();
-                self.pick(label, ui::check(value == now), cx, move |this, _, cx| {
+                self.choose(label, value == now, cx, move |this, _, cx| {
                     set(this, value.to_string());
                     if let Some(Over::Translation(t)) = this.over() {
                         let (text, at) = (t.text.clone(), t.at.clone());

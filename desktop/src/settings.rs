@@ -46,8 +46,12 @@ pub enum Sub {
     Kosync,
     Readwise,
     Catalogs,
-    /// Of the mods: what can be done without.
+    /// Of the mods: what can be done without, and what belongs to the look that is on.
     Features,
+    Look,
+    Motion,
+    Contents,
+    Aloud,
 }
 
 /// The lines of a list to choose from.
@@ -193,7 +197,7 @@ impl Readest {
         let lines = open.then(|| {
             let lines = options.into_iter().map(|(value, label)| {
                 let (on, set) = (value == now, set.clone());
-                self.pick(label, ui::check(on), cx, move |this, _, cx| set(this, value.to_string(), cx)).py(px(6.)).pr_3()
+                self.choose(label, on, cx, move |this, _, cx| set(this, value.to_string(), cx)).py(px(6.)).pr_3()
             });
             // A long list is moved through.
             let lines = div().id("options").max_h(px(400.)).overflow_y_scroll().children(lines.collect::<Vec<_>>());
@@ -300,7 +304,7 @@ impl Readest {
                     range
                         .map(|i| {
                             let ((value, label), set) = (options[i].clone(), set.clone());
-                            let line = this.pick(label, ui::check(value == now), cx, move |this, _, cx| set(this, value.to_string(), cx));
+                            let line = this.choose(label, value == now, cx, move |this, _, cx| set(this, value.to_string(), cx));
                             line.w_full().h_8().py_0()
                         })
                         .collect::<Vec<_>>()
@@ -380,7 +384,7 @@ impl Readest {
                         });
                         let (book, all) = (self.reader.is_some(), self.settings.is_global);
                         let scope = |label: &'static str, on: bool, to: bool, cx: &mut Context<Self>| match book {
-                            true => self.pick(label, ui::check(on), cx, move |this, _, _| this.set(|s| s.is_global = to)),
+                            true => self.choose(label, on, cx, move |this, _, _| this.set(|s| s.is_global = to)),
                             false => ui::item(label, ui::check(on), &t).opacity(0.5).cursor_default(),
                         };
                         let menu = ui::menu(&t).child(scope("Apply to All Books", !book || all, true, cx)).child(scope("Apply to This Book", book && !all, false, cx)).child(reset);
@@ -442,8 +446,8 @@ impl Readest {
             Tab::Integrations => self.integrations_tab(cx),
             Tab::Voice => self.voice_tab(cx),
             Tab::Custom => self.custom_tab(cx),
-            Tab::Mods if self.sub == Some(Sub::Features) => self.features_page(cx),
-            Tab::Mods => self.mods_tab(window, cx),
+            Tab::Mods if let Some(sub) = self.sub => self.mods_page(sub, window, cx),
+            Tab::Mods => self.mods_tab(cx),
         };
         let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + self.joining.as_ref().map_or(0, Joining::long) * 10 } else { 0 });
         let foot = self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx));

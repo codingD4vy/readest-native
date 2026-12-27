@@ -246,7 +246,8 @@ impl Readest {
         let low = if inert { 0. } else { self.floats(cx) };
         // A large name comes first where the field to search in is at the other end.
         let named = low > 0. && self.search_is_low();
-        let low = low + if named { 48. } else { 0. };
+        let out = if inert { Default::default() } else { self.goes_out(cx) };
+        let low = low + if named { 48. } else { 0. } + f32::from(out.top);
         let at = at - low;
         let (above, below) = if went == 0. { (200., 200.) } else if went > 0. { (0., 600.) } else { (600., 0.) };
         // ponytail: a shelf in an order by hand has its own way to move what is put down (`Standing`), and moves nothing else.
@@ -298,10 +299,10 @@ impl Readest {
             }).map(|b| &*b.hash));
         }
         // The last row has to come clear of the bar over it.
-        let length = low + length(rows) + if self.playing.is_some() && !inert { 64. } else { 0. } + if !inert && (named || crate::material::library(&t)) { 60. } else { 0. };
+        let length = low + length(rows) + if self.playing.is_some() && !inert { 64. } else { 0. } + if !inert && (named || crate::material::library(&t)) { 60. } else { 0. } + f32::from(out.bottom);
         let whole = div().id(id).size_full().overflow_y_scroll().track_scroll(scroll);
         (if inert { whole } else { self.carries(whole, cx) }).child(div().relative().w_full().h(px(length)).children(shown).when(named, |el| {
-            el.child(div().absolute().top(px(self.header())).left(px(edge())).h(px(41.)).flex().items_center().text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).child("Library"))
+            el.child(div().absolute().top(out.top + px(self.header())).left(px(edge())).h(px(41.)).flex().items_center().text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).child("Library"))
         }))
     }
 
