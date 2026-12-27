@@ -141,6 +141,7 @@ impl Readest {
         }
         self.parallel.takes = true;
         self.read_notebook(cx);
+        if self.xray_docks() { self.show_xray(cx) } else { self.leave_xray(cx) }
         cx.notify();
     }
 
@@ -149,6 +150,7 @@ impl Readest {
         if let Some(r) = &mut self.reader {
             r.notebook.open = false;
         }
+        self.leave_xray(cx);
         cx.notify();
     }
 
@@ -214,8 +216,9 @@ impl Readest {
         let slim = self.slim;
         let (pinned, tab) = (self.settings.is_notebook_pinned && !slim, self.settings.notebook_active_tab.clone());
         let wide = if slim { f32::from(Self::room(window).width) } else { self.notebook_width(window) };
-        let words = tab == "dictionary";
-        let (title, picture) = if words { ("Dictionary", "LuBookA") } else { ("Notebook", "RiQuillPenLine") };
+        let (words, names) = (tab == "dictionary", tab == crate::xray::TAB);
+        let (title, picture) = if words { ("Dictionary", "LuBookA") } else if names { ("X-Ray", "LuScanSearch") } else { ("Notebook", "RiQuillPenLine") };
+        let more = names.then(|| self.xray_menu(window, cx)).flatten();
         let header = div().relative().h_11().flex_none().px_3().flex().items_center().justify_between()
             .child(div().absolute().inset_0().flex().items_center().justify_center().gap_2().child(icon(picture, ui::big(18.), t.text)).child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title)))
             .when(slim, |el| el.child(self.sheet_back("Close", 44., cx, |this, _, cx| this.close_notebook(cx))))
@@ -226,6 +229,7 @@ impl Readest {
                 }
                 cx.notify();
             }))))
+            .children(more)
             .when(words, |el| {
                 el.child(ui::button("MdSettings", 18., "Manage Dictionaries", &t).on_click(cx.listener(|this, _, _, cx| {
                     (this.tab, this.sub) = (Tab::Language, Some(Sub::Dictionaries(Editing::No)));
@@ -233,7 +237,7 @@ impl Readest {
                     cx.notify();
                 })))
             });
-        let body = if words { self.render_docked(window, cx) } else { self.render_pad(r, wide, cx) };
+        let body = if words { self.render_docked(window, cx) } else if names { self.render_xray(window, cx) } else { self.render_pad(r, wide, cx) };
         let track = ui::Track::default();
         let switch = |name: &'static str, label: &'static str, to: &'static str, cx: &mut Context<Self>| {
             let on = tab == to;
@@ -242,7 +246,7 @@ impl Readest {
                 .on_click(cx.listener(move |this, _, _, cx| this.show_notebook(to, cx)))
         };
         let tabs = div().flex_none().min_h(px(52.)).flex().border_t_1().border_color(if t.eink { t.text } else { t.base300.opacity(0.5) })
-            .children(track.mark("notebook tab", if words { 1usize } else { 0 }, &t, t.base300.opacity(0.85), 8.)).child(switch("PiNotePencil", "Notes", "notes", cx)).child(switch("LuBookA", "Dictionary", "dictionary", cx));
+            .children(track.mark("notebook tab", if words { 1usize } else if names { 2 } else { 0 }, &t, t.base300.opacity(0.85), 8.)).child(switch("PiNotePencil", "Notes", "notes", cx)).child(switch("LuBookA", "Dictionary", "dictionary", cx)).when(names || self.xray_shows(), |el| el.child(switch("LuScanSearch", "X-Ray", crate::xray::TAB, cx)));
         let edge = div().id("Resize Notebook").role(Role::Slider).aria_label("Resize Notebook").occlude().absolute().top_0().h_full().left(px(-8.)).w(px(10.)).cursor(CursorStyle::ResizeLeftRight)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.pull = Some(crate::Pull::Notebook);

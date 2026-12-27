@@ -320,6 +320,24 @@ impl Folder<'_> {
         }
     }
 
+    /// The files of a kind that go with a book.
+    pub fn data_files(&self, hash: &str, kind: &str) -> Answer<HashSet<String>> {
+        match self.place.list(&format!("{}/{kind}", folder_of(hash))) {
+            Ok(all) => Ok(all.into_iter().filter(|e| !e.is_folder).map(|e| e.name).collect()),
+            Err(Trouble::Missing) => Ok(HashSet::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn data_file(&self, hash: &str, kind: &str, name: &str) -> Option<Vec<u8>> {
+        self.place.read(&format!("{}/{kind}/{name}", folder_of(hash))).ok().flatten()
+    }
+
+    pub fn send_data_file(&self, hash: &str, kind: &str, name: &str, body: &[u8]) -> Answer<()> {
+        let folder = format!("{}/{kind}", folder_of(hash));
+        self.put(&folder, || self.place.write(&format!("{folder}/{name}"), body, "application/json"))
+    }
+
     /// A book's place and notes: those that are there are taken in.
     fn pull_config(&self, book: &Book) -> Answer<Pulled> {
         let Some(text) = self.place.read(&format!("{}/config.json", folder_of(&book.hash)))? else { return Ok(Pulled::default()) };

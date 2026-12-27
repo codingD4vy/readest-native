@@ -31,10 +31,11 @@ pub struct Locks {
 }
 
 /// Readest's names of them, and what it says of them, of what this app has.
-const MEDIA: [(&str, &str, &str); 4] = [
+const MEDIA: [(&str, &str, &str); 5] = [
     ("book", "Books", "Imported book files and library metadata"),
     ("progress", "Reading progress", "Last-read position, bookmarks, and per-book preferences"),
     ("note", "Annotations", "Highlights and notes"),
+    ("book_data", "Book Data", "X-Ray, and who speaks for Multi-role Narration"),
     ("font", "Fonts", "Custom font files"),
 ];
 const ACCOUNT: [(&str, &str, &str); 9] = [

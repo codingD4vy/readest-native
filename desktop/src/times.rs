@@ -170,6 +170,12 @@ impl Readest {
             "vocabulary" => self.show_vocabulary(window, cx),
             "speed" => self.speed_read(cx),
             "clear" => self.dialog = Some(Dialog::Clear(3)),
+            #[cfg(feature = "profiler")]
+            "xray" => match more {
+                "" => self.sample_xray(cx),
+                "tab" => self.show_notebook(crate::xray::TAB, cx),
+                word => self.dock_xray(word.to_owned(), cx),
+            },
             "web" => self.dialog = Some(Dialog::Web("https://example.com/".into())),
             "syncinfo" => self.show_sync_info(cx),
             "listen" => self.dialog = Some(Dialog::Listen(match more { "chapters" => View::Chapters, "voice" => View::Voice, "roles" => View::Roles, _ => View::Main })),

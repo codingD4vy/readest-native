@@ -467,7 +467,7 @@ impl Cloud {
         if let Some(most) = most.filter(|m| *m > 0) {
             body["max_tokens"] = most.into();
         }
-        let mut answer = self.agent.post(format!("{}/ai/chat/completions", self.server.api)).header("Authorization", format!("Bearer {token}")).send_json(body)?;
+        let mut answer = self.agent.post(format!("{}/ai/chat/completions", self.server.api)).header("Authorization", format!("Bearer {token}")).config().timeout_global(Some(Duration::from_secs(300))).build().send_json(body)?;
         let status = answer.status().as_u16();
         let said: Value = answer.body_mut().read_json().unwrap_or_default();
         match status {
@@ -675,6 +675,39 @@ impl Cloud {
 
     pub fn unshare(&self, share: &Share) -> Answer<()> {
         self.call("POST", &format!("share/{}/revoke", encode(&share.token)), Some(&json!({}))).map(drop)
+    }
+
+    /// All that is there of a book, by the names of the files.
+    pub fn files_of(&self, hash: &str) -> Answer<Vec<String>> {
+        let (mut all, mut page, mut pages) = (Vec::new(), 1, 1);
+        while page <= pages {
+            let answer = self.call("GET", &format!("storage/list?page={page}&pageSize=1000&sortBy=file_key&sortOrder=asc&bookHash={hash}"), None)?;
+            all.extend(answer["files"].as_array().into_iter().flatten().filter_map(|f| f["file_key"].as_str()).map(str::to_owned));
+            pages = answer["totalPages"].as_u64().unwrap_or(0);
+            page += 1;
+        }
+        Ok(all)
+    }
+
+    /// A small file that goes with a book, as its X-Ray.
+    pub fn data_file(&self, hash: &str, kind: &str, name: &str) -> Answer<Vec<u8>> {
+        let to = std::env::temp_dir().join(format!("readest-{}", library::id()));
+        let got = self.download(&format!("Readest/Books/{hash}/{kind}/{name}"), &to, None, &|_, _| {});
+        let body = got.and_then(|()| fs::read(&to).map_err(|e| Error::Other(e.to_string())));
+        let _ = fs::remove_file(to);
+        body
+    }
+
+    pub fn send_data_file(&self, hash: &str, kind: &str, name: &str, body: &[u8]) -> Answer<()> {
+        let (from, name) = (std::env::temp_dir().join(format!("readest-{}", library::id())), format!("Readest/Books/{hash}/{kind}/{name}"));
+        fs::write(&from, body).map_err(|e| Error::Other(e.to_string()))?;
+        let sent = self.upload(&name, &from, json!({ "bookHash": hash }), &|_, _| {});
+        let _ = fs::remove_file(from);
+        if sent.is_err() {
+            // It is said to be there before it is.
+            let _ = self.delete(&name);
+        }
+        sent
     }
 
     pub fn upload_cover(&self, hash: &str, dir: &Path) -> Answer<()> {

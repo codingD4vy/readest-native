@@ -59,6 +59,10 @@ Sign in from the menu at the top right: with a code in the browser (the way Read
 
 `core/tests/sync.rs` syncs two devices through a Readest server, which `READEST_SERVER` names: a `server.json` with the addresses of one that is self-hosted. In the library's folder, that file points the app to it too.
 
+## X-Ray
+
+Who and what a book is about, up to the page you are on: characters, places, terms, how they relate and what happened, each backed by a quote. An AI reads the book for it, Readest's with your account or a service of your own (Settings, Language, Dictionaries, **X-Ray**). It shows in the notebook, with lookups, from the selection's toolbar, or as underlined names in the text. Earlier books of a series count, too. It is kept in Readest's format and syncs with it as Book Data, as does who speaks in a book for Multi-role Narration.
+
 ## A server of your own
 
 Settings, Integrations, **Cloud Sync** keeps the library, the places and the notes on a WebDAV server or in a bucket that speaks S3 (Cloudflare R2, AWS, MinIO, Backblaze), too, and the books' files if you want that. It is the folder that Readest itself writes (`Readest/library.json` and `Readest/books/`), so both apps can share it. As in Readest it is one of the paid features. The addresses and passwords stay on this device, and are in a backup only if you ask for that. Not there: Readest's custom fonts in that folder, and Google Drive, OneDrive, Dropbox and iCloud.
@@ -139,7 +143,7 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## Not there yet
 
-- X-Ray, audiobooks, the AI's chat about a book, and Anki's own app
+- Audiobooks, the AI's chat about a book, and Anki's own app
 - Web novels whose pages only a script fills, or that need a sign-in
 - Syncing with Google Drive, OneDrive, Dropbox, iCloud, Hardcover, NeoDB, Notion, AniList, Pagebound, Obsidian, BookOrbit, Grimmory and Audiobookshelf
 - In a vertical book a chapter that is meant to go across goes down like the others.

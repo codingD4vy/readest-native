@@ -19,6 +19,7 @@ pub const WIKTIONARY: &str = "builtin:wiktionary";
 pub const WIKIPEDIA: &str = "builtin:wikipedia";
 /// Readest's AI, on what is meant in the passage. Only for who has an account.
 pub const CONTEXT: &str = "builtin:context";
+pub const XRAY: &str = "builtin:xray";
 
 /// Pages on the web to look a word up on: id, name, address.
 pub const WEB: [(&str, &str, &str); 4] = [
@@ -52,6 +53,13 @@ pub struct Dictionaries {
     pub context_prompt_id: Option<String>,
     pub context_system_prompt: Option<String>,
     pub context_max_output_tokens: Option<u64>,
+    /// Who reads a book into its X-Ray; and whether the others take over where that fails.
+    pub xray_translator_id: Option<String>,
+    pub xray_fallback: bool,
+    pub xray_max_output_tokens: Option<u64>,
+    pub xray_auto_update: bool,
+    /// The names it knows are underlined in the book.
+    pub xray_inline: bool,
     /// Every word that is looked up is kept, with its sentence.
     pub save_lookups_to_vocabulary: bool,
     pub auto_play_pronunciation: bool,
@@ -59,7 +67,7 @@ pub struct Dictionaries {
 
 impl Default for Dictionaries {
     fn default() -> Self {
-        let own = [(WIKTIONARY, true), (WIKIPEDIA, true), (CONTEXT, false)].map(|p| (p.0.to_owned(), p.1));
+        let own = [(WIKTIONARY, true), (WIKIPEDIA, true), (CONTEXT, false), (XRAY, false)].map(|p| (p.0.to_owned(), p.1));
         let web = WEB.map(|w| (w.0.to_owned(), false));
         Self {
             provider_order: own.iter().chain(&web).map(|p| p.0.clone()).collect(),
@@ -70,6 +78,11 @@ impl Default for Dictionaries {
             context_prompt_id: None,
             context_system_prompt: None,
             context_max_output_tokens: None,
+            xray_translator_id: None,
+            xray_fallback: false,
+            xray_max_output_tokens: None,
+            xray_auto_update: false,
+            xray_inline: false,
             save_lookups_to_vocabulary: true,
             auto_play_pronunciation: false,
         }
@@ -78,7 +91,7 @@ impl Default for Dictionaries {
 
 impl Dictionaries {
     pub fn is_on(&self, id: &str) -> bool {
-        self.provider_enabled.get(id).copied().unwrap_or(id != CONTEXT)
+        self.provider_enabled.get(id).copied().unwrap_or(id != CONTEXT && id != XRAY)
     }
 
     /// A page to look words up on: its name and address.

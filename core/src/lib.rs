@@ -1,6 +1,7 @@
 //! Opens, lays out, paints and annotates EPUBs and PDFs with no browser and no JavaScript, and
 //! keeps the reader's library the same as in Readest's cloud.
 pub mod bilingual;
+pub mod book_data;
 pub mod bookshelves;
 pub mod cfi;
 pub mod chinese;
@@ -52,6 +53,7 @@ pub mod translate;
 pub mod turn;
 pub mod vocabulary;
 pub mod web;
+pub mod xray;
 mod xpointer;
 
 pub type Result<T> = std::result::Result<T, String>;

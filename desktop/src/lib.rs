@@ -83,6 +83,7 @@ mod voices;
 mod widgets;
 mod windows;
 mod words;
+mod xray;
 mod zoom;
 
 use glass::Glassy;
@@ -124,6 +125,7 @@ pub enum Menu {
     Notes,
     Delete,
     More,
+    XRay,
     Choice(SharedString),
     /// A color to pick, by what it is of.
     Color(SharedString),
@@ -196,6 +198,8 @@ pub struct Readest {
     /// The reading statistics that are shown, and those of the book whose details are.
     pub stats: Option<Box<stats::Showing>>,
     pub vocabulary: Option<Box<vocabulary::Vocabulary>>,
+    /// The books that are read into their X-Ray, by their hashes.
+    pub xrays: std::collections::HashMap<String, xray::Update>,
     pub total: Option<readest_core::stats::Total>,
     /// The window is for one book, not for the shelf.
     pub alone: bool,
@@ -386,7 +390,7 @@ impl Readest {
             unfolded: HashMap::new(), dialog: None, details: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).pale(0.7).lines()),
             theme_editor: None,
-            stats: None, vocabulary: None,
+            stats: None, vocabulary: None, xrays: Default::default(),
             total: None,
             picker: None,
             sub: None,
@@ -523,6 +527,13 @@ impl Readest {
             News::SignInFailed(e) => self.told_sign_in_failed(e),
             News::Syncing(on) => self.syncing = on,
             News::Folder(kind, step) => self.told_server(kind, Ok(step), cx),
+            News::BookData(hash) => {
+                if self.reader.as_ref().is_some_and(|r| r.book.hash == hash) {
+                    self.casting.forget();
+                    self.tell_cast();
+                    self.read_xray(cx);
+                }
+            }
             News::FolderDone(kind, done) => self.told_server(kind, Err(done), cx),
             News::Stats => self.stats_changed(cx),
             // The next look at them shows it.
@@ -1232,6 +1243,9 @@ impl Render for Readest {
         self.look_for_hints(cx);
         let others = self.parallel.others.clone();
         let changed = others.iter().fold(std::mem::take(&mut self.changed), |all, o| o.update(cx, |o, _| std::mem::take(&mut o.changed)) || all);
+        if changed && self.reader.is_some() {
+            self.start_xray(cx);
+        }
         if changed && (cx.windows().len() > 1 || !others.is_empty()) {
             cx.defer(|cx| windows::each(cx, |this, _, cx| {
                 this.reset();

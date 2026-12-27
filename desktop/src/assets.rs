@@ -29,7 +29,7 @@ icons! {
     "IoPlayCircle" "IoPlaySkipBack" "IoPlaySkipForward" "IoPricetag" "IoRemove" "IoSettingsSharp" "IoShareOutline"
     "IoShareSocialOutline" "IoSync" "IoText" "IoVolumeHigh" "IoVolumeMediumOutline" "LiaCloudDownloadAltSolid"
     "LiaCloudUploadAltSolid" "LiaHandPointerSolid" "LiaInfoCircleSolid" "LuBookA" "LuBookPlus" "LuFolderPlus"
-    "LuLibrary" "LuSparkles" "LuTrash2" "MdAdd" "MdAlarm" "MdArrowBack" "MdArrowBackIosNew" "MdArrowDropDown"
+    "LuLibrary" "LuRefreshCw" "LuScanSearch" "LuSparkles" "LuTrash2" "MdAdd" "MdAlarm" "MdArrowBack" "MdArrowBackIosNew" "MdArrowDropDown"
     "MdArrowUpward" "MdBookmarkBorder" "MdCalendarMonth" "MdCallMerge" "MdCheck" "MdCheckCircle"
     "MdCheckCircleOutline" "MdChecklist" "MdChevronLeft" "MdChevronRight" "MdClose" "MdCloudDownload" "MdCloudSync"
     "MdCloudUpload" "MdCollectionsBookmark" "MdComment" "MdContentCopy" "MdContrast" "MdDataObject" "MdDelete"
@@ -97,7 +97,7 @@ looks! {
     "IoVolumeHigh" "volume_up-fill" "volume-high", "IoVolumeMediumOutline" "volume_up" "volume-medium-outline",
     "LiaCloudDownloadAltSolid" "cloud_download" "cloud-download-outline", "LiaCloudUploadAltSolid" "cloud_upload" "cloud-upload-outline",
     "LiaHandPointerSolid" "touch_app" "", "LiaInfoCircleSolid" "info" "information-circle-outline", "LuBookA" "dictionary" "book-outline", "LuBookPlus" "bookmark_add" "",
-    "LuFolderPlus" "create_new_folder" "", "LuLibrary" "local_library" "library-outline", "LuSparkles" "wand_stars" "sparkles-outline",
+    "LuFolderPlus" "create_new_folder" "", "LuLibrary" "local_library" "library-outline", "LuRefreshCw" "refresh" "refresh-outline", "LuScanSearch" "frame_inspect" "scan-outline", "LuSparkles" "wand_stars" "sparkles-outline",
     "LuTrash2" "delete" "trash-outline", "MdAdd" "add" "add-outline", "MdAlarm" "alarm" "alarm-outline", "MdArrowBack" "arrow_back" "arrow-back-outline",
     "MdArrowBackIosNew" "arrow_back_ios_new" "chevron-back-outline", "MdArrowDropDown" "arrow_drop_down" "chevron-down-outline",
     "MdArrowDropDown" "arrow_drop_down" "caret-down", "MdArrowUpward" "arrow_upward" "arrow-up-outline", "MdBookmarkBorder" "bookmark" "bookmark-outline", "MdCalendarMonth" "calendar_month" "calendar-outline",

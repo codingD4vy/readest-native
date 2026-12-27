@@ -855,6 +855,13 @@ impl Section {
         if bare == text { Vec::new() } else { all(&bare) }
     }
 
+    /// Wherever the chapter has one of these names, links and readings aside.
+    pub(crate) fn named(&self, names: &crate::speech::roles::Names) -> Vec<(Place, Place)> {
+        let dom = Dom(&self.doc);
+        let nodes = self.texts(self.doc.root_element().id).into_iter().filter(|&n| self.doc.get_node(n).is_some_and(|n| n.inline_root_ancestor().is_some()) && !dom.up(n).any(|n| ["a", "rt", "rp", "script", "style"].contains(&dom.tag(n))));
+        nodes.flat_map(|node| names.places(self.text(node).unwrap_or_default()).into_iter().map(move |r| (Place { node, offset: r.start }, Place { node, offset: r.end }))).collect()
+    }
+
     /// Two places, the earlier first.
     pub fn in_order(&self, a: Place, b: Place) -> (Place, Place) {
         let texts = self.texts(self.doc.root_element().id);

@@ -52,6 +52,13 @@ fn about(text: impl Into<SharedString>, t: &Theme) -> Div {
     div().px_4().mt_2().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.85))).text_color(t.faint(0.65)).child(text.into())
 }
 
+impl Casting {
+    /// What is known of the quotes is read again.
+    pub fn forget(&mut self) {
+        self.known = None;
+    }
+}
+
 impl Readest {
     fn book_dir(&self) -> Option<PathBuf> {
         Some(lock(&self.library).dir().join("Books").join(&self.reader.as_ref()?.book.hash))

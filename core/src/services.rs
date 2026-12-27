@@ -101,9 +101,20 @@ impl Service {
 
     /// What it answers, without what it thought.
     pub fn chat(&self, system: &str, user: &str, most: Option<u64>) -> Result<String, String> {
+        self.asked(system, user, most, false)
+    }
+
+    /// The same in JSON, without thinking first, and with more time: a server at home may take minutes.
+    pub fn chat_json(&self, system: &str, user: &str, most: Option<u64>) -> Result<String, String> {
+        Self { thinking: "off".into(), ..self.clone() }.asked(system, user, most, true)
+    }
+
+    fn asked(&self, system: &str, user: &str, most: Option<u64>, json: bool) -> Result<String, String> {
         let key = format!("{}\n{}", self.base_url, self.model);
+        let json_key = format!("json\n{key}");
         let refused = || REFUSED.lock().unwrap_or_else(|e| e.into_inner());
         let mut quiet = self.thinking == "off" && !refused().as_ref().is_some_and(|r| r.contains(&key));
+        let mut as_json = json && !refused().as_ref().is_some_and(|r| r.contains(&json_key));
         let mut tries = 0;
         loop {
             let mut body = json!({ "model": self.model, "messages": [{ "role": "system", "content": system }, { "role": "user", "content": user }] });
@@ -117,7 +128,13 @@ impl Service {
                 let (field, value) = self.no_thinking();
                 body[field] = value;
             }
+            if as_json {
+                body["response_format"] = json!({ "type": "json_object" });
+            }
             let mut ask = web::agent(false).post(format!("{}/chat/completions", self.base()));
+            if json {
+                ask = ask.config().timeout_recv_response(Some(Duration::from_secs(300))).build();
+            }
             if !self.api_key.is_empty() {
                 ask = ask.header("Authorization", format!("Bearer {}", self.api_key));
             }
@@ -125,10 +142,10 @@ impl Service {
                 Ok(mut answer) => (answer.status().as_u16(), answer.body_mut().read_to_string().unwrap_or_default()),
                 Err(e) => (0, e.to_string()),
             };
-            let json: Value = serde_json::from_str(&said).unwrap_or_default();
+            let reply: Value = serde_json::from_str(&said).unwrap_or_default();
             match status {
                 200..300 => {
-                    let text = json["choices"][0]["message"]["content"].as_str().ok_or("The AI provider returned an invalid reply.")?;
+                    let text = reply["choices"][0]["message"]["content"].as_str().ok_or("The AI provider returned an invalid reply.")?;
                     let text = text.trim_start();
                     return Ok(text.strip_prefix("<think>").and_then(|t| t.split_once("</think>")).map_or(text, |t| t.1).trim().to_owned());
                 }
@@ -136,13 +153,17 @@ impl Service {
                     quiet = false;
                     refused().get_or_insert_default().insert(key.clone());
                 }
+                400 if as_json => {
+                    as_json = false;
+                    refused().get_or_insert_default().insert(json_key.clone());
+                }
                 // Busy, or not there: twice more.
-                0 | 408 | 409 | 429 | 500.. if tries < 2 => {
+                0 | 408 | 409 | 429 | 500.. if tries < if json { 1 } else { 2 } => {
                     tries += 1;
                     thread::sleep(Duration::from_secs(1 << tries));
                 }
                 _ => {
-                    let why = json["error"]["message"].as_str().or(json["error"].as_str()).unwrap_or(&said).trim();
+                    let why = reply["error"]["message"].as_str().or(reply["error"].as_str()).unwrap_or(&said).trim();
                     return Err(match status {
                         0 => why.to_owned(),
                         _ if why.is_empty() => format!("HTTP {status}"),

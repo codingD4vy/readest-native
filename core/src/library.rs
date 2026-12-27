@@ -803,6 +803,8 @@ settings! {
     ui_language: String = String::new(),
     // Books beside their translation
     translation_enabled: bool = false,
+    /// Its X-Ray keeps to what was read of the book.
+    xray_spoiler_free: bool = true,
     word_lens_enabled: bool = false,
     word_lens_level: f32 = 3.,
     /// Empty: the app's own.
@@ -970,7 +972,7 @@ const VIEW: &[&str] = &[
 ];
 
 /// Those that are only ever the book's.
-const BOOK: &[&str] = &["isGlobal", "translationEnabled", "imageViewerGesture", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "writingMode", "splitWidePages", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins", "trimComicMargins", "ttsRoles"];
+const BOOK: &[&str] = &["isGlobal", "translationEnabled", "xraySpoilerFree", "imageViewerGesture", "removeBlankLines", "referencePageCount", "applyThemeToPDF", "zoomMode", "scrolledZoomMode", "spreadMode", "keepCoverSpread", "writingMode", "splitWidePages", "zoomLevel", "contrast", "lastContrast", "lockHorizontalPan", "scrolledDirection", "trimPDFMargins", "trimComicMargins", "ttsRoles"];
 
 pub(crate) const VIEW_KEYS: [&[&str]; 2] = [VIEW, BOOK];
 

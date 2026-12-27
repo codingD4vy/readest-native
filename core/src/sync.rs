@@ -46,6 +46,8 @@ pub enum Do {
     Changed,
     /// All books with this server of the reader's own.
     Folder(folder::Kind),
+    /// What is known of a book beyond its text: its X-Ray, and who speaks in it.
+    BookData(String),
     Upload(String),
     Download(String),
     /// A book of the cloud has another cover.
@@ -69,6 +71,8 @@ pub enum Do {
 
 #[derive(Clone, Debug)]
 pub enum News {
+    /// What is known of this book beyond its text is other than it was.
+    BookData(String),
     Account(Option<Account>),
     /// Waiting for this code to be approved.
     Code(Code),
@@ -117,6 +121,8 @@ enum Share {
     All(Option<folder::Kind>),
     /// The place and notes of a book that is read.
     Book(String),
+    /// Its X-Ray, and who speaks in it.
+    Data(String),
 }
 
 type Readers = Arc<Mutex<HashMap<String, mpsc::Sender<Ask>>>>;
@@ -131,16 +137,50 @@ struct Shares {
 }
 
 impl Shares {
+    /// Syncs what is known of a book with everywhere that it is.
+    fn data(&mut self, hash: &str) {
+        use crate::book_data::{Depot, InCloud, InFolder, sync_speakers, sync_xray};
+        let (settings, dir, in_cloud) = {
+            let library = lock(&self.library);
+            (library.settings().clone(), library.book_dir(hash), library.book(hash).is_some_and(|b| b.uploaded_at.is_some()))
+        };
+        if !settings.syncs("book_data") || !dir.is_dir() {
+            return;
+        }
+        let places: Vec<_> = folder::Kind::ALL.into_iter().filter(|k| self.cloud.is_premium() && k.ways(&settings).enabled).map(|k| k.place(&settings)).collect();
+        let known = folder::Known::default();
+        let folders: Vec<_> = places.iter().map(|p| folder::Folder { place: &**p, library: &self.library, known: &known, reading: &|_| None }).collect();
+        let cloud = InCloud { cloud: &self.cloud, hash };
+        let in_folders: Vec<_> = folders.iter().map(|folder| InFolder { folder, hash }).collect();
+        let mut depots: Vec<&dyn Depot> = in_folders.iter().map(|f| f as &dyn Depot).collect();
+        if in_cloud && settings.syncs("book") && self.cloud.account().is_some() {
+            depots.push(&cloud);
+        }
+        if depots.is_empty() {
+            return;
+        }
+        let done = [sync_xray(&dir, &depots), sync_speakers(&dir, &depots)];
+        done.iter().filter_map(|d| d.as_ref().err()).for_each(|e| eprintln!("{hash}: {e}"));
+        if done.contains(&Ok(true)) {
+            (self.tell)(News::BookData(hash.to_owned()));
+        }
+    }
+
     fn run(&mut self, asks: mpsc::Receiver<Share>) {
         while let Ok(first) = asks.recv() {
             // What was asked for several times meanwhile is done once.
-            let (mut kinds, mut all, mut books) = (HashSet::new(), false, HashSet::new());
+            let (mut kinds, mut all, mut books, mut data) = (HashSet::new(), false, HashSet::new(), HashSet::new());
             for ask in [first].into_iter().chain(asks.try_iter()) {
                 match ask {
                     Share::All(Some(kind)) => _ = kinds.insert(kind),
                     Share::All(None) => all = true,
                     Share::Book(hash) => _ = books.insert(hash),
+                    Share::Data(hash) => _ = data.insert(hash),
                 }
+            }
+            data.iter().for_each(|hash| self.data(hash));
+            if books.is_empty() && kinds.is_empty() && !all {
+                continue;
             }
             if !self.cloud.is_premium() {
                 continue;
@@ -470,6 +510,7 @@ impl Worker {
                 self.settle(synced, false);
             }
             Do::Folder(kind) => _ = self.shares.send(Share::All(Some(kind))),
+            Do::BookData(hash) => _ = self.shares.send(Share::Data(hash)),
             Do::Book(hash) => {
                 let _ = self.shares.send(Share::Book(hash.clone()));
                 self.open.iter_mut().filter(|o| o.hash == hash).for_each(|o| o.asked = None);

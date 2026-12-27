@@ -56,6 +56,7 @@ pub enum Dialog {
     Vocabulary,
     /// So many highlights are to go.
     Clear(usize),
+    ClearXRay,
     /// A link in the book that leads out of it.
     Web(String),
     /// Notes on their way out of the book, and in.
@@ -291,6 +292,7 @@ impl Readest {
                     this.say(format!("Cleared {count} highlights and notes."), false, cx);
                 })
             }
+            Dialog::ClearXRay => self.render_clear_xray(cx),
             Dialog::Web(url) => {
                 let to = url.clone();
                 self.asks("Open External Link", url.clone(), ("Open", [self.theme.text, self.theme.base100]), cx, move |_, _, cx| cx.open_url(&to))

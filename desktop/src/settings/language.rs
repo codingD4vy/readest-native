@@ -128,6 +128,7 @@ impl Readest {
                 dictionary::WIKTIONARY => ("Wiktionary".to_owned(), "Built-in", false),
                 dictionary::WIKIPEDIA => ("Wikipedia".to_owned(), "Built-in", false),
                 dictionary::CONTEXT => ("Context Dictionary".to_owned(), "", self.ais().is_empty()),
+                dictionary::XRAY => ("X-Ray".to_owned(), "", self.ais().is_empty()),
                 web if web.starts_with("web:") => (s.dictionary_settings.web(web)?.0, "Web", false),
                 id => {
                     let it = s.custom_dictionaries.iter().find(|d| d.id == id && d.deleted_at.is_none())?;
@@ -182,6 +183,7 @@ impl Readest {
             .child(heading("AI", &t).mt_4())
             .child(card([self.ais_row(super::AisFrom::Dictionaries, cx)], &t))
             .children(self.dictionary_ai().map(|ai| self.context_card(&ai, cx)))
+            .children(self.xray_ai().map(|ai| self.xray_card(&ai, cx)))
             .child(self.tips(&[
                 "StarDict bundles need .ifo, .idx, and .dict.dz files (.syn optional).",
                 "MDict bundles use .mdx files; companion .mdd and .css files are optional.",
@@ -224,6 +226,26 @@ impl Readest {
             .children(field)
     }
 
+    /// Who reads books into their X-Ray, and when.
+    fn xray_card(&self, ai: &str, cx: &mut Context<Self>) -> Div {
+        let (t, d) = (self.theme, &self.settings.dictionary_settings);
+        let (all, cloud, retries) = (self.ais(), ai == readest_core::services::CLOUD, self.xray_can_retry());
+        let says = [
+            if cloud { "Collects the characters, places and events you have read about, without spoilers, using Readest Cloud AI." } else { "Collects the characters, places and events you have read about, without spoilers, using your AI service." },
+            "Turn it on above to show it with every lookup, or add the X-Ray tool to the selection toolbar to show it only when you tap it.",
+        ].into_iter().chain(retries.then_some("Retrying sends book text to your other AI services, which may charge for it.")).map(crate::words::said).collect::<Vec<_>>().join(" ");
+        let most = d.xray_max_output_tokens.unwrap_or(0).to_string();
+        let which = all.iter().any(|a| a.0 != readest_core::services::CLOUD).then(|| self.choice("AI Service ", ai, all, cx, |s, v| s.dictionary_settings.xray_translator_id = Some(v)));
+        let retry = retries.then(|| self.toggle("Retry with Other AI Services", d.xray_fallback, cx, |s, on| s.dictionary_settings.xray_fallback = on));
+        div().mt_4().child(heading("X-Ray", &t))
+            .child(div().px_4().mb_2().text_size(px(ui::em(11.2))).line_height(px(ui::em(15.4))).text_color(t.faint(0.65)).child(ui::said(says)))
+            .child(card(which.into_iter().chain(retry).chain([
+                self.toggle("Update While Reading", d.xray_auto_update, cx, |s, on| s.dictionary_settings.xray_auto_update = on),
+                self.toggle_noted(true, "Underline Names in the Text", "Tap one to see its X-Ray.", d.xray_inline, cx, |s, on| s.dictionary_settings.xray_inline = on),
+                self.choice("Maximum Output Tokens ", &most, options([("0", "Provider Default"), ("2048", "2048"), ("4096", "4096"), ("8192", "8192"), ("16384", "16384")]), cx, |s, v| s.dictionary_settings.xray_max_output_tokens = v.parse().ok().filter(|n| *n > 0)),
+            ]), &t))
+    }
+
     fn dictionary_row(&self, l: Line, editing: Editing, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let (id, on) = (l.id.clone(), self.settings.dictionary_settings.is_on(&l.id) && !l.dead);
@@ -243,7 +265,7 @@ impl Readest {
         let name = div().flex().items_center().gap_2()
             .child(div().id("handle").h_7().w_5().flex_none().flex().items_center().justify_center().cursor(gpui::CursorStyle::OpenHand).child(icon("MdDragIndicator", 16., t.faint(0.6))))
             .child(div().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).when(l.dead, |el| el.text_color(t.faint(0.6))).child(l.name.clone()))
-                .when(l.dead && l.id == dictionary::CONTEXT, |el| {
+                .when(l.dead && [dictionary::CONTEXT, dictionary::XRAY].contains(&&*l.id), |el| {
                     let ink = theme::hsla(theme::WARNING[0]);
                     el.child(div().mt_1().flex().items_center().gap_1().text_xs().line_height(px(16.)).text_color(ink).child(icon("MdInfoOutline", 14., ink)).child("Sign in to use it."))
                 }));

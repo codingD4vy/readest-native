@@ -7,6 +7,7 @@
 //! starts the screen at its target.
 
 use crate::{
+    speech::roles::Names,
     fonts,
     Result,
     cfi::{self, Place},
@@ -68,6 +69,8 @@ pub enum Ask {
     Alone(Option<Alone>),
     /// About words that are flashed one by one.
     Flash(Flashes),
+    /// These names are underlined wherever the book has them.
+    Names(Vec<String>),
     /// What the book's notebook says now; and what is selected goes there.
     Notebook(String),
     Excerpt,
@@ -240,6 +243,8 @@ pub enum Tell<P> {
     Selection(Option<Selection>),
     /// What is selected is to be looked up.
     LookUp,
+    /// One of the names that are underlined was tapped, and is selected.
+    LookUpName,
     /// A tap on this highlight.
     Highlight(String),
     /// A tap on nothing in particular, at this x.
@@ -483,6 +488,8 @@ type Piece = (At, Rect, (Rect, f32));
 const BETWEEN_PAGES: f32 = 8.0;
 /// The id and the kind of the note that is a book's notebook.
 pub const NOTEBOOK: &str = "notebook";
+/// The id, and the style, of the names that are underlined.
+pub const NAMED: &str = "xray-name";
 /// How large the parts are that a page zoomed far in is painted in, CSS px.
 const PART: f32 = 640.0;
 /// From the last scroll to noting the place.
@@ -567,6 +574,7 @@ struct Reader<'a, P> {
     crops: RefCell<HashMap<usize, Rect>>,
     /// Notes found in the sections looked at so far.
     marks: HashMap<usize, Vec<Mark>>,
+    names: Names,
     at: At,
     zoom: f32,
     /// How far a page larger than the window is moved over.
@@ -644,7 +652,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
             doc, file, narrates: false, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
-            marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
+            marks: HashMap::new(), names: Names::default(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
             run: None, moving: false, went: false, aside: None, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), cast: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), beside: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), vertical, picture, tell,
         };
@@ -1012,6 +1020,11 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Hints => {
                 self.beside.stale = self.sections.keys().copied().collect();
                 Ok(())
+            }
+            Ask::Names(names) => {
+                self.names = Names::of(names.iter().map(|n| (n.as_str(), 0)));
+                self.marks.clear();
+                self.show()
             }
             Ask::CloseNote => self.close_note(),
             Ask::ScrollTo(to) => match self.scrolled()? {
@@ -2656,6 +2669,12 @@ impl<'a, P: Clone> Reader<'a, P> {
                 }
             }
         }
+        if !is_pdf && !self.names.is_empty() {
+            let names = std::mem::take(&mut self.names);
+            let section = self.section(i)?;
+            marks.extend(section.named(&names).into_iter().map(|(a, b)| marked(section, NAMED.into(), a, b, true)));
+            self.names = names;
+        }
         self.marks.insert(i, marks);
         self.number_notes(i)
     }
@@ -2739,7 +2758,10 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn highlights(&mut self) -> Result<Vec<Shown>> {
-        let here = self.marks_here("annotation")?;
+        let mut here = self.marks_here("annotation")?;
+        if !self.names.is_empty() {
+            here.insert(NAMED.into());
+        }
         if here.is_empty() {
             return Ok(Vec::new());
         }
@@ -2758,13 +2780,17 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut out = Vec::new();
         for (id, part, copy) in parts {
             let rects = self.rects(&part)?;
+            if id == NAMED {
+                out.push(Shown { id, style: NAMED.into(), color: String::new(), note: String::new(), text: String::new(), global: false, copy: true, rects });
+                continue;
+            }
             out.extend(self.open.config().booknotes.iter().find(|n| n.id == id).and_then(|n| Shown::of(n, rects)).map(|s| Shown { copy, ..s }));
         }
         Ok(out)
     }
 
     fn tap(&mut self, x: f32, y: f32) -> Result<()> {
-        if let Some(hit) = self.shown.iter().rev().find(|h| h.rects.iter().any(|r| r.contains(x, y))) {
+        if let Some(hit) = self.shown.iter().rev().find(|h| h.id != NAMED && h.rects.iter().any(|r| r.contains(x, y))) {
             self.say(Tell::Highlight(hit.id.clone()));
             return Ok(());
         }
@@ -2805,6 +2831,17 @@ impl<'a, P: Clone> Reader<'a, P> {
             self.say(Tell::LookUp);
             return Ok(());
         }
+        if link.is_none() && !self.names.is_empty() {
+            let named: Vec<Part> = self.marks.get(&i).into_iter().flatten().filter(|m| m.id == NAMED && m.tiles.contains(&tile)).map(|m| m.part.clone()).collect();
+            for part in named {
+                if self.rects(&part)?.iter().any(|r| r.contains(x, y)) {
+                    self.select(Some(part))?;
+                    self.say(Tell::LookUpName);
+                    return Ok(());
+                }
+            }
+        }
+        let section = self.section(i)?;
         let Some(link) = link else {
             if let Some((text, by)) = section.written_at(tile, across, down) {
                 let by = self.on_page((i, tile), by)?;

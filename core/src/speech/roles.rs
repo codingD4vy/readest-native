@@ -95,12 +95,15 @@ fn is_cjk(name: &str) -> bool {
 }
 
 /// The names of a book's characters, the longest first, and those of a script without spaces before the others.
-struct Names {
+#[derive(Default)]
+pub(crate) struct Names {
     all: Vec<(String, Vec<usize>)>,
+    /// By what they begin with, in that order.
+    begin: HashMap<char, Vec<usize>>,
 }
 
 /// A name in a text, and whose it is.
-struct Named<'a> {
+pub(crate) struct Named<'a> {
     at: Range<usize>,
     of: &'a [usize],
     /// It is no part of another word before it.
@@ -109,20 +112,40 @@ struct Named<'a> {
 
 impl Names {
     fn new(characters: &[Character]) -> Self {
+        Self::of(characters.iter().enumerate().flat_map(|(i, c)| std::iter::once(&c.name).chain(&c.aliases).map(move |n| (n.as_str(), i))))
+    }
+
+    /// Names, and whose they are.
+    pub(crate) fn of<'a>(names: impl Iterator<Item = (&'a str, usize)>) -> Self {
         let mut all: Vec<(String, Vec<usize>)> = Vec::new();
-        for (i, c) in characters.iter().enumerate() {
-            for name in std::iter::once(&c.name).chain(&c.aliases) {
-                let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-                match all.iter_mut().find(|n| n.0 == name) {
-                    _ if name.is_empty() => {}
-                    Some(known) if known.1.contains(&i) => {}
-                    Some(known) => known.1.push(i),
-                    None => all.push((name, vec![i])),
+        let mut known: HashMap<String, usize> = HashMap::new();
+        for (name, i) in names {
+            let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+            match known.get(&name).map(|k| &mut all[*k].1) {
+                _ if name.is_empty() => {}
+                Some(whose) if whose.contains(&i) => {}
+                Some(whose) => whose.push(i),
+                None => {
+                    known.insert(name.clone(), all.len());
+                    all.push((name, vec![i]));
                 }
             }
         }
         all.sort_by_key(|n| (!is_cjk(&n.0), usize::MAX - n.0.encode_utf16().count()));
-        Self { all }
+        let mut begin: HashMap<char, Vec<usize>> = HashMap::new();
+        for (i, name) in all.iter().enumerate() {
+            begin.entry(name.0.chars().next().unwrap_or_default()).or_default().push(i);
+        }
+        Self { all, begin }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    /// Where any of them is in a text, as a word of its own.
+    pub(crate) fn places(&self, text: &str) -> Vec<Range<usize>> {
+        self.find(text).into_iter().filter(|n| n.begins).map(|n| n.at).collect()
     }
 
     /// Where one ends that begins here. A line of the book may break it.
@@ -140,11 +163,12 @@ impl Names {
 
     fn find(&self, text: &str) -> Vec<Named<'_>> {
         let (mut out, mut from) = (Vec::new(), 0);
-        for (at, _) in text.char_indices() {
+        for (at, c) in text.char_indices() {
             if at < from {
                 continue;
             }
-            if let Some((name, end)) = self.all.iter().find_map(|n| Some((n, Self::ends(&n.0, &text[at..])?))) {
+            let some = self.begin.get(&c).into_iter().flatten().map(|i| &self.all[*i]);
+            if let Some((name, end)) = some.into_iter().find_map(|n| Some((n, Self::ends(&n.0, &text[at..])?))) {
                 from = at + end;
                 out.push(Named { at: at..from, of: &name.1, begins: is_cjk(&text[at..from]) || !text[..at].ends_with(char::is_alphanumeric) });
             }

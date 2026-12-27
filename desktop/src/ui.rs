@@ -163,7 +163,7 @@ pub fn busy_plate(label: &'static str, words: bool, back: Hsla, front: Hsla, t: 
     bare_plate(label.into(), back, front, t).child(spinner(20., front, t)).when(words, |el| el.child(label))
 }
 
-fn bare_plate(label: SharedString, back: Hsla, front: Hsla, t: &Theme) -> Stateful<Div> {
+pub fn bare_plate(label: SharedString, back: Hsla, front: Hsla, t: &Theme) -> Stateful<Div> {
     // A color says nothing on ink.
     let (back, front) = if !t.eink || back == t.base200 { (back, front) } else { (t.text, t.solid) };
     div()

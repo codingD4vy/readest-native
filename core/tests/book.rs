@@ -521,6 +521,44 @@ fn a_book_is_read_beside_its_translation() {
 }
 
 #[test]
+fn a_book_is_read_into_its_xray_up_to_the_page() {
+    use readest_core::xray::{self, Ai, Kept, Order};
+    use std::sync::{Arc, atomic::AtomicBool};
+    let dir = std::env::temp_dir().join(format!("readest-xray-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // It finds whoever the first passage begins with, and makes up someone else.
+    let ask = |_: &str, asked: &str, _: Option<u64>| {
+        let asked: serde_json::Value = serde_json::from_str(asked).unwrap();
+        let first: Vec<&str> = asked["passages"][0].as_str().unwrap().split_whitespace().take(3).collect();
+        let quotes = |t: &str| serde_json::json!([{ "passage": 0, "text": t }]);
+        Ok(serde_json::json!({ "entities": [{ "name": first[0], "type": "term", "quotes": quotes(&first.join(" ")) }, { "name": "Nobody", "type": "term", "quotes": quotes("not in the book") }] }).to_string())
+    };
+    let here = "epubcfi(/6/18!/4)";
+    let order = |whole| Order { file: ALICE.into(), dir: dir.clone(), title: "Alice".into(), author: String::new(), lang: "en".into(), into: "en".into(), here: here.into(), whole, along: false, most: None, earlier: Vec::new(), ais: vec![Ai { name: "test".into(), ask: Arc::new(ask) }] };
+    let stop = Arc::new(AtomicBool::new(false));
+    let (done, wrong) = xray::update(order(false), &stop, || ());
+    assert_eq!(wrong, None);
+    let kept = Kept::open(&dir);
+    assert!(done.saved > 1 && kept.batches.len() == done.saved, "{done:?}");
+    assert!(kept.batches.windows(2).all(|b| b[0].position < b[1].position));
+    assert_eq!(kept.read_by(Some(here)), kept.batches.len(), "nothing is from after the page");
+    let quotes: Vec<_> = kept.batches.iter().flat_map(|b| &b.data.entities).flat_map(|e| &e.quotes).collect();
+    assert!(quotes.len() == kept.batches.len() && quotes.iter().all(|q| q.cfi.starts_with("epubcfi(/6/") && !q.text.is_empty()), "{quotes:?}");
+    // Its place is where its words are.
+    let (ui, _) = opened(ALICE, style());
+    ui.ask(Ask::Go(Spot::Cfi(quotes[1].cfi.clone())));
+    let (more, _) = xray::update(order(false), &stop, || ());
+    assert_eq!(more.saved, 0, "it was read to there");
+    let (more, _) = xray::update(order(true), &stop, || ());
+    assert!(more.saved > 1);
+    let by = xray::mentions(std::path::Path::new(ALICE), &["Dinah".into()], Some(here), 3).unwrap();
+    let all = xray::mentions(std::path::Path::new(ALICE), &["Dinah".into()], None, 3).unwrap();
+    assert!(by.count > 0 && by.count < all.count && all.some.len() == 3 && all.some[0].text.contains("Dinah"), "{by:?} {all:?}");
+    assert!(xray::place_of(std::path::Path::new(ALICE), &all.some[0]).unwrap().starts_with("epubcfi("));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_drawing_stays_with_its_words() {
     let (dir, mut shelf) = library();
     let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();

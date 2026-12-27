@@ -13,12 +13,13 @@ use crate::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AnyElement, Bounds, Context, Div, FontWeight, MouseButton, Pixels, Point, RenderImage, Role, ScrollHandle, Task, Window, div, img, point, prelude::*, px};
 use readest_core::{
-    dictionary::{self, CONTEXT, Dictionary, Look, context::{self, Passage}},
+    dictionary::{self, CONTEXT, Dictionary, XRAY, Look, context::{self, Passage}},
     fonts,
     section::Rect,
     speech::{self, player},
     translate,
     vocabulary::{Occurrence, State},
+    xray,
 };
 use std::{cell::Cell, collections::HashMap, rc::Rc, sync::{Arc, Mutex}};
 
@@ -85,6 +86,7 @@ pub struct Lookup {
     filed: Option<(String, Option<Occurrence>)>,
     /// What the reader wants to be told of a word that is learned: for which one that is.
     hint: Option<(String, gpui::Entity<Field>, gpui::Subscription)>,
+    look: Look,
     _task: Task<()>,
 }
 
@@ -106,6 +108,15 @@ fn opened_as(opened: &Opened, id: &str, own: &[dictionary::Imported], root: &std
     let it: Arc<dyn Dictionary> = dictionary::open(id, own, root)?.into();
     all().insert(id.to_owned(), it.clone());
     Ok(it)
+}
+
+fn painted(entry: dictionary::Entry, look: &Look) -> Shown {
+    let sheet = entry.sheet(look, &fonts::of(&readest_core::library::Settings::default()));
+    Shown { height: sheet.height, fold: sheet.fold, links: sheet.links, files: entry.files, parts: sheet.parts.into_iter().map(picture).collect(), source: entry.source }
+}
+
+fn xray_entry(all: &xray::XRay, one: &xray::Entity) -> dictionary::Entry {
+    dictionary::Entry { html: xray::entry(all, one, crate::words::said), source: "X-Ray".into(), files: Arc::new(|_| None) }
 }
 
 /// Where a popup of this size goes for a selection: its corner, whether it is above, and where its triangle is.
@@ -131,6 +142,12 @@ impl Readest {
     /// In all dictionaries that are on, or in this one alone.
     pub fn look_up_selection(&mut self, only: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((text, at)) = self.chosen_text() else { return };
+        if only == Some(XRAY) && self.xray_docks() {
+            if let Some(r) = &mut self.reader {
+                r.close_popups();
+            }
+            return self.dock_xray(text.trim().to_owned(), cx);
+        }
         let Some(r) = &self.reader else { return };
         let lang = r.languages.first().cloned().unwrap_or_default();
         let (before, after) = r.selection.as_ref().map(|s| s.around.clone()).unwrap_or_default();
@@ -138,7 +155,7 @@ impl Readest {
         let passage = Passage { text: text.trim().into(), before: before.trim().into(), after: after.trim().into(), lang: lang.clone(), into, title: r.book.title.clone(), author: r.book.author.clone() };
         // With its sentence it is kept, unless that is turned off and the word isn't one that is learned.
         let kept = self.settings.dictionary_settings.save_lookups_to_vocabulary;
-        let filed = self.word_here().map(|(word, lang, at)| {
+        let filed = self.word_here().filter(|_| only != Some(XRAY)).map(|(word, lang, at)| {
             self.keep_word(&word, &lang, &at, kept, cx);
             (lang, Some(at).filter(|_| !kept))
         });
@@ -192,7 +209,7 @@ impl Readest {
     /// What a hint for a word may say, by the first of the reader's dictionaries that knows it.
     pub fn hint_of(&self, word: String, lang: String) -> impl Future<Output = Option<String>> + use<> {
         let (all, own) = (&self.settings.dictionary_settings, self.settings.custom_dictionaries.clone());
-        let there = |id: &&String| all.is_on(id) && !id.starts_with("web:") && **id != *CONTEXT && (id.starts_with("builtin:") || own.iter().any(|d| d.id == **id && d.deleted_at.is_none() && !d.unsupported && !d.unavailable));
+        let there = |id: &&String| all.is_on(id) && !id.starts_with("web:") && **id != *CONTEXT && **id != *XRAY && (id.starts_with("builtin:") || own.iter().any(|d| d.id == **id && d.deleted_at.is_none() && !d.unsupported && !d.unavailable));
         let asked: Vec<String> = all.provider_order.iter().filter(there).cloned().collect();
         let (opened, root) = (self.dictionaries.clone(), readest_core::library::lock(&self.library).dir().join("Dictionaries"));
         let found = crate::integrations::apart(move || {
@@ -235,7 +252,7 @@ impl Readest {
         let (t, all) = (self.theme, &self.settings.dictionary_settings);
         let own = self.settings.custom_dictionaries.clone();
         let there = |id: &String| all.is_on(id) && !id.starts_with("web:") && (id.starts_with("builtin:") || own.iter().any(|d| d.id == *id && d.deleted_at.is_none() && !d.unsupported && !d.unavailable));
-        let known = |id: &String| !id.starts_with("builtin:") || [dictionary::WIKTIONARY, dictionary::WIKIPEDIA].contains(&&**id) || **id == *CONTEXT && !self.ais().is_empty();
+        let known = |id: &String| !id.starts_with("builtin:") || [dictionary::WIKTIONARY, dictionary::WIKIPEDIA].contains(&&**id) || **id == *CONTEXT && !self.ais().is_empty() || **id == *XRAY && !self.ais().is_empty() && self.reader.is_some();
         let asked: Vec<String> = match only {
             Some(only) => vec![only.to_owned()],
             None => all.provider_order.iter().filter(|id| there(id) && known(id)).cloned().collect(),
@@ -258,20 +275,21 @@ impl Readest {
         let look = Look { width: wide - 34., scale: window.scale_factor(), dark: t.dark, text: crate::color::hex(theme::number(t.text)), primary: crate::color::hex(theme::number(t.primary)), size: all.font_scale };
         let root = readest_core::library::lock(&self.library).dir().join("Dictionaries");
         let (sender, mut found) = mpsc::unbounded();
+        let known = self.reader.as_ref().and_then(|r| r.xray.all.clone());
         for id in asked.clone() {
             let (own, root, opened, look, sender) = (own.clone(), root.clone(), self.dictionaries.clone(), look.clone(), sender.clone());
             let (word, lang) = (words.last().cloned().unwrap_or_default(), lang.clone());
-            let (cloud, passage, prompt, ai) = (self.sync.cloud.clone(), passage.clone(), prompt.clone(), ai.clone());
+            let (cloud, passage, prompt, ai, known) = (self.sync.cloud.clone(), passage.clone(), prompt.clone(), ai.clone(), known.clone());
             std::thread::spawn(move || {
-                let shown = |entry: dictionary::Entry| {
-                    let sheet = entry.sheet(&look, &fonts::of(&readest_core::library::Settings::default()));
-                    Shown { height: sheet.height, fold: sheet.fold, links: sheet.links, files: entry.files, parts: sheet.parts.into_iter().map(picture).collect(), source: entry.source }
-                };
+                let shown = |entry| painted(entry, &look);
                 let find = || -> Result<Option<Shown>, String> {
                     if id == CONTEXT {
                         // What goes wrong is said there: it is asked for, and has its price.
                         let entry = context::explain(&cloud, ai.as_ref(), &passage, prompt.as_deref(), most).unwrap_or_else(|e| dictionary::Entry::says(&format!("Context Dictionary failed: {e}")));
                         return Ok(Some(shown(entry)));
+                    }
+                    if id == XRAY {
+                        return Ok(known.as_ref().and_then(|x| Some(xray_entry(x, x.find(&word)?))).map(shown));
                     }
                     let it = opened_as(&opened, &id, &own, &root)?;
                     for form in dictionary::candidates(&word, &lang) {
@@ -313,7 +331,7 @@ impl Readest {
         });
         let cards = asked.into_iter().map(|id| (id, Card::Loading)).collect();
         let hands_back = matches!(self.over(), Some(Over::Words(l)) if l.hands_back);
-        let it = Some(Over::Words(Lookup { words, lang, at, asked_of: (only, passage), cards, toggled: HashMap::new(), scroll: ScrollHandle::new(), place, is: Rc::default(), speaks: None, plays: None, hands_back, filed, hint: None, _task: task }));
+        let it = Some(Over::Words(Lookup { words, lang, at, asked_of: (only, passage), cards, toggled: HashMap::new(), scroll: ScrollHandle::new(), place, is: Rc::default(), speaks: None, plays: None, hands_back, filed, hint: None, look, _task: task }));
         if again && let Some(v) = &mut self.vocabulary {
             v.over = it;
         } else if let Some(r) = &mut self.reader {
@@ -357,7 +375,17 @@ impl Readest {
 
     fn follow(&mut self, link: &str, files: &readest_core::sheet::Files, window: &mut Window, cx: &mut Context<Self>) {
         let word = |w: &str| Some(percent_decode(w.split('#').next().unwrap_or_default()).replace('_', " "));
-        if link.starts_with("http://") || link.starts_with("https://") {
+        if let Some(place) = link.strip_prefix(xray::TO_PLACE) {
+            self.go_to_quote(percent_decode(place), cx);
+        } else if let Some(name) = link.strip_prefix(xray::TO_ENTRY).map(percent_decode) {
+            // It takes the entry's place.
+            let all = self.reader.as_ref().and_then(|r| r.xray.all.clone());
+            if let (Some(all), Some(Over::Words(l))) = (all, self.over_mut())
+                && let (Some(one), Some(card)) = (all.find(&name), l.cards.iter_mut().find(|c| c.0 == XRAY)) {
+                card.1 = Card::Found(painted(xray_entry(&all, one), &l.look));
+            }
+            cx.notify();
+        } else if link.starts_with("http://") || link.starts_with("https://") {
             cx.open_url(link);
         } else if let Some(name) = link.get(..8).filter(|l| l.eq_ignore_ascii_case("sound://")).map(|_| link[8..].trim().to_owned()) {
             if name.to_lowercase().ends_with(".spx") {
@@ -606,7 +634,7 @@ impl Readest {
         let dictionaries = (!cards.is_empty()).then(|| div().child(over("Dictionaries")).child(div().flex().flex_col().gap_3().children(cards)));
         let all = &self.settings.dictionary_settings;
         let on: Vec<&String> = all.provider_order.iter().filter(|id| all.is_on(id)).collect();
-        let web: Vec<_> = on.iter().filter_map(|id| all.web(id)).map(|(name, template)| {
+        let web: Vec<_> = on.iter().filter(|_| l.asked_of.0 != Some(XRAY)).filter_map(|id| all.web(id)).map(|(name, template)| {
             let (word, hover) = (l.words.last().cloned().unwrap_or_default(), t.base200.opacity(0.4));
             div().id(gpui::SharedString::from(name.clone())).role(Role::Link).aria_label(name.clone()).px_2().py_3().flex().items_center().justify_between().rounded_md().text_sm().cursor_pointer().hover(move |s| s.bg(hover))
                 .child(name).child(icon("MdChevronRight", 18., t.faint(0.6)))
@@ -615,7 +643,9 @@ impl Readest {
         let web = (!web.is_empty()).then(|| div().child(over("Search the web")).children(web));
         let web_first = on.first().is_some_and(|id| id.starts_with("web:"));
         let sections = if web_first { [web, dictionaries] } else { [dictionaries, web] };
-        let body = if on.is_empty() {
+        let body = if l.asked_of.0 == Some(XRAY) && l.cards.iter().all(|c| matches!(c.1, Card::Nothing)) {
+            self.xray_status(l.words.last(), window, cx).into_any_element()
+        } else if on.is_empty() && l.asked_of.0.is_none() {
             div().size_full().px_6().flex().flex_col().items_center().justify_center().text_center()
                 .child(div().font_weight(FontWeight::BOLD).child("No dictionaries enabled"))
                 .child(div().mt_2().text_sm().text_color(t.faint(0.7)).child("Enable a dictionary in Settings → Language → Dictionaries.")).into_any_element()

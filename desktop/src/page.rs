@@ -14,7 +14,7 @@ use gpui::{
     div, fill, point, prelude::*, px, size,
 };
 use readest_core::{
-    reader::{Ask, Shown, Tile},
+    reader::{Ask, NAMED, Shown, Tile},
     section::Rect,
     turn::Sheet,
 };
@@ -29,7 +29,12 @@ const COPY: &str = "copy";
 
 /// How it is drawn.
 fn style_of(h: &Shown) -> &str {
-    if h.copy { COPY } else { &h.style }
+    if h.copy && h.style != NAMED { COPY } else { &h.style }
+}
+
+/// How strong the line under a copy is, or under a name that the X-Ray knows.
+fn strength(h: &Shown, eink: bool) -> f32 {
+    if eink || h.style == NAMED { 1. } else { 0.5 }
 }
 
 /// A highlight as it is on the page.
@@ -49,9 +54,9 @@ pub fn mark(style: &str, color: Hsla, opacity: f32, r: Bounds<Pixels>, vertical:
                 window.paint_path(line, color);
             }
         }
-        COPY => {
+        COPY | NAMED => {
             let (from, to) = if vertical { (point(r.right() - px(1.), r.origin.y), point(r.right() - px(1.), bottom)) } else { (point(r.origin.x, bottom - px(0.5)), point(r.right(), bottom - px(0.5))) };
-            let mut line = PathBuilder::stroke(px(1.)).dash_array(&[px(2.), px(2.)]);
+            let mut line = PathBuilder::stroke(px(1.)).dash_array(&if style == NAMED { [px(1.), px(1.5)] } else { [px(2.), px(2.)] });
             line.move_to(from);
             line.line_to(to);
             if let Ok(line) = line.build() {
@@ -192,7 +197,7 @@ fn grid(count: usize) -> (usize, usize) {
 }
 
 /// What can be done with what is selected, in Readest's order.
-const TOOLS: [Tool; 14] = [
+const TOOLS: [Tool; 15] = [
     Tool { id: "copy", label: "Copy", icon: "FiCopy" },
     Tool { id: "copylink", label: "Copy Link", icon: "FiLink" },
     Tool { id: "highlight", label: "Highlight", icon: "PiHighlighterFill" },
@@ -200,6 +205,7 @@ const TOOLS: [Tool; 14] = [
     Tool { id: "search", label: "Search", icon: "FiSearch" },
     Tool { id: "dictionary", label: "Dictionary", icon: "LuBookA" },
     Tool { id: "contextdictionary", label: "Context Dictionary", icon: "LuSparkles" },
+    Tool { id: "xray", label: "X-Ray", icon: "LuScanSearch" },
     Tool { id: "vocabulary", label: "Add to Vocabulary", icon: "LuBookPlus" },
     Tool { id: "translate", label: "Translate", icon: "BsTranslate" },
     Tool { id: "tts", label: "Speak", icon: "FaHeadphones" },
@@ -288,7 +294,7 @@ impl Marks {
         let here = |r: &&Rect| within_it(r) && tile.covers(r) == over;
         for h in self.highlights.iter().filter(|h| !self.is_negative(h)) {
             for r in h.rects.iter().filter(here) {
-                mark(style_of(h), if h.copy { self.t.faint(if self.t.eink { 1. } else { 0.5 }) } else if self.t.negative { self.t.text } else { theme::highlight(&h.color) }, self.opacity, quad(r, origin), self.vertical, window);
+                mark(style_of(h), if h.copy { self.t.faint(strength(h, self.t.eink)) } else if self.t.negative { self.t.text } else { theme::highlight(&h.color) }, self.opacity, quad(r, origin), self.vertical, window);
             }
         }
         for r in self.reached.iter().filter(here) {
@@ -344,7 +350,7 @@ impl Marks {
     }
 
     fn is_negative(&self, h: &Shown) -> bool {
-        self.t.negative && !["underline", "squiggly", COPY].contains(&style_of(h))
+        self.t.negative && !["underline", "squiggly", COPY, NAMED].contains(&style_of(h))
     }
 }
 
@@ -435,7 +441,7 @@ pub fn flat(app: &Readest, page: &Shot, scale: f32, by: f32, sheet: &mut Sheet) 
             for h in &marks.highlights {
                 for r in h.rects.iter().filter(|r| tile.rect.contains(r.x + r.width / 2., r.y + r.height / 2.) && tile.covers(r) == over) {
                     let (c, _) = color(if h.copy { marks.t.text } else { theme::highlight(&h.color) });
-                    let line = ["underline", "squiggly", COPY].contains(&style_of(h));
+                    let line = ["underline", "squiggly", COPY, NAMED].contains(&style_of(h));
                     let r = match line {
                         true if page.vertical => Rect { x: r.x + r.width - 1., width: 2., ..*r },
                         true => Rect { y: r.y + r.height - 1., height: 2., ..*r },
@@ -888,6 +894,8 @@ impl Readest {
             "dictionary" => self.look_up_selection(None, window, cx),
             "contextdictionary" if self.account.is_none() => self.say("Sign in to use it.", true, cx),
             "contextdictionary" => self.look_up_selection(Some(readest_core::dictionary::CONTEXT), window, cx),
+            "xray" if self.ais().is_empty() => self.say("Sign in to use it.", true, cx),
+            "xray" => self.look_up_selection(Some(readest_core::dictionary::XRAY), window, cx),
             "vocabulary" => self.add_word(cx),
             "copylink" => self.copy_link(cx),
             "proofread" => self.proofread_selection(window, cx),

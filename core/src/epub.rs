@@ -28,6 +28,8 @@ pub struct Book {
     pub rtl: Option<bool>,
     /// What its places call each of its chapters, if not by where that is in the book.
     slots: Vec<usize>,
+    /// The chapters that aren't the story, as its cover and its contents; and those it begins with (`true`).
+    pub landmarks: Vec<(usize, bool)>,
     files: Files,
 }
 
@@ -70,7 +72,7 @@ impl From<Made> for Book {
         // foliate-js numbers sections without a CFI of their own.
         let spine = made.spine.into_iter().enumerate().map(|(i, s)| SpineItem { path: s.path, xhtml: s.xhtml, cfi: format!("/6/{}", (i + 1) * 2), size: s.size, overlay: None }).collect();
         let author = list_names(&made.metadata.authors, made.metadata.languages.first().map_or("en", |l| l));
-        Self { title: made.metadata.title.clone(), author, metadata: made.metadata, spine, toc: made.toc, pages: Vec::new(), cover: made.cover, kind: made.kind, rtl: None, slots: Vec::new(), files: Files::Made(made.read) }
+        Self { title: made.metadata.title.clone(), author, metadata: made.metadata, spine, toc: made.toc, pages: Vec::new(), cover: made.cover, kind: made.kind, rtl: None, slots: Vec::new(), landmarks: Vec::new(), files: Files::Made(made.read) }
     }
 }
 
@@ -214,6 +216,7 @@ impl Book {
         let opf = read(&mut zip, &opf_path)?;
         let (mut book, nav, ncx) = xml(&opf, |d| package(d, &opf_path))??;
         let rtl = xml(&opf, progression)?;
+        let guide: Vec<(String, String)> = xml(&opf, |d| all(d.root(), "reference").filter_map(|r| Some((r.attribute("type")?.to_owned(), r.attribute("href")?.to_owned()))).collect())?;
         // `size` says so far whether the item is in the reading order.
         for item in &mut book.0 {
             item.size *= index(&zip, &item.path)
@@ -223,11 +226,14 @@ impl Book {
         let sections: HashMap<&str, usize> =
             book.0.iter().enumerate().map(|(i, s)| (s.path.as_str(), i)).collect();
         let (mut toc, mut pages) = (Vec::new(), Vec::new());
+        let mut landmarks = Vec::new();
         if let Some(nav) = nav
             && let Ok(text) = read(&mut zip, &nav) {
                 let _ = xml(&text, |d| {
                     nav_toc(d, "toc", &nav, &sections, &mut toc);
                     nav_toc(d, "page-list", &nav, &sections, &mut pages);
+                    let marks = all(d.root(), "nav").find(|n| types(n).any(|t| t == "landmarks"));
+                    landmarks = marks.into_iter().flat_map(|n| all(n, "a")).filter_map(|a| landmark(types(&a), a.attribute("href")?, &nav, &sections)).collect();
                 });
             }
         if let (true, Some(ncx)) = (toc.is_empty() || pages.is_empty(), ncx)
@@ -242,9 +248,13 @@ impl Book {
                 });
             }
         let (spine, metadata, cover) = book;
+        if landmarks.is_empty() {
+            let sections: HashMap<&str, usize> = spine.iter().enumerate().map(|(i, s)| (s.path.as_str(), i)).collect();
+            landmarks = guide.iter().filter_map(|(kind, href)| landmark(std::iter::once(kind.as_str()), href, &opf_path, &sections)).collect();
+        }
         let title = metadata.title.clone();
         let author = list_names(&metadata.authors, metadata.languages.first().map_or("en", |l| l));
-        Ok(Self { title, author, metadata, spine, toc, pages, cover, kind: Kind::Epub, rtl, slots: Vec::new(), files: Files::Zip(Box::new(Mutex::new(zip))) })
+        Ok(Self { title, author, metadata, spine, toc, pages, cover, kind: Kind::Epub, rtl, slots: Vec::new(), landmarks, files: Files::Zip(Box::new(Mutex::new(zip))) })
     }
 
     /// What its narrator reads of a chapter. Nothing where the book lacks the recording.
@@ -496,6 +506,19 @@ fn entry(label: String, href: &str, from: &str, sections: &HashMap<&str, usize>,
     let (path, fragment) = resolve(from, href);
     let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
     Some(TocItem { label, section: *sections.get(path.as_str())?, fragment, depth })
+}
+
+fn types<'a>(n: &Node<'a, '_>) -> impl Iterator<Item = &'a str> + use<'a> {
+    n.attributes().find(|a| a.name() == "type").map_or("", |a| a.value()).split_whitespace()
+}
+
+fn landmark<'a>(kinds: impl Iterator<Item = &'a str>, href: &str, from: &str, sections: &HashMap<&str, usize>) -> Option<(usize, bool)> {
+    let begins = kinds.map(|k| match k {
+        "bodymatter" | "text" => Some(true),
+        "cover" | "titlepage" | "title-page" | "toc" | "copyright-page" | "colophon" => Some(false),
+        _ => None,
+    }).max().flatten()?;
+    Some((*sections.get(resolve(from, href).0.as_str())?, begins))
 }
 
 fn texts(n: Node) -> String {
