@@ -551,9 +551,9 @@ fn a_book_is_read_into_its_xray_up_to_the_page() {
     assert_eq!(more.saved, 0, "it was read to there");
     let (more, _) = xray::update(order(true), &stop, || ());
     assert!(more.saved > 1);
-    let by = xray::mentions(std::path::Path::new(ALICE), &["Dinah".into()], Some(here), 3).unwrap();
-    let all = xray::mentions(std::path::Path::new(ALICE), &["Dinah".into()], None, 3).unwrap();
-    assert!(by.count > 0 && by.count < all.count && all.some.len() == 3 && all.some[0].text.contains("Dinah"), "{by:?} {all:?}");
+    let by = xray::mentions(std::path::Path::new(ALICE), &["Duchess".into()], Some(here), 3).unwrap();
+    let all = xray::mentions(std::path::Path::new(ALICE), &["Duchess".into()], None, 3).unwrap();
+    assert!(by.count > 0 && by.count < all.count && all.some.len() == 3 && all.some[0].text.contains("Duchess"), "{by:?} {all:?}");
     assert!(xray::place_of(std::path::Path::new(ALICE), &all.some[0]).unwrap().starts_with("epubcfi("));
     std::fs::remove_dir_all(dir).unwrap();
 }

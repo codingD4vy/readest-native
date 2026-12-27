@@ -52,6 +52,7 @@ pub struct Links {
     asked: bool,
     /// The notes wait to be sent.
     notes: Option<Task<()>>,
+    vault: Option<Task<()>>,
 }
 
 impl crate::reader::Reader {
@@ -264,6 +265,12 @@ impl Readest {
 
     /// The highlights are sent to where they are wanted, a little after they changed.
     pub fn notes_changed(&mut self, cx: &mut Context<Self>) {
+        if self.vault().is_some() && let Some(r) = &mut self.reader {
+            r.links.vault = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(QUIET).await;
+                let _ = this.update(cx, |this, cx| this.push_to_vault(false, cx));
+            }));
+        }
         let sends = self.settings.readwise.enabled && !self.settings.readwise.access_token.is_empty();
         if let Some(r) = self.reader.as_mut().filter(|_| sends) {
             r.links.notes = Some(cx.spawn(async move |this, cx| {
@@ -271,6 +278,39 @@ impl Readest {
                 let _ = this.update(cx, |this, cx| this.push_highlights(false, cx));
             }));
         }
+    }
+
+    fn vault(&self) -> Option<readest_core::obsidian::Vault> {
+        Some(self.settings.obsidian.clone()).filter(|v| v.enabled && !v.folder.is_empty())
+    }
+
+    /// The highlights to the book's note in Obsidian.
+    fn push_to_vault(&mut self, says: bool, cx: &mut Context<Self>) {
+        let (Some(vault), Some(r)) = (self.vault(), &self.reader) else { return };
+        let (book, contents) = (r.book.clone(), r.contents.clone());
+        let (notes, dir) = {
+            let mut library = lock(&self.library);
+            let Ok(open) = library.open_book(&book.hash) else { return };
+            let notes: Vec<Note> = open.config().booknotes.clone();
+            (notes, library.book_dir(&book.hash))
+        };
+        let sent = apart(move || {
+            let chapter = |n: &Note| {
+                let section = readest_core::cfi::section(&n.cfi)?;
+                contents.iter().rev().find(|c| c.section <= section).map(|c| c.label.clone())
+            };
+            readest_core::obsidian::sync(&vault, &dir, &book, &notes, chapter)
+        });
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await.unwrap_or_else(|_| Err("stopped".into()));
+            let _ = this.update(cx, |this, cx| match sent {
+                Ok(_) if says => this.say("Notes synced to Obsidian", false, cx),
+                Err(e) if says => this.say(e, true, cx),
+                Err(e) => eprintln!("{e}"),
+                Ok(_) => {}
+            });
+        })
+        .detach();
     }
 
     /// To Readwise: all, or those that are new.
@@ -304,7 +344,7 @@ impl Readest {
     pub fn link_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = self.theme;
         let mut out = Vec::new();
-        if self.kosync().is_some() || self.settings.readwise.enabled {
+        if self.kosync().is_some() || self.settings.readwise.enabled || self.vault().is_some() {
             out.push(ui::rule(&t).into_any_element());
         }
         if self.kosync().is_some() {
@@ -320,6 +360,9 @@ impl Readest {
         }
         if self.settings.readwise.enabled {
             out.extend(self.folded("Readwise Sync", cx, |cx| vec![self.pick("Push Highlights", "", cx, |this, _, cx| this.push_highlights(true, cx)).into_any_element()]));
+        }
+        if self.vault().is_some() {
+            out.extend(self.folded("Obsidian Sync", cx, |cx| vec![self.pick("Push Notes ", "", cx, |this, _, cx| this.push_to_vault(true, cx)).into_any_element()]));
         }
         out
     }

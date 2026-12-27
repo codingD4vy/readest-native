@@ -39,7 +39,7 @@ const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryT
 /// see to themselves.
 const DEVICE: &[&str] = &[
     "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "keepOffline", "kosync", "readwise", "opdsCatalogs", "customTranslators", "translationPrompts", "customTtsServices",
-    "webdav", "s3", "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
+    "webdav", "s3", "obsidian", "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
 ];
 
 fn fields(settings: &Settings) -> Map<String, Value> {

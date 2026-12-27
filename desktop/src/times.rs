@@ -174,6 +174,7 @@ impl Readest {
             "xray" => match more {
                 "" => self.sample_xray(cx),
                 "tab" => self.show_notebook(crate::xray::TAB, cx),
+                "chat" => self.show_notebook(crate::chat::TAB, cx),
                 word => self.dock_xray(word.to_owned(), cx),
             },
             "web" => self.dialog = Some(Dialog::Web("https://example.com/".into())),

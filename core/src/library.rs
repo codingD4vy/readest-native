@@ -804,6 +804,7 @@ settings! {
     // Books beside their translation
     translation_enabled: bool = false,
     ai_settings: crate::chat::Ways = Default::default(),
+    obsidian: crate::obsidian::Vault = Default::default(),
     /// Its X-Ray keeps to what was read of the book.
     xray_spoiler_free: bool = true,
     word_lens_enabled: bool = false,

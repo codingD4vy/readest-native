@@ -77,6 +77,7 @@ impl Readest {
             .child(ui::full_card([
                 self.service("RiBookOpenLine", "KOReader", status(s.kosync.enabled, &s.kosync.username), Sub::Kosync, cx),
                 self.service("RiBookReadLine", "Readwise", status(s.readwise.enabled, ""), Sub::Readwise, cx),
+                self.service("RiMarkdownLine", "Obsidian", if s.obsidian.enabled && !s.obsidian.folder.is_empty() { "On" } else { "Off" }.to_owned(), Sub::Obsidian, cx),
             ], &t))
             .child(ui::heading("Content Sources", &t))
             .child(ui::full_card([
@@ -361,6 +362,33 @@ impl Readest {
                 }
                 cx.notify();
             }))
+    }
+
+    pub fn obsidian_page(&self, cx: &mut Context<Self>) -> Div {
+        let (t, v) = (self.theme, &self.settings.obsidian);
+        let choose = ui::plate("Choose Folder", t.base200, t.text, &t).id("Choose Folder").h_8().px_3().on_click(cx.listener(|_, _, _, cx| {
+            let chosen = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose Folder".into()) });
+            cx.spawn(async move |this, cx| {
+                let chosen = chosen.await;
+                let _ = this.update(cx, |this, cx| {
+                    match chosen {
+                        Ok(Ok(Some(paths))) if !paths.is_empty() => this.set(|s| s.obsidian = readest_core::obsidian::Vault { enabled: true, folder: paths[0].to_string_lossy().into_owned() }),
+                        Ok(Err(e)) => this.say(format!("Can't show the file picker: {e}"), true, cx),
+                        _ => {}
+                    }
+                    this.notes_changed(cx);
+                    cx.notify();
+                });
+            }).detach();
+        }));
+        let folder = if v.folder.is_empty() { "Not set".to_owned() } else { v.folder.clone() };
+        div().child(self.trail("Integrations", "Obsidian", cx)).child(self.about("Keep a note for each book in your Obsidian vault with its highlights."))
+            .child(card([ui::noted("Vault Folder", folder, choose, &t), self.toggle_noted(!v.folder.is_empty(), "Sync Highlights", "", v.enabled, cx, |s, on| s.obsidian.enabled = on)], &t))
+            .child(self.tips(&[
+                "Choose a folder inside your vault, such as Readest.",
+                "A book is synced when you open it and whenever its notes change.",
+                "Text you write in a book note is kept. A highlight you edit or delete there is left as you made it.",
+            ]).mt_4())
     }
 
     pub fn readwise_page(&self, cx: &mut Context<Self>) -> Div {

@@ -29,6 +29,7 @@ pub mod links;
 pub mod marked;
 pub mod nearby;
 pub mod novel;
+pub mod obsidian;
 pub mod opds;
 pub mod passing;
 pub mod pdf;
