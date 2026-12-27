@@ -82,6 +82,8 @@ pub struct Words {
     seen: Option<usize>,
     line: Rc<Cell<Bounds<Pixels>>>,
     held: bool,
+    /// Those that are marked on the page.
+    marked: Option<(usize, usize)>,
 }
 
 /// CSS's gray, with which Readest shades what lies over a book's own colors.
@@ -168,7 +170,7 @@ impl Readest {
         (r.selection, r.chosen, r.auto) = (None, None, None);
         r.solo = Some(Solo::Words(Box::new(Words {
             all: Default::default(), at: 0, part: 0, plays: !voiced, speed, pause, count: None, next: None, runs: None, unspaced: false, shows_settings: false, entry: None, away: false, around: None, layout: None,
-            scroll: ScrollHandle::new(), seen: None, line: Default::default(), held: false,
+            scroll: ScrollHandle::new(), seen: None, line: Default::default(), held: false, marked: None,
         })));
     }
 
@@ -201,7 +203,7 @@ impl Readest {
                 }
                 let first = w.all.is_empty() || w.at >= w.all.len();
                 w.unspaced = words.iter().any(|f| flash::is_unspaced(&f.text));
-                (w.all, w.at, w.part, w.around, w.seen) = (Arc::new(words), at, 0, None, None);
+                (w.all, w.at, w.part, w.around, w.seen, w.marked) = (Arc::new(words), at, 0, None, None, None);
                 if w.plays && !voiced {
                     if first && !r.fixed { self.count_down(s.start_delay, cx) } else { self.flash_next(cx) }
                 }
@@ -414,8 +416,75 @@ impl Readest {
     pub fn render_solo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         match self.reader.as_ref()?.solo.as_ref()? {
             Solo::Paragraph(_) => self.render_paragraph(window, cx),
+            Solo::Words(_) if self.settings.flashing.in_page => self.render_in_page(window, cx),
             Solo::Words(_) => self.render_words(window, cx),
         }
+    }
+
+    /// Speed reading on the page itself: a click there pauses it, or goes on.
+    pub fn clicks_in_page(&mut self, cx: &mut Context<Self>) -> bool {
+        let is = self.settings.flashing.in_page && self.words().is_some();
+        if is {
+            self.flash_toggle(cx);
+        }
+        is
+    }
+
+    fn set_in_page(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.set(|s| s.flashing.in_page = on);
+        if let Some(w) = self.words() {
+            w.marked = None;
+        }
+        if !on {
+            self.ask(Ask::Flash(Flashes::Mark(None)));
+        }
+        cx.notify();
+    }
+
+    /// The words that are due are marked in the book's own text; under it are a few buttons (Readest's RSVPInPage.tsx).
+    fn render_in_page(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (t, s) = (self.theme, self.settings.flashing.clone());
+        let voiced = self.listens().is_some();
+        let w = self.words()?;
+        let (at, all) = (w.at, w.all.len());
+        let now = (at < all).then(|| (at, flash::end(&w.all, at, w.at_once(&s, voiced)).clamp(at + 1, all) - 1));
+        let marks = now.is_some() && w.marked != now;
+        let sees = marks && w.seen != Some(at);
+        (w.marked, w.seen) = (now.or(w.marked), if sees { Some(at) } else { w.seen });
+        let (plays, count, speed) = (w.plays, w.count, w.speed);
+        if marks {
+            self.ask(Ask::Flash(Flashes::Mark(now)));
+        }
+        if sees && plays {
+            self.ask(Ask::Flash(Flashes::Seen(at)));
+        }
+        let button = |name: &'static str, label: &'static str, cx: &mut Context<Self>, does: fn(&mut Self, &mut Context<Self>)| {
+            ui::button(name, 18., label, &t).on_click(cx.listener(move |this, _, _, cx| {
+                does(this, cx);
+                cx.notify();
+            }))
+        };
+        let line = || div().mx_1().h_4().w(px(1.)).bg(t.faint(0.1));
+        let play = match count {
+            Some(n) => div().size_8().flex().items_center().justify_center().text_sm().font_weight(FontWeight::SEMIBOLD).child(n.to_string()).into_any_element(),
+            None => button(if plays { "IoPause" } else { "IoPlay" }, if plays { "Pause" } else { "Play" }, cx, |this, cx| this.flash_toggle(cx)).into_any_element(),
+        };
+        let bar = div().id("Speed Reading").role(Role::Toolbar).occlude().flex().items_center().gap_1().rounded_full().px_3().py(px(6.)).bg(t.base300).border_1().border_color(if t.eink { t.text } else { t.faint(0.1) }).text_color(t.text).raised(&t, Styled::shadow_md).glassy(Kind::Menu, &t)
+            // It is hardly there while the words go by.
+            .when(plays && count.is_none() && !t.eink, |el| el.opacity(0.25).hover(|s| s.opacity(1.)))
+            .child(button("IoRemove", "Decrease speed", cx, |this, _| {
+                let speed = this.words().map_or(flash::SPEED, |w| w.speed);
+                this.flash_speed(speed.saturating_sub(flash::STEP));
+            }))
+            .child(div().min_w(px(56.)).flex().justify_center().text_sm().font_weight(FontWeight::MEDIUM).child(speed.to_string()))
+            .child(button("IoAdd", "Increase speed", cx, |this, _| {
+                let speed = this.words().map_or(flash::SPEED, |w| w.speed);
+                this.flash_speed(speed + flash::STEP);
+            }))
+            .child(line()).child(button("IoPlaySkipBack", "Skip back 15 words", cx, |this, _| this.flash_by(-15))).child(play).child(line())
+            .child(button("IoExpand", "Exit In-Page", cx, |this, cx| this.set_in_page(false, cx)))
+            .child(button("MdClose", "Close Speed Reading", cx, |this, cx| this.end_solo(cx)));
+        Some(div().absolute().left_0().right_0().bottom_6().flex().justify_center().child(bar).into_any_element())
     }
 
     /// That it goes along with the voice; or a button to do so again.
@@ -990,6 +1059,7 @@ impl Readest {
                     .child(size("IoAdd", "Increase font size", Some(s.size + 1).filter(|&i| i < flash::SIZES.len()), cx)),
             )
             .child(toggle("Split Hyphens", s.split_hyphens, cx, |f| f.split_hyphens = !f.split_hyphens))
+            .child(div().flex().items_center().gap(px(6.)).child(named("In-Page")).child(ui::switch_if(true, true, "In-Page", false, &t).on_click(cx.listener(|this, _, _, cx| this.set_in_page(true, cx)))))
             .child(toggle("Warm-up", s.warm_up, cx, |f| f.warm_up = !f.warm_up))
             .child(toggle("Long Word Delay", s.longer_for_long, cx, |f| f.longer_for_long = !f.longer_for_long))
             .when(unspaced, |el| {

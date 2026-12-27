@@ -695,7 +695,7 @@ impl Readest {
             }
             Tell::Highlight(_) if std::mem::take(&mut r.silent) => {}
             Tell::Highlight(id) => (r.chosen, r.reading, r.writing) = (Some(id), false, None),
-            Tell::Blank(x) => self.clicked(x),
+            Tell::Blank(x) => if !self.clicks_in_page(cx) { self.clicked(x) },
             Tell::Ink(Some(note)) => r.unfolded = Some(note),
             Tell::Ink(None) => self.toggle_drawing(cx),
             Tell::Under(under) => r.under = under,

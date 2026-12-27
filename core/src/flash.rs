@@ -32,11 +32,13 @@ pub struct Flashing {
     pub size: usize,
     pub color: usize,
     pub no_context: bool,
+    /// The words are marked on their page, not shown alone.
+    pub in_page: bool,
 }
 
 impl Default for Flashing {
     fn default() -> Self {
-        Self { start_delay: 3, resume_delay: None, at_once: 1, split_hyphens: false, warm_up: false, longer_for_long: false, by_letter: false, whole_word: false, size: 4, color: 0, no_context: false }
+        Self { start_delay: 3, resume_delay: None, at_once: 1, split_hyphens: false, warm_up: false, longer_for_long: false, by_letter: false, whole_word: false, size: 4, color: 0, no_context: false, in_page: false }
     }
 }
 

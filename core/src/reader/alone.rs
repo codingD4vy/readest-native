@@ -38,6 +38,8 @@ pub enum Flashes {
     /// That word is seen; and then none is, for a rest.
     Seen(usize),
     Rests,
+    /// These words are marked on their page, which is gone to; or none are.
+    Mark(Option<(usize, usize)>),
     /// Over: the page goes there, the sentence is marked, and next time one can go on from it.
     End(usize),
 }
@@ -56,6 +58,8 @@ pub(super) struct State {
     paragraph: Option<(usize, usize, f32, f32)>,
     /// The chapter whose words are flashed, and where they are.
     words: Option<(usize, Vec<In>)>,
+    /// And where each ends.
+    ends: Vec<In>,
     letters: bool,
     /// How many words or letters each counts for, and in which unit and language.
     counts: (Vec<u32>, &'static str, String),
@@ -258,6 +262,7 @@ impl<P: Clone> Reader<'_, P> {
                 self.flash_rests();
                 Ok(())
             }
+            Flashes::Mark(words) => self.mark_words(words),
             Flashes::At(word) => {
                 self.alone.here = self.word(word);
                 self.alone.away = true;
@@ -320,7 +325,7 @@ impl<P: Clone> Reader<'_, P> {
             return Ok(());
         }
         let section = after - 1;
-        let (mut all, mut places) = (Vec::new(), Vec::new());
+        let (mut all, mut places, mut stops) = (Vec::new(), Vec::new(), Vec::new());
         // By the first of them: a chapter is hardly ever in two languages that are counted apart.
         let (unit, _, lang) = crate::stats::count(&lines[0].text, &lines[0].lang);
         let mut counts = Vec::new();
@@ -328,7 +333,8 @@ impl<P: Clone> Reader<'_, P> {
             let ends = lines.get(k + 1).is_none_or(|n| n.block != line.block);
             let found = words(&line.text, self.alone.letters);
             for (w, range) in found.iter().enumerate() {
-                let Some((place, _)) = line.places(range.clone()) else { continue };
+                let Some((place, stop)) = line.places(range.clone()) else { continue };
+                stops.push(stop);
                 all.push(Flash { text: line.text[range.clone()].to_owned(), ends: ends && w + 1 == found.len() });
                 places.push(place);
                 counts.push(crate::stats::count(&line.text[range.clone()], &line.lang).1 as u32);
@@ -344,6 +350,7 @@ impl<P: Clone> Reader<'_, P> {
         };
         self.alone.here = places.get(at).map(|p| (section, *p));
         self.alone.words = Some((section, places));
+        self.alone.ends = stops;
         self.alone.counts = (counts, unit, lang);
         self.flash_rests();
         (self.tell)(Tell::Flashes { words: all, at });
@@ -362,7 +369,39 @@ impl<P: Clone> Reader<'_, P> {
         })
     }
 
+    fn mark_words(&mut self, words: Option<(usize, usize)>) -> Result<()> {
+        let of = words.and_then(|(from, to)| {
+            let (section, begins) = self.alone.words.as_ref()?;
+            Some((*section, *begins.get(from)?, *self.alone.ends.get(to)?))
+        });
+        let part = match of {
+            Some((section, In::Epub(a), In::Epub(b))) => Part::Epub(section, a, b),
+            Some((section, In::Pdf(a), In::Pdf(b))) => Part::Pdf(section, a..b),
+            _ => {
+                self.spoken = None;
+                self.say(Tell::Spoken(Vec::new(), Vec::new()));
+                return Ok(());
+            }
+        };
+        self.spoken = Some(part.clone());
+        let mut rects = self.rects(&part)?;
+        if rects.is_empty() {
+            match &part {
+                Part::Epub(section, a, _) => self.go_to_place(*section, Some(*a))?,
+                Part::Pdf(section, _) => self.go_to_place(*section, None)?,
+                _ => {}
+            }
+            self.moved()?;
+            rects = self.rects(&part)?;
+        }
+        self.say(Tell::Spoken(rects, Vec::new()));
+        Ok(())
+    }
+
     fn left_off(&mut self, word: usize) -> Result<()> {
+        if self.spoken.take().is_some() {
+            self.say(Tell::Spoken(Vec::new(), Vec::new()));
+        }
         let there = self.word(word);
         self.alone = Default::default();
         let Some((section, place)) = there else { return Ok(()) };
