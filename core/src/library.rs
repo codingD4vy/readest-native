@@ -805,6 +805,8 @@ settings! {
     translation_enabled: bool = false,
     ai_settings: crate::chat::Ways = Default::default(),
     obsidian: crate::obsidian::Vault = Default::default(),
+    /// The cover of the last book goes among the phone's pictures, for its lock screen: empty for no, or the book it is of.
+    saved_book_cover_for_lock_screen: String = String::new(),
     /// Its X-Ray keeps to what was read of the book.
     xray_spoiler_free: bool = true,
     word_lens_enabled: bool = false,
@@ -914,6 +916,9 @@ settings! {
     send_device_id: String = Default::default(),
     /// Nearby BookDrop: whether other devices in the network see this one, and by which name.
     localsend_enabled: bool = true,
+    localsend_sounds: bool = true,
+    /// After so many pages an e-ink screen is drawn anew by itself: 0 for never.
+    eink_auto_refresh_interval: u32 = 0,
     localsend_alias: String = Default::default(),
     /// On a phone: its reader's finger or face will do instead.
     biometric_unlock_enabled: bool = false,
@@ -965,7 +970,7 @@ const VIEW: &[&str] = &[
     "headerFooterFontSize", "headerFooterTextColor", "headerFooterBackground", "headerFooterBgOpacity", "overrideColor", "invertImgColorInDark", "transparentImageBackground", "backgroundTextureId", "backgroundOpacity", "backgroundSize",
     "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "disableSwipe", "disablePullDownToBookmark", "fullscreenClickArea",
     "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
-    "showInstantDrawButton", "copyWithCitation", "screenOrientation", "volumeKeysToFlip", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
+    "showInstantDrawButton", "copyWithCitation", "screenOrientation", "volumeKeysToFlip", "animated", "pageTurnStyle", "isEink", "isColorEink", "einkAutoRefreshInterval", "userStylesheet", "ttsHighlightGranularity",
     "ttsUseNarration", "ttsPlayerStyle", "ttsMediaMetadata", "wordLensEnabled", "wordLensLevel", "wordLensHintLang", "wordLensGlossFontSize", "wordLensGlossColor", "ttsHideTextAhead", "ttsSkipInlineAnnotations", "keepSelectionAfterLookup", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
     "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
     "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC", "showTOCThumbnails", "noteExportConfig",

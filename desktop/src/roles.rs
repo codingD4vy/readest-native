@@ -7,6 +7,7 @@ use gpui::{Context, Div, Entity, FontWeight, Role, SharedString, Subscription, W
 use readest_core::{
     library::{id, lock},
     reader::{Aloud, Ask},
+    xray::{Entity as Entity_, key},
     speech::{self, roles::{Cast, Character, Known, Offer, Roles, Speech, assign, code, later_than}, speakers::{self, Found, Sum}},
 };
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}}};
@@ -195,6 +196,7 @@ impl Readest {
         let names = if roles.enabled { roles.characters.iter().map(|c| &*c.name).collect::<Vec<_>>().join(", ") } else { String::new() };
         ui::card([leads("Multi-role Narration", "Multi-role Narration", names, true, &self.theme).on_click(cx.listener(|this, _, _, cx| {
             this.dialog = Some(Dialog::Listen(View::Roles));
+            this.read_xray(cx);
             cx.notify();
         })).into_any_element()], &self.theme)
     }
@@ -256,7 +258,71 @@ impl Readest {
             }));
         div().flex().flex_col().gap_4().pt_1().pb_4()
             .child(div().child(ui::card([switch], &t)).child(about("A quote is read in the voice of the character named next to it. Add everyone who speaks.", &t)))
-            .children(gives).children(cast).child(add).children(self.search_card(cx))
+            .children(gives).children(cast).child(add).children(self.more_from_xray(cx)).children(self.search_card(cx))
+    }
+
+    /// Those the book's X-Ray has met who aren't among the characters.
+    fn missing(&self) -> Vec<Entity_> {
+        let all = self.reader.as_ref().and_then(|r| r.xray.all.clone());
+        let same = |e: &Entity_, c: &Character| {
+            let (own, other) = (key(&e.name), key(&c.name));
+            std::iter::once(&c.name).chain(&c.aliases).any(|n| key(n) == own) || e.aliases.iter().any(|a| key(a) == other)
+        };
+        all.iter().flat_map(|x| x.entities()).filter(|e| e.kind == "character" && !self.settings.tts_roles.characters.iter().any(|c| same(e, c))).cloned().collect()
+    }
+
+    fn more_from_xray(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let t = self.theme;
+        if self.missing().is_empty() {
+            return None;
+        }
+        Some(div().id("Add Characters from X-Ray").role(Role::Button).aria_label("Add Characters from X-Ray").w_full().h(px(44.)).flex().flex_none().items_center().justify_center().gap(px(10.)).rounded_lg().capsule().border_1()
+            .border_color(if t.eink { t.text } else { t.base200 }).cursor_pointer().hover(move |s| s.border_color(t.base300).bg(t.base300.opacity(0.4))).fades(t)
+            .child(icon("LuScanSearch", 16., t.faint(0.6))).child("Add Characters from X-Ray")
+            .on_click(cx.listener(|this, _, _, cx| this.add_from_xray(cx))))
+    }
+
+    /// Adds them, and gives each a voice: who is mentioned most has theirs first, and an AI is asked who is a woman or a man
+    /// where the X-Ray doesn't say.
+    fn add_from_xray(&mut self, cx: &mut Context<Self>) {
+        let people = self.missing();
+        let added: Vec<Character> = people.iter().map(|e| Character { id: id(), name: e.name.clone(), aliases: e.aliases.clone(), gender: e.gender.clone(), ..Default::default() }).collect();
+        let who: Vec<String> = added.iter().map(|c| c.id.clone()).collect();
+        self.save_roles(|r| {
+            r.enabled |= r.characters.is_empty();
+            r.characters.extend(added);
+        });
+        let Some((path, place, hash)) = self.reader.as_ref().map(|r| (r.path.clone(), r.place.clone(), r.book.hash.clone())) else { return };
+        let (ais, cast) = (self.xray_ais(), self.settings.tts_roles.characters.clone());
+        let unknown: Vec<Entity_> = people.into_iter().filter(|e| e.gender.is_none()).collect();
+        let work = crate::integrations::apart(move || {
+            let names: Vec<Vec<String>> = cast.iter().map(|c| std::iter::once(&c.name).chain(&c.aliases).cloned().collect()).collect();
+            let counts = readest_core::xray::count(&path, &place, &names).unwrap_or_default();
+            (readest_core::xray::genders(&ais, &unknown), cast.into_iter().map(|c| c.id).zip(counts).collect::<HashMap<_, _>>())
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok((genders, heard)) = work.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.reader.as_ref().is_none_or(|r| r.book.hash != hash) {
+                    return;
+                }
+                let mut all = this.settings.tts_roles.characters.clone();
+                for c in all.iter_mut().filter(|c| c.gender.is_none()) {
+                    c.gender = genders.get(&c.name).cloned();
+                }
+                // Whoever the reader gave a voice meanwhile keeps it.
+                let mut some: Vec<Character> = all.iter().filter(|c| who.contains(&c.id)).cloned().collect();
+                this.assign_voices(&mut some, &heard);
+                for c in some {
+                    if let Some(there) = all.iter_mut().find(|a| a.id == c.id) {
+                        *there = c;
+                    }
+                }
+                this.save_roles(|r| r.characters = all);
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
     }
 
     pub fn role_page(&self, cx: &mut Context<Self>) -> Div {

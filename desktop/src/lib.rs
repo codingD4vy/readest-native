@@ -40,6 +40,7 @@ mod material;
 mod mods;
 mod motion;
 mod nearby;
+mod next;
 mod notebook;
 mod notes;
 mod novel;

@@ -511,6 +511,12 @@ public class ReadestActivity extends GpuiInputActivity {
                     return "1";
                 }
                 case "widgets": Widgets.tell(it, value); break;
+                // Whether an e-ink screen can be drawn anew, and to do so.
+                case "eink": {
+                    if (value.isEmpty()) return Ink.can(it) ? "1" : "";
+                    it.runOnUiThread(() -> Ink.refresh(it.getWindow().getDecorView()));
+                    break;
+                }
                 // And as a web page does when a finger rests on text.
                 case "held": it.runOnUiThread(() -> it.getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)); break;
             }

@@ -147,7 +147,7 @@ impl Readest {
     }
 
     /// One that says more of itself.
-    fn toggle_noted(&self, can: bool, label: &'static str, note: &'static str, on: bool, cx: &mut Context<Self>, set: impl Fn(&mut Settings, bool) + 'static) -> AnyElement {
+    pub fn toggle_noted(&self, can: bool, label: &'static str, note: &'static str, on: bool, cx: &mut Context<Self>, set: impl Fn(&mut Settings, bool) + 'static) -> AnyElement {
         let knob = ui::switch_if(can, false, label, on, &self.theme);
         let knob = if can {
             knob.on_click(cx.listener(move |this, _, _, cx| {

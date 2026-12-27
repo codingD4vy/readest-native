@@ -339,6 +339,13 @@ impl Readest {
                 cx.notify();
             })))
         };
+        let range = if let [one] = books { self.unfinished_range(one) } else { None };
+        let range = range.map(|(label, hashes)| ui::presses("Mark a range", [1., 0.97], 200., ui::OUT, pill(label, green, &t).on_click(cx.listener(move |this, _, window, cx| {
+            this.set_status(&hashes, Some("finished"));
+            this.pick_mode(false);
+            this.close_dialog(window, cx);
+            cx.notify();
+        }))));
         let count = if books.len() == 1 { "1 book".to_owned() } else { format!("{} books", books.len()) };
         let inside = ui::dialog_box(620., &t)
             .w_auto()
@@ -364,6 +371,7 @@ impl Readest {
                     .gap_2()
                     .child(choice("Mark as Unread", Some("unread"), amber, cx))
                     .child(choice("Mark as Finished", Some("finished"), green, cx))
+                    .children(range)
                     .child(choice("Mark as On hold", Some("abandoned"), slate, cx))
                     .child(choice("Clear Status", None, [t.base300, t.text], cx))
                     .when(!self.slim, |el| el.child(ui::presses("Cancel", [1., 0.97], 200., ui::OUT, pill("Cancel", [t.base300, t.text], &t).on_click(cx.listener(|this, _, window, cx| {
@@ -577,12 +585,13 @@ impl Readest {
     }
 }
 
-fn pill(label: &'static str, [back, front]: [gpui::Hsla; 2], t: &theme::Theme) -> gpui::Stateful<Div> {
+fn pill(label: impl Into<gpui::SharedString>, [back, front]: [gpui::Hsla; 2], t: &theme::Theme) -> gpui::Stateful<Div> {
     let plain = back == t.base300;
+    let label = label.into();
     div()
-        .id(label)
+        .id(label.clone())
         .role(gpui::Role::Button)
-        .aria_label(label)
+        .aria_label(label.clone())
         .px_4()
         .py_2()
         .rounded_full()

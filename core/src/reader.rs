@@ -245,6 +245,8 @@ pub enum Tell<P> {
     LookUp,
     /// One of the names that are underlined was tapped, and is selected.
     LookUpName,
+    /// The next page was asked for on the last one.
+    AtEnd,
     /// A tap on this highlight.
     Highlight(String),
     /// A tap on nothing in particular, at this x.
@@ -1656,12 +1658,17 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     fn turn(&mut self, by: isize) -> Result<()> {
         if self.whole_pages() && self.zoom <= 1.0 {
-            if let Some(to) = self.after(self.at, by)? {
-                (self.at, self.over.1) = (to, 0.0);
+            match self.after(self.at, by)? {
+                Some(to) => (self.at, self.over.1) = (to, 0.0),
+                None if by > 0 => self.say(Tell::AtEnd),
+                None => {}
             }
             return self.moved();
         }
         if self.flows() {
+            if by > 0 && self.at_end()? {
+                self.say(Tell::AtEnd);
+            }
             let before = (self.at, self.over);
             let s = &self.style.settings;
             let kept = match &self.doc {
@@ -1694,7 +1701,12 @@ impl<'a, P: Clone> Reader<'a, P> {
             return self.show();
         }
         self.over = before;
-        let Some(to) = self.turned(self.at, by)? else { return Ok(()) };
+        let Some(to) = self.turned(self.at, by)? else {
+            if by > 0 {
+                self.say(Tell::AtEnd);
+            }
+            return Ok(());
+        };
         self.at = to;
         self.turned = by.signum();
         // Back to a page is to its end.

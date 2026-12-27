@@ -28,6 +28,8 @@ pub struct Drops {
     goes: Option<(Peer, f32)>,
     files: Vec<PathBuf>,
     name: Option<(Entity<Field>, Subscription)>,
+    /// It sounds when books came.
+    cue: Option<readest_core::speech::player::Preview>,
 }
 
 fn device_name() -> Option<String> {
@@ -115,7 +117,13 @@ impl Readest {
                 let n = files.len();
                 match (n, failed) {
                     (0, _) => self.say(format!("Transfer from {from} cancelled"), false, cx),
-                    (_, 0) => self.say(format!("Received {} from {from}", count(n)), Said::Done, cx),
+                    (_, 0) => {
+                        if self.settings.localsend_sounds && !self.theme.eink {
+                            let sound: readest_core::sheet::Files = std::sync::Arc::new(|_| Some(include_bytes!("../assets/localsend-done.wav").to_vec()));
+                            self.drops.cue = Some(readest_core::speech::player::recorded(sound, vec!["done".into()], readest_core::speech::player::device(), |_| ()));
+                        }
+                        self.say(format!("Received {} from {from}", count(n)), Said::Done, cx)
+                    }
                     _ => self.say(format!("Received {} from {from}, {failed} failed", count(n)), Said::Warning, cx),
                 }
                 self.add_all(files, false, window, cx);
@@ -294,7 +302,7 @@ impl Readest {
         });
         div().child(self.trail("Integrations", "Nearby BookDrop", cx))
             .child(div().px_4().mb_6().text_sm().line_height(px(22.75)).text_color(t.faint(0.7)).child("Drop books to nearby Readest devices, and to LocalSend apps, over your local network."))
-            .child(ui::card([switch].into_iter().chain(name), &t)).children(seen)
+            .child(ui::card([switch].into_iter().chain(name).chain([self.toggle_noted(true, "Transfer Sound", "Play a sound when a transfer finishes", self.settings.localsend_sounds, cx, |s, on| s.localsend_sounds = on)]), &t)).children(seen)
             .child(self.tips(&[
                 "Incoming books are added to your library after you accept each transfer request.",
                 "Only book files are accepted; other file types are declined automatically.",

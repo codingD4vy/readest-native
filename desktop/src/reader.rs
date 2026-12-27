@@ -191,6 +191,12 @@ pub struct Reader {
     pub notebook: crate::notebook::Notebook,
     pub xray: crate::xray::Seen,
     pub chats: crate::chat::Chats,
+    /// The next book of the series, offered on the last page.
+    pub next: Option<crate::next::Next>,
+    pub cover_goes: Option<Task<()>>,
+    /// Pages turned since an e-ink screen was drawn anew.
+    inked: u32,
+    refreshes: Option<Task<()>>,
     /// A paragraph or a word is seen by itself.
     pub solo: Option<crate::solo::Solo>,
     /// A picture or a table is seen by itself; and the file of the picture a menu is about.
@@ -294,7 +300,7 @@ impl Reader {
         Ok(Self {
             book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
-            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
+            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), next: None, cover_goes: None, inked: 0, refreshes: None, solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -553,6 +559,7 @@ impl Readest {
                     self.set(|s| s.is_side_bar_visible = rests);
                 }
                 self.start_xray(cx);
+                self.save_cover(cx);
                 if let Some(hash) = self.reader.as_ref().map(|r| r.book.hash.clone()) {
                     self.sync.ask(Do::BookData(hash));
                 }
@@ -601,6 +608,18 @@ impl Readest {
                     r.pinch = None;
                 }
                 let first = r.page.is_none();
+                let every = if self.theme.eink { self.settings.eink_auto_refresh_interval } else { 0 };
+                if every > 0 && page.turned != 0 {
+                    r.inked += 1;
+                    if r.inked >= every {
+                        r.inked = 0;
+                        // The page is to be on the screen by then.
+                        r.refreshes = Some(cx.background_spawn(async move {
+                            std::thread::sleep(Duration::from_millis(200));
+                            crate::device::ask("eink", "refresh");
+                        }));
+                    }
+                }
                 if std::mem::take(&mut r.goes_over) && let Some(from) = r.page.clone() {
                     r.restyled = Some(crate::page::Restyled::new(from, &page, r.fixed));
                 }
@@ -659,6 +678,7 @@ impl Readest {
                 r.selection = selection;
             }
             Tell::LookUp => self.look_up_selection(None, window, cx),
+            Tell::AtEnd => self.offer_next(window, cx),
             Tell::LookUpName => self.look_up_selection(Some(readest_core::dictionary::XRAY), window, cx),
             Tell::Spoken(rects, ahead) => {
                 r.listening.speaks(rects, true, false);
@@ -706,6 +726,7 @@ impl Readest {
                 self.sync.ask(Do::Changed);
                 self.place_moved();
                 self.xray_moved(cx);
+                self.next_leaves();
             }
             Tell::Synced => self.hint("Reading Progress Synced", cx),
             tell @ (Tell::Alone { .. } | Tell::Flashes { .. } | Tell::Flashed(_)) => self.solo_told(tell, cx),
@@ -1294,6 +1315,7 @@ impl Readest {
             .children(self.render_footnote(cx))
             .when(!selecting, |el| el.children(self.render_popup(cx)))
             .children(self.render_over(window, cx))
+            .children(self.render_next(cx))
             .when(!drawing, |el| el.children(self.render_way_back(cx)).children(self.render_results_bar(cx).or_else(|| self.render_notes_steps(cx))))
             .children(self.render_vim())
             .children(self.render_dock(cx))

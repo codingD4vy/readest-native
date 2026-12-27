@@ -517,20 +517,38 @@ pub struct SeriesProgress {
 // ponytail: comics go by their number alone; Readest also tells volumes from the chapters in them
 pub fn series_progress(books: &[Arc<Book>]) -> SeriesProgress {
     let status = |b: &Book| bookshelves::status(b).0.to_owned();
-    let is_finished = |b: &Book| status(b) == "finished";
-    let number = |b: &Book| place_in_series(b).unwrap_or(f64::INFINITY);
     let mut series = books.to_vec();
     series.sort_by(|a, b| number(a).total_cmp(&number(b)));
     // An upload moves the time of a finished book; the one of its status stays.
     let read = |b: &Book| if is_finished(b) { b.reading_status_updated_at.unwrap_or(0) } else { b.updated_at };
     let last = series.iter().filter(|b| status(b) == "reading" || is_finished(b)).max_by_key(|b| read(b)).cloned();
     let Some(from) = last.clone().or_else(|| series.first().cloned()) else { return SeriesProgress { finished: 0, total: 0, next: None, started: false, upcoming: Vec::new() } };
+    let release = release_of(&from, series);
+    let is_last = |b: &Book| last.as_ref().is_some_and(|l| l.hash == b.hash);
+    let is_open = |b: &&Arc<Book>| ["unread", "reading"].contains(&&*status(b)) && (number(b).is_finite() || is_last(b));
+    let at = release.iter().position(|b| is_last(b)).unwrap_or(0);
+    // Those skipped on the way come once nothing is left ahead.
+    let upcoming: Vec<_> = release[at..].iter().chain(&release[..at]).filter(is_open).cloned().collect();
+    let next = upcoming.first().cloned();
+    SeriesProgress { finished: release.iter().filter(|b| is_finished(b)).count(), total: release.len(), next, started: last.is_some(), upcoming }
+}
+
+fn is_finished(b: &Book) -> bool {
+    bookshelves::status(b).0 == "finished"
+}
+
+fn number(b: &Book) -> f64 {
+    place_in_series(b).unwrap_or(f64::INFINITY)
+}
+
+/// The books that make up one series with this one, of those given in their order: in its language and release, each number once.
+fn release_of(from: &Book, series: Vec<Arc<Book>>) -> Vec<Arc<Book>> {
     let tongue = |b: &Book| text(b, "language").split(['-', '_']).next().unwrap_or_default().to_lowercase();
-    let same = |b: &Book| [b.format == from.format, text(b, "language") == text(&from, "language"), text(b, "translator") == text(&from, "translator"), text(b, "publisher") == text(&from, "publisher")];
+    let same = |b: &Book| [b.format == from.format, text(b, "language") == text(from, "language"), text(b, "translator") == text(from, "translator"), text(b, "publisher") == text(from, "publisher")];
     let rank = |b: &Book| if b.hash == from.hash { usize::MAX } else { same(b).into_iter().filter(|s| *s).count() + if is_finished(b) { 10 } else { 0 } };
     let mut release: Vec<Arc<Book>> = Vec::new();
     for book in series {
-        if book.hash != from.hash && !tongue(&book).is_empty() && !tongue(&from).is_empty() && tongue(&book) != tongue(&from) {
+        if book.hash != from.hash && !tongue(&book).is_empty() && !tongue(from).is_empty() && tongue(&book) != tongue(from) {
             continue;
         }
         match release.last_mut() {
@@ -542,13 +560,33 @@ pub fn series_progress(books: &[Arc<Book>]) -> SeriesProgress {
             _ => release.push(book),
         }
     }
-    let is_last = |b: &Book| last.as_ref().is_some_and(|l| l.hash == b.hash);
-    let is_open = |b: &&Arc<Book>| ["unread", "reading"].contains(&&*status(b)) && (number(b).is_finite() || is_last(b));
-    let at = release.iter().position(|b| is_last(b)).unwrap_or(0);
-    // Those skipped on the way come once nothing is left ahead.
-    let upcoming: Vec<_> = release[at..].iter().chain(&release[..at]).filter(is_open).cloned().collect();
-    let next = upcoming.first().cloned();
-    SeriesProgress { finished: release.iter().filter(|b| is_finished(b)).count(), total: release.len(), next, started: last.is_some(), upcoming }
+    release
+}
+
+/// The numbered books of a book's series, in their order, and where in them it is.
+fn numbered(book: &Book, books: &[Arc<Book>]) -> Option<(usize, Vec<Arc<Book>>)> {
+    let name = book.series()?.0;
+    place_in_series(book)?;
+    let mut series: Vec<_> = books.iter().filter(|b| b.deleted_at.is_none() && b.hash != book.hash && b.series().is_some_and(|s| s.0.trim() == name.trim()) && place_in_series(b).is_some()).cloned().chain([Arc::new(book.clone())]).collect();
+    series.sort_by(|a, b| number(a).total_cmp(&number(b)));
+    let release = release_of(book, series);
+    Some((release.iter().position(|b| b.hash == book.hash)?, release))
+}
+
+/// The book that follows this one in its series, read or not; and the first and the last whole number between them that aren't
+/// there (Readest's utils/series.ts).
+pub fn next_in_series(book: &Book, books: &[Arc<Book>]) -> Option<(Arc<Book>, Option<(i64, i64)>)> {
+    let (at, release) = numbered(book, books)?;
+    let next = release.get(at + 1)?.clone();
+    let (first, last) = (number(book).floor() as i64 + 1, number(&next).ceil() as i64 - 1);
+    Some((next, (first <= last).then_some((first, last))))
+}
+
+/// The books of a series up to this one, where one before it isn't finished yet.
+pub fn unfinished_up_to(book: &Book, books: &[Arc<Book>]) -> Vec<Arc<Book>> {
+    let Some((at, mut release)) = numbered(book, books) else { return Vec::new() };
+    release.truncate(at + 1);
+    if release[..at].iter().any(|b| b.reading_status.as_deref() != Some("finished")) { release } else { Vec::new() }
 }
 
 /// What isn't on this device of the next unread books of each series that is to have so many of them there (Readest's
@@ -691,5 +729,14 @@ pub(crate) mod tests {
         assert_eq!((sort_order(&s)[0].0, auto_sorts(&s)), ("series", vec!["series"]));
         s.library_group_by = "author".into();
         assert_eq!((sort_order(&s)[1].0, auto_sorts(&s)), ("series", vec!["series"]));
+    }
+
+    #[test]
+    fn a_series_goes_on() {
+        let book = |hash: &str, n: &str, done: bool| Arc::new(Book { hash: hash.into(), reading_status: done.then(|| "finished".into()), metadata: Some(json!({ "series": "S", "seriesIndex": n })), ..Book::default() });
+        let all = [book("a", "1", true), book("b", "2", false), book("d", "5", false)];
+        assert_eq!(next_in_series(&all[1], &all).map(|n| (n.0.hash.clone(), n.1)), Some(("d".into(), Some((3, 4)))));
+        assert!(next_in_series(&all[2], &all).is_none());
+        assert_eq!((unfinished_up_to(&all[1], &all).len(), unfinished_up_to(&all[2], &all).len()), (0, 3));
     }
 }

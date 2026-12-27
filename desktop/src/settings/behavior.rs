@@ -61,6 +61,10 @@ impl Readest {
             self.toggle_if(s.is_eink, "Color E-Ink Mode", s.is_color_eink, cx, |s, on| s.is_color_eink = on),
             self.toggle_noted(s.is_eink, "Hide Bookshelf Buttons", "Previous and Next in the library", s.hide_bookshelf_page_buttons, cx, |s, on| s.hide_bookshelf_page_buttons = on),
         ];
+        if phone() && !crate::device::ask("eink", "").is_empty() {
+            let ways = options([("0", "Off"), ("5", "Every 5 pages"), ("10", "Every 10 pages"), ("15", "Every 15 pages"), ("20", "Every 20 pages")]);
+            device.push(self.choice("Auto Full Refresh", &s.eink_auto_refresh_interval.to_string(), ways, cx, |s, v| s.eink_auto_refresh_interval = v.parse().unwrap_or(0)));
+        }
         if phone() {
             let ways = [("auto", "MdOutlineScreenRotation", "Auto"), ("portrait", "IoPhonePortraitOutline", "Portrait"), ("landscape", "IoPhoneLandscapeOutline", "Landscape")].map(|(way, name, label)| {
                 ui::round(name, 32., ui::em(14.), label, t).bg(if s.screen_orientation == way { t.base300 } else { t.base100 }).on_click(cx.listener(move |this, _, _, cx| {

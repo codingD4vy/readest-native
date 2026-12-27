@@ -888,6 +888,10 @@ impl Readest {
             .when(audio > 0, |el| el.child(self.pick("Audio Downloads", "TbMusicDown", cx, |this, _, _| this.dialog = Some(Dialog::AudioDownloads))
                 .child(div().text_xs().text_color(t.quiet).child(audio.to_string()))))
             .child(self.keeps("Auto Import on File Open", ui::check(import), cx, move |this, _, _| this.set(|s| s.auto_import_books_on_open = !import)))
+            .when(cfg!(target_os = "android"), |el| {
+                let on = !self.settings.saved_book_cover_for_lock_screen.is_empty();
+                el.child(self.keeps("Save Book Cover", ui::check(on), cx, move |this, _, _| this.set(|s| s.saved_book_cover_for_lock_screen = if on { String::new() } else { "default".into() })))
+            })
             .child(self.keeps("Open Last Book on Start", ui::check(last), cx, move |this, _, _| this.set(|s| s.open_last_books = !last)))
             .child(rule(&t))
             .when(!crate::phone(), |el| el.child(self.pick("Open Book in New Window", ui::check(windows), cx, move |this, _, _| this.set(|s| s.open_book_in_new_window = !windows)))
