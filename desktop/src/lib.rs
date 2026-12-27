@@ -41,6 +41,7 @@ mod mods;
 mod motion;
 mod nearby;
 mod next;
+mod peek;
 mod notebook;
 mod notes;
 mod novel;
@@ -227,6 +228,7 @@ pub struct Readest {
     pub dialog: Option<Dialog>,
     /// The book whose details are shown, in a dialog or beside the shelf, and whether there is room for them there.
     pub details: Option<details::Details>,
+    pub peek: Option<peek::Peek>,
     pub can_pin: bool,
     /// A cover by itself, over everything.
     pub cover: Option<viewer::Viewer>,
@@ -389,7 +391,7 @@ impl Readest {
             shelf,
             account: sync.cloud.account(),
             library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, spot: None, reader: None, parallel, menu: None,
-            unfolded: HashMap::new(), dialog: None, details: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
+            unfolded: HashMap::new(), dialog: None, details: None, peek: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).pale(0.7).lines()),
             theme_editor: None,
             stats: None, vocabulary: None, xrays: Default::default(),
@@ -843,6 +845,7 @@ impl Readest {
             match dialog {
                 Dialog::SignIn(_) => self.sync.ask(Do::CancelSignIn),
                 Dialog::Conflict => self.end_conflict(),
+                Dialog::Peek => if let Some((_, seen)) = self.peek.take().and_then(|p| p.seen()) { cx.drop_image(seen, None) },
                 Dialog::Stats => self.end_stats(),
                 // It is still seen going.
                 Dialog::Vocabulary => self.vocabulary.iter_mut().for_each(|v| v.over = None),

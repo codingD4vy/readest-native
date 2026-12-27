@@ -273,8 +273,10 @@ impl Readest {
                     })))
                     .when(more, |el| {
                         let local = d.size.is_some() && !d.busy;
+                        let (comic, peeked) = (d.book.format.eq_ignore_ascii_case("CBZ"), d.book.hash.clone());
                         let menu = ui::menu(&t).bg(t.on_glass(crate::glass::Kind::Menu).base200)
                             .child(self.pick("Search on Goodreads", "", cx, move |_, _, cx| cx.open_url(&query)))
+                            .when(d.size.is_some() && comic, |el| el.child(self.pick("Private Preview", "", cx, move |this, window, cx| this.peek_at(&peeked, window, cx))))
                             .child(doing("Refresh Metadata", local, cx, Self::reread_details))
                             .child(doing("Refresh Cover", local, cx, Self::refresh_cover))
                             .child(match (d.size.is_some(), self.account.is_some()) {

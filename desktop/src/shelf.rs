@@ -305,7 +305,7 @@ impl Readest {
 
     pub fn shelf_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        if !self.focus.is_focused(window) {
+        if !self.focus.is_focused(window) || self.peek_key(key, window, cx) {
             return;
         }
         match key {

@@ -69,7 +69,7 @@ With an AI service of your own and **Enable AI Assistant** (Settings, AI Service
 
 ## A server of your own
 
-Settings, Integrations, **Cloud Sync** keeps the library, the places and the notes on a WebDAV server or in a bucket that speaks S3 (Cloudflare R2, AWS, MinIO, Backblaze), too, and the books' files if you want that. It is the folder that Readest itself writes (`Readest/library.json` and `Readest/books/`), so both apps can share it. As in Readest it is one of the paid features. The addresses and passwords stay on this device, and are in a backup only if you ask for that. Not there: Readest's custom fonts in that folder, and Google Drive, OneDrive, Dropbox and iCloud.
+Settings, Integrations, **Cloud Sync** keeps the library, the places and the notes on a WebDAV server or in a bucket that speaks S3 (Cloudflare R2, AWS, MinIO, Backblaze), too, the books' files if you want that, and your own fonts. It is the folder that Readest itself writes (`Readest/library.json` and `Readest/books/`), so both apps can share it. As in Readest it is one of the paid features. The addresses and passwords stay on this device, and are in a backup only if you ask for that. Not there: Readest's custom fonts in that folder, and Google Drive, OneDrive, Dropbox and iCloud.
 
 ## Read Aloud
 
@@ -121,7 +121,7 @@ The app speaks 34 languages, as Readest does and in its words: the system's, or 
 
 ## Series, and what others see
 
-A series can be kept on the device ahead of where you are in it: the next books of it are fetched as you go on, as many as you choose, and the files of those you finished can be removed with a button.
+A series can be kept on the device ahead of where you are in it: the next books of it are fetched as you go on, as many as you choose, and the files of those you finished can be removed with a button. On the last page of a book the next one of its series is offered, and one more turn of the page opens it.
 
 On computers, **Settings, Integrations, Discord** shows the title and author of the open book on your Discord profile. It is off until you turn it on.
 

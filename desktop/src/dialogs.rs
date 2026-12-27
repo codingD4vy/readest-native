@@ -25,6 +25,8 @@ pub enum Dialog {
     /// Which of them are shown: all, or those of `SHOWN`.
     Transfers(usize),
     About,
+    /// A look at a comic.
+    Peek,
     /// What syncs; the passphrase for sign-ins, and whether it is to be forgotten.
     Sync,
     Passphrase,
@@ -271,6 +273,7 @@ impl Readest {
             Dialog::Delete(books, way) => self.render_delete(books, *way, cx),
             &Dialog::Transfers(shown) => self.render_transfers(shown, cx),
             Dialog::About => self.render_about(cx),
+            Dialog::Peek => return self.render_peek(cx),
             Dialog::Palette(p) => self.render_palette(p, cx),
             Dialog::Sync => self.render_sync(cx),
             Dialog::Passphrase => self.render_passphrase(cx)?,
