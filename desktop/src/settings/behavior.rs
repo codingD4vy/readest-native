@@ -121,6 +121,8 @@ impl Readest {
             .child(heading("Device", t))
             .child(card(device, t))
             .children(self.with_windows(cx))
+            .child(heading("Update", t))
+            .child(card([self.toggle("Check Updates on Start", s.auto_check_updates, cx, |s, on| s.auto_check_updates = on)], t))
     }
 
     /// The icon by the clock, and the start with Windows.
@@ -148,7 +150,14 @@ impl Readest {
             row("Launch at Sign-In", "", true, now.launches, |t| t.launches ^= true, cx),
             row("Start in Tray", "Only when launched at sign-in", now.icon && now.launches, now.starts_in_it, |t| t.starts_in_it ^= true, cx),
         ];
-        Some(gpui::div().child(heading("System Tray", &t)).child(card(tray, &t)).child(heading("Startup", &t)).child(card(start, &t)))
+        let covers = crate::explorer::on();
+        let covers = ui::noted("Use Readest for File Explorer thumbnails", "Existing thumbnail providers are preserved", ui::switch_if(true, false, "Use Readest for File Explorer thumbnails", covers, &t).on_click(cx.listener(move |this, _, _, cx| {
+            if crate::explorer::turn(!covers).is_err() {
+                this.say("Could not update File Explorer thumbnails", true, cx);
+            }
+            cx.notify();
+        })), &t);
+        Some(gpui::div().child(heading("File Explorer", &t)).child(card([covers], &t)).child(heading("System Tray", &t)).child(card(tray, &t)).child(heading("Startup", &t)).child(card(start, &t)))
     }
 
     #[cfg(not(windows))]

@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     },
 };
 
-const OURS: &str = r"Software\Readest Native";
+pub(crate) const OURS: &str = r"Software\Readest Native";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Where the Task Manager keeps what was turned off there.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
@@ -46,7 +46,7 @@ static HEARS: AtomicIsize = AtomicIsize::new(0);
 pub static QUITS: AtomicBool = AtomicBool::new(false);
 const ON_ICON: u32 = WM_APP + 1;
 
-fn wide(text: &str) -> Vec<u16> {
+pub(crate) fn wide(text: &str) -> Vec<u16> {
     std::ffi::OsStr::new(text).encode_wide().chain([0]).collect()
 }
 
@@ -54,19 +54,19 @@ fn told(error: u32) -> io::Result<()> {
     if matches!(error, ERROR_SUCCESS | ERROR_FILE_NOT_FOUND) { Ok(()) } else { Err(io::Error::from_raw_os_error(error as i32)) }
 }
 
-fn flag(name: &str) -> bool {
+pub(crate) fn flag(name: &str) -> bool {
     let (mut value, mut size) = (0u32, 4u32);
     // SAFETY: both buffers are as large as is said.
     let error = unsafe { RegGetValueW(HKEY_CURRENT_USER, wide(OURS).as_ptr(), wide(name).as_ptr(), RRF_RT_REG_DWORD, null_mut(), (&raw mut value).cast(), &mut size) };
     error == ERROR_SUCCESS && value == 1
 }
 
-fn put(key: &str, name: &str, kind: u32, value: &[u8]) -> io::Result<()> {
+pub(crate) fn put(key: &str, name: &str, kind: u32, value: &[u8]) -> io::Result<()> {
     // SAFETY: the buffer is as large as is said.
     told(unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide(name).as_ptr(), kind, value.as_ptr().cast(), value.len() as u32) })
 }
 
-fn delete(key: &str, name: &str) -> io::Result<()> {
+pub(crate) fn delete(key: &str, name: &str) -> io::Result<()> {
     // SAFETY: both names end with a zero.
     told(unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide(name).as_ptr()) })
 }

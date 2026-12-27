@@ -518,7 +518,7 @@ impl Sheet {
 /// and grows from 95 % meanwhile. The rest just appear.
 fn kept(dialog: &Dialog) -> Option<bool> {
     match dialog {
-        Dialog::About | Dialog::Bookshelves(_) | Dialog::Stats | Dialog::Shortcuts | Dialog::Rules => Some(true),
+        Dialog::About | Dialog::Update | Dialog::Bookshelves(_) | Dialog::Stats | Dialog::Shortcuts | Dialog::Rules => Some(true),
         Dialog::Keep(k) => Some(!k.is_pin()),
         Dialog::Settings(_) | Dialog::Details | Dialog::Listen(_) | Dialog::Audiobook(_) | Dialog::Share(_) | Dialog::Catalogs | Dialog::Catalog | Dialog::Conflict | Dialog::Export(_) | Dialog::Import | Dialog::SyncInfo(_) | Dialog::Naming => Some(false),
         _ => None,

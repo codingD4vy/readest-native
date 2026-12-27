@@ -121,6 +121,10 @@ impl Readest {
             "beside" => self.read_beside(more, window, cx),
             "library" => self.leave_book(true, window, cx),
             "about" => self.dialog = Some(Dialog::About),
+            "update" => {
+                self.update = crate::update::Update::Found(readest_core::updates::Release { version: "9.0.0".into(), notes: vec!["A change".into(), "Another, which is a good deal longer than the first and so takes more than one line of the box".into()], date: "2026-12-27".into(), page: "https://github.com/".into() });
+                self.dialog = Some(Dialog::Update);
+            }
             "novel" => self.ask_for_novel(window, cx),
             "transfers" => self.dialog = Some(Dialog::Transfers(0)),
             "stats" => self.open_stats(None, cx),

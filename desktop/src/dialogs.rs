@@ -25,6 +25,8 @@ pub enum Dialog {
     /// Which of them are shown: all, or those of `SHOWN`.
     Transfers(usize),
     About,
+    /// What a newer version brings.
+    Update,
     /// A look at a comic.
     Peek,
     /// What syncs; the passphrase for sign-ins, and whether it is to be forgotten.
@@ -278,6 +280,7 @@ impl Readest {
             Dialog::Delete(books, way) => self.render_delete(books, *way, cx),
             &Dialog::Transfers(shown) => self.render_transfers(shown, cx),
             Dialog::About => self.render_about(cx),
+            Dialog::Update => self.render_update(cx),
             Dialog::Peek => return self.render_peek(cx),
             Dialog::Palette(p) => self.render_palette(p, cx),
             Dialog::Sync => self.render_sync(cx),
@@ -585,6 +588,7 @@ impl Readest {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(VERSION.into()));
                 this.say("Copied to clipboard", false, cx);
             })))
+            .child(self.update_line(cx))
             .child(div().mt_2().text_sm().text_color(t.quiet).child("An unofficial build with no browser in it"))
             .child(div().w_full().h(px(1.)).my(px(if self.slim { 48. } else { 16. })).bg(t.base300))
             .child(div().px_4().flex().flex_col().items_center().gap_2()

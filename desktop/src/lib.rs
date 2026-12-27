@@ -76,12 +76,15 @@ mod theme;
 mod themes;
 mod times;
 #[cfg(windows)]
+mod explorer;
+#[cfg(windows)]
 mod tray;
 mod anki;
 mod homes;
 mod trackers;
 mod turn;
 mod ui;
+mod update;
 mod upright;
 mod viewer;
 mod vim;
@@ -206,6 +209,7 @@ pub struct Readest {
     pub library: Shared,
     pub sync: Rc<Sync>,
     /// The reading statistics that are shown, and those of the book whose details are.
+    pub update: update::Update,
     pub stats: Option<Box<stats::Showing>>,
     pub vocabulary: Option<Box<vocabulary::Vocabulary>>,
     /// The books that are read into their X-Ray, by their hashes.
@@ -407,7 +411,7 @@ impl Readest {
             unfolded: HashMap::new(), dialog: None, details: None, peek: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).pale(0.7).lines()),
             theme_editor: None,
-            stats: None, vocabulary: None, xrays: Default::default(),
+            update: Default::default(), stats: None, vocabulary: None, xrays: Default::default(),
             total: None,
             picker: None,
             sub: None,
@@ -442,6 +446,7 @@ impl Readest {
             #[cfg(not(target_os = "android"))]
             Self::hear_pad(window, cx);
             Self::watch_catalogs(cx);
+            this.look_for_update(false, cx);
             readest_core::speech::served::keep_in(lock(&this.library).dir().join("Cache").join("voices.json"));
             this.know_served(false, cx);
         }
