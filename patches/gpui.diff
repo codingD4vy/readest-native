@@ -2132,7 +2132,7 @@ diff -ruN gpui/src/text_system/line_layout.rs gpui/src/text_system/line_layout.r
          if x >= self.width {
              None
          } else {
-@@ -262,9 +265,26 @@
+@@ -262,9 +265,28 @@
          }
      }
  
@@ -2140,10 +2140,12 @@ diff -ruN gpui/src/text_system/line_layout.rs gpui/src/text_system/line_layout.r
 +    /// and whether the next is at its left.
 +    fn seen_from_right(&self) -> Option<Vec<(usize, Pixels, Pixels, bool)>> {
 +        let glyphs = || self.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, g.position.x)));
-+        if glyphs().is_sorted_by_key(|g| g.0) {
++        // They are in the order of the text or in that they are seen in.
++        if glyphs().is_sorted_by_key(|g| g.0) && glyphs().is_sorted_by(|a, b| a.1 <= b.1) {
 +            return None;
 +        }
-+        let all: Vec<_> = glyphs().collect();
++        let mut all: Vec<_> = glyphs().collect();
++        all.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
 +        let back = |i: usize| all.get(i + 1).is_some_and(|n| n.0 < all[i].0) || i > 0 && all[i - 1].0 > all[i].0;
 +        Some(all.iter().enumerate().map(|(i, g)| (g.0, g.1, all.get(i + 1).map_or(self.width, |n| n.1), back(i))).collect())
 +    }
@@ -2159,7 +2161,7 @@ diff -ruN gpui/src/text_system/line_layout.rs gpui/src/text_system/line_layout.r
          let mut prev_index = 0;
          let mut prev_x = px(0.);
  
-@@ -295,6 +315,11 @@
+@@ -295,6 +317,11 @@
  
      /// The x position of the character at the given index
      pub fn x_for_index(&self, index: usize) -> Pixels {
@@ -2171,7 +2173,7 @@ diff -ruN gpui/src/text_system/line_layout.rs gpui/src/text_system/line_layout.r
          for run in &self.runs {
              for glyph in &run.glyphs {
                  if glyph.index >= index {
-@@ -448,7 +473,8 @@
+@@ -448,7 +475,8 @@
              let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
              let width = next_x - last_boundary_x;
  
@@ -2181,7 +2183,7 @@ diff -ruN gpui/src/text_system/line_layout.rs gpui/src/text_system/line_layout.r
                  // When used line_clamp, we should limit the number of lines.
                  if let Some(max_lines) = max_lines
                      && boundaries.len() >= max_lines.saturating_sub(1)
-@@ -622,6 +648,12 @@
+@@ -622,6 +650,12 @@
          }
      }
  
@@ -2254,7 +2256,7 @@ diff -ruN gpui/src/text_system.rs gpui/src/text_system.rs
          let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
          let mut font_runs = self.font_runs_buffer.take();
  
-@@ -953,6 +957,45 @@
+@@ -953,6 +957,49 @@
          Ok(lines)
      }
  
@@ -2275,7 +2277,8 @@ diff -ruN gpui/src/text_system.rs gpui/src/text_system.rs
 +                }).collect();
 +                let layout = self.layout_line(line, font_size, &own, None);
 +                if layout.width > width {
-+                    let glyphs: Vec<_> = layout.runs.iter().flat_map(|run| run.glyphs.iter().map(|g| (g.index, g.position.x))).collect();
++                    let mut glyphs: Vec<_> = layout.runs.iter().flat_map(|run| run.glyphs.iter().map(|g| (g.index, g.position.x))).collect();
++                    glyphs.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
 +                    let ends = glyphs.iter().skip(1).map(|g| g.1).chain([layout.width]);
 +                    let mut steps: Vec<_> = glyphs.iter().zip(ends).map(|(g, end)| (g.0, end - g.1)).collect();
 +                    steps.sort_by_key(|s| s.0);
@@ -2283,7 +2286,10 @@ diff -ruN gpui/src/text_system.rs gpui/src/text_system.rs
 +                    for (at, step) in steps {
 +                        wide += step;
 +                        if line.as_bytes().get(at) == Some(&b' ') {
-+                            space = Some((at, wide));
++                            // A line that began with a word in other letters would be read from the left.
++                            if space.is_none() || line[at + 1..].starts_with(from_right) {
++                                space = Some((at, wide));
++                            }
 +                        } else if wide > width && left > 0 && let Some((at, until)) = space.take() {
 +                            broken[start + at] = b'\n';
 +                            wide -= until;
@@ -2300,7 +2306,7 @@ diff -ruN gpui/src/text_system.rs gpui/src/text_system.rs
      pub(crate) fn finish_frame(&self) {
          self.line_layout_cache.finish_frame()
      }
-@@ -1563,6 +1606,11 @@
+@@ -1563,6 +1610,11 @@
      }
  }
  
