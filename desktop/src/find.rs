@@ -805,8 +805,8 @@ impl Readest {
             .hover(move |s| s.bg(t.base200.opacity(0.6))).fades_in(t, 150.)
             .child(cover)
             .child(
-                div().flex_1().min_w_0().child(div().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(g.book.title.clone()))
-                    .child(div().mt(px(2.)).truncate().text_xs().line_height(px(16.)).text_color(t.faint(0.55)).child(g.book.author.clone())),
+                div().flex_1().min_w_0().child(div().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(crate::ui::said(g.book.title.clone())))
+                    .child(div().mt(px(2.)).truncate().text_xs().line_height(px(16.)).text_color(t.faint(0.55)).child(crate::ui::said(g.book.author.clone()))),
             )
             .child(div().flex_none().px_2().py(px(2.)).rounded_full().bg(t.base200).text_xs().text_color(t.faint(0.6)).child(format!("{}{}", g.count, if g.more { "+" } else { "" })))
             .child(ui::turns("fold", icon("FaChevronDown", 10., t.faint(0.4)), if open { 0.5 } else { 0. }, &t))

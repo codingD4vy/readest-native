@@ -47,8 +47,13 @@ struct Line {
 impl Readest {
     pub fn language_tab(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        let mut langs = options(readest_core::languages::NAMES);
+        langs.sort_by_key(|l| l.1.to_lowercase());
+        langs.insert(0, ("".into(), "System Language".into()));
         div()
-            .child(heading("Dictionaries", &t).mt_0())
+            .child(heading("Language", &t).mt_0())
+            .child(card([self.choice("Language", &self.settings.ui_language, langs, cx, |s, v| s.ui_language = v)], &t))
+            .child(heading("Dictionaries", &t))
             .child(card([self.leads("Manage Dictionaries", "", cx, Sub::Dictionaries(Editing::No))], &t))
             .children(self.translation_cards(cx))
             .children(self.chinese_cards(cx).into_iter().flatten())
@@ -58,7 +63,7 @@ impl Readest {
     fn chinese_cards(&self, cx: &mut Context<Self>) -> Option<[Div; 4]> {
         let (t, s) = (self.theme, &self.settings);
         let cjk = |lang: &str| ["zh", "ja", "ko"].iter().any(|l| lang.to_lowercase().starts_with(l));
-        (cjk(&crate::lookup::own_lang()) || self.reader.as_ref().and_then(|r| r.languages.first()).is_some_and(|l| cjk(l))).then(|| {
+        (cjk(&crate::words::own_lang()) || self.reader.as_ref().and_then(|r| r.languages.first()).is_some_and(|l| cjk(l))).then(|| {
             let marks = self.toggle_noted(true, "Replace Quotation Marks", "Enabled only in vertical layout.", s.replace_quotation_marks, cx, |s, on| s.replace_quotation_marks = on);
             let way = self.choice("Convert Mode", &s.convert_chinese_variant, options(readest_core::chinese::WAYS), cx, |s, v| s.convert_chinese_variant = v);
             [heading("Punctuation", &t), card([marks], &t), heading("Convert Simplified and Traditional Chinese", &t), card([way], &t)]

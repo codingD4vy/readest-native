@@ -25,6 +25,10 @@ pub fn short() -> bool {
     HIGH.get() < 640.
 }
 
+pub fn high() -> f32 {
+    HIGH.get()
+}
+
 pub fn wide() -> f32 {
     WIDE.get()
 }
@@ -802,9 +806,16 @@ fn glow(label: &str) -> Option<gpui::Canvas<()>> {
     })
 }
 
+/// What isn't the app's own: a title, a name, a note. It is never taken for a label and said in another language.
+pub fn said(text: impl Into<SharedString>) -> gpui::StyledText {
+    gpui::StyledText::new(text)
+}
+
 /// A title of this size with its letters a little closer, as Tailwind's `tracking-tight` has them. GPUI
 /// has no such spacing, so each letter is put where it belongs.
 pub fn tight(text: &'static str, size: f32) -> Div {
+    let text = crate::words::label(text);
+    let long = text.chars().count() as f32;
     let closer = px(size * 0.025);
     let letters = canvas(|_, _, _| (), move |b, _, window, _| {
         let style = window.text_style();
@@ -812,12 +823,12 @@ pub fn tight(text: &'static str, size: f32) -> Div {
         let (line, dots) = (shape(text.into()), shape("…".into()));
         let foot = b.center().y + (line.ascent - line.descent) / 2.;
         // Cut where there is no room for all of it.
-        let room = b.size.width - closer * text.len() as f32;
+        let room = b.size.width - closer * long;
         let end = if line.width() > b.size.width + px(0.5) { room - dots.width() } else { line.width() };
         let mut rest = line.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (r.font_id, g))).enumerate().map(|(i, (font, g))| (font, g.id, g.position.x - closer * i as f32)).peekable();
         while let Some((font, id, x)) = rest.next() {
             // The first stays in any case, as in browsers.
-            if x > px(0.) && rest.peek().map_or(line.width() - closer * text.len() as f32, |n| n.2) > end {
+            if x > px(0.) && rest.peek().map_or(line.width() - closer * long, |n| n.2) > end {
                 if let Some((font, g)) = dots.runs.first().and_then(|r| Some((r.font_id, r.glyphs.first()?))) {
                     let _ = window.paint_glyph(point(b.origin.x + x, foot), font, g.id, px(size), style.color);
                 }
@@ -826,7 +837,7 @@ pub fn tight(text: &'static str, size: f32) -> Div {
             let _ = window.paint_glyph(point(b.origin.x + x, foot), font, id, px(size), style.color);
         }
     });
-    div().relative().flex_none().whitespace_nowrap().mr(-closer * text.len() as f32).text_size(px(size)).child(div().invisible().child(text)).child(letters.absolute().inset_0())
+    div().relative().flex_none().whitespace_nowrap().mr(-closer * long).text_size(px(size)).child(div().invisible().child(text)).child(letters.absolute().inset_0())
 }
 
 /// A box to type in.

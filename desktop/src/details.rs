@@ -290,7 +290,7 @@ impl Readest {
             .child(div().id("View Book Cover").role(gpui::Role::Button).aria_label("View Book Cover").cursor_pointer().child(self.render_cover(book, 87.4)).on_click(cx.listener(move |this, _, window, cx| this.view_cover(&cover, window, cx))))
             .child(
                 div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().line_clamp(2).text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child(if book.title.is_empty() { "Untitled".into() } else { book.title.clone() }))
+                    .child(div().line_clamp(2).text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child(if book.title.is_empty() { "Untitled".into_any_element() } else { ui::said(book.title.clone()).into_any_element() }))
                     .child(div().mt_2().truncate().text_color(t.quiet).child(if book.author.is_empty() { "Unknown".into() } else { book.author.clone() }))
                     .child(div().flex_1()).child(row),
             );
@@ -759,7 +759,7 @@ impl Readest {
         let own = self.settings.cover_search_engines.iter().map(|engine| {
             let (address, gone) = (to(&engine.url_template), engine.id.clone());
             div().w_full().flex().items_center().gap_2().pr_1()
-                .child(div().id(SharedString::from(engine.id.clone())).role(gpui::Role::Button).aria_label(engine.name.clone()).flex_1().min_w_0().min_h_11().flex().items_center().gap_3().cursor_pointer().child(icon("MdLanguage", 20., t.text)).child(div().truncate().child(engine.name.clone())).when(!none, |el| el.on_click(cx.listener(move |_, _, _, cx| cx.open_url(&address)))))
+                .child(div().id(SharedString::from(engine.id.clone())).role(gpui::Role::Button).aria_label(engine.name.clone()).flex_1().min_w_0().min_h_11().flex().items_center().gap_3().cursor_pointer().child(icon("MdLanguage", 20., t.text)).child(div().truncate().child(crate::ui::said(engine.name.clone()))).when(!none, |el| el.on_click(cx.listener(move |_, _, _, cx| cx.open_url(&address)))))
                 .child(ui::button("MdClose", 16., format!("Remove {}", engine.name), &t).on_click(cx.listener(move |this, _, _, cx| {
                     this.set(|s| s.cover_search_engines.retain(|e| e.id != gone));
                     cx.notify();

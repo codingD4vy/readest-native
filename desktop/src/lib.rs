@@ -67,6 +67,7 @@ mod sweep;
 mod vocabulary;
 mod voices;
 mod windows;
+mod words;
 mod zoom;
 
 use glass::Glassy;
@@ -765,6 +766,7 @@ impl Readest {
         let next = match self.settings.theme(self.reader.is_some()).0 {
             "auto" => "light",
             "light" => "dark",
+            "dark" if device::senses_light() => "ambient",
             _ => "auto",
         };
         self.set(|s| if apart { s.library_theme_mode = Some(next.into()) } else { s.theme_mode = next.into() });
@@ -774,6 +776,7 @@ impl Readest {
         match self.settings.theme(self.reader.is_some()).0 {
             "light" => ("Light Mode", "PiSun"),
             "dark" => ("Dark Mode", "PiMoon"),
+            "ambient" if device::senses_light() => ("Ambient Mode", "MdOutlineSensors"),
             _ => ("Auto Mode", "TbSunMoon"),
         }
     }
@@ -1050,6 +1053,7 @@ impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         motion::draw(window.frame_time());
         device::lively(false, cx);
+        crate::words::speak(&self.settings.ui_language, cx);
         self.seek_colors(cx);
         if std::mem::take(&mut self.changed) && cx.windows().len() > 1 {
             cx.defer(|cx| windows::each(cx, |this, _, cx| {
@@ -1232,6 +1236,9 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
     // SAFETY: nothing of ours runs yet that could read it meanwhile.
     #[cfg(target_os = "android")]
     unsafe { std::env::set_var("LANG", device::ask("locale", "")) };
+    // SAFETY: as above.
+    #[cfg(any(windows, target_os = "macos"))]
+    unsafe { std::env::set_var("LANG", sys_locale::get_locale().unwrap_or_default()) };
     times::asked();
     // A library that can't be read is left as it is, and this says why.
     let give_up = |e: String| -> ! {

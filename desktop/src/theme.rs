@@ -90,6 +90,16 @@ pub fn colors(name: &str, own: &[CustomTheme]) -> (Colors, Colors) {
     THEMES.iter().find(|t| t.0 == name).map(given).or_else(own).unwrap_or(given(&THEMES[0]))
 }
 
+/// Whether it is dark in this mode: as the system is, or as it is around the reader, unless one was chosen.
+pub fn is_dark(mode: &str, window: &Window) -> bool {
+    match mode {
+        "light" => false,
+        "dark" => true,
+        "ambient" if let Some(dim) = crate::device::dim() => dim,
+        _ => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+    }
+}
+
 impl Theme {
     pub fn new((light, night): (Colors, Colors), dark: bool) -> Self {
         let (ink, paper, link) = if dark { night } else { light };
@@ -123,12 +133,7 @@ impl Theme {
     /// Of the books, or of the shelf.
     pub fn of(settings: &Settings, reading: bool, window: &Window) -> Self {
         let (mode, color) = settings.theme(reading);
-        let system = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
-        let dark = match mode {
-            "light" => false,
-            "dark" => true,
-            _ => system,
-        };
+        let dark = is_dark(mode, window);
         let own = if THEMES.iter().any(|t| t.0 == color) { Vec::new() } else { settings.replicas.themes() };
         let theme = Self::new(colors(color, &own), dark);
         if !settings.is_eink {

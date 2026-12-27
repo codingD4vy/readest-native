@@ -202,8 +202,49 @@ pub fn eyes() -> (f32, bool) {
     }
 }
 
+/// Whether it is dark around the phone, once its sensor said so.
+static DIM: Mutex<Option<bool>> = Mutex::new(None);
+
+pub fn dim() -> Option<bool> {
+    *DIM.lock().unwrap()
+}
+
+/// Whether the phone knows how light it is around it.
+pub fn senses_light() -> bool {
+    static SENSES: LazyLock<bool> = LazyLock::new(|| phone() && ask("senses", "") == "1");
+    *SENSES
+}
+
+/// It doesn't go back and forth where the light is near the middle (Readest's utils/ambientLight.ts).
+fn dark_in(lux: f32, was: Option<bool>) -> bool {
+    match was {
+        None => lux < 35.,
+        Some(_) if lux < 20. => true,
+        Some(_) if lux > 50. => false,
+        Some(was) => was,
+    }
+}
+
+#[test]
+fn a_dim_room_is_told_from_a_light_one() {
+    let mut now = None;
+    let said = [30., 45., 51., 25., 19., 49., 60.].map(|lux| {
+        now = Some(dark_in(lux, now));
+        now.unwrap()
+    });
+    assert_eq!(said, [true, true, false, false, true, true, false]);
+}
+
 /// From the activity: what happened, and to what.
 fn told(what: String, value: String) {
+    if what == "lux" {
+        let (Ok(lux), mut dim) = (value.parse(), DIM.lock().unwrap()) else { return };
+        let was = *dim;
+        *dim = Some(dark_in(lux, was));
+        if *dim == was {
+            return;
+        }
+    }
     if what == "around" {
         let n: Vec<_> = value.split(' ').filter_map(|n| n.parse().ok().map(px)).collect();
         let &[left, top, right, bottom, status, first, last, under, keyboard, corner] = &n[..] else { return };
@@ -425,6 +466,7 @@ impl Readest {
         // The keys are the volume's while the voice is heard, and while there is more than the page.
         let plain = self.dialog.is_none() && self.menu.is_none() && self.reader.as_ref().is_some_and(|r| !r.bars && r.listening.heard.as_ref().is_none_or(|h| !h.playing));
         READS.set(plain && self.pass.is_none() && !s.is_side_bar_visible && self.reader.as_ref().is_some_and(|r| !r.notebook.open));
+        want("sense", digit(s.theme(self.reader.is_some()).0 == "ambient" && senses_light()).to_string());
         want("volume", digit(plain && s.volume_keys_to_flip).to_string());
         let own = (!s.auto_screen_brightness && s.screen_brightness >= 0.).then_some(s.screen_brightness / 100.);
         let light = self.reader.as_ref().and_then(|r| r.light.now.or(own));

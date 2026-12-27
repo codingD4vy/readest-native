@@ -18,6 +18,7 @@ pub mod footnote;
 pub mod ink;
 pub mod keep;
 pub mod kosync;
+pub mod languages;
 pub mod library;
 pub mod links;
 pub mod marked;

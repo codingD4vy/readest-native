@@ -681,7 +681,7 @@ impl Readest {
                             let b = book(hash);
                             div().flex().items_center().gap_3()
                                 .child(div().flex_none().w_11().child(self.render_flat_cover(&b, 43.)))
-                                .child(div().flex_1().min_w_0().child(div().line_clamp(2).text_sm().font_weight(FontWeight::MEDIUM).child(b.title.clone())).child(div().truncate().text_xs().text_color(t.faint(0.7)).child(b.author.clone())))
+                                .child(div().flex_1().min_w_0().child(div().line_clamp(2).text_sm().font_weight(FontWeight::MEDIUM).child(crate::ui::said(b.title.clone()))).child(div().truncate().text_xs().text_color(t.faint(0.7)).child(crate::ui::said(b.author.clone()))))
                                 .child(numeric().text_sm().child(time(*seconds)))
                         }).collect::<Vec<_>>()))
                     }),

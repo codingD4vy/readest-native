@@ -73,9 +73,13 @@ Simplified Chinese can be read as traditional and the other way around, with Ope
 
 On Android, a page that is shared with the app from a browser becomes a book with its article.
 
+## Languages
+
+The app speaks 34 languages, as Readest does and in its words: the system's, or the one chosen in Settings, Language. What only this app has, as its mods, is in English. `core/data/languages/make.py` takes the words from Readest's sources. Arabic, Hebrew and Persian are written from right to left, but the screens aren't mirrored for them.
+
 ## Folders
 
-**From Folder** takes in the books of a folder, by format and size, with its folders as groups if you want. They can be read where they are, without a copy: then deleting a book from the library leaves its file alone. Folders can be watched for new books, which are looked for when the app starts and when it comes back to the front.
+**From Folder** takes in the books of a folder, by format and size, with its folders as groups if you want. They can be read where they are, without a copy: then deleting a book from the library leaves its file alone. **From Image Folder** makes one comic of the pictures in a folder, on computers. Folders can be watched for new books, which are looked for when the app starts and when it comes back to the front.
 
 ## Mods
 
@@ -98,9 +102,8 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 ## Not there yet
 
 - Word Lens
-- Web novels, folders of pictures as comics
+- Web novels
 - Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
-- Other languages for the app itself
 - Voices without a connection on computers, Vim's keys to find something on a page
 - Vertical and right-to-left books open, but are laid out wrong. Small kana stand beside their kanji, and tables wider than the page are cut off.
 

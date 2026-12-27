@@ -290,7 +290,7 @@ impl Readest {
                 .when(open, |el| {
                     el.child(
                         div().px_3().pb_2().text_xs().line_height(px(18.)).child(text)
-                            .when(!e.note.is_empty(), |el| el.child(div().mt_1().text_color(t.faint(0.7)).child(e.note.clone())))
+                            .when(!e.note.is_empty(), |el| el.child(div().mt_1().text_color(t.faint(0.7)).child(crate::ui::said(e.note.clone()))))
                             .child(div().flex().justify_end().child(small("Delete").child("Delete").on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Remove(vec![gone.clone()])))))),
                     )
                 })

@@ -1595,7 +1595,7 @@ impl Readest {
             .when(Self::room(window).width >= px(640.) && self.page_room(window) >= 350., |el| {
                 el.child(
                     div().absolute().inset_0().when(floats, |el| el.bottom(px(8.))).flex().items_center().justify_center().child(
-                        div().max_w_1_2().truncate().text_xs().line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(r.book.title.clone()),
+                        div().max_w_1_2().truncate().text_xs().line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(crate::ui::said(r.book.title.clone())),
                     ),
                 )
             })

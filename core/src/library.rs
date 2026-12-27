@@ -759,6 +759,8 @@ settings! {
     /// Empty for the reader's own language, or as `en`.
     translate_target_lang: String = "EN".into(),
     translate_source_lang: String = "AUTO".into(),
+    /// What the app itself speaks, as `pt-BR`; empty for the system's.
+    ui_language: String = String::new(),
     // Books beside their translation
     translation_enabled: bool = false,
     translation_provider: String = "deepl".into(),

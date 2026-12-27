@@ -420,7 +420,7 @@ impl Readest {
         let pill = div().id("playing").role(Role::Button).aria_label(format!("Open Book: {}", r.book.title)).occlude().h(px(56.)).max_w(px(wide - 32.)).when(self.slim, |el| el.min_w(px(wide * 0.6)))
             .px_2().flex().items_center().gap_2().rounded_full().bg(if t.eink { t.base100 } else { t.base300 }).raised(&t, Styled::shadow_lg).glassy(Kind::Bar, &t).text_color(t.text).cursor_pointer()
             .child(cover)
-            .child(div().flex_1().min_w_0().truncate().text_sm().child(r.book.title.clone()))
+            .child(div().flex_1().min_w_0().truncate().text_sm().child(crate::ui::said(r.book.title.clone())))
             .children(heard.seconds_left.map(|s| div().flex_none().text_xs().text_color(t.text.opacity(0.7)).child(clock(s as f32, false))))
             .child(pressable(play_picture(ON_DISC, &r.listening, 30., t.text), 4., label, &t).on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
@@ -674,7 +674,7 @@ impl Readest {
             .child(div().w_full().flex().items_center().gap_3()
                 .child(self.small_cover(32., 48., 8.))
                 .child(div().flex_1().min_w_0().mr_8().flex().flex_col().gap(px(2.))
-                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(r.book.title.clone()))
+                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(crate::ui::said(r.book.title.clone())))
                     .child(div().truncate().text_sm().text_color(t.faint(0.7)).child(chapter))))
             .child(sheet)
             .child(scrubber)

@@ -901,7 +901,7 @@ impl Readest {
         } else if let Some(h) = reading {
             card(back, line, &t)
                 .p_4()
-                .child(ui::scrolls(div(), div().id("note").max_h(px(220.)).child(h.note.clone())))
+                .child(ui::scrolls(div(), div().id("note").max_h(px(220.)).child(crate::ui::said(h.note.clone()))))
                 .child(
                     div()
                         .mt_3()

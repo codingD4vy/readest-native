@@ -628,8 +628,8 @@ impl Readest {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().w(gpui::relative(0.9)).line_clamp(2).text_ellipsis().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(r.book.title.clone()))
-                    .child(div().truncate().text_xs().line_height(px(16.)).opacity(0.75).when(!r.book.author.is_empty(), |el| el.child(r.book.author.clone()))),
+                    .child(div().w(gpui::relative(0.9)).line_clamp(2).text_ellipsis().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(crate::ui::said(r.book.title.clone())))
+                    .child(div().truncate().text_xs().line_height(px(16.)).opacity(0.75).when(!r.book.author.is_empty(), |el| el.child(crate::ui::said(r.book.author.clone())))),
             )
             .child(ui::round("MdInfoOutline", 24., ui::big(18.), "Show Book Details", &t).bg(gpui::transparent_black()).on_click(cx.listener(move |this, _, _, cx| {
                 this.show_details(&hash, cx);
@@ -784,7 +784,7 @@ impl Readest {
                             .cursor_pointer()
                             .when(!slim, |el| el.hover(move |s| s.bg(t.base300.opacity(0.75))))
                             .children(more)
-                            .child(div().ml_2().flex_1().min_w_0().mr(px(-3.)).child(entry.label.clone()))
+                            .child(div().ml_2().flex_1().min_w_0().mr(px(-3.)).child(crate::ui::said(entry.label.clone())))
                             .child(number(r.numbers.get(i).copied()))
                             .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Contents(i), cx))),
                     ).into_any_element()))
@@ -821,13 +821,13 @@ impl Readest {
             Contents::Chrome => row.child(
                 item.w_full().pl(px(left)).pr(px(20.)).py(px(5. + room)).flex().items_start().when(!slim, |el| el.hover(move |s| s.bg(t.base300))).fades_in(t, 100.)
                     .child(div().relative().flex_none().w(px(28.)).h(px(look.line)).children(more))
-                    .child(div().flex_1().min_w_0().when(here, |el| el.text_color(if t.eink { t.text } else { t.blue() }).font_weight(FontWeight::MEDIUM)).child(label)),
+                    .child(div().flex_1().min_w_0().when(here, |el| el.text_color(if t.eink { t.text } else { t.blue() }).font_weight(FontWeight::MEDIUM)).child(ui::said(label))),
             ),
             _ => row.pl(px(left + look.level)).pr_1().child(
                 item.relative().w_full().mb(px(1.)).pl_1().pt(px(2. + room)).pb(px(5. + room)).rounded(px(2.)).text_color(t.text.opacity(if here { 0.9 } else { 0.8 }))
                     .map(|el| if here { el.bg(t.text.opacity(0.25)) } else { el.when(!slim, |el| el.hover(move |s| s.bg(t.text.opacity(0.15)).text_color(t.text.opacity(0.9)))) })
                     .children(more.map(|m| m.when(slim, |m| m.mt(px(room)))))
-                    .child(label),
+                    .child(ui::said(label)),
             ),
         };
         row.into_any_element()
@@ -930,7 +930,7 @@ impl Readest {
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.base300))
                     .child(ui::turns("fold", icon("Triangle", 10., t.text), if open { 0.25 } else { 0. }, &t))
-                    .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(ui::said(title.clone())))
                     .child(div().text_xs().text_color(t.faint(0.6)).child(count.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(r) = &mut this.reader {

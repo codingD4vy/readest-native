@@ -125,6 +125,15 @@
      /// Apply the given style to this element when the mouse hovers over a group member
      fn group_hover(
          mut self,
+@@ -1376,7 +1421,7 @@
+ 
+     /// Set the accessible label for this element.
+     fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+-        self.interactivity().aria.label = Some(label.into());
++        self.interactivity().aria.label = Some(crate::in_other_words(label.into()));
+         self
+     }
+ 
 @@ -2220,6 +2265,8 @@
  /// interactivity in the `Div` element.
  #[derive(Default)]
@@ -222,7 +231,48 @@
  
 --- gpui/src/elements/text.rs
 +++ gpui/src/elements/text.rs
-@@ -713,6 +713,18 @@
+@@ -243,6 +243,22 @@
+     }
+ }
+ 
++thread_local! {
++    /// What a text is in another language, for one that is.
++    static OTHER_WORDS: std::cell::Cell<Option<fn(&str) -> Option<SharedString>>> =
++        const { std::cell::Cell::new(None) };
++}
++
++/// From now on texts are drawn as this says. Not [`StyledText`]: that is for what is nobody's to put otherwise.
++pub fn set_other_words(say: Option<fn(&str) -> Option<SharedString>>) {
++    OTHER_WORDS.set(say);
++}
++
++/// This text as it is drawn.
++pub fn in_other_words(text: SharedString) -> SharedString {
++    OTHER_WORDS.get().and_then(|say| say(&text)).unwrap_or(text)
++}
++
+ impl Element for &'static str {
+     type RequestLayoutState = TextLayout;
+     type PrepaintState = ();
+@@ -263,7 +279,7 @@
+         cx: &mut App,
+     ) -> (LayoutId, Self::RequestLayoutState) {
+         let state = TextLayout::default();
+-        let layout_id = state.layout(SharedString::new_static(self), None, window, cx);
++        let layout_id = state.layout(in_other_words(SharedString::new_static(self)), None, window, cx);
+         (layout_id, state)
+     }
+ 
+@@ -329,7 +345,7 @@
+         cx: &mut App,
+     ) -> (LayoutId, Self::RequestLayoutState) {
+         let state = TextLayout::default();
+-        let layout_id = state.layout(self.clone(), None, window, cx);
++        let layout_id = state.layout(in_other_words(self.clone()), None, window, cx);
+         (layout_id, state)
+     }
+ 
+@@ -713,6 +729,18 @@
              let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
              if let Some(max_lines) = text_style.line_clamp
                  && let Some(wrap_width) = wrap_width

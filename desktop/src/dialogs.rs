@@ -65,6 +65,7 @@ pub enum Dialog {
     Feed(crate::folders::Feeding),
     /// A text to make a book of.
     Paste(crate::folders::Pasting),
+    Comic(crate::folders::Pictures),
     Share(Box<crate::share::Sharing>),
     SyncInfo(Option<Box<crate::share::Naming>>),
     /// Settings and actions to search in.
@@ -230,6 +231,7 @@ impl Readest {
             Dialog::Import => self.render_import(cx),
             Dialog::Folder(i) => self.render_folder(i, cx),
             Dialog::Paste(p) => self.render_paste(p, cx),
+            Dialog::Comic(p) => self.render_comic(p, cx),
             Dialog::Feed(f) => self.render_add_feed(f, cx),
             Dialog::Quote(q) => self.render_quote(q, window, cx),
             Dialog::Catalogs => self.render_catalogs(cx),
@@ -409,7 +411,7 @@ impl Readest {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(x.title.clone()))
+                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(crate::ui::said(x.title.clone())))
                         .child(state.text_xs().text_color(t.faint(0.6)))
                         .when(x.done < 1. && x.failed.is_none(), |el| {
                             el.child(div().mt_1().h(px(6.)).rounded_full().overflow_hidden().bg(t.base300).child(div().h_full().w(relative(x.done)).bg(t.primary)))

@@ -102,7 +102,7 @@ impl Readest {
         let card = || div().min_w_0().flex().flex_col().rounded(px(16.)).bg(t.base100).border_1().border_color(if t.eink { t.text } else { t.base200 });
         let name = |c: &Catalog| {
             div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_sm().line_height(px(20.)).font_weight(FontWeight::SEMIBOLD)
-                .children(c.icon.clone().map(|i| div().flex_none().child(i))).child(div().truncate().child(c.name.clone()))
+                .children(c.icon.clone().map(|i| div().flex_none().child(i))).child(div().truncate().child(crate::ui::said(c.name.clone())))
         };
         let cards: Vec<AnyElement> = own.iter().enumerate().map(|(i, c)| {
             let menu = self.menu == Some(crate::Menu::Choice(c.id.clone().into()));
@@ -585,7 +585,7 @@ impl Readest {
         let section = |g: usize, group: &Group, cx: &mut Context<Self>| {
             let head = (!group.title.is_empty()).then(|| {
                 let all = group.all.clone();
-                div().px_4().pt_4().mb_4().flex().items_center().justify_between().child(div().text_size(px(if list { 18. } else { 24. })).line_height(px(32.)).font_weight(FontWeight::BOLD).child(group.title.clone()))
+                div().px_4().pt_4().mb_4().flex().items_center().justify_between().child(div().text_size(px(if list { 18. } else { 24. })).line_height(px(32.)).font_weight(FontWeight::BOLD).child(crate::ui::said(group.title.clone())))
                     .children(all.map(|all| ui::link("View All", t.text).id(("all", g)).on_click(cx.listener(move |this, _, _, cx| this.visit(all.clone(), cx)))))
             });
             let to: Vec<AnyElement> = group.navigation.iter().enumerate().map(|(i, item)| {
@@ -649,7 +649,7 @@ impl Readest {
                         }))
                 }))
         });
-        div().child(div().px_4().pt_6().pb_4().when(!feed.title.is_empty(), |el| el.child(div().text_xl().font_weight(FontWeight::BOLD).child(feed.title.clone()))).when(!feed.subtitle.is_empty(), |el| el.child(div().mt_1().text_sm().text_color(t.faint(0.7)).child(feed.subtitle.clone()))))
+        div().child(div().px_4().pt_6().pb_4().when(!feed.title.is_empty(), |el| el.child(div().text_xl().font_weight(FontWeight::BOLD).child(crate::ui::said(feed.title.clone())))).when(!feed.subtitle.is_empty(), |el| el.child(div().mt_1().text_sm().text_color(t.faint(0.7)).child(crate::ui::said(feed.subtitle.clone())))))
             .child(div().flex().gap_6().children(filters).child(div().flex_1().min_w_0().children(groups).children(turns)))
             .into_any_element()
     }
@@ -713,7 +713,7 @@ impl Readest {
                 div().mb_6().flex().items_start().gap_6().child(cover).child(
                     div().min_h(px(256.)).flex_1().min_w_0().flex().flex_col().justify_between()
                         .child(
-                            div().when(!p.subtitle.is_empty(), |el| el.child(div().mb_1().text_sm().text_color(t.faint(0.6)).child(p.subtitle.clone()))).child(div().mb_2().font_weight(FontWeight::BOLD).child(p.title.clone()))
+                            div().when(!p.subtitle.is_empty(), |el| el.child(div().mb_1().text_sm().text_color(t.faint(0.6)).child(crate::ui::said(p.subtitle.clone())))).child(div().mb_2().font_weight(FontWeight::BOLD).child(crate::ui::said(p.title.clone())))
                                 .child(div().flex().flex_wrap().text_sm().text_color(t.faint(0.7)).children(by)),
                         )
                         .children(nothing)

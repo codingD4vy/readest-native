@@ -3,7 +3,7 @@
 
 use crate::{glass::Glassy, Readest, dialogs::Dialog, field::{Field, Typed}, settings::options, ui::{self, Fades, Raised, icon}};
 use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, Role, SharedString, Window, div, prelude::*, px};
-use readest_core::{folders::{self, Choice, FORMATS, Found}, library::lock, sync::Do};
+use readest_core::{folders::{self, Choice, FORMATS, Found}, formats::comic, library::lock, sync::Do};
 use std::{collections::HashSet, path::{Path, PathBuf}, time::Duration};
 
 /// The dialog as it is filled in.
@@ -19,6 +19,14 @@ pub struct Importing {
 pub struct Pasting {
     title: Entity<Field>,
     text: Entity<Field>,
+}
+
+/// A folder whose pictures are to be a comic, and what is a page of it.
+pub struct Pictures {
+    folder: PathBuf,
+    pages: Vec<String>,
+    list: gpui::UniformListScrollHandle,
+    busy: bool,
 }
 
 /// The feed that is asked for.
@@ -230,6 +238,64 @@ impl Readest {
                 Err(_) => this.say("Couldn't read this folder. Please pick the folder again, or choose a different location.", true, cx),
                 Ok(found) if found.is_empty() => this.say("No matching books found in the selected folder.", false, cx),
                 Ok(found) => this.add_found(found, false, false, window, cx),
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Readest's ComicFolder, without joining a folder to the comic it was before.
+    pub fn choose_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose a folder".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let folder = match chosen.await {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => paths[0].clone(),
+                Ok(Err(e)) => return drop(this.update(cx, |this, cx| this.say(format!("Can't show the file picker: {e}. You can drop books on this window."), true, cx))),
+                _ => return,
+            };
+            let (from, folder) = (folder.clone(), folder);
+            let pages = cx.background_spawn(async move { comic::pages_in(&from) }).await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                this.dialog = Some(Dialog::Comic(Pictures { folder, pages, list: Default::default(), busy: false }));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn render_comic(&self, p: &Pictures, cx: &mut Context<Self>) -> AnyElement {
+        let (t, pages) = (self.theme, p.pages.clone());
+        let ready = !p.busy && !pages.is_empty();
+        let list = gpui::uniform_list("pages", pages.len(), move |shown, _, _| shown.map(|i| div().h(px(28.)).w_full().flex().items_center().gap_1().text_sm()
+            .child(div().flex_none().child(ui::said(format!("{}.", i + 1)))).child(div().min_w_0().truncate().child(ui::said(pages[i].clone())))).collect::<Vec<_>>()).track_scroll(&p.list);
+        let high = (p.pages.len() as f32 * 28.).min(0.45 * ui::high());
+        let body = div().px_6().pt_2().pb_6().flex().flex_col().gap_4().text_sm()
+            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(ui::said(p.folder.file_name().unwrap_or_default().to_string_lossy().into_owned())))
+            .map(|el| if p.pages.is_empty() { el.child(div().text_color(t.error()).child("No supported images found.")) } else { el.child(list.h(px(high))) })
+            .child(div().flex().justify_end().gap_2()
+                .child(ui::plate("Cancel", gpui::transparent_black(), t.text, &t).on_click(cx.listener(|this, _, window, cx| {
+                    this.close_dialog(window, cx);
+                    cx.notify();
+                })))
+                .child(ui::plate("Import", t.text, t.base100, &t).when(!ready, |el| el.opacity(0.4)).when(ready, |el| el.on_click(cx.listener(|this, _, window, cx| this.import_pictures(window, cx))))));
+        self.panel("From Image Folder", 520., body, cx)
+    }
+
+    fn import_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Comic(p)) = &mut self.dialog else { return };
+        p.busy = true;
+        let (folder, pages) = (p.folder.clone(), p.pages.clone());
+        let packed = cx.background_spawn(async move { comic::pack(&folder, &pages) });
+        cx.spawn_in(window, async move |this, cx| {
+            let packed = packed.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if matches!(this.dialog, Some(Dialog::Comic(_))) {
+                    this.close_dialog(window, cx);
+                }
+                match packed {
+                    Ok(file) => this.add(vec![file], false, window, cx),
+                    Err(e) => this.say(format!("Failed to import book. {e}"), true, cx),
+                }
             });
         })
         .detach();

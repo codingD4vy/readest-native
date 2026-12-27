@@ -286,6 +286,21 @@ mod tests {
         assert_eq!((book.title.as_str(), book.author.as_str(), book.series()), ("Saga 012", "W", Some(("Saga".into(), Some("12".into())))));
     }
 
+    #[test]
+    fn a_folder_of_pictures_is_a_comic() {
+        let folder = std::env::temp_dir().join(format!("readest-pictures-{}/Tom & Co", std::process::id()));
+        for name in ["10.png", "2.png", "more/1.png", ".thumbs/2.png", "._2.png", "notes.txt"] {
+            std::fs::create_dir_all(folder.join(name).parent().unwrap()).unwrap();
+            std::fs::write(folder.join(name), "png").unwrap();
+        }
+        let pages = comic::pages_in(&folder).unwrap();
+        assert_eq!(pages, ["2.png", "10.png", "more/1.png"]);
+        let book = comic::pack(&folder, &pages).unwrap();
+        let comic = comic::Comic::open(&book).unwrap();
+        assert_eq!((format(&book).unwrap(), comic.metadata.title.as_str(), comic.toc.len()), ("CBZ", "Tom & Co", 4));
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
     /// Writes down what is made of the books in a folder, to compare with what Readest's own code makes of them.
     #[test]
     fn told_as_readest_tells() {

@@ -6,7 +6,7 @@ use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer
 use image::RgbaImage;
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{cmp::Ordering, collections::VecDeque, path::Path, sync::{Arc, LazyLock, Mutex}};
+use std::{cmp::Ordering, collections::VecDeque, io, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex}};
 
 const ENDINGS: [&str; 9] = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".jxl", ".avif"];
 /// Pages kept as pictures: the ones seen, and one to turn to.
@@ -15,6 +15,33 @@ const KEPT: usize = 3;
 fn is_picture(name: &str) -> bool {
     let base = name.rsplit('/').next().unwrap_or_default().to_lowercase();
     !name.starts_with("__MACOSX/") && !base.starts_with('.') && ENDINGS.iter().any(|e| base.ends_with(e))
+}
+
+/// The pictures in a folder as the pages of a comic: where each is in it, in their order (Readest's utils/comicFolder.ts).
+pub fn pages_in(folder: &Path) -> io::Result<Vec<String>> {
+    let found = crate::folders::scan(folder, &ENDINGS.map(|e| e[1..].to_owned()), 0)?;
+    let within = |p: PathBuf| Some(p.strip_prefix(folder).ok()?.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
+    let mut pages: Vec<_> = found.into_iter().filter_map(within).filter(|p| is_picture(p)).collect();
+    pages.sort_by(|a, b| in_order(a, b));
+    Ok(pages)
+}
+
+/// Those pages as a comic, in a file that is only there until it is a book.
+pub fn pack(folder: &Path, pages: &[String]) -> io::Result<PathBuf> {
+    let title = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let file = crate::folders::written(&format!("{}.cbz", crate::folders::safe(&title).unwrap_or("Comic".into())), &[])?;
+    let mut zip = zip::ZipWriter::new(io::BufWriter::new(std::fs::File::create(&file)?));
+    // Pictures are packed already.
+    let as_is = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("ComicInfo.xml", as_is)?;
+    let title = title.replace('&', "&amp;").replace('<', "&lt;");
+    io::Write::write_all(&mut zip, format!("<ComicInfo><Title>{title}</Title><Web>urn:readest:comic-folder-{}</Web></ComicInfo>", uuid::Uuid::new_v4()).as_bytes())?;
+    for page in pages {
+        zip.start_file(page, as_is)?;
+        io::copy(&mut std::fs::File::open(folder.join(page))?, &mut zip)?;
+    }
+    zip.finish()?.into_inner().map_err(|e| e.into_error())?;
+    Ok(file)
 }
 
 /// A plain zip of pictures is a comic, too.

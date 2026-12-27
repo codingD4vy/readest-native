@@ -7,6 +7,10 @@ import android.content.pm.ActivityInfo;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -106,6 +110,31 @@ public class ReadestActivity extends GpuiInputActivity {
         // The system may have another brightness by now; the app says again what it wants.
         light(-1);
         tell("back", "");
+    }
+
+    /** The app asks again once it is back. */
+    @Override protected void onPause() {
+        super.onPause();
+        sense(false);
+    }
+
+    private float lux = Float.NaN;
+    private final SensorEventListener room = new SensorEventListener() {
+        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+        @Override public void onSensorChanged(SensorEvent event) {
+            if (Math.abs(event.values[0] - lux) < 0.5f) return;
+            lux = event.values[0];
+            tell("lux", String.valueOf(lux));
+        }
+    };
+
+    /** How light it is around the phone is told from now on, or no more. */
+    private void sense(boolean on) {
+        SensorManager all = (SensorManager) getSystemService(SENSOR_SERVICE);
+        all.unregisterListener(room);
+        lux = Float.NaN;
+        if (on) all.registerListener(room, all.getDefaultSensor(Sensor.TYPE_LIGHT), SensorManager.SENSOR_DELAY_NORMAL);
     }
 
     /** The native side lets the volume keys through. One whose press is taken is taken when it's let go of, too. */
@@ -421,6 +450,8 @@ public class ReadestActivity extends GpuiInputActivity {
                     if (android.os.Build.VERSION.SDK_INT >= 34) more = Math.max(more, it.getSystemService(android.app.UiModeManager.class).getContrast());
                     return more + " " + Settings.Global.getInt(it.getContentResolver(), "disable_window_blurs", 0);
                 }
+                case "senses": return ((SensorManager) it.getSystemService(SENSOR_SERVICE)).getDefaultSensor(Sensor.TYPE_LIGHT) == null ? "0" : "1";
+                case "sense": it.runOnUiThread(() -> it.sense(value.equals("1"))); break;
                 case "locale": return java.util.Locale.getDefault().toString();
                 case "voices": return Voices.all(it);
                 case "say": {

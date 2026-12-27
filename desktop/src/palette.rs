@@ -49,11 +49,16 @@ impl Command {
         self.tab.and_then(|tab| TABS.iter().find(|t| t.0 == tab)).map_or("", |t| t.2)
     }
 
+    /// Its name in the reader's language.
+    fn said(&self) -> &'static str {
+        crate::words::label(self.label)
+    }
+
     /// All it is found by, its name first.
     fn text(&self) -> String {
         // Readest's own name of a page counts, too.
         let panel = if self.tab == Some(Tab::Behavior) { "Control" } else { self.panel() };
-        [self.label, self.label, panel, self.panel(), self.section].into_iter().chain(self.words.split(',')).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+        [self.said(), self.said(), crate::words::label(self.panel()), panel, self.panel(), self.label, self.section].into_iter().chain(self.words.split(',')).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -145,7 +150,7 @@ fn found(sought: &str, all: Vec<Command>) -> Vec<(Command, Vec<usize>, Option<&'
     fit.sort_by_key(|f| (-f.1, f.2.len()));
     fit.truncate(50);
     fit.into_iter().map(|(c, _, text, at)| {
-        let end = c.label.len();
+        let end = c.said().len();
         // These names are plain letters: a place is a byte.
         let in_word = |word: &'static str| text[end..].find(word).map(|i| end + i).is_some_and(|i| at.iter().any(|p| (i..i + word.len()).contains(p)));
         let word = [c.panel(), c.section].into_iter().chain(c.words.split(',')).filter(|w| !w.is_empty()).find(|w| in_word(w));
@@ -278,7 +283,7 @@ impl Readest {
             for p in at {
                 match marks.last_mut() { Some(m) if m.end == p => m.end += 1, _ => marks.push(p..p + 1) }
             }
-            let label = gpui::StyledText::new(command.label).with_highlights(marks.into_iter().map(|m| (m, mark)));
+            let label = gpui::StyledText::new(command.said()).with_highlights(marks.into_iter().map(|m| (m, mark)));
             let under = [command.panel(), command.section].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" › ");
             let word = word.filter(|w| *w != command.section && *w != command.panel()).map(|w| div().ml_2().italic().child(format!("({w})")));
             list.push(

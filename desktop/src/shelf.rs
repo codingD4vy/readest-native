@@ -629,19 +629,24 @@ impl Readest {
 
     fn import_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut own = self.imports(cx);
-        let far = own.split_off(3);
+        let far = own.split_off(own.len() - 2);
         ui::menu(&self.theme).children(own).child(ui::rule(&self.theme)).children(far)
     }
 
     /// The ways to add books: from here, and from the net.
     fn imports(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        vec![
+        let mut all = vec![
             self.pick("From Local File", "IoFileTray", cx, |this, window, cx| this.choose_files(false, window, cx)),
             self.pick("From Directory", "IoFileTray", cx, |this, window, cx| this.choose_files(true, window, cx)),
             self.pick("From Pasted Text", "MdContentPaste", cx, |this, window, cx| this.paste_book(window, cx)),
             self.pick("From Feed URL", "MdRssFeed", cx, |this, window, cx| this.ask_for_feed(window, cx)),
             self.pick("Online Library", "LuLibrary", cx, |this, _, _| this.show_catalogs()),
-        ]
+        ];
+        // A phone's own picker has no folders for that.
+        if !crate::phone() {
+            all.insert(1, self.pick("From Image Folder", "MdMenuBook", cx, |this, window, cx| this.choose_pictures(window, cx)));
+        }
+        all
     }
 
     fn view_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1554,8 +1559,8 @@ impl Readest {
                     .flex_col()
                     .gap_1()
                     .text_color(t.quiet)
-                    .child(div().when(!self.slim, |el| el.truncate()).text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(b.title.clone()))
-                    .child(div().truncate().child(b.author.clone()))
+                    .child(div().when(!self.slim, |el| el.truncate()).text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(crate::ui::said(b.title.clone())))
+                    .child(div().truncate().child(crate::ui::said(b.author.clone())))
                     .children(series.map(|s| div().truncate().child(s)))
                     .child(div().flex_1().min_h_0().child(div().truncate().child(SharedString::from(about.lines().next().unwrap_or_default().to_owned()))))
                     .child(self.render_status(b, look, true, cx));
@@ -1735,7 +1740,7 @@ impl Fallback {
                 .bg(t.base100)
                 .text_color(t.quiet)
                 .p(px(w * 0.05))
-                .child(div().h(gpui::relative(0.5)).flex().items_center().child(words(if large { 18. } else { 10. }).line_clamp(3).child(self.title)))
+                .child(div().h(gpui::relative(0.5)).flex().items_center().child(words(if large { 18. } else { 10. }).line_clamp(3).child(ui::said(self.title))))
                 .child(div().h(gpui::relative(1. / 6.)))
                 .child(div().h(gpui::relative(1. / 3.)).flex().items_center().child(words(if large { 16. } else { 8. }).truncate().text_color(t.tint(t.quiet, 0.5)).child(self.author)))
                 .into_any_element();
@@ -1751,7 +1756,7 @@ impl Fallback {
                 let size = if large { 18. } else { 12. };
                 el.child(
                     div().flex_1().min_h_0().w_full().flex().items_center().justify_center().child(
-                        div().w_full().text_size(px(size)).line_height(px(size * 1.25)).line_clamp(3).child(self.title),
+                        div().w_full().text_size(px(size)).line_height(px(size * 1.25)).line_clamp(3).child(ui::said(self.title)),
                     ),
                 )
             })

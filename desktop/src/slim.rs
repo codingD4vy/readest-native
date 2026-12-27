@@ -132,11 +132,7 @@ impl Readest {
                 .bg(back).text_color(front).lined(&t)
                 .map(|el| if on { el.child(div().absolute().inset(px(-4.)).rounded(px(12.)).border_2().border_color(t.primary)) } else { el.hover(|s| s.opacity(0.8)) })
         };
-        let dark = match mode {
-            "light" => false,
-            "dark" => true,
-            _ => matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark),
-        };
+        let dark = theme::is_dark(mode, window);
         let given = THEMES.iter().map(|t| (t.0.to_owned(), t.1.to_owned()));
         let colors: Vec<_> = given.chain(own.iter().map(|o| (o.name.clone(), o.label.clone()))).map(|(name, label)| {
             let c = Theme::new(theme::colors(&name, &own), dark);

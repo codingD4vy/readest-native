@@ -120,7 +120,7 @@ impl Readest {
         let Some(r) = &self.reader else { return };
         let lang = r.languages.first().cloned().unwrap_or_default();
         let (before, after) = r.selection.as_ref().map(|s| s.around.clone()).unwrap_or_default();
-        let into = Some(self.settings.translate_target_lang.clone()).filter(|l| !l.is_empty()).unwrap_or_else(own_lang);
+        let into = Some(self.settings.translate_target_lang.clone()).filter(|l| !l.is_empty()).unwrap_or_else(crate::words::own_lang);
         let passage = Passage { text: text.trim().into(), before: before.trim().into(), after: after.trim().into(), lang: lang.clone(), into, title: r.book.title.clone(), author: r.book.author.clone() };
         // With its sentence it is kept, unless that is turned off and the word isn't one that is learned.
         let kept = self.settings.dictionary_settings.save_lookups_to_vocabulary;
@@ -135,7 +135,7 @@ impl Readest {
     /// A word of the vocabulary once more: it was found in no passage now.
     pub fn look_up_again(&mut self, word: String, lang: &str, window: &mut Window, cx: &mut Context<Self>) {
         let tongue = if lang == "und" { String::new() } else { lang.to_owned() };
-        let into = Some(self.settings.translate_target_lang.clone()).filter(|l| !l.is_empty()).unwrap_or_else(own_lang);
+        let into = Some(self.settings.translate_target_lang.clone()).filter(|l| !l.is_empty()).unwrap_or_else(crate::words::own_lang);
         let passage = Passage { text: word.clone(), before: String::new(), after: String::new(), lang: tongue.clone(), into, title: String::new(), author: String::new() };
         self.look_up(vec![word], tongue, Vec::new(), (None, passage), Some((lang.to_owned(), None)), window, cx);
         self.word_hint(window, cx);
@@ -391,7 +391,7 @@ impl Readest {
     pub fn translates_to(&self) -> Option<String> {
         let r = self.reader.as_ref().filter(|r| !r.fixed)?;
         let said = readest_core::edits::all_of(r.book.meta("language"));
-        translate::target(&self.settings.translation_target_lang, if said.is_empty() { &r.languages } else { &said }, &own_lang())
+        translate::target(&self.settings.translation_target_lang, if said.is_empty() { &r.languages } else { &said }, &crate::words::own_lang())
     }
 
     /// Turns the translation beside the text on or off. Not there for a book that has none, as in Readest.
@@ -448,7 +448,7 @@ impl Readest {
 
     fn translate(&mut self, text: String, at: Vec<Rect>, cx: &mut Context<Self>) {
         let (cloud, from, to) = (self.sync.cloud.clone(), self.settings.translate_source_lang.clone(), self.settings.translate_target_lang.clone());
-        let to = if to.is_empty() { own_lang() } else { to };
+        let to = if to.is_empty() { crate::words::own_lang() } else { to };
         // As Readest: on one line.
         let asked = text.replace('\n', "").trim().to_owned();
         let work = cx.background_spawn(async move {
@@ -654,7 +654,7 @@ impl Readest {
         let by = matches!(it.found, Some(Ok(_))).then_some("Translated by DeepL.");
         let popup = frame(&t).left(px(left)).w(px(wide)).min_h(px(TRANSLATION.1)).flex().flex_col().justify_between()
             .map(|el| if up { el.bottom(px(page.1 - it.at[0].y + 12.)) } else { el.top(px(top)) })
-            .child(part("Original Text", from, div().child(it.text.clone()).into_any_element(), "original"))
+            .child(part("Original Text", from, div().child(crate::ui::said(it.text.clone())).into_any_element(), "original"))
             .child(div().mx_4().border_t_1().border_color(t.faint(0.2)))
             .child(part("Translated Text", into, found.into_any_element(), "translated"))
             .child(div().h_10().px_4().flex().items_center().justify_between().text_xs().text_color(t.faint(0.6)).child(by.unwrap_or_default()).child(div().text_sm().text_color(t.text).child("DeepL")));
@@ -735,12 +735,6 @@ fn percent_decode(text: &str) -> String {
         i += if hex.is_some() { 3 } else { 1 };
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-/// The language of the reader's system, as `en`.
-pub fn own_lang() -> String {
-    let said = ["LC_ALL", "LANG"].iter().find_map(|v| std::env::var(v).ok()).filter(|v| v.len() > 1);
-    said.map(|v| v.split(['_', '.', '-']).next().unwrap_or("en").to_lowercase()).filter(|l| l.len() == 2).unwrap_or_else(|| "en".into())
 }
 
 /// What is done to the list of dictionaries.

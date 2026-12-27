@@ -631,7 +631,7 @@ impl Readest {
             let lines: Vec<_> = contents.iter().enumerate().map(|(i, c)| {
                 let (on, section) = (here == Some(i), c.section);
                 div().id(("chapter", i)).w_full().rounded_md().pr_4().py(px(10.)).pl(px(16. + c.depth as f32 * 14.)).cursor_pointer().hover(|s| s.bg(gray(0.1))).fades_in(t, 150.)
-                    .when(on, |el| el.bg(accent.opacity(0.15)).font_weight(FontWeight::SEMIBOLD)).child(c.label.clone())
+                    .when(on, |el| el.bg(accent.opacity(0.15)).font_weight(FontWeight::SEMIBOLD)).child(crate::ui::said(c.label.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         if let Some(w) = this.words() {

@@ -484,7 +484,7 @@ impl Readest {
                 this.leave_word();
                 cx.notify();
             }))))
-            .child(div().flex_1().min_w_0().when(!self.slim, |el| el.pl_3()).text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child(e.word.clone()))
+            .child(div().flex_1().min_w_0().when(!self.slim, |el| el.pl_3()).text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child(crate::ui::said(e.word.clone())))
             .child(act("LuBookA", "Look up", 20., t.text).on_click(cx.listener(move |this, _, window, cx| this.look_up_again(word.clone(), &lang, window, cx))))
             .child(act("LuTrash2", "Delete", 19., t.error()).on_click(cx.listener(move |this, _, _, cx| {
                 let words = lock(&this.library).words.clone();

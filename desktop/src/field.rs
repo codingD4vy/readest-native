@@ -362,7 +362,8 @@ impl Field {
             let runs = [run(part.len(), false)];
             window.text_system().shape_line(part, font_size, &runs, None).width() <= bounds.size.width
         };
-        let hint = || self.hints.0.iter().find(fits).or(self.hints.0.last()).unwrap_or(&self.hint).clone();
+        let hints: Vec<_> = self.hints.0.iter().cloned().map(gpui::in_other_words).collect();
+        let hint = || hints.iter().find(fits).or(hints.last()).cloned().unwrap_or_else(|| gpui::in_other_words(self.hint.clone()));
         let text: SharedString = if empty { hint() } else { shown.into() };
         let runs = match self.marked.as_ref().filter(|_| !empty).map(|m| self.to_shown(m.start)..self.to_shown(m.end)) {
             Some(m) => vec![run(m.start, false), run(m.len(), true), run(text.len() - m.end, false)],

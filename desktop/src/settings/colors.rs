@@ -86,18 +86,19 @@ impl Readest {
         let shelf = self.of_shelf.0;
         let (now_mode, now_color) = s.theme(!shelf);
         // In the light or the dark that the shelf, or the books, are in.
-        let dark = match now_mode {
-            "light" => false,
-            "dark" => true,
-            _ => matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark),
-        };
-        let modes = [(0, "auto", "TbSunMoon", "Auto Mode"), (1, "light", "MdOutlineLightMode", "Light Mode"), (2, "dark", "MdOutlineDarkMode", "Dark Mode")].map(|(i, mode, name, label)| {
+        let dark = theme::is_dark(now_mode, window);
+        let mut modes = vec![("auto", "TbSunMoon", "Auto Mode"), ("light", "MdOutlineLightMode", "Light Mode"), ("dark", "MdOutlineDarkMode", "Dark Mode")];
+        if crate::device::senses_light() {
+            modes.push(("ambient", "MdOutlineSensors", "Ambient Mode"));
+        }
+        let many = modes.len();
+        let modes = modes.into_iter().enumerate().map(|(i, (mode, name, label))| {
             let on = now_mode == mode;
-            segment(label, (i, 3), on, &t).tooltip(ui::tip(label, &t)).min_w(px(44.)).child(icon(name, ui::big(20.), if t.eink { if on { t.text } else { t.faint(0.6) } } else { ui::joined_ink(on, &t) })).on_click(cx.listener(move |this, _, _, cx| {
+            segment(label, (i, many), on, &t).tooltip(ui::tip(label, &t)).min_w(px(44.)).child(icon(name, ui::big(20.), if t.eink { if on { t.text } else { t.faint(0.6) } } else { ui::joined_ink(on, &t) })).on_click(cx.listener(move |this, _, _, cx| {
                 this.set(|s| if shelf { s.library_theme_mode = Some(mode.into()) } else { s.theme_mode = mode.into() });
                 cx.notify();
             }))
-        });
+        }).collect::<Vec<_>>();
         let own = s.replicas.themes();
         let given = THEMES.iter().map(|t| (t.0.to_owned(), t.1.to_owned(), None));
         let all = given.chain(own.iter().map(|o| (o.name.clone(), o.label.clone(), Some(o.clone()))));

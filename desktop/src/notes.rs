@@ -529,7 +529,7 @@ impl Readest {
         // ponytail: a note's Markdown shows as it was typed; `dictionary::Look` could draw it, as it does the notebook's preview.
         let said = div().flex_1().min_w_0().map(|el| match noted {
             false => el.line_height(px(letters * 1.5)).child(words),
-            true => el.child(div().min_h(px(line)).line_height(px(line)).text_color(t.faint(0.8)).child(note.note.clone())).child(
+            true => el.child(div().min_h(px(line)).line_height(px(line)).text_color(t.faint(0.8)).child(crate::ui::said(note.note.clone()))).child(
                 div().flex().child(div().mt(px(10.)).mr_2().w(px(big(3.))).flex_none().rounded_full().bg(theme::hsla(0xd1d5db))).child(div().relative().top(px(letters * 0.09)).mt_2().flex_1().min_w_0().min_h(px(line)).text_size(px(letters * 0.75)).line_height(px(line)).child(words)),
             ),
         });
