@@ -40,12 +40,12 @@ jobs:
             ~/.cargo/git/db
             target/${{ env.PROFILE }}
           key: ${{ runner.os }}-${{ env.PROFILE }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'patches/*', 'vendor.sh') }}
-      - run: cargo build --profile "$PROFILE" --locked -p readest-native
       # The browser is a workspace of its own as well: only it needs the system's one.
-      - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target/browser && cp target/browser/release/readest-browser* "target/$PROFILE/"
+      - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target/browser && mkdir -p "target/$PROFILE" && cp target/browser/release/readest-browser* "target/$PROFILE/"
       # The covers in File Explorer. It is a workspace of its own.
       - if: runner.os == 'Windows'
-        run: cargo test --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && cargo build --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && cp target/explorer/release/readest_thumbnail.dll "target/$PROFILE/"
+        run: cargo test --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && cargo build --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && mkdir -p "target/$PROFILE" && cp target/explorer/release/readest_thumbnail.dll "target/$PROFILE/"
+      - run: cargo build --profile "$PROFILE" --locked -p readest-native
       - if: runner.os == 'macOS'
         run: desktop/mac/pack.sh "$PROFILE" && rm "target/$PROFILE/readest-native" "target/$PROFILE/readest-browser"
       - uses: actions/upload-artifact@v4

@@ -447,34 +447,7 @@ pub fn create_thumbnail_with_overlay(cover_bytes: &[u8], requested_size: u32) ->
 
 /// Load the Readest overlay icon.
 fn load_overlay_icon() -> Option<DynamicImage> {
-    // Try embedded icon
-    let icon_bytes = include_bytes!("../../../public/icon.png");
-    if let Ok(img) = image::load_from_memory(icon_bytes) {
-        return Some(img);
-    }
-
-    // Fallback: try loading from filesystem
-    if let Ok(exe) = std::env::current_exe() {
-        let candidates = [
-            exe.parent().map(|p| p.join("icon.png")),
-            exe.parent().map(|p| p.join("resources").join("icon.png")),
-            exe.parent()
-                .and_then(|p| p.parent())
-                .map(|p| p.join("resources").join("icon.png")),
-        ];
-
-        for candidate in candidates.into_iter().flatten() {
-            if candidate.exists() {
-                if let Ok(bytes) = std::fs::read(&candidate) {
-                    if let Ok(img) = image::load_from_memory(&bytes) {
-                        return Some(img);
-                    }
-                }
-            }
-        }
-    }
-
-    None
+    image::load_from_memory(include_bytes!("../../mobile/res/mipmap-xxxhdpi/ic_launcher_foreground.png")).ok()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
