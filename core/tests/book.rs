@@ -429,6 +429,49 @@ fn a_book_reopens_where_it_was_with_its_highlights() {
 }
 
 #[test]
+fn two_books_side_by_side_go_together() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let wide = open(&mut shelf, &hash, style());
+    wide.page();
+    // The same book again, on narrower pages.
+    let narrow = open(&mut shelf, &hash, PageStyle { width: 400.0, ..style() });
+    narrow.page();
+    narrow.ask(Ask::Aside(None));
+    let went = |ui: &Ui| ui.until(|t| if let Tell::Went(section, part) = t { Some((section, part)) } else { None });
+    wide.ask(Ask::Contents(4));
+    for turn in 1..5 {
+        let there = wide.ask(Ask::Turn(1));
+        // The jump before wasn't told, but every turn is.
+        let (section, part) = went(&wide);
+        assert!(part > 0.0, "{turn}");
+        let page = narrow.ask(Ask::Along(section, part));
+        assert!((page.progress - there.progress).abs() < 0.01 && page.jumps == 0, "{} {}", page.progress, there.progress);
+    }
+    // One of as many pages is on the same, and nothing is told of going along.
+    let same = open(&mut shelf, &hash, style());
+    same.page();
+    let there = wide.ask(Ask::Turn(1));
+    let (section, part) = went(&wide);
+    assert_eq!(same.ask(Ask::Along(section, part)).progress, there.progress);
+    same.0.send(Ask::Deselect).unwrap();
+    same.until(|t| match t { Tell::Went(..) => panic!("it didn't go by itself"), Tell::Selection(_) => Some(()), _ => None });
+    same.close();
+    // Where the second one goes isn't the book's place.
+    let place = wide.ask(Ask::Turn(1)).number;
+    narrow.ask(Ask::Fraction(1.0));
+    narrow.close();
+    wide.close();
+    let ui = open(&mut shelf, &hash, style());
+    assert_eq!(ui.page().number, place);
+    ui.close();
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_book_is_read_beside_its_translation() {
     for (scrolled, lang) in [(false, "xx-pages"), (true, "xx-strip")] {
         let mut style = style();

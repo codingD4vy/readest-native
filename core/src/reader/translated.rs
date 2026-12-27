@@ -124,7 +124,7 @@ impl<P: Clone> Reader<'_, P> {
             (self.at, self.over) = ((top.0, 0), (0.0, 0.0));
             self.scroll(down + now - by)?;
         } else {
-            let location = self.open.config().location.clone().filter(|l| self.doc.section_of(l) == Some(top.0));
+            let location = self.location().filter(|l| self.doc.section_of(l) == Some(top.0));
             match location {
                 Some(cfi) => self.go_to_cfi(&cfi)?,
                 None => self.at.1 = self.at.1.min(self.tiles(top.0)? - 1),

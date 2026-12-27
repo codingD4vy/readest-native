@@ -438,11 +438,30 @@ impl Readest {
 
     /// How far the status bar reaches into the part of the window that the app has.
     pub fn under_status(&self) -> Pixels {
-        if phone() { self.over_top() - self.inset.top } else { px(0.) }
+        if phone() && self.outer().top { self.over_top() - self.inset.top } else { px(0.) }
+    }
+
+    /// Which edges of the window the page has: all, but beside another book.
+    pub fn outer(&self) -> Edges<bool> {
+        self.parallel.cell.map_or(Edges::all(true), |c| c.outer)
+    }
+
+    /// What a phone's bars and its camera cover at the page's own edges.
+    pub fn inset_here(&self) -> Edges<Pixels> {
+        let (outer, inset) = (self.outer(), self.inset);
+        let at = |is: bool, by: Pixels| if is { by } else { px(0.) };
+        Edges { top: at(outer.top, inset.top), right: at(outer.right, inset.right), bottom: at(outer.bottom, inset.bottom), left: at(outer.left, inset.left) }
     }
 
     /// How far the system's buttons reach over a page, which is as large with them as without.
     pub fn over_page(&self) -> Edges<Pixels> {
+        let (over, outer) = (self.over_window(), self.outer());
+        let at = |is: bool, by: Pixels| if is { by } else { px(0.) };
+        Edges { top: px(0.), right: at(outer.right, over.right), bottom: at(outer.bottom, over.bottom), left: at(outer.left, over.left) }
+    }
+
+    /// The same for all of the window.
+    pub fn over_window(&self) -> Edges<Pixels> {
         let (inset, buttons) = (self.inset, around().buttons);
         let over = |buttons: Pixels, inset: Pixels| (buttons - inset).max(px(0.));
         Edges { top: px(0.), right: over(buttons.right, inset.right), bottom: over(buttons.bottom, inset.bottom), left: over(buttons.left, inset.left) }
@@ -450,7 +469,7 @@ impl Readest {
 
     /// What a sheet has to keep free at its end.
     pub fn under_sheet(&self) -> Pixels {
-        self.inset.bottom + if self.reader.as_ref().is_some_and(|r| r.bars) { self.over_page().bottom } else { px(0.) }
+        self.inset.bottom + if self.reader.as_ref().is_some_and(|r| r.bars) { self.over_window().bottom } else { px(0.) }
     }
 
     /// Has the phone be as the settings and what is open want it.
@@ -490,9 +509,18 @@ impl Readest {
                         "add" => this.add_all(files(), false, window, cx),
                         "link" => this.open_link(value, window, cx),
                         "failed" => this.say(value, true, cx),
-                        "volume" => this.turn(if value == "up" { -1 } else { 1 }),
+                        "volume" => {
+                            let by = if value == "up" { -1 } else { 1 };
+                            match this.hears(cx) {
+                                Some(o) => o.update(cx, |o, _| o.turn(by)),
+                                None => this.turn(by),
+                            }
+                        }
                         #[cfg(target_os = "android")]
-                        "media" => crate::media_phone::MediaControlEvent::read(&value).into_iter().for_each(|key| this.media_key(key)),
+                        "media" => crate::media_phone::MediaControlEvent::read(&value).into_iter().for_each(|key| match this.parallel.others.iter().find(|o| o.read(cx).listens().is_some()).cloned() {
+                            Some(o) => o.update(cx, |o, _| o.media_key(key)),
+                            None => this.media_key(key),
+                        }),
                         // The system may have changed what this app wanted while another was in front.
                         "back" => {
                             WANTED.lock().unwrap().clear();

@@ -39,7 +39,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HEADER: f32 = 44.;
+pub const HEADER: f32 = 44.;
 pub const FOOTER: f32 = 52.;
 /// Auto Scroll's paces, in percent.
 const SLOWEST: f32 = 25.;
@@ -77,6 +77,8 @@ const IN_TIME: Duration = Duration::from_millis(30);
 
 pub struct Reader {
     pub book: Book,
+    /// The book is open twice, and this is the second: its place isn't kept.
+    pub aside: bool,
     pub path: PathBuf,
     pub asks: mpsc::Sender<Ask>,
     pub contents: Arc<Vec<TocItem>>,
@@ -256,7 +258,11 @@ impl Reader {
             let _ = usual.send(Ask::Usual(seconds));
         })
         .detach();
-        app.sync.ask(Do::Opened(book.hash.clone(), asks.clone()));
+        let aside = app.parallel.aside.is_some();
+        match app.parallel.aside.clone() {
+            Some(place) => drop(asks.send(Ask::Aside(Some(place).filter(|p| !p.is_empty())))),
+            None => app.sync.ask(Do::Opened(book.hash.clone(), asks.clone())),
+        }
         let (teller, all) = (book.hash.clone(), told.clone());
         let news = cx.spawn_in(window, async move |this, cx| {
             while let Some(tell) = futures::future::poll_fn(|cx| all.borrow_mut().poll_next_unpin(cx)).await {
@@ -277,7 +283,7 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
+            book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
             bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
@@ -435,9 +441,10 @@ impl Readest {
         for size in [&mut settings.default_font_size, &mut settings.minimum_font_size, &mut settings.max_inline_size, &mut settings.max_block_size, &mut settings.word_spacing, &mut settings.letter_spacing] {
             *size /= larger;
         }
+        let high = self.parallel.cell.map_or(room.height, |c| c.at.size.height);
         PageStyle {
-            width: (f32::from(room.width) - self.beside(window) - self.beside_end(window) - if self.has_bar() == Some(false) { crate::bar::WIDE } else { 0. }).max(120.),
-            height: (f32::from(room.height) - if self.has_bar() == Some(true) { crate::bar::WIDE } else { 0. }).max(120.),
+            width: (self.page_room(window) - if self.has_bar() == Some(false) { crate::bar::WIDE } else { 0. }).max(120.),
+            height: (f32::from(high) - if self.has_bar() == Some(true) { crate::bar::WIDE } else { 0. }).max(120.),
             scale: window.scale_factor(),
             paper: bytes(t.paper),
             ink: bytes(t.ink),
@@ -630,13 +637,22 @@ impl Readest {
             Tell::Web(url) => self.dialog = Some(Dialog::Web(url)),
             Tell::Untranslated(texts) => self.translate_page(texts, cx),
             Tell::Notes(notes) => {
+                let (hash, new) = (r.book.hash.clone(), *r.notes != notes);
                 r.notes = Arc::new(notes);
                 r.side.noted();
                 self.notes_changed(cx);
                 self.read_notebook(cx);
+                // The book may be open twice.
+                if new {
+                    self.tell_others(cx, move |o, _| if let Some(r) = o.reader.as_ref().filter(|r| r.book.hash == hash) { r.ask(Ask::NotesChanged) });
+                }
             }
+            Tell::Went(section, part) => self.went(section, part, cx),
             Tell::Moved(at, of, place, last) => {
                 r.place = place;
+                if r.aside {
+                    return cx.notify();
+                }
                 let hash = r.book.hash.clone();
                 r.book.progress = Some((at, of));
                 lock(&self.library).read(&hash, (at, of), last);
@@ -721,6 +737,7 @@ impl Readest {
         let tall = r.fixed && !strip && r.page.as_ref().is_some_and(|p| p.beyond.1 > 1.);
         let (style, color) = (self.settings.highlight_style.clone(), self.settings.highlight_styles.get(&self.settings.highlight_style).cloned().unwrap_or_else(|| "yellow".into()));
         match id {
+            "onSwitchSideBar" if self.parallel.cell.is_some() => self.next_side(cx),
             "onSwitchSideBar" => {
                 r.side.next_tab(cx);
                 self.set(|s| s.is_side_bar_visible = true);
@@ -1090,11 +1107,24 @@ impl Readest {
         }
     }
 
+    /// The open books, with the sidebar and the notebook of one of them.
     pub fn render_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let pages = self.render_pages(window, cx);
+        let screen = match self.on_side() {
+            Some(o) => o.update(cx, |o, cx| o.render_beside(pages, window, cx)),
+            None => self.render_beside(pages, window, cx),
+        };
+        let mut overs = self.render_over_pages(window, cx);
+        self.parallel.others.clone().iter().for_each(|o| overs.extend(o.update(cx, |o, cx| o.render_over_pages(window, cx))));
+        screen.children(overs)
+    }
+
+    /// The page, with all that is over it.
+    pub fn render_open(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let (style, shows) = (self.page_style(window), self.shows());
         let t = self.theme;
         self.speed_entry(window, cx);
-        let (room, pulled) = (self.room, self.pull.is_some());
+        let (room, pulled) = (self.room, self.pull.is_some() || self.parallel.cell.is_some_and(|c| c.pulled));
         let r = self.reader.as_mut().expect("an open book");
         let same_window = std::mem::replace(&mut r.room, room) == room;
         if style != r.style {
@@ -1152,14 +1182,15 @@ impl Readest {
             layers
         });
         let footer = match shown > 0. {
+            // Beside another book, that one is over them all: see `render_over_pages`.
+            true if self.phone && self.parallel.cell.is_some() => div().into_any_element(),
             true if self.phone => self.render_bottom(shown, window, cx),
             true => self.render_footer(cx).into_any_element(),
             false => div().into_any_element(),
         };
         let r = self.reader.as_ref().expect("an open book");
         let s = &self.settings;
-        let beside = self.beside(window);
-        let page = div()
+        div()
             .id("page")
             .relative()
             .flex_1()
@@ -1209,7 +1240,14 @@ impl Readest {
             .children(self.render_back_to_voice(cx))
             .children(auto)
             .children(card)
-            .children(light);
+            .children(light)
+    }
+
+    /// The pages, with the sidebar and the notebook.
+    pub fn render_beside(&mut self, page: AnyElement, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (t, beside) = (self.theme, self.beside(window));
+        let under = if readest_core::phone() { self.over_top() - self.inset.top } else { px(0.) };
+        let s = &self.settings;
         let edge = (s.is_side_bar_visible && !self.slim).then(|| {
             let x = Self::panel_width(&s.side_bar_width, window);
             div().id("Resize Sidebar").role(gpui::Role::Slider).aria_label("Resize Sidebar").occlude().absolute().top_0().h_full().left(px(x - 2.)).w(px(10.)).cursor(CursorStyle::ResizeLeftRight)
@@ -1229,7 +1267,7 @@ impl Readest {
         // Beside the page, they begin under the system's bar.
         let clear = |left: bool| glass(Kind::Menu, &t).is_some() && if left { beside == 0. } else { !notebook_pinned };
         let below = |el: AnyElement, left: bool| if readest_core::phone() && !self.slim {
-            let over = self.over_page();
+            let over = self.over_window();
             div().h_full().pt(under).pb(over.bottom).map(|el| if left { el.pl(over.left) } else { el.pr(over.right) }).when(!clear(left), |el| el.bg(t.base200)).child(el).into_any_element()
         } else {
             el
@@ -1267,10 +1305,21 @@ impl Readest {
         })
         .children(edge)
         .children(over)
-        .children(self.render_popup_sheet(window, cx))
-        .children(self.render_solo(window, cx))
-        .children(self.render_viewer(window, cx))
-        .children(self.render_picture_menu(cx))
+    }
+
+    /// What of a book lies over all of the window.
+    fn render_over_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut overs = Vec::new();
+        let shown = self.reader.as_ref().map_or(0., |r| r.shown.show_now());
+        if self.phone && shown > 0. && let Some(cell) = self.parallel.cell.take() {
+            overs.push(div().absolute().inset_0().opacity(shown).child(self.render_bottom(shown, window, cx)).into_any_element());
+            self.parallel.cell = Some(cell);
+        }
+        overs.extend(self.render_popup_sheet(window, cx));
+        overs.extend(self.render_solo(window, cx));
+        overs.extend(self.render_viewer(window, cx));
+        overs.extend(self.render_picture_menu(cx));
+        overs
     }
 
     /// What the header and the footer say.
@@ -1323,8 +1372,10 @@ impl Readest {
         let [upper, lower] = [s.margin_top_px.max(16.), s.margin_bottom_px.max(18.)];
         let top = (f32::from(least) + (s.margin_top_px - 16.).min(0.)).max(0.);
         let round = |edge: f32, high: f32| around.clearance(edge + (high - size) / 2.);
-        let inset = self.inset.map(|i| f32::from(*i));
-        let (above, below) = (round(top, upper), round(inset.bottom, lower));
+        let (inset, outer) = (self.inset_here().map(|i| f32::from(*i)), self.outer());
+        // The camera, and round corners, are at the window's edges.
+        let top = if outer.top { top } else { 0. };
+        let (above, below) = (if outer.top { round(top, upper) } else { 0. }, if outer.bottom { round(inset.bottom, lower) } else { 0. });
         [
             (top - inset.top, upper, from.max(above - inset.left), to.max(above - inset.right)),
             (0., lower, from.max(below - inset.left), to.max(below - inset.right)),
@@ -1564,7 +1615,8 @@ impl Readest {
         // A glass is enough behind them.
         let back = t.base200.opacity(if glass(Kind::Bar, &t).is_some() { 0. } else { 0.35 });
         let close = ui::round("WinClose", 24., 16., "Close Book", &t).occlude().bg(back).on_click(cx.listener(|this, _, window, cx| this.leave_book(false, window, cx)));
-        let own = self.window_buttons(window).is_some();
+        // Beside another book it is only closed.
+        let own = self.parallel.cell.is_none() && self.window_buttons(window).is_some();
         let turn = |name: &'static str, label: &'static str, area: gpui::WindowControlArea, does: fn(&mut Window)| {
             ui::round(name, 24., 16., label, &t).occlude().bg(back).window_control_area(area).when(!cfg!(windows), |b| b.on_click(move |_, w, _| does(w)))
         };
@@ -1868,7 +1920,7 @@ impl Readest {
 
     /// How wide the pages' part of the window is.
     fn page_room(&self, window: &Window) -> f32 {
-        f32::from(Self::room(window).width) - self.beside(window) - self.beside_end(window)
+        self.parallel.cell.map_or_else(|| f32::from(Self::room(window).width) - self.beside(window) - self.beside_end(window), |c| c.at.size.width.into())
     }
 
     /// What a button of the footer asks.
@@ -2126,6 +2178,7 @@ impl Readest {
             r.side.show(tab, cx);
         }
         self.set(|s| s.is_side_bar_visible = true);
+        self.parallel.takes = true;
     }
 
     pub fn show_about(&mut self) {

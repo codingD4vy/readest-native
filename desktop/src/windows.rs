@@ -88,10 +88,14 @@ pub fn begin(library: Library, root: PathBuf, files: Vec<PathBuf>, first: Option
     Ok(())
 }
 
-/// Does something in every window but one that is being drawn or told something now.
+/// Does something in every window but one that is being drawn or told something now; and with each book that is open
+/// beside another.
 pub fn each(cx: &mut App, mut does: impl FnMut(&mut Readest, &mut Window, &mut Context<Readest>)) {
     for window in all(cx) {
-        let _ = window.update(cx, &mut does);
+        let _ = window.update(cx, |this, window, cx| {
+            does(this, window, cx);
+            this.parallel.others.clone().iter().for_each(|o| o.update(cx, |o, cx| does(o, window, cx)));
+        });
     }
 }
 
@@ -100,7 +104,7 @@ fn all(cx: &App) -> Vec<WindowHandle<Readest>> {
 }
 
 fn find(cx: &App, is: impl Fn(&Readest) -> bool) -> Option<WindowHandle<Readest>> {
-    all(cx).into_iter().find(|w| w.read(cx).is_ok_and(&is))
+    all(cx).into_iter().find(|w| w.read(cx).is_ok_and(|r| is(r) || r.parallel.others.iter().any(|o| is(o.read(cx)))))
 }
 
 /// The shelf's window is told all; a book's what it is about, or all if it is the only one.
@@ -110,8 +114,12 @@ fn told(news: &News, cx: &mut App) {
     for window in &windows {
         let chief = shelf.as_ref().or(windows.first()) == Some(window);
         let _ = window.update(cx, |this, window, cx| {
-            if chief || matches!(news, News::Account(_) | News::Code(_) | News::TooManyDevices(_) | News::SignInFailed(_) | News::Syncing(_) | News::Shelf | News::Synced(_)) {
+            let all = matches!(news, News::Account(_) | News::Code(_) | News::TooManyDevices(_) | News::SignInFailed(_) | News::Syncing(_) | News::Shelf | News::Synced(_));
+            if chief || all {
                 this.news(news.clone(), window, cx);
+            }
+            if all || matches!(news, News::File(_)) {
+                this.parallel.others.clone().iter().for_each(|o| o.update(cx, |o, cx| o.news(news.clone(), window, cx)));
             }
         });
     }
@@ -173,7 +181,7 @@ fn open(book: Option<String>, files: Vec<PathBuf>, cx: &mut App) {
         ..Default::default()
     };
     let window = cx.open_window(options, move |window, cx| {
-        let this = cx.new(|cx| Readest::new(book, files, window, cx));
+        let this = cx.new(|cx| Readest::new(book, files, Default::default(), window, cx));
         if this.read(cx).settings.always_on_top {
             window.on_next_frame(|window, _| on_top(window, true));
         }
@@ -200,6 +208,9 @@ pub fn close(window: &mut Window, cx: &mut App) {
 impl Readest {
     /// Remembers where the window is, for its book, and for the next one of its kind.
     pub fn stays(&mut self, window: &Window, cx: &mut App) {
+        if self.parallel.first.is_some() {
+            return;
+        }
         let (b, whole) = match window.window_bounds() {
             WindowBounds::Windowed(b) => (b, false),
             WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
@@ -219,13 +230,25 @@ impl Readest {
         let mut reader = self.reader.take()?;
         reader.ask(readest_core::reader::Ask::Aloud(readest_core::reader::Aloud::Stop));
         reader.end();
-        self.sync.ask(Do::Closed(reader.book.hash.clone()));
+        if !reader.aside {
+            self.sync.ask(Do::Closed(reader.book.hash.clone()));
+        }
         Some(reader)
     }
 
     /// Leaves the book: for the shelf, or, where it has a window of its own, closes that.
     pub fn leave_book(&mut self, to_shelf: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if to_shelf {
+            // All that are open here are left.
+            if let Some(first) = self.parallel.first.clone() {
+                return window.defer(cx, move |window, cx| drop(first.update(cx, |f, cx| f.leave_book(true, window, cx))));
+            }
+            self.parallel = Default::default();
+        }
         self.close_book();
+        if self.parallel.cell.is_some() {
+            return cx.notify();
+        }
         if self.alone {
             self.stays(window, cx);
             window.remove_window();

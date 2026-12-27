@@ -635,7 +635,13 @@ impl RenderOnce for AtTimes {
 }
 
 pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>, t: &Theme) -> Stateful<Div> {
-    let (label, hover) = (label.into(), t.on_glass(Kind::Menu).base300);
+    let label = label.into();
+    item_of(label.clone(), label, icon, t)
+}
+
+/// One that says something in a way of its own.
+pub fn item_of(label: SharedString, says: impl IntoElement, icon: Option<impl IntoElement>, t: &Theme) -> Stateful<Div> {
+    let hover = t.on_glass(Kind::Menu).base300;
     let hidden = crate::mods::hides(&label);
     div()
         .id(label.clone())
@@ -651,7 +657,7 @@ pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>,
         .hover(move |s| s.bg(hover))
         .map(|el| if slim() { el.text_size(px(16.)).line_height(px(24.)) } else { el.text_size(px(14.)).line_height(px(20.)) })
         .child(div().size(px(big(16.))).flex_none().children(icon))
-        .child(div().mx_2().flex_1().min_w_0().child(label))
+        .child(div().mx_2().flex_1().min_w_0().child(says))
         .when(hidden, |el| el.hidden())
 }
 

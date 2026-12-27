@@ -81,6 +81,13 @@ impl Readest {
             this.dialog = Some(Dialog::Keep(Box::new(keep)));
             this.begin_keep(cx);
         };
+        // The book's menu is the sidebar's.
+        if let Some(side) = self.on_side().filter(|_| name == "menu book") {
+            return side.update(cx, |s, cx| {
+                s.menu = Some(Menu::Book);
+                cx.notify();
+            });
+        }
         let (name, more) = name.split_once(' ').unwrap_or((name, ""));
         match name {
             "close" => {
@@ -95,6 +102,8 @@ impl Readest {
                     self.open_book(&hash, window, cx);
                 }
             }
+            // Another book beside it.
+            "beside" => self.read_beside(more, window, cx),
             "library" => self.leave_book(true, window, cx),
             "about" => self.dialog = Some(Dialog::About),
             "novel" => self.ask_for_novel(window, cx),

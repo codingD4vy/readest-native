@@ -27,7 +27,7 @@ pub enum Tray {
 /// How high it is as glass, where it floats.
 const CAPSULE: f32 = 58.;
 /// The bar: its buttons, and a line above.
-const BAR: f32 = 65.;
+pub const BAR: f32 = 65.;
 
 pub fn trays() -> [Fade; 3] {
     std::array::from_fn(|_| Fade::new(150.))

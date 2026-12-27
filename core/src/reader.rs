@@ -85,6 +85,10 @@ pub enum Ask {
     /// Small pictures of these pages, from 0, which are kept in this folder. Those asked for before are no longer wanted.
     Thumbs(PathBuf, Vec<usize>),
     Go(Spot),
+    /// So far into a chapter or a page, 0 to 1: a book beside this one went there. That is no jump.
+    Along(usize, f64),
+    /// It is open twice, and this is the second: where it is isn't kept. It goes on from here, or from where it is.
+    Aside(Option<String>),
     /// What a search found, each with its chapter: it is marked on all pages, until there is nothing.
     Results(Arc<Vec<(usize, Vec<Spot>)>>),
     /// 0 to 1 through the book.
@@ -242,6 +246,8 @@ pub enum Tell<P> {
     /// And the CFI of the first text there.
     /// And whether the last of the book is in sight: of two pages side by side, the first counts.
     Moved(f64, f64, String, bool),
+    /// A page was turned, or a strip scrolled: to so far into this chapter or page, 0 to 1.
+    Went(usize, f64),
     /// The book went to where another device was.
     Synced,
     Failed(String),
@@ -550,6 +556,10 @@ struct Reader<'a, P> {
     run: Option<Run>,
     /// Whether the strip was scrolled, and where to isn't noted yet.
     moving: bool,
+    /// The reader turned a page or scrolled, which a book beside this one isn't told yet.
+    went: bool,
+    /// The book is open twice: where this second one is.
+    aside: Option<Option<String>>,
     /// Which way it was.
     upward: bool,
     selected: Option<Part>,
@@ -603,7 +613,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let mut reader = Self {
             doc, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
-            run: None, moving: false, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), beside: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
+            run: None, moving: false, went: false, aside: None, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), beside: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), picture, tell,
         };
         let location = reader.open.config().location.clone();
@@ -704,6 +714,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         if let Ask::Point(x, y) = ask {
             return self.point(x, y);
         }
+        self.went |= matches!(ask, Ask::Turn(_) | Ask::Scroll(..) | Ask::ScrollTo(_));
         if let Ask::Translated(texts, done) = &ask {
             self.translated(texts, *done);
             return Ok(());
@@ -749,6 +760,21 @@ impl<'a, P: Clone> Reader<'a, P> {
                     self.remember();
                 }
                 self.go(&spot)?;
+                self.moved()
+            }
+            Ask::Along(section, part) => {
+                self.went = false;
+                if section >= self.sections_of_book() {
+                    return Ok(());
+                }
+                self.go_to_part(section, part)?;
+                self.moved()
+            }
+            Ask::Aside(place) => {
+                self.aside = Some(self.location());
+                if let Some(cfi) = place {
+                    self.go_to_cfi(&cfi)?;
+                }
                 self.moved()
             }
             Ask::Results(results) => {
@@ -1039,7 +1065,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.results_in.clear();
         (self.selected, self.found, self.over_page, self.ended) = (None, None, None, None);
         // From where the reader last went, not from this page: sizes tried on the way don't add up.
-        let location = self.open.config().location.clone();
+        let location = self.location();
         match location {
             Some(cfi) => self.go_to_cfi(&cfi)?,
             None => self.at.1 = self.at.1.min(self.tiles(self.at.0)? - 1),
@@ -1587,32 +1613,33 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn go_to_fraction(&mut self, fraction: f64) -> Result<()> {
-        self.over = (0.0, 0.0);
         let fraction = fraction.clamp(0.0, 1.0);
         let Doc::Epub(book) = &self.doc else {
             let pages = self.sections_of_book();
             let page = ((fraction * pages as f64) as usize).min(pages - 1);
-            self.at = (page, 0);
-            return if self.flows() {
-                let height = f64::from(self.height_of_page(page)?);
-                self.scroll(((fraction * pages as f64 - page as f64) * height) as f32)
-            } else {
-                Ok(())
-            };
+            return self.go_to_part(page, if self.flows() { fraction * pages as f64 - page as f64 } else { 0.0 });
         };
         let book = book.clone();
         let ends = |i: usize| book.progress(i, 1.0);
         let last = book.spine.len() - 1;
         let i = (0..last).find(|&i| fraction < ends(i)).unwrap_or(last);
         let (from, to) = (book.progress(i, 0.0), ends(i));
-        let part = ((fraction - from) / (to - from).max(1e-9)).max(0.0);
+        self.go_to_part(i, ((fraction - from) / (to - from).max(1e-9)).max(0.0))
+    }
+
+    /// So far into a chapter or a page, as `progress` tells it.
+    fn go_to_part(&mut self, i: usize, part: f64) -> Result<()> {
+        (self.over, self.at) = ((0.0, 0.0), (i, 0));
         if self.flows() {
-            self.at = (i, 0);
-            let length = f64::from(self.section(i)?.strip().0);
-            return self.scroll((part * length) as f32);
+            let length = match &self.doc {
+                Doc::Epub(_) => self.section(i)?.strip().0,
+                Doc::Pdf { .. } => self.height_of_page(i)?,
+            };
+            return self.scroll((part * f64::from(length)) as f32);
         }
+        // A third of three pages is the second, however it was rounded.
         let tiles = self.tiles(i)?;
-        self.at = (i, ((part * tiles as f64) as usize).min(tiles - 1));
+        self.at.1 = ((part * tiles as f64 + 1e-4) as usize).min(tiles - 1);
         Ok(())
     }
 
@@ -1739,7 +1766,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     /// Notes where the reader is before a jump, to come back to.
     fn remember(&mut self) {
         // A new book has no location until the reader first goes somewhere.
-        let location = self.open.config().location.clone();
+        let location = self.location();
         let from = location.or_else(|| self.here().ok());
         if self.back.last() != from.as_ref() {
             self.back.extend(from);
@@ -1797,20 +1824,35 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.moving = false;
         let location = self.here()?;
         let progress = (self.number()? as f64, self.numbers() as f64);
-        {
+        let aside = self.aside.is_some();
+        if let Some(own) = &mut self.aside {
+            *own = Some(location);
+        } else {
             let mut config = self.open.config();
             config.location = Some(location);
             config.progress = Some(progress);
             config.updated_at = now().max(config.updated_at + 1);
             config.sync.turned_at = None;
         }
-        self.unsaved = true;
+        self.unsaved |= !aside;
         self.tell_place(progress)?;
-        self.read_here()
+        if std::mem::take(&mut self.went) {
+            let (section, part) = self.progress()?;
+            (self.tell)(Tell::Went(section, part));
+        }
+        if aside { Ok(()) } else { self.read_here() }
+    }
+
+    /// The place to come back to.
+    fn location(&self) -> Option<String> {
+        match &self.aside {
+            Some(own) => own.clone(),
+            None => self.open.config().location.clone(),
+        }
     }
 
     fn tell_place(&mut self, (at, of): (f64, f64)) -> Result<()> {
-        let place = self.open.config().location.clone().unwrap_or_default();
+        let place = self.location().unwrap_or_default();
         let last = at >= of - 1.0 && if self.flows() { self.at_end()? } else {
             let shown = *self.screen(self.at)?.last().unwrap();
             self.after(shown, 1)?.is_none()

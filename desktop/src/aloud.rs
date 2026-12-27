@@ -22,6 +22,8 @@ use std::{sync::Arc, time::{Duration, Instant}};
 /// How long the card stays once the bars are gone.
 const LINGER: Duration = Duration::from_secs(5);
 const CARD: f32 = 56.;
+/// And its corners.
+const ROUND: f32 = 16.;
 const SHEET: f32 = 224.;
 const SLOWEST: f32 = 0.5;
 const FASTEST: f32 = 3.;
@@ -259,6 +261,7 @@ impl Readest {
         }
         // Only one voice is heard.
         self.stop_playing();
+        self.tell_others(cx, |o, _| if o.listens().is_some() { o.aloud(Aloud::Stop) });
         let (cloud, s) = (self.sync.cloud.clone(), &self.settings);
         let shows = self.shows();
         let mut say: speech::Say = Arc::new(move |text, lang, voice| cloud.say(text, lang, voice));
@@ -330,10 +333,15 @@ impl Readest {
             this.dialog = Some(Dialog::Listen(View::Main));
             cx.notify();
         });
-        let part = |seconds: f32| relative((seconds / heard.all.max(0.1)).clamp(0., 1.));
-        let track = div().absolute().left_0().right_0().bottom_0().h(px(3.)).bg(t.text.opacity(0.15))
-            .when(!t.eink, |el| el.child(div().absolute().top_0().bottom_0().left_0().w(part(heard.ready)).bg(t.text.opacity(0.35))))
-            .child(div().absolute().top_0().bottom_0().left_0().w(part(heard.at)).bg(if t.eink { t.text } else { t.primary }));
+        // What is cut off is cut off straight, also at round corners: so each line is the lowest slice of a shape like the card's.
+        let line = |seconds: f32, color: gpui::Hsla| {
+            let part = (seconds / heard.all.max(0.1)).clamp(0.001, 1.);
+            div().absolute().left_0().bottom_0().h(px(3.)).w(relative(part)).overflow_hidden()
+                .child(div().absolute().left_0().bottom_0().h(px(CARD)).w(relative(1. / part)).rounded(px(ROUND)).bg(color))
+        };
+        let track = div().absolute().left_0().right_0().bottom_0().h(px(3.)).child(line(heard.all, t.text.opacity(0.15)))
+            .when(!t.eink, |el| el.child(line(heard.ready, t.text.opacity(0.35))))
+            .child(line(heard.at, if t.eink { t.text } else { t.primary }));
         let row = div().h(px(CARD)).flex().items_center().text_color(t.text);
         let row = if minimal {
             let speed = div().id("speed").role(Role::Button).aria_label("Playback settings").w(px(56.)).flex().justify_center().text_sm().font_weight(FontWeight::SEMIBOLD)
@@ -371,7 +379,7 @@ impl Readest {
                 .child(self.step_button("MdSkipNext", 28., 4., "Next Sentence", true, true, cx))
                 .child(glyph("MdClose", 20., 4., "Stop reading aloud", &t).on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Stop))))
         };
-        let card = div().id("listening").occlude().relative().w_full().max_w(px(448.)).overflow_hidden().rounded(px(16.)).bg(if t.eink { t.base100 } else { t.base300 })
+        let card = div().id("listening").occlude().relative().w_full().max_w(px(448.)).overflow_hidden().rounded(px(ROUND)).bg(if t.eink { t.base100 } else { t.base300 })
             .raised(&t, Styled::shadow_lg).glassy(Kind::Bar, &t).child(track).child(row)
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                 if let Some(r) = &mut this.reader {

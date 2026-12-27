@@ -67,6 +67,10 @@ The button in a book's header puts a translation under each paragraph, or in its
 
 Simplified Chinese can be read as traditional and the other way around, with OpenCC's dictionaries. That setting is there for who has a system or a book in Chinese, Japanese or Korean.
 
+## Parallel Read
+
+**Parallel Read** in an open book's menu puts another book beside it, or the same one again, in the same window; on a phone held upright, one above the other. What parts two can be pulled. Their pages go together, chapter by chapter, until **Exit Parallel Sync**; **Enter Parallel Sync** ties them again from the chapters they are at then. The sidebar and the notebook are for one of them: the one they were opened from last.
+
 ## Feeds and web pages
 
 **From Feed URL** makes a book of an RSS, Atom or JSON feed, or of the one that a page names, with a chapter for each article. New ones are fetched when it is opened and are there the next time. An article that the feed has only the beginning of is taken from its page. Pictures are kept with it, so it can be read without a connection. As in Readest, there is no file of it: the cloud keeps its address, and every device makes the book itself.

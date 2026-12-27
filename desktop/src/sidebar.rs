@@ -501,6 +501,7 @@ impl Side {
 
 impl Readest {
     pub fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.parallel.takes = true;
         self.set(|s| s.is_side_bar_visible = true);
         let Some(r) = &mut self.reader else { return };
         r.side.searching = true;
@@ -560,12 +561,12 @@ impl Readest {
                     };
                     let sorted = self.settings.sorted_t_o_c;
                     let mut top: Vec<AnyElement> = short.then(|| self.pick("Book Details", "", cx, move |this, _, cx| this.show_details(&hash, cx)).into_any_element()).into_iter().collect();
-                    // Each part but the first begins with a line.
-                    let links = self.link_items(cx).into_iter().skip(usize::from(!short));
-                    top.extend(links);
-                    if !top.is_empty() {
+                    if short {
                         top.push(ui::rule(&t).into_any_element());
                     }
+                    top.extend(self.parallel_items(cx));
+                    top.extend(self.link_items(cx));
+                    top.push(ui::rule(&t).into_any_element());
                     el.child(ui::drop_by(
                         4.,
                         if slim { Anchor::TopRight } else { Anchor::TopCenter },

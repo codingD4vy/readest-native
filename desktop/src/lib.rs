@@ -40,6 +40,7 @@ mod notes;
 mod novel;
 mod page;
 mod palette;
+mod parallel;
 mod passing;
 mod proofread;
 mod quote;
@@ -135,6 +136,8 @@ pub enum Pull {
     Sheet,
     /// The tools to draw with: how far their corner is off the pointer, and how large they are.
     Tools { off: (f32, f32), bar: (f32, f32) },
+    /// What parts two books: from where, how much of so many px the first one had then.
+    Books { upright: bool, from: f32, split: f32, all: f32 },
     /// The handle of a note in the margin: from where, how wide that was, and whether it is left of the text.
     Note { from: f32, width: f32, left: bool },
 }
@@ -196,6 +199,8 @@ pub struct Readest {
     spot: Option<(String, String)>,
     pub shelf: shelf::Shelf,
     pub reader: Option<reader::Reader>,
+    /// The books beside it in this window.
+    pub parallel: parallel::Parallel,
     pub menu: Option<Menu>,
     pub unfolded: HashMap<&'static str, [motion::Fade; 2]>,
     pub dialog: Option<Dialog>,
@@ -278,8 +283,9 @@ thread_local! {
 }
 
 impl Readest {
-    /// A window for this book, or for the shelf, with files to open.
-    pub fn new(book: Option<String>, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// A window for this book, or for the shelf, with files to open; or a book beside another.
+    pub fn new(book: Option<String>, files: Vec<PathBuf>, parallel: parallel::Parallel, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let own = parallel.first.is_none();
         let common = cx.global::<windows::Common>();
         let (library, sync, locked) = (common.library.clone(), common.sync.clone(), common.locked);
         mods::begin(&lock(&library).dir().to_owned(), window, cx);
@@ -293,11 +299,13 @@ impl Readest {
             this.end_book();
         })
         .detach();
-        let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
-            let _ = this.update(cx, |this, cx| this.stays(window, cx));
-            true
-        });
+        if own {
+            let this = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.stays(window, cx));
+                true
+            });
+        }
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         // What was typed in is gone: keys are for the app again.
         cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)).detach();
@@ -321,9 +329,7 @@ impl Readest {
         })
         .detach();
         let mut shelf = shelf::Shelf::new(window, cx);
-        if book.is_none() {
-            shelf.changed(&library);
-        }
+        shelf.changed(&library);
         let prompt = cx.new(|cx| {
             let mut f = field::Field::new("Explain the selected text in {{targetLang}}. Focus on historical context and word origins. Skip examples and synonyms.", cx).lines();
             f.set(settings.dictionary_settings.context_system_prompt.clone().unwrap_or_default(), cx);
@@ -349,7 +355,7 @@ impl Readest {
             theme: Theme::of(&settings, false, window),
             shelf,
             account: sync.cloud.account(),
-            library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, spot: None, reader: None, menu: None,
+            library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, spot: None, reader: None, parallel, menu: None,
             unfolded: HashMap::new(), dialog: None, details: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).pale(0.7).lines()),
             theme_editor: None,
@@ -373,7 +379,9 @@ impl Readest {
             look: None,
         };
         this.measure(window);
-        this.listen_to_driver(window, cx);
+        if own {
+            this.listen_to_driver(window, cx);
+        }
         // Long lists are read before they are asked for, so that nobody waits for that.
         let (stats, words) = { let library = lock(&this.library); (library.stats.clone(), library.words.clone()) };
         cx.background_spawn(async move {
@@ -381,8 +389,10 @@ impl Readest {
             lock(&words).all();
         })
         .detach();
-        Self::hear_phone(window, cx);
-        Self::watch_catalogs(cx);
+        if own {
+            Self::hear_phone(window, cx);
+            Self::watch_catalogs(cx);
+        }
         let last = || this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty() && cx.windows().len() < 2);
         match book.or_else(last) {
             Some(hash) => this.open_book(&hash, window, cx),
@@ -408,7 +418,9 @@ impl Readest {
         self.slim = ui::slim();
         self.phone = self.slim || phone() && room.width <= room.height;
         self.inset = if phone() { Self::frame(window) } else { Edges::default() };
-        self.settle_phone();
+        if self.has_keys() {
+            self.settle_phone();
+        }
     }
 
     /// Changes settings. Those of a book that is open change for it alone if the reader wants that.
@@ -673,6 +685,14 @@ impl Readest {
         }
         // The one that is read aloud comes back as it is.
         let plays = self.playing.as_ref().is_some_and(|r| r.book.hash == hash);
+        // As in Readest, it takes the place of all that are open.
+        if let Some(first) = self.parallel.first.clone().filter(|_| self.reader.is_some()) {
+            let hash = book.hash;
+            return window.defer(cx, move |window, cx| drop(first.update(cx, |f, cx| f.open_book(&hash, window, cx))));
+        }
+        if !self.parallel.others.is_empty() {
+            self.parallel = Default::default();
+        }
         if !std::mem::take(&mut self.here) && !plays && !self.alone && !phone() && self.settings.open_book_in_new_window {
             let hash = book.hash;
             return cx.defer(move |cx| windows::open_book(hash, cx));
@@ -690,6 +710,7 @@ impl Readest {
             Some(reader) => Ok(reader),
             None => reader::Reader::open(self, book, window, cx),
         };
+        self.parallel.aside = None;
         match opened {
             Ok(mut reader) => {
                 reader.notebook.open = self.settings.is_notebook_pinned && !self.slim;
@@ -716,6 +737,13 @@ impl Readest {
     /// Back to the shelf. The book's thread saves its place and notes, and ends.
     /// One that is read aloud goes on, unseen.
     pub fn close_book(&mut self) {
+        // Beside others it only goes: see `settle_books`.
+        // ponytail: what is read aloud ends then, too.
+        if self.parallel.cell.is_some() {
+            self.end_book();
+            self.menu = None;
+            return;
+        }
         if self.listens().is_some() && !self.alone {
             self.push_last(false);
             self.save_notebook();
@@ -1060,6 +1088,79 @@ impl Readest {
         }
         el.map(|el| div().absolute().inset_0().opacity(all).child(el).into_any_element())
     }
+
+    /// What lies over the shelf and the books, in all of the window.
+    fn render_overs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut overs: Vec<gpui::AnyElement> = self.render_dialogs(window, cx).into_iter().collect();
+        overs.extend(self.render_over_details(cx));
+        overs.extend(self.cover.is_some().then(|| self.render_viewer(window, cx)).flatten());
+        overs.extend(self.render_replacing(cx));
+        // A press beside an open menu closes it, and does nothing else.
+        if self.menu.is_some() {
+            overs.push(div().absolute().inset_0().occlude().on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            })).into_any_element());
+        }
+        overs.extend(self.render_toast(window, cx).map(IntoElement::into_any_element));
+        // Over all, so that nothing else hears of the pointer.
+        if let Some(pull) = self.pull {
+            let over = div().absolute().inset_0().occlude().cursor(match pull { Pull::Side | Pull::Notebook | Pull::Details | Pull::Note { .. } => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } | Pull::Tools { .. } => CursorStyle::ClosedHand, Pull::Ruler(..) | Pull::Sheet | Pull::Books { upright: true, .. } => CursorStyle::ResizeUpDown, Pull::Books { .. } => CursorStyle::ResizeLeftRight })
+                .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
+                    if e.pressed_button != Some(MouseButton::Left) {
+                        this.pull = None;
+                        return cx.notify();
+                    }
+                    if let Pull::Tools { off, bar } = pull {
+                        this.drag_tools(off, bar, e.position, false);
+                        return cx.notify();
+                    }
+                    if let Pull::Note { from, width, left } = pull {
+                        return this.widen_note(from, width, left, e.position.x, false);
+                    }
+                    if let Pull::Books { .. } = pull {
+                        this.pull_books(pull, e.position);
+                        return cx.notify();
+                    }
+                    if pull == Pull::Sheet {
+                        this.sheet.pull(f32::from(e.position.y), this.tall);
+                        return cx.notify();
+                    }
+                    if let Pull::Ruler(from, top) = pull {
+                        this.drag_ruler((from, top), f32::from(e.position.y));
+                        return cx.notify();
+                    }
+                    if let Pull::Popup { grip, from } = pull {
+                        this.pull_popup(grip, from, e.position);
+                        return cx.notify();
+                    }
+                    if pull == Pull::Details {
+                        let all = f32::from(Self::room(window).width);
+                        let wide = (all - f32::from(e.position.x)).min(all - details::SHELF).max(details::LEAST).round();
+                        this.set(|s| s.library_book_details_width = wide);
+                        return cx.notify();
+                    }
+                    let part = f32::from(e.position.x - px(f32::from(Self::frame(window).left))) / f32::from(Self::room(window).width);
+                    let part = if pull == Pull::Notebook { 1. - part } else { part };
+                    let width = format!("{}%", (part.clamp(0.05, 0.45) * 10000.).round() / 100.);
+                    this.set(|s| if pull == Pull::Notebook { s.notebook_width = width } else { s.side_bar_width = width });
+                    cx.notify();
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
+                    match this.pull.take() {
+                        Some(Pull::Sheet) => this.drop_sheet(e.position.y, window, cx),
+                        Some(Pull::Popup { grip: true, .. }) => this.popup_pulled(window, cx),
+                        Some(Pull::Ruler(..)) => this.ruler_dragged(),
+                        Some(Pull::Tools { off, bar }) => this.drag_tools(off, bar, e.position, true),
+                        Some(Pull::Note { from, width, left }) => this.widen_note(from, width, left, e.position.x, true),
+                        _ => {}
+                    }
+                    cx.notify();
+                }));
+            overs.push(over.into_any_element());
+        }
+        overs
+    }
 }
 
 impl Render for Readest {
@@ -1068,7 +1169,10 @@ impl Render for Readest {
         device::lively(false, cx);
         crate::words::speak(&self.settings.ui_language, cx);
         self.seek_colors(cx);
-        if std::mem::take(&mut self.changed) && cx.windows().len() > 1 {
+        self.settle_books(window, cx);
+        let others = self.parallel.others.clone();
+        let changed = others.iter().fold(std::mem::take(&mut self.changed), |all, o| o.update(cx, |o, _| std::mem::take(&mut o.changed)) || all);
+        if changed && (cx.windows().len() > 1 || !others.is_empty()) {
             cx.defer(|cx| windows::each(cx, |this, _, cx| {
                 this.reset();
                 cx.notify();
@@ -1114,10 +1218,13 @@ impl Render for Readest {
             }
             None => self.render_screen(window, cx),
         };
+        let hears = self.hears(cx).unwrap_or_else(|| cx.entity());
+        let overs = self.render_overs(window, cx);
+        let theirs = others.iter().map(|o| div().id(("over", o.entity_id())).absolute().inset_0().children(o.update(cx, |o, cx| o.render_overs(window, cx)))).collect::<Vec<_>>();
         let app = div()
             .id("app")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
+            .on_key_down(window.listener_for(&hears, Self::key))
             // A phone's Back first lowers the keyboard, and does no more than that.
             .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 if phone() && e.keystroke.key == "escape" && !this.focus.is_focused(window) && device::types() {
@@ -1126,7 +1233,7 @@ impl Render for Readest {
                     cx.notify();
                 }
             }))
-            .capture_any_mouse_down(cx.listener(Self::mouse_key))
+            .capture_any_mouse_down(window.listener_for(&hears, Self::mouse_key))
             .when(self.lock.is_none(), |el| el.on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| this.add_all(files.paths().to_vec(), false, window, cx))))
             .relative()
             .size_full()
@@ -1137,71 +1244,8 @@ impl Render for Readest {
             .text_size(px(14.))
             .line_height(px(20.))
             .child(screen)
-            .children(self.render_dialogs(window, cx))
-            .children(self.render_over_details(cx))
-            .children(self.cover.is_some().then(|| self.render_viewer(window, cx)).flatten())
-            .children(self.render_replacing(cx))
-            // A press beside an open menu closes it, and does nothing else.
-            .when(self.menu.is_some(), |el| {
-                el.child(div().absolute().inset_0().occlude().on_any_mouse_down(cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    cx.notify();
-                })))
-            })
-            .children(self.render_toast(window, cx))
-            // Over all, so that nothing else hears of the pointer.
-            .when_some(self.pull, |el, pull| {
-                el.child(
-                    div().absolute().inset_0().occlude().cursor(match pull { Pull::Side | Pull::Notebook | Pull::Details | Pull::Note { .. } => CursorStyle::ResizeLeftRight, Pull::Popup { grip: true, .. } => CursorStyle::ResizeUpLeftDownRight, Pull::Popup { .. } | Pull::Tools { .. } => CursorStyle::ClosedHand, Pull::Ruler(..) | Pull::Sheet => CursorStyle::ResizeUpDown })
-                        .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
-                            if e.pressed_button != Some(MouseButton::Left) {
-                                this.pull = None;
-                                return cx.notify();
-                            }
-                            if let Pull::Tools { off, bar } = pull {
-                                this.drag_tools(off, bar, e.position, false);
-                                return cx.notify();
-                            }
-                            if let Pull::Note { from, width, left } = pull {
-                                return this.widen_note(from, width, left, e.position.x, false);
-                            }
-                            if pull == Pull::Sheet {
-                                this.sheet.pull(f32::from(e.position.y), this.tall);
-                                return cx.notify();
-                            }
-                            if let Pull::Ruler(from, top) = pull {
-                                this.drag_ruler((from, top), f32::from(e.position.y));
-                                return cx.notify();
-                            }
-                            if let Pull::Popup { grip, from } = pull {
-                                this.pull_popup(grip, from, e.position);
-                                return cx.notify();
-                            }
-                            if pull == Pull::Details {
-                                let all = f32::from(Self::room(window).width);
-                                let wide = (all - f32::from(e.position.x)).min(all - details::SHELF).max(details::LEAST).round();
-                                this.set(|s| s.library_book_details_width = wide);
-                                return cx.notify();
-                            }
-                            let part = f32::from(e.position.x - px(f32::from(Self::frame(window).left))) / f32::from(Self::room(window).width);
-                            let part = if pull == Pull::Notebook { 1. - part } else { part };
-                            let width = format!("{}%", (part.clamp(0.05, 0.45) * 10000.).round() / 100.);
-                            this.set(|s| if pull == Pull::Notebook { s.notebook_width = width } else { s.side_bar_width = width });
-                            cx.notify();
-                        }))
-                        .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
-                            match this.pull.take() {
-                                Some(Pull::Sheet) => this.drop_sheet(e.position.y, window, cx),
-                                Some(Pull::Popup { grip: true, .. }) => this.popup_pulled(window, cx),
-                                Some(Pull::Ruler(..)) => this.ruler_dragged(),
-                                Some(Pull::Tools { off, bar }) => this.drag_tools(off, bar, e.position, true),
-                                Some(Pull::Note { from, width, left }) => this.widen_note(from, width, left, e.position.x, true),
-                                _ => {}
-                            }
-                            cx.notify();
-                        })),
-                )
-            });
+            .children(overs)
+            .children(theirs);
         let app = app.child(ui::fingers_move());
         div()
             .size_full()

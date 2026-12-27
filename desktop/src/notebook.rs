@@ -139,6 +139,7 @@ impl Readest {
         if let Some(r) = &mut self.reader {
             r.notebook.open = true;
         }
+        self.parallel.takes = true;
         self.read_notebook(cx);
         cx.notify();
     }
