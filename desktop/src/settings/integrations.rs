@@ -10,6 +10,7 @@ use crate::{
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Role, SharedString, Subscription, div, prelude::*, px};
 use readest_core::{
     folder::Kind,
+    homes::{self, Home},
     kosync::{self, Kosync},
     readwise::{self, Readwise},
     trackers::{Account, Tracker},
@@ -19,7 +20,7 @@ use readest_core::{
 /// What is typed to connect a service, and how that goes.
 pub struct Joining {
     fields: Vec<Entity<Field>>,
-    self_signed: bool,
+    pub self_signed: bool,
     busy: bool,
     error: Option<SharedString>,
     /// What is typed when it is connected is kept as it is typed.
@@ -78,6 +79,8 @@ impl Readest {
             .child(ui::full_card([
                 self.service("RiBookOpenLine", "KOReader", status(s.kosync.enabled, &s.kosync.username), Sub::Kosync, cx),
                 self.service("RiBookReadLine", "Readwise", status(s.readwise.enabled, ""), Sub::Readwise, cx),
+                self.service("RiPlanetLine", "BookOrbit", status(Home::Orbit.is_on(s), &s.bookorbit.username), Sub::Home(Home::Orbit), cx),
+                self.service("RiBookShelfLine", "Grimmory", status(Home::Grimmory.is_on(s), &s.grimmory.username), Sub::Home(Home::Grimmory), cx),
                 self.service("RiBook3Line", "Hardcover", status(Tracker::Hardcover.is_on(s), ""), Sub::Tracker(Tracker::Hardcover), cx),
                 self.service("RiBookMarkedLine", "NeoDB", status(Tracker::NeoDb.is_on(s), &s.neodb.username), Sub::Tracker(Tracker::NeoDb), cx),
                 self.service("RiFileList3Line", "Notion", status(Tracker::Notion.is_on(s), ""), Sub::Tracker(Tracker::Notion), cx),
@@ -126,6 +129,14 @@ impl Readest {
         let headers = "CF-Access-Client-Id: your-client-id\nCF-Access-Client-Secret: your-client-secret";
         let fields = match to {
             Sub::Kosync if !k.userkey.is_empty() => vec![field("Readest", if k.device_name.is_empty() { kosync::default_name() } else { k.device_name.clone() }, false, false), field(headers, web::typed(&k.custom_headers), false, true)],
+            Sub::Home(home) if home.is_known(home.of(&self.settings)) => {
+                let a = home.of(&self.settings);
+                vec![field("Readest", if a.device_name.is_empty() { kosync::default_name() } else { a.device_name.clone() }, false, false), field(headers, web::typed(&a.custom_headers), false, true)]
+            }
+            Sub::Home(home) => {
+                let a = home.of(&self.settings);
+                vec![field("https://books.example.com", a.server_url.clone(), false, false), field("Your Username", a.username.clone(), false, false), field("Your Password", String::new(), true, false), field(headers, web::typed(&a.custom_headers), false, true)]
+            }
             Sub::Kosync => vec![
                 field("https://koreader.sync.server", k.server_url.clone(), false, false),
                 field("Your Username", k.username.clone(), false, false),
@@ -150,7 +161,8 @@ impl Readest {
             }
             _ => Vec::new(),
         };
-        let connected = to == Sub::Kosync && !k.userkey.is_empty();
+        let connected = to == Sub::Kosync && !k.userkey.is_empty() || matches!(to, Sub::Home(home) if home.is_known(home.of(&self.settings)));
+        let self_signed = if let Sub::Home(home) = to { home.of(&self.settings).allow_self_signed_cert } else { k.allow_self_signed_cert };
         if !fields.is_empty() {
             Field::ring(&fields, cx);
         }
@@ -159,7 +171,7 @@ impl Readest {
             Typed::Enter => this.connect(cx),
             _ => cx.notify(),
         })).collect();
-        self.joining = Some(Joining { fields, self_signed: k.allow_self_signed_cert, busy: false, error: None, _typed });
+        self.joining = Some(Joining { fields, self_signed, busy: false, error: None, _typed });
         self.sub = Some(to);
     }
 
@@ -167,10 +179,18 @@ impl Readest {
         let Some(form) = &mut self.joining else { return };
         let (name, headers) = (typed(form, 0, cx), web::headers(form.fields[1].read(cx).text()));
         form.error = headers.as_ref().err().map(|e| e.clone().into());
+        let home = if let Some(Sub::Home(home)) = self.sub { Some(home) } else { None };
         self.set(|s| {
-            s.kosync.device_name = name;
+            let (own_name, own_headers) = match home {
+                Some(home) => {
+                    let a = home.of_mut(s);
+                    (&mut a.device_name, &mut a.custom_headers)
+                }
+                None => (&mut s.kosync.device_name, &mut s.kosync.custom_headers),
+            };
+            *own_name = name;
             if let Ok(headers) = headers {
-                s.kosync.custom_headers = headers;
+                *own_headers = headers;
             }
         });
         cx.notify();
@@ -201,6 +221,20 @@ impl Readest {
                     Ok(true) => Ok(Box::new(move |s| s.readwise = r)),
                     Ok(false) => Err("Invalid Readwise access token".into()),
                     Err(_) => Err("Unable to connect to Readwise. Please check your network connection.".into()),
+                })
+            }
+            Some(Sub::Home(home)) if !a.is_empty() && !b.is_empty() && !c.is_empty() => {
+                let headers = match web::headers(form.fields[3].read(cx).text()) {
+                    Ok(headers) => headers,
+                    Err(e) => {
+                        form.error = Some(e.into());
+                        return cx.notify();
+                    }
+                };
+                let account = homes::Account { server_url: a, username: b, password: c, custom_headers: headers, allow_self_signed_cert: form.self_signed, ..home.of(&self.settings).clone() };
+                Box::new(move || {
+                    let account = home.connect(account).map_err(|e| format!("Failed to connect: {e}"))?;
+                    Ok(Box::new(move |s| *home.of_mut(s) = account))
                 })
             }
             Some(Sub::Tracker(tracker)) => {
@@ -306,14 +340,16 @@ impl Readest {
         )
     }
 
-    fn self_signed(&self, on: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub fn self_signed(&self, on: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let knob = ui::switch("Allow Self-Signed Certificate", on, &t).on_click(cx.listener(move |this, _, _, cx| {
             if let Some(form) = &mut this.joining {
                 form.self_signed = !on;
             }
-            if !this.settings.kosync.userkey.is_empty() {
-                this.set(|s| s.kosync.allow_self_signed_cert = !on);
+            match this.sub {
+                Some(Sub::Home(home)) if home.is_known(home.of(&this.settings)) => this.set(|s| home.of_mut(s).allow_self_signed_cert = !on),
+                Some(Sub::Kosync) if !this.settings.kosync.userkey.is_empty() => this.set(|s| s.kosync.allow_self_signed_cert = !on),
+                _ => {}
             }
             cx.notify();
         }));

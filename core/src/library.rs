@@ -881,6 +881,8 @@ settings! {
     flashing: crate::flash::Flashing = Default::default(),
     kosync: crate::kosync::Kosync = Default::default(),
     readwise: crate::readwise::Readwise = Default::default(),
+    bookorbit: crate::homes::Account = Default::default(),
+    grimmory: crate::homes::Account = Default::default(),
     hardcover: crate::trackers::Account = Default::default(),
     neodb: crate::trackers::Account = Default::default(),
     notion: crate::trackers::Account = Default::default(),
@@ -1927,17 +1929,18 @@ pub(crate) fn group_id(name: &str) -> String {
     hex(md5)[..7].to_owned()
 }
 
+/// Where the parts begin that a file of this length is known by.
+pub(crate) fn sampled(len: u64) -> impl Iterator<Item = u64> {
+    (-1i32..=10).map(|i| u64::from(1024i32.wrapping_shl((2 * i) as u32 & 31).max(0) as u32)).take_while(move |s| *s < len)
+}
+
 /// Readest's book hash (its utils/md5.ts `partialMD5`): the MD5 of 1 KB at 0, 1K, 4K, 16K, ... 1G.
 /// JavaScript's shift wraps the first and last offsets, which come out as 0 or as these.
 pub fn hash(path: &Path) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     let mut md5 = Md5::new();
-    for i in -1i32..=10 {
-        let start = u64::from(1024i32.wrapping_shl((2 * i) as u32 & 31).max(0) as u32).min(len);
-        if start >= len {
-            break;
-        }
+    for start in sampled(len) {
         file.seek(SeekFrom::Start(start))?;
         let mut chunk = Vec::with_capacity(1024);
         Read::by_ref(&mut file).take(1024).read_to_end(&mut chunk)?;

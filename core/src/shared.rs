@@ -21,15 +21,18 @@ pub const PROMPTS: &str = "translation_prompt";
 pub const SPEECH: &str = "custom_tts";
 const RULES: &str = "globalViewSettings.proofreadRules";
 /// What the row of settings has besides themes, by Readest's names: its SETTINGS_WHITELIST, as far as this app has it.
-pub(crate) const SHARED: [&str; 19] = [
+pub(crate) const SHARED: [&str; 23] = [
     RULES, "globalViewSettings.userStylesheet", "globalReadSettings.customHighlightColors", "globalReadSettings.userHighlightColors",
     "globalReadSettings.defaultHighlightLabels", "globalReadSettings.customTtsHighlightColors",
     "dictionarySettings.providerOrder", "dictionarySettings.providerEnabled", "dictionarySettings.webSearches", "dictionarySettings.fontScale",
     "dictionarySettings.contextTranslatorId", "dictionarySettings.contextPromptId", "dictionarySettings.contextSystemPrompt", "dictionarySettings.contextMaxOutputTokens", "dictionarySettings.saveLookupsToVocabulary",
     "kosync.serverUrl", "kosync.allowSelfSignedCert", "readwise.baseUrl", "notion.databaseId",
+    "bookorbit.serverUrl", "bookorbit.allowSelfSignedCert", "grimmory.serverUrl", "grimmory.allowSelfSignedCert",
 ];
 /// These are encrypted with the reader's passphrase, and only go if that is asked for.
-pub(crate) const SECRET: [&str; 6] = ["kosync.username", "kosync.userkey", "kosync.customHeaders", "readwise.accessToken", "hardcover.accessToken", "notion.accessToken"];
+pub(crate) const SECRET: [&str; 13] = [
+    "bookorbit.username", "bookorbit.userkey", "bookorbit.password", "bookorbit.customHeaders", "grimmory.username", "grimmory.password", "grimmory.customHeaders",
+    "kosync.username", "kosync.userkey", "kosync.customHeaders", "readwise.accessToken", "hardcover.accessToken", "notion.accessToken"];
 
 /// Things that have a row each.
 struct Kind {
@@ -67,7 +70,11 @@ pub fn kinds(settings: &Settings) -> Vec<&'static str> {
 }
 
 pub(crate) fn md5(text: &str) -> String {
-    Md5::digest(text).iter().map(|b| format!("{b:02x}")).collect()
+    md5_of(text.as_bytes())
+}
+
+pub(crate) fn md5_of(bytes: &[u8]) -> String {
+    Md5::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// What imported files go by on every device: the main one of them, and all of their names.

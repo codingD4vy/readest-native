@@ -73,6 +73,8 @@ enum Line {
     Gone(String, u64),
     Pushed(u64),
     Pulled(u64),
+    /// Up to where another server has it, by its name.
+    Sent(String, u64),
 }
 
 #[derive(Default)]
@@ -83,6 +85,7 @@ pub struct Stats {
     /// Up to where the cloud has what is here, by when it began; and how new what came from there is, in ms.
     pushed: u64,
     pulled: u64,
+    sent: BTreeMap<String, u64>,
 }
 
 /// A book's totals.
@@ -204,6 +207,7 @@ impl Stats {
             }
             Line::Pushed(at) => self.pushed = at,
             Line::Pulled(at) => self.pulled = at,
+            Line::Sent(to, at) => _ = self.sent.insert(to, at),
         }
     }
 
@@ -416,6 +420,20 @@ impl Stats {
 
     pub fn pushed(&mut self, to: u64) -> crate::Result<()> {
         self.write(vec![Line::Pushed(to)])
+    }
+
+    /// What another server hasn't got yet, the first first.
+    pub fn after(&mut self, server: &str) -> Vec<(String, Read)> {
+        self.load();
+        let since = self.sent.get(server).copied().unwrap_or(0);
+        let mut new: Vec<_> = self.reads().filter(|r| r.1.start > since).map(|(h, r)| (h.clone(), r.clone())).collect();
+        new.sort_by_key(|r| (r.1.start, r.1.page));
+        new
+    }
+
+    /// It has all up to then. That never goes back.
+    pub fn sent(&mut self, server: &str, to: u64) -> crate::Result<()> {
+        if self.sent.get(server).is_some_and(|s| *s >= to) { Ok(()) } else { self.write(vec![Line::Sent(server.to_owned(), to)]) }
     }
 
     /// What was read of a book, as another's.

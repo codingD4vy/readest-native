@@ -2,10 +2,10 @@ use super::*;
 use serde_json::json;
 use std::{io::{BufRead, BufReader, Read, Write}, net::TcpListener, sync::{Arc, Mutex}};
 
-type Said = Arc<Mutex<Vec<String>>>;
+pub type Said = Arc<Mutex<Vec<String>>>;
 
 /// Answers as it is told to, and keeps what was asked.
-fn site(answer: impl Fn(&str, &str, Value) -> (u16, Value) + Send + Sync + 'static) -> (String, Said) {
+pub fn site(answer: impl Fn(&str, &str, Value) -> (u16, Value) + Send + Sync + 'static) -> (String, Said) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let (address, said) = (format!("http://{}", listener.local_addr().unwrap()), Said::default());
     let (keeps, answer) = (said.clone(), Arc::new(answer));

@@ -9,7 +9,7 @@ use crate::{
 use futures::channel::oneshot;
 use gpui::{AnyElement, Context, FontWeight, SharedString, Task, div, prelude::*, px};
 use readest_core::{
-    kosync::{Kosync, Progress},
+    kosync::Progress,
     library::{Book, Note, lock, now},
     reader::{Ask, Tell},
 };
@@ -54,6 +54,7 @@ pub struct Links {
     notes: Option<Task<()>>,
     vault: Option<Task<()>>,
     pub tracked: crate::trackers::Tracked,
+    pub homes: crate::homes::Passes,
 }
 
 impl crate::reader::Reader {
@@ -76,19 +77,13 @@ pub fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> on
 }
 
 impl Readest {
-    /// The server, if books are synced with it.
-    fn kosync(&self) -> Option<Kosync> {
-        let k = &self.settings.kosync;
-        (k.enabled && !k.username.is_empty() && !k.userkey.is_empty()).then(|| k.clone())
-    }
-
     /// Asks the server how far the book is read elsewhere.
     pub fn pull_place(&mut self, cx: &mut Context<Self>) {
-        let (Some(k), Some(r)) = (self.kosync(), &mut self.reader) else { return };
+        let (Some(k), Some(r)) = (self.places(), &mut self.reader) else { return };
         if r.links.state == State::Checking || r.links.state == State::Conflict {
             return;
         }
-        if k.strategy == "send" {
+        if k.strategy() == "send" {
             r.links.state = State::Synced;
             return;
         }
@@ -115,11 +110,11 @@ impl Readest {
     }
 
     pub fn linked(&mut self, tell: Tell<std::sync::Arc<gpui::RenderImage>>, cx: &mut Context<Self>) {
-        let Some(k) = self.kosync() else { return };
+        let Some(k) = self.places() else { return };
         let Some(r) = &mut self.reader else { return };
         match tell {
             Tell::KoWhere(progress, percentage) => {
-                let place = (progress, percentage);
+                let place = (if k.has_cfis() && !r.fixed { r.place.clone() } else { progress }, percentage);
                 if r.links.sent.as_ref() == Some(&place) {
                     return;
                 }
@@ -134,11 +129,11 @@ impl Readest {
             Tell::KoRemote { remote, found, there, own, all, newer, fresh } => {
                 r.links.state = State::Synced;
                 let asked = std::mem::take(&mut r.links.asked);
-                if k.strategy == "receive" || k.strategy == "silent" && (newer || fresh) {
+                if k.strategy() == "receive" || k.strategy() == "silent" && (newer || fresh) {
                     r.go_to_remote(*remote);
                     return self.hint("Reading Progress Synced", cx);
                 }
-                if k.strategy != "prompt" {
+                if k.strategy() != "prompt" {
                     return if asked { self.push_place_now(cx) };
                 }
                 let same = |a: &Progress| a.progress == remote.progress && a.percentage == remote.percentage;
@@ -146,7 +141,7 @@ impl Readest {
                     return if asked { self.push_place_now(cx) };
                 }
                 let (here, theirs) = (own as f64 / all as f64, remote.percentage.unwrap_or(0.0).clamp(0.0, 1.0));
-                let own_device = remote.device_id.as_deref() == Some(&k.device_id) && !k.device_id.is_empty();
+                let own_device = remote.device_id.as_deref() == Some(k.device_id()) && !k.device_id().is_empty();
                 let close = if own_device { 0.01 } else { 0.0001 };
                 let progress = remote.progress.as_deref().unwrap_or_default();
                 let named = progress.starts_with("/body") || progress.starts_with("epubcfi(");
@@ -182,7 +177,7 @@ impl Readest {
 
     /// The book is somewhere else now.
     pub fn place_moved(&mut self) {
-        let sends = self.kosync().is_some_and(|k| k.strategy != "receive");
+        let sends = self.places().is_some_and(|k| k.sends());
         if let Some(r) = self.reader.as_ref().filter(|r| sends && r.links.state == State::Synced) {
             r.ask(Ask::KoWhere);
         }
@@ -190,13 +185,13 @@ impl Readest {
 
     /// Sends the place that waits to be sent.
     pub fn push_place(&mut self) -> Option<oneshot::Receiver<()>> {
-        let k = self.kosync().filter(|k| k.strategy != "receive")?;
+        let k = self.places().filter(|k| k.strategy() != "receive")?;
         let r = self.reader.as_mut().filter(|r| r.links.state == State::Synced)?;
         let (place, percentage) = r.links.place.take()?;
         (r.links.since, r.links.waits) = (None, None);
         r.links.sent = Some((place.clone(), percentage));
         let book = r.book.clone();
-        Some(apart(move || drop(k.put(&book, &place, percentage))))
+        Some(apart(move || k.put(&book, &place, percentage)))
     }
 
     /// Sends the place now, as asked for.
@@ -220,7 +215,10 @@ impl Readest {
 
     /// The window is in front again, or isn't.
     pub fn links_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        if active { self.pull_place(cx) } else { self.push_place(); }
+        if active { self.pull_place(cx) } else {
+            self.push_place();
+            self.go_home_last();
+        }
     }
 
     pub fn render_conflict(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -267,6 +265,7 @@ impl Readest {
     /// The highlights are sent to where they are wanted, a little after they changed.
     pub fn notes_changed(&mut self, cx: &mut Context<Self>) {
         self.track_book(crate::trackers::What::Notes, cx);
+        self.go_home(cx);
         if self.vault().is_some() && let Some(r) = &mut self.reader {
             r.links.vault = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(QUIET).await;
@@ -347,11 +346,11 @@ impl Readest {
         let t = self.theme;
         let mut out = Vec::new();
         let tracked = self.track_items(cx);
-        if self.kosync().is_some() || self.settings.readwise.enabled || self.vault().is_some() || !tracked.is_empty() {
+        if self.places().is_some() || self.settings.readwise.enabled || self.vault().is_some() || !tracked.is_empty() {
             out.push(ui::rule(&t).into_any_element());
         }
-        if self.kosync().is_some() {
-            out.extend(self.folded("KOReader Sync", cx, |cx| vec![
+        if let Some(places) = self.places() {
+            out.extend(self.folded(places.name(), cx, |cx| vec![
                 self.pick("Push Progress", "", cx, |this, _, cx| this.push_place_now(cx)).into_any_element(),
                 self.pick("Pull Progress", "", cx, |this, _, cx| {
                     if let Some(r) = &mut this.reader {
@@ -380,6 +379,7 @@ impl Readest {
     /// Before the window goes: what waits is sent, for as long as that may take.
     pub fn push_last(&mut self, waits: bool) {
         self.track_last();
+        self.go_home_last();
         let Some(sent) = self.push_place() else { return };
         if waits {
             let _ = futures::executor::block_on(futures::future::select(sent, Box::pin(async {
