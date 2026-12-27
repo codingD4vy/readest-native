@@ -420,14 +420,14 @@ pub fn open<P: Clone + Send + 'static>(
     let (sender, asks) = mpsc::channel();
     let run = move || {
         let run = || -> Result<()> {
-            let pdf = if crate::formats::is_fixed(&path) { Some(Pdf::open(&path)?) } else { None };
+            let pdf = if crate::formats::is_fixed(&path) { Some(crate::timed!(Pdf::open(&path)?, "opens the file")) } else { None };
             let doc = match &pdf {
                 Some(pdf) => Doc::Pdf { pdf, texts: HashMap::new() },
-                None => Doc::Epub(Arc::new(Book::open(&path)?)),
+                None => Doc::Epub(Arc::new(crate::timed!(Book::open(&path)?, "opens the file"))),
             };
             thread::scope(|scope| {
                 let painting = painting::Painting::new(scope, pdf.as_ref(), &picture);
-                Reader::new(doc, painting, open, style, &picture, &tell)?.run(asks);
+                crate::timed!(Reader::new(doc, painting, open, style, &picture, &tell)?, "gets the first page").run(asks);
                 Ok(())
             })
         };
@@ -462,6 +462,9 @@ const AT_LEAST: Duration = Duration::from_secs(5);
 /// From the last new size or look to work for what comes next. While a window is pulled larger there is a new
 /// one with every frame, which would wait for that work, and none of it would be used.
 const SHAPED: Duration = Duration::from_millis(150);
+/// Nor what comes next in a book that was just opened: until then its cover grows on the screen, for which a phone
+/// has no time to lose.
+const OPENED: Duration = Duration::from_millis(700);
 
 enum Doc<'a> {
     Epub(Arc<Book>),
@@ -621,7 +624,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn run(&mut self, asks: mpsc::Receiver<Ask>) {
-        let (mut queue, mut last, mut shaped, mut kept) = (VecDeque::new(), Instant::now(), None::<Instant>, Instant::now());
+        let (mut queue, mut last, mut shaped, mut kept) = (VecDeque::new(), Instant::now(), Instant::now() + OPENED, Instant::now());
         loop {
             if let Err(e) = self.hear() {
                 self.aloud = None;
@@ -649,8 +652,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 if let Err(e) = self.want_translations() {
                     (self.tell)(Tell::Failed(e));
                 }
-                let changes = shaped.map(|at| SHAPED.saturating_sub(at.elapsed())).filter(|left| !left.is_zero());
-                if !self.save() && (changes.is_some() || !self.paint_ahead() && !self.order_thumb() && !self.number_contents()) {
+                let changes = Some(shaped.saturating_duration_since(Instant::now())).filter(|left| !left.is_zero());
+                if !crate::timed!(self.save(), "saves") && (changes.is_some() || !crate::timed!(self.paint_ahead(), "looks ahead") && !self.order_thumb() && !crate::timed!(self.number_contents(), "numbers the contents")) {
                     // A strip that lies still for a moment: this is the place to come back to.
                     let wait = if self.moving { SETTLED.saturating_sub(last.elapsed()) } else { Duration::MAX };
                     let wait = if self.aloud.is_some() { wait.min(aloud::LOOK) } else { wait }.min(self.reads_for()).min(changes.unwrap_or(Duration::MAX));
@@ -671,7 +674,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             };
             last = Instant::now();
             if matches!(ask, Ask::Style(_)) {
-                shaped = Some(last);
+                shaped = shaped.max(last + SHAPED);
             }
             // Only the last of a run of window sizes, or of a drag's positions, matters.
             if let (Ask::Scroll(x, y), Some(Ask::Scroll(on_x, on_y))) = (&ask, queue.front_mut()) {
@@ -684,7 +687,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                     (Ask::Style(_), Ask::Style(_)) | (Ask::Pull(..), Ask::Pull(..)) | (Ask::ScrollTo(_), Ask::ScrollTo(_)) | (Ask::Stretch { done: false, .. }, Ask::Stretch { .. }) | (Ask::Fraction(_), Ask::Fraction(_)) | (Ask::Point(..), Ask::Point(..))
                 )
             });
-            if !superseded && let Err(e) = self.answer(ask) {
+            if !superseded && let Err(e) = crate::timed!(self.answer(ask), "answers") {
                 (self.tell)(Tell::Failed(e));
             }
         }
@@ -2697,7 +2700,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn show(&mut self) -> Result<()> {
-        let mut page = self.page()?;
+        let mut page = crate::timed!(self.page()?, "puts a page together");
         if self.wide.on {
             self.spread(&mut page)?;
         }

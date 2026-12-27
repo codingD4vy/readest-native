@@ -82,12 +82,12 @@ On Android, a page that is shared with the app from a browser becomes a book wit
 Settings, Mods has what Readest doesn't: all of it is off until you turn it on, and it stays on the device (`mods.json` beside the library).
 
 - Interface Size: menus, dialogs, the sidebar and the library from 70 to 160 %. The text of books keeps its size.
-- Features: turn off what you don't use, from Read Aloud to Statistics; its buttons, menu lines, shortcuts and settings go away, and without page thumbnails none are drawn. The sidebar can stay away from books that have no contents.
+- Features: turn off what you don't use, from Read Aloud to Statistics; its buttons, menu lines, shortcuts and settings go away, and without page thumbnails none are drawn. The sidebar can stay away from books that have no contents. “Invert Image In Dark Mode” can be put beside “Apply Theme Colors”, in the open book's menu.
 - Contents: the list in the sidebar as Chrome's or Firefox's beside a PDF, by their own stylesheets, with lines for each level and between entries, and its text from 70 to 160 %.
-- Clean Read Aloud: page numbers, the headers and footers that come again on each page, the numbers of notes and the footnotes aren't read, and a sentence that goes over to the next page is read whole. A PDF doesn't say what is what: it is told by where a line stands, how large it is, and what the four pages before and after have in the same place. In EPUBs it goes by what the book says of its parts, and finds the page numbers and headers that were left between paragraphs.
+- Clean Read Aloud: page numbers, the headers and footers that come again on each page, the small numbers of notes, those in brackets like [12] and the footnotes aren't read, each as you choose, and a sentence that goes over to the next page is read whole. A PDF doesn't say what is what: it is told by where a line stands, how large it is, and what the four pages before and after have in the same place. In EPUBs it goes by what the book says of its parts, and finds the page numbers and headers that were left between paragraphs.
 - Material You: Android's colors, shapes, switches, sliders and lists, in the color of the wallpaper, of the open book's cover, or of the theme. The colors are made as Material's own library makes them. It and glass take turns.
 - Liquid Glass: menus, dialogs, bars and buttons are glass that bends, blurs and lights what is behind it, and bars float over the page and the books, with a switch for each, and how tinted and how blurred it is. The optics are Morphe's for YouTube (GPL-3.0, `licenses/MORPHE-NOTICE.txt`). On Windows it only lets through what is behind it.
-- Animations Redux: menus grow out of what was pressed, dialogs, panels, tabs and switches move on springs that can be turned back halfway; books fly to their places when the shelf is sorted, narrowed down or resized, and a cover grows into its book, which goes back into it. Nothing waits for it, and nothing moves if the system is set to reduce motion, or on E-Ink.
+- Animations Redux: menus grow out of what was pressed, dialogs, panels, tabs and switches move on springs that can be turned back halfway; books fly to their places when the shelf is sorted, narrowed down or resized, and a cover grows into its book, which goes back into it. A page fades over into “Apply Theme Colors” and “Invert Image In Dark Mode”, and glides to its new size beside the sidebar when that is pinned. Nothing waits for it, and nothing moves if the system is set to reduce motion, or on E-Ink.
 
 ## Compatibility with Readest
 
@@ -109,8 +109,10 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 What keeps frames short, on a phone most of all. `READEST_NATIVE_FRAMES=1` with the profiler lists each one:
 
 - Only what changes is drawn. What stays under something that moves is kept as a picture: `ui::kept` for the screens between which a book opens, and the renderer by itself for what is behind glass, told by the bytes it is drawn from.
+- What only goes its way isn't drawn anew for that: `Window::with_moving` asks where it is for each frame, and moves its picture. A frame that anything else asks for is drawn as a whole, so nothing behind it should change meanwhile: colors that fade are at their end at once, and a shade over the window goes over the glass's picture of what is behind it.
 - What is on glass goes into the same pass as the glass. On a phone each pass takes the whole screen from memory and back.
 - What is large is made before a lock is taken, not under it: who draws needs the atlas for each letter.
+- A phone takes a moment to change its screen's rate, which is as long as a menu takes to go: it stays at the highest while there is more to be seen than a page.
 - What is ready in the middle of an animation waits until that is over, if it takes longer than a frame.
 
 AGPL-3.0, as Readest. The fonts are under the Open Font License and, Roboto Slab, the Apache License (`core/fonts/OFL.txt`), the background pictures are Readest's, the Chinese dictionaries (`core/data/chinese.gz`) OpenCC's under the Apache License 2.0, the icons under the licenses in `desktop/assets/icons/README.md`, the glass is from Morphe under the GPL-3.0 with the terms in `licenses/MORPHE-NOTICE.txt`.

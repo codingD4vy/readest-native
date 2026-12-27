@@ -54,6 +54,8 @@ struct Kept {
     last: HashMap<PathBuf, Sized>,
     /// Since when a size has been wanted, and until when.
     wanted: HashMap<Sized, (Instant, Instant)>,
+    /// When it is looked for whether those stay.
+    looks: Option<Instant>,
 }
 
 impl Kept {
@@ -62,7 +64,7 @@ impl Kept {
         if self.all.contains_key(of) {
             return true;
         }
-        self.wanted.retain(|_, w| frame.duration_since(w.1) < SETTLED);
+        self.wanted.retain(|_, w| frame.duration_since(w.1) < SETTLED * 3);
         let wanted = self.wanted.entry(of.clone()).or_insert((frame, frame));
         wanted.1 = frame;
         let stays = frame.duration_since(wanted.0) >= SETTLED;
@@ -78,7 +80,14 @@ fn meanwhile(of: &Sized, frame: Instant, window: &mut Window, cx: &mut App) -> O
     let last = KEPT.with_borrow(|kept| kept.last.get(&of.path).filter(|l| *l != of).cloned())?;
     let picture = cx.fetch_asset::<Cover>(&last)??;
     KEPT.with_borrow_mut(|kept| kept.all.insert(last, (frame, true)));
-    window.request_animation_frame();
+    // Nothing changes until it is known whether the size stays, so that no frames are drawn for it.
+    if KEPT.with_borrow_mut(|kept| kept.looks.is_none_or(|at| at <= frame).then(|| kept.looks = Some(frame + SETTLED)).is_some()) {
+        let view = window.current_view();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(SETTLED).await;
+            cx.update(|cx| cx.notify(view));
+        }).detach();
+    }
     Some(picture)
 }
 

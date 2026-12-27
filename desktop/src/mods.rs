@@ -29,6 +29,8 @@ pub struct Mods {
     pub hidden: u32,
     /// The sidebar isn't there with a book that has no contents, also if it is pinned.
     pub no_empty_sidebar: bool,
+    /// Invert Image In Dark Mode is an option of the open book's menu, and none of the settings.
+    pub invert_in_menu: bool,
     pub contents: Contents,
     /// Lines down from each chapter to what is under it, and between one entry and the next.
     pub contents_guides: bool,
@@ -38,7 +40,9 @@ pub struct Mods {
     /// Read Aloud leaves out what isn't the text, and which of it.
     pub clean_aloud: bool,
     pub aloud_furniture: bool,
+    /// The small numbers that lead to notes, and [12].
     pub aloud_marks: bool,
+    pub aloud_brackets: bool,
     pub aloud_notes: bool,
 }
 
@@ -146,7 +150,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, material: false, material_from: Source::System, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_notes: true }
+        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, material: false, material_from: Source::System, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true }
     }
 }
 
@@ -299,7 +303,8 @@ impl Readest {
         let mut aloud = vec![self.mod_switch("Clean Read Aloud", "Reads only the text of the book, and sentences whole from page to page. It counts from the next time you start it", m.clean_aloud, cx, |m, on| m.clean_aloud = on)];
         if m.clean_aloud {
             aloud.push(self.mod_switch("Skip Page Numbers and Headers", "And the names of the author and the chapter over each page", m.aloud_furniture, cx, |m, on| m.aloud_furniture = on));
-            aloud.push(self.mod_switch("Skip Note Numbers", "The small numbers in the text, and [12]", m.aloud_marks, cx, |m, on| m.aloud_marks = on));
+            aloud.push(self.mod_switch("Skip Small Note Numbers", "The raised ones that lead to notes", m.aloud_marks, cx, |m, on| m.aloud_marks = on));
+            aloud.push(self.mod_switch("Skip Numbers in Brackets", "[12], where it is as large as the text", m.aloud_brackets, cx, |m, on| m.aloud_brackets = on));
             aloud.push(self.mod_switch("Skip Footnotes", "", m.aloud_notes, cx, |m, on| m.aloud_notes = on));
         }
         let style = CONTENTS.iter().find(|s| s.0 == m.contents).map_or("", |s| s.1);
@@ -315,6 +320,7 @@ impl Readest {
         let tidy = [
             self.leads("Features", if off == 0 { "All shown".to_owned() } else { format!("{off} hidden") }, cx, Sub::Features),
             self.mod_switch("Hide Empty Sidebar", "For books without contents", m.no_empty_sidebar, cx, |m, on| m.no_empty_sidebar = on),
+            self.mod_switch("Invert Image in View Options", "Moves “Invert Image In Dark Mode” from Settings to the open book's menu, beside “Apply Theme Colors”", m.invert_in_menu, cx, |m, on| m.invert_in_menu = on),
         ];
         div()
             .child(ui::heading("Interface", t).mt_0())
@@ -340,7 +346,7 @@ impl Readest {
 /// What isn't read aloud.
 pub fn skips() -> Skips {
     let m = mods();
-    if m.clean_aloud { Skips { furniture: m.aloud_furniture, marks: m.aloud_marks, notes: m.aloud_notes } } else { Skips::default() }
+    if m.clean_aloud { Skips { furniture: m.aloud_furniture, marks: m.aloud_marks, brackets: Some(m.aloud_brackets), notes: m.aloud_notes } } else { Skips::default() }
 }
 
 /// Whether things are to move as they do in here, and how fast.

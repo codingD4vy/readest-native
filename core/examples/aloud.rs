@@ -13,7 +13,7 @@ fn main() {
     let short = |s: &str| s.trim().chars().take(70).collect::<String>().replace('\n', " / ");
     for page in from..to {
         let near = &sheets[(page - from).saturating_sub(AROUND + 1)..(page - from + AROUND + 2).min(sheets.len())];
-        let all = cuts(page, near, Skips { furniture: true, marks: true, notes: true });
+        let all = cuts(page, near, Skips { furniture: true, marks: true, brackets: Some(true), notes: true });
         println!("{}: {}", page + 1, all.out.iter().map(|r| format!("<{}>", short(&texts[page - from].content[r.clone()]))).collect::<Vec<_>>().join(" "));
         if args.iter().any(|a| a == "all") {
             lines_of_page(page, &texts[page - from], None, &all).iter().for_each(|l| println!("    {}", short(&l.spoken())));

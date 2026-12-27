@@ -3,7 +3,7 @@
 //! large it is, and by what the pages around it have in the same place.
 
 use super::text::{Piece, Text};
-use crate::speech::skips::{Skips, is_cut, is_mark, letters, marks_after, marks_in, numbers};
+use crate::speech::skips::{Skips, is_cut, is_mark, letters, marks_after, numbers};
 use std::ops::Range;
 
 /// How many pages before and after one tell what it has in common with them: two or more on the same side of the book.
@@ -193,18 +193,18 @@ impl<'a> Sheet<'a> {
         !mark.is_empty() && is_mark(mark) && text[end..].chars().any(char::is_alphabetic)
     }
 
-    /// The marks of notes in its text: small, and above the line.
-    fn marks(&self, out: &mut Vec<Range<usize>>) {
+    /// The marks of notes in its text: small, and above the line; or in brackets.
+    fn marks(&self, skips: Skips, out: &mut Vec<Range<usize>>) {
         for l in &self.lines {
             let pieces = self.text.pieces.iter().filter(|p| p.text.start >= l.text.start && p.text.end <= l.text.end);
-            for p in pieces.filter(|p| !l.turned && p.size < 0.85 * f64::from(l.em) && is_mark(&self.text.content[p.text.clone()])) {
+            for p in pieces.filter(|p| skips.marks && !l.turned && p.size < 0.85 * f64::from(l.em) && is_mark(&self.text.content[p.text.clone()])) {
                 let up = l.base - p.place.as_coeffs()[5] as f32;
                 let before = &self.text.content[l.text.start..p.text.start];
                 if up > 0.12 * l.em && (before.trim().is_empty() || marks_after(before)) {
                     out.push(p.text.clone());
                 }
             }
-            out.extend(marks_in(&self.text.content[l.text.clone()]).map(|r| l.text.start + r.start..l.text.start + r.end));
+            out.extend(skips.marks_in(&self.text.content[l.text.clone()]).map(|r| l.text.start + r.start..l.text.start + r.end));
         }
     }
 }
@@ -234,9 +234,7 @@ pub fn cuts(page: usize, sheets: &[Sheet], skips: Skips) -> Cuts {
         gone.extend(here.notes(&furniture, &usual_here, before));
     }
     cuts.out.extend(gone.iter().map(|&i| here.lines[i].text.clone()));
-    if skips.marks {
-        here.marks(&mut cuts.out);
-    }
+    here.marks(skips, &mut cuts.out);
     cuts.out.sort_by_key(|r| r.start);
 
     let kept: Vec<&Printed> = (0..here.lines.len()).filter(|i| !gone.contains(i)).map(|i| &here.lines[i]).collect();

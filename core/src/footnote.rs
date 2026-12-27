@@ -27,7 +27,7 @@ const INLINE: [&str; 10] = ["a", "span", "sup", "sub", "em", "strong", "i", "b",
 
 impl Dom<'_> {
     /// Whether it stands above the line. Of a chapter that is laid out.
-    fn raised(self, n: NodeId) -> bool {
+    pub fn raised(self, n: NodeId) -> bool {
         self.tag(n) == "sup" || {
             let align = self.0.resolved_style_value(n, "vertical-align");
             ["super", "top", "text-top"].contains(&&*align) || align.trim_end_matches("px").parse::<f32>().is_ok_and(|v| v > 0.0)

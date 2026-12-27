@@ -1151,7 +1151,7 @@ fn only_the_text_is_read_aloud() {
         asked.retain(|a| seen.insert(a.clone()));
         asked
     };
-    let all = Skips { furniture: true, marks: true, notes: true };
+    let all = Skips { furniture: true, marks: true, brackets: Some(true), notes: true };
 
     // Five pages: the author over the left ones, the chapter over the right ones, which is there only once more; a number
     // at the foot; a note with its mark; and a sentence over the end of each.
@@ -1182,6 +1182,10 @@ fn only_the_text_is_read_aloud() {
     let path = made(&[said, left], "");
     assert_eq!(heard(&path, all), ["It was late.", "He said so.", "It was a night on which he went out.", "He sat and thought.", "Then he left."]);
     assert!(heard(&path, Skips::default()).join("|").contains("THE NIGHT"));
+    // What is in brackets may be meant to be said, also if it leads somewhere; the small numbers aren't.
+    let path = made(&["<p>See <a href='#n'>[1]</a> and [2] too.<sup><a href='#n'>[3]</a></sup><sup>4</sup></p><p id='n'>Notes.</p>"], "");
+    assert_eq!(heard(&path, Skips { brackets: Some(false), ..all })[0], "See [1] and [2] too.");
+    assert_eq!(heard(&path, all)[0], "See and too.");
 }
 
 /// A picture of one color, as a PNG in a chapter.

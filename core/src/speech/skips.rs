@@ -12,6 +12,9 @@ pub struct Skips {
     pub furniture: bool,
     /// The small numbers that lead to notes.
     pub marks: bool,
+    /// Those in brackets that are as large as the text, [12], which may be meant to be said. As Readest does it where
+    /// this doesn't say: it reads them unless they are links.
+    pub brackets: Option<bool>,
     pub notes: bool,
 }
 
@@ -73,8 +76,15 @@ pub fn marks_after(before: &str) -> bool {
     if digits { word.len() == 4 && word.starts_with(['1', '2']) } else { word.chars().count() > 2 && !["sin", "cos", "tan", "log", "exp"].contains(&word) }
 }
 
+impl Skips {
+    /// The marks in a text that aren't said.
+    pub fn marks_in(self, text: &str) -> impl Iterator<Item = Range<usize>> {
+        marks_in(text).filter(move |m| if text[m.clone()].contains('[') { self.brackets == Some(true) } else { self.marks })
+    }
+}
+
 /// The marks of notes in a text that are written as such: said.¹² and said [12].
-pub fn marks_in(text: &str) -> impl Iterator<Item = Range<usize>> {
+fn marks_in(text: &str) -> impl Iterator<Item = Range<usize>> {
     static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[¹²³⁰⁴-⁹]+(?:[⁻,–-][¹²³⁰⁴-⁹]+)*|\s?\[[1-9]\d{0,2}(?:\s?[,;–-]\s?\d{1,3})*\]").unwrap());
     MARK.find_iter(text).filter(|m| {
         let before = &text[..m.start()];
@@ -138,6 +148,9 @@ mod tests {
         assert!(!numbers("He left.").1 && numbers("He left.").0.is_empty());
         let marks = |t: &str| { let mut out = t.to_owned(); marks_in(t).collect::<Vec<_>>().into_iter().rev().for_each(|r| out.replace_range(r, "")); out };
         assert_eq!(marks("He said so.¹² In 1995³ it was 5 km² of 10⁶, as (x + y)² shows (in part)⁴ [3, 4]. See a[1] and b [12]."), "He said so. In 1995 it was 5 km² of 10⁶, as (x + y)² shows (in part). See a[1] and b.");
+        // The small ones without those in brackets, and the other way around.
+        let said = |marks, brackets| Skips { marks, brackets: Some(brackets), ..Skips::default() }.marks_in("so.¹² and [3].").count();
+        assert_eq!([said(true, true), said(true, false), said(false, true), said(false, false)], [2, 1, 1, 0]);
         assert!(is_mark("12") && is_mark("*") && is_mark("[3]") && is_mark("1,2") && !is_mark("th") && !is_mark("1995"));
         assert!(is_cut("the man went") && is_cut("well-") && !is_cut("He went.”") && !is_cut("Really?"));
     }

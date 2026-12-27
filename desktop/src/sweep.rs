@@ -79,6 +79,7 @@ pub async fn step(app: &WeakEntity<Readest>, line: &str, cx: &mut AsyncWindowCon
         return Ok(());
     }
     let (mut frames, began) = (profiler::FrameTimingCollector::new(), Instant::now());
+    readest_core::timeline::begin(began);
     let mut act = Duration::ZERO;
     match events(line) {
         Some(all) => for (i, some) in all.into_iter().enumerate() {
@@ -122,17 +123,19 @@ pub async fn step(app: &WeakEntity<Readest>, line: &str, cx: &mut AsyncWindowCon
     let worst = [act, draw.map_or(Duration::ZERO, |d| d.draw_duration()), task.map_or(Duration::ZERO, |t| t.poll_duration())].into_iter().max().map_or(0., ms);
     let when = |p: Option<&profiler::PresentTiming>| p.map_or(0., |p| ms(p.present_end - began));
     say(&format!(
-        "{} {line:<34} event {:5.1} | first {:6.1} last {:7.1} | {:3} frames, longest {:5.1} = {:.1} render {:.1} layout {:.1} paint, sent in {:4.1} | task {:5.1} {} | in all {:6.1}",
-        if worst > budget { "!!" } else { "  " }, ms(act), when(shown.first()), when(shown.last()), drawn.len(),
+        "{} {line:<34} event {:5.1} | first {:6.1} last {:7.1} | {:3} frames, {:3} drawn, longest {:5.1} = {:.1} render {:.1} layout {:.1} paint, sent in {:4.1} | task {:5.1} {} | in all {:6.1}",
+        if worst > budget { "!!" } else { "  " }, ms(act), when(shown.first()), when(shown.last()), shown.len(), drawn.len(),
         draw.map_or(0., |d| ms(d.draw_duration())), draw.map_or(0., |d| ms(d.phases.request_layout)), draw.map_or(0., |d| ms(d.phases.prepaint)), draw.map_or(0., |d| ms(d.phases.paint)), ms(present),
         task.map_or(0., |t| ms(t.poll_duration())), task.map_or(String::new(), |t| format!("{}:{}", t.location.file().rsplit('/').next().unwrap_or_default(), t.location.line())),
         ms(drawn.iter().map(|d| d.draw_duration()).sum::<Duration>() + tasks.iter().map(|t| t.poll_duration()).sum()),
     ));
     // Each of them: when it was begun and shown, and what it took.
     if std::env::var_os("READEST_NATIVE_FRAMES").is_some() {
-        for d in &drawn {
-            let sent = shown.iter().find(|p| p.present_end >= d.draw_end);
-            say(&format!("      {:7.1} to {:7.1}: {:5.1} render {:5.1} layout {:5.1} paint, sent in {:5.1}", ms(d.draw_start - began), when(sent), ms(d.phases.request_layout), ms(d.phases.prepaint), ms(d.phases.paint), sent.map_or(0., |p| ms(p.present_duration()))));
+        let mut all = drawn.iter().peekable();
+        for p in &shown {
+            let d = std::iter::from_fn(|| all.next_if(|d| d.draw_end <= p.present_end)).last();
+            let drawn = d.map_or("only moved".to_owned(), |d| format!("{:5.1} render {:5.1} layout {:5.1} paint", ms(d.phases.request_layout), ms(d.phases.prepaint), ms(d.phases.paint)));
+            say(&format!("      {:7.1} to {:7.1}: {drawn}, sent in {:5.1}", ms(d.map_or(p.present_start, |d| d.draw_start) - began), ms(p.present_end - began), ms(p.present_duration())));
         }
         for t in tasks.iter().filter(|t| ms(t.poll_duration()) > 0.5) {
             say(&format!("      {:7.1} task {:5.1} {}:{}", ms(t.start - began), ms(t.poll_duration()), t.location.file(), t.location.line()));

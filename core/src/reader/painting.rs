@@ -72,31 +72,31 @@ impl<P: Clone + Send + 'static> Painting<P> {
                     Job::Paint { key, made, screen, what } => {
                         let (image, paper) = match what {
                             What::Tile(drawn) => {
-                                let image = drawn.paint();
+                                let image = crate::timed!(drawn.paint(), "paints {key:?}");
                                 let paper = image.opaque.then(|| [image.pixels[0], image.pixels[1], image.pixels[2]]);
                                 (image, paper)
                             }
                             What::Page { scale, part, look, comic } => {
-                                let mut image = painter.as_mut().expect("a PDF").paint(key.0, scale, Some(part), &look);
+                                let mut image = crate::timed!(painter.as_mut().expect("a PDF").paint(key.0, scale, Some(part), &look), "paints page {key:?}, {} x {}", part.width, part.height);
                                 let paper = paper(&look);
                                 if !comic {
-                                    take_out_paper(&mut image, paper);
+                                    crate::timed!(take_out_paper(&mut image, paper), "takes out paper of {key:?}");
                                 }
                                 (image, Some(paper))
                             }
                         };
-                        let covered = Arc::new(Covered::of(&image, image.width as f32 / screen));
-                        Done::Picture(key, made, (picture(image), covered, paper))
+                        let covered = crate::timed!(Arc::new(Covered::of(&image, image.width as f32 / screen)), "finds what is covered on {key:?}");
+                        Done::Picture(key, made, (crate::timed!(picture(image), "makes a picture of {key:?}"), covered, paper))
                     }
                     Job::LayOut { book, chapter, made, style, fonts } => {
                         let lay_out = || Section::load(&book, chapter, &style, &fonts).map(Box::new);
                         // One that is too much for it is met again when the reader gets there, if ever.
-                        let section = std::panic::catch_unwind(std::panic::AssertUnwindSafe(lay_out));
+                        let section = crate::timed!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(lay_out)), "lays out chapter {chapter}");
                         Done::Chapter(chapter, made, section.ok().and_then(|s| s.ok()))
                     }
                     Job::Thumb(page, file) => {
                         let make = || super::thumbs::make(painter.as_mut().expect("a PDF"), pdf.expect("a PDF"), page, &file);
-                        let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make));
+                        let image = crate::timed!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)), "makes a small picture of {page}");
                         Done::Thumb(page, picture(image.unwrap_or(Image { width: 1, height: 1, opaque: true, pixels: vec![255; 4] })))
                     }
                     Job::Contents(book) => Done::Contents(book.parts_of_contents()),

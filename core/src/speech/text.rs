@@ -263,9 +263,14 @@ impl Walk<'_> {
         dom.is(n, &["canvas", "head", "script", "style", "rt", "rp"])
             || dom.has(n, "class", &["epubtype-footnote", "duokan-footnote-content", "duokan-footnote-item"])
             || dom.is(n, &["aside"]) && dom.has(n, "epub:type", &["footnote", "endnote", "note", "rearnote"])
-            || dom.is(n, &["a"]) && MARK[0].is_match(&dom.text(n))
+            || dom.is(n, &["a"]) && MARK[0].is_match(&dom.text(n)) && !(self.skips.brackets == Some(false) && self.in_brackets(n))
             || dom.is(n, &["sup"]) && MARK[1].is_match(&dom.text(n))
             || self.skips != Skips::default() && self.skips_more(n)
+    }
+
+    /// Whether it is a mark like [12] that is no smaller than the text.
+    fn in_brackets(&self, n: NodeId) -> bool {
+        self.dom.text(n).trim_start().starts_with('[') && !self.dom.raised(n)
     }
 
     /// And what the reader wants to have skipped, which Readest reads.
@@ -275,7 +280,7 @@ impl Walk<'_> {
         static PAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:page|pg)[-_]?(?:n(?:um(?:ber)?|o)?|break)s?$|^folio$|^running-?head(?:er)?$").unwrap());
         static NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:foot|end|rear)-?_?notes?(?:[-_]?(?:text|body|content|list|block|item|section|para))?\d*$").unwrap());
         skips.furniture && (dom.declared(n, &["pagebreak"]) || named(&PAGE) && dom.text(n).chars().count() < 60)
-            || skips.marks && !dom.is(n, BLOCKS) && dom.text(n).chars().count() < 12 && (dom.declared(n, &["noteref"]) || dom.is_marker(n))
+            || (if self.in_brackets(n) { skips.brackets == Some(true) } else { skips.marks }) && !dom.is(n, BLOCKS) && dom.text(n).chars().count() < 12 && (dom.declared(n, &["noteref"]) || dom.is_marker(n))
             || skips.notes && (dom.declared(n, &["footnote", "footnotes", "endnote", "endnotes", "rearnote", "rearnotes"]) || dom.is(n, BLOCKS) && named(&NOTE))
     }
 
@@ -288,7 +293,7 @@ impl Walk<'_> {
                     self.lang = lang.to_owned();
                 }
                 let mut from = 0;
-                for mark in self.skips.marks.then(|| skips::marks_in(&t.content)).into_iter().flatten().chain([t.content.len()..0]) {
+                for mark in self.skips.marks_in(&t.content).chain([t.content.len()..0]) {
                     if mark.start > from {
                         self.now.add(&t.content[from..mark.start], At::Epub(Place { node: n, offset: from }));
                     }

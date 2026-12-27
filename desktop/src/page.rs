@@ -4,13 +4,13 @@ use crate::{
     glass::{Glassy, Kind},
     Readest,
     field::{Field, Typed},
-    motion::{Fade, Moment, part},
+    motion::{self, Fade, Moment, Spring, part},
     reader::Shot,
     theme::{self, COLORS, Theme},
     ui::{self, Raised, icon},
 };
 use gpui::{
-    AnyElement, Bounds, Context, Corners, Div, Focusable, FontWeight, Hsla, ImageId, PathBuilder, Pixels, Point, RenderImage, Window, canvas,
+    AnyElement, Bounds, Context, Corners, Div, Focusable, FontWeight, Hsla, ImageId, Motion, PathBuilder, Pixels, Point, RenderImage, Window, canvas,
     div, fill, point, prelude::*, px, size,
 };
 use readest_core::{
@@ -393,6 +393,32 @@ pub fn flat(app: &Readest, page: &Shot, scale: f32, by: f32, sheet: &mut Sheet) 
     }
 }
 
+/// A page that goes over into one with another look.
+pub struct Restyled {
+    from: Arc<Shot>,
+    way: Spring,
+    /// It is the same page in another size.
+    sized: bool,
+}
+
+impl Restyled {
+    pub fn new(from: Arc<Shot>, to: &Shot, fixed: bool) -> Self {
+        let sized = fixed && from.size != to.size && from.number == to.number && from.tiles.len() == to.tiles.len() && to.strip.is_none();
+        let mut way = Spring::at(0.);
+        way.aim(1., if sized { motion::SIDE } else { motion::MENU }, 1.);
+        Self { from, way, sized }
+    }
+}
+
+/// Where the pages of a PDF are on the screen, all together.
+fn all_of(shot: &Shot) -> Rect {
+    let all = shot.tiles.iter().map(|t| t.of.unwrap_or(t.rect));
+    all.reduce(|a, b| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        Rect { x, y, width: (a.x + a.width).max(b.x + b.width) - x, height: (a.y + a.height).max(b.y + b.height) - y }
+    }).unwrap_or_default()
+}
+
 impl Readest {
     /// Measured in Readest: a PDF has the accent color of forms, a dark page the theme's; else it is
     /// the browser's own, which goes grey once the popup has the keyboard.
@@ -439,6 +465,32 @@ impl Readest {
             t,
             negatives: r.negatives.clone(),
         }
+    }
+
+    /// The page, on its way from what it was if that had another look.
+    pub fn render_restyled(&mut self, page: Option<Arc<Shot>>) -> AnyElement {
+        let r = self.reader.as_mut().expect("an open book");
+        r.restyled.take_if(|l| !l.way.now().2 || motion::redux().is_none());
+        let now = self.render_page(page.clone(), false);
+        let (Some(l), Some(page)) = (self.reader.as_ref().and_then(|r| r.restyled.as_ref()), page) else { return now.into_any_element() };
+        let way = l.way;
+        if !l.sized {
+            let layer = |page: AnyElement| div().absolute().inset_0().child(page);
+            let comes = move || {
+                let (there, _, moves) = way.now();
+                (Motion { opacity: there, ..Default::default() }, moves)
+            };
+            let was = self.render_page(Some(l.from.clone()), true).into_any_element();
+            return div().relative().size_full().child(layer(was)).child(ui::on_its_way(layer(now.into_any_element()), move |_| Rc::new(comes))).into_any_element();
+        }
+        // It is as large as it was, and where it was, and goes from there.
+        let (from, to) = (all_of(&l.from), all_of(&page));
+        ui::on_its_way(now, move |at| Rc::new(move || {
+            let (there, _, moves) = way.now();
+            let middle = |r: &Rect| point(px(r.x + r.width / 2.), px(r.y + r.height / 2.));
+            let small = from.width / to.width.max(1.);
+            (Motion { scale: small + (1. - small) * there, around: at.origin + middle(&to), by: (middle(&from) - middle(&to)) * (1. - there), opacity: 1. }, moves)
+        })).into_any_element()
     }
 
     /// The page; one that `moves` isn't where the pointer takes it to be.

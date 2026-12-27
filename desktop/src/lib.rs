@@ -282,6 +282,7 @@ impl Readest {
         let settings = lock(&library).settings().clone();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        window.set_clock(motion::tick);
         // However the window is closed.
         cx.on_release(|this, _| {
             this.stop_playing();
@@ -966,7 +967,10 @@ impl Readest {
             trade(self);
             old
         });
-        window.request_animation_frame();
+        // What grows asks for its frames itself.
+        if pass.grows.is_none() {
+            window.request_animation_frame();
+        }
         let old = ui::kept("screen", old);
         let place = |screen| div().absolute().inset_0().child(screen);
         if let Some(grows) = &pass.grows {
@@ -1034,7 +1038,7 @@ impl Readest {
 
 impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        motion::tick(window.frame_time());
+        motion::draw(window.frame_time());
         device::lively(false, cx);
         self.seek_colors(cx);
         if std::mem::take(&mut self.changed) && cx.windows().len() > 1 {

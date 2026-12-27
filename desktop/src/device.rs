@@ -205,10 +205,14 @@ pub fn want(what: &'static str, value: impl Into<String>) {
 thread_local! {
     /// When the last frame was drawn, when things last moved, and whether the screen is to be fast for that.
     static MOVES: Cell<(Option<Instant>, Option<Instant>, bool)> = const { Cell::new((None, None, false)) };
+    /// Only a book's page is to be seen, which is read for minutes and doesn't move.
+    static READS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The screen has to be as fast as it can while things move, and a while after: a finger comes, or one
 /// frame follows another. Else its rate is the system's to choose, which saves the battery while one reads.
+/// It takes a phone a moment to go from one to the other, and what a tap has move would begin slowly: where
+/// more than a page is to be seen, on the shelf or in a menu, the screen stays fast for as long as one looks at that.
 pub fn lively(touched: bool, cx: &mut App) {
     if !phone() {
         return;
@@ -224,7 +228,7 @@ pub fn lively(touched: bool, cx: &mut App) {
     cx.spawn(async move |cx| loop {
         cx.background_executor().timer(Duration::from_secs(1)).await;
         let (frame, moved, _) = MOVES.get();
-        if moved.is_none_or(|m| m.elapsed() > Duration::from_secs(3)) {
+        if moved.is_none_or(|m| m.elapsed() > Duration::from_secs(if READS.get() { 3 } else { 60 })) {
             MOVES.set((frame, moved, false));
             break want("fast", "0");
         }
@@ -362,6 +366,7 @@ impl Readest {
         want("turn", if self.reader.is_some() { &s.screen_orientation } else { "auto" });
         // The keys are the volume's while the voice is heard, and while there is more than the page.
         let plain = self.dialog.is_none() && self.menu.is_none() && self.reader.as_ref().is_some_and(|r| !r.bars && r.listening.heard.as_ref().is_none_or(|h| !h.playing));
+        READS.set(plain && self.pass.is_none() && !s.is_side_bar_visible && self.reader.as_ref().is_some_and(|r| !r.notebook.open));
         want("volume", digit(plain && s.volume_keys_to_flip).to_string());
         let own = (!s.auto_screen_brightness && s.screen_brightness >= 0.).then_some(s.screen_brightness / 100.);
         let light = self.reader.as_ref().and_then(|r| r.light.now.or(own));

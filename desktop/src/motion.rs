@@ -26,6 +26,8 @@ pub fn curve((x1, y1, x2, y2): Bezier, part: f32) -> f32 {
 thread_local! {
     /// The time by which things move, and when it was last told.
     static CLOCK: Cell<Option<(Instant, Instant)>> = const { Cell::new(None) };
+    /// How often all was drawn. Between two of those things may move, and nobody is asked to draw them.
+    static DRAWS: Cell<u32> = const { Cell::new(0) };
 }
 
 /// A new frame is drawn. One that was long in coming counts for no more than two: what begins with it
@@ -33,6 +35,16 @@ thread_local! {
 pub fn tick(now: Instant) {
     let (clock, last) = CLOCK.get().unwrap_or((now, now));
     CLOCK.set(Some((clock + now.saturating_duration_since(last).min(Duration::from_millis(34)), now)));
+}
+
+/// All is drawn anew, for this time.
+pub fn draw(now: Instant) {
+    tick(now);
+    DRAWS.set(DRAWS.get().wrapping_add(1));
+}
+
+pub fn draws() -> u32 {
+    DRAWS.get()
 }
 
 /// A moment of that clock.

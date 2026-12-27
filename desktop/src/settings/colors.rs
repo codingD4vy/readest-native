@@ -142,7 +142,7 @@ impl Readest {
             .child(div().mt_2().px_4().child(row("Theme Mode", track(&t).children(modes))))
             .child(heading("Theme Color", &t))
             .child(div().grid().grid_cols(3).gap_4().children(colors).child(new))
-            .child(div().mt_6().px_4().child(self.toggle_if(t.dark, "Invert Image In Dark Mode", s.invert_img_color_in_dark, cx, |s, on| s.invert_img_color_in_dark = on)))
+            .when(!crate::mods::mods().invert_in_menu, |el| el.child(div().mt_6().px_4().child(self.toggle_if(t.dark, "Invert Image In Dark Mode", s.invert_img_color_in_dark, cx, |s, on| s.invert_img_color_in_dark = on))))
             .child(div().mt_6().px_4().child(self.toggle_if(!pdf, "Transparent Image Background", s.transparent_image_background, cx, |s, on| s.transparent_image_background = on)))
             .child(div().mt_6().px_4().child(self.toggle("Override Book Color", s.override_color, cx, |s, on| s.override_color = on)))
             .child(self.background_part(window.scale_factor(), cx))

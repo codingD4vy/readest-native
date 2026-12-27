@@ -5,7 +5,7 @@ use crate::{
     glass::{Glassy, Kind, glass},
     turn::Turning,
     aloud::Listening,
-    motion::{Fade, NOTCH, Roll, TAILWIND},
+    motion::{self, Fade, NOTCH, Roll, TAILWIND},
     Menu, Readest,
     dialogs::Dialog,
     drags_window,
@@ -98,6 +98,12 @@ pub struct Reader {
     /// The news of the book, and a sign for each page of it.
     told: Rc<RefCell<news::UnboundedReceiver<Tell<Arc<RenderImage>>>>>,
     came: mpsc::Receiver<()>,
+    /// With Animations Redux: the page goes over into the next one, which has other colors or is beside the sidebar; and
+    /// how far it is.
+    goes_over: bool,
+    pub restyled: Option<crate::page::Restyled>,
+    /// The size of the window it was laid out for.
+    room: gpui::Size<Pixels>,
     /// When a page for the window's size was asked for, and whether the last one was there in time.
     resized: Instant,
     prompt: bool,
@@ -233,7 +239,7 @@ impl Reader {
             t => {
                 let page = matches!(t, Tell::Page(_));
                 if let (Tell::Page(p) | Tell::Peek(_, Some(p)), Some(uploads)) = (&t, &uploads) {
-                    p.tiles.iter().for_each(|tile| uploads.send(&tile.image, crate::page::seen(p, tile)));
+                    p.tiles.iter().for_each(|tile| readest_core::timed!(uploads.send(&tile.image, crate::page::seen(p, tile)), "uploads a tile"));
                 }
                 if let Err(unread) = sender.unbounded_send(t) && let (Tell::Page(p) | Tell::Peek(_, Some(p)), Some(uploads)) = (unread.into_inner(), &uploads) {
                     p.tiles.iter().for_each(|tile| uploads.take_back(&tile.image));
@@ -271,7 +277,7 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
+            book, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
             bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
@@ -546,6 +552,9 @@ impl Readest {
                     r.pinch = None;
                 }
                 let first = r.page.is_none();
+                if std::mem::take(&mut r.goes_over) && let Some(from) = r.page.clone() {
+                    r.restyled = Some(crate::page::Restyled::new(from, &page, r.fixed));
+                }
                 // One that a finger turned is on its way.
                 if turns && page.turned != 0 && r.turning.is_none() && let Some(from) = r.page.clone() {
                     r.turning = Some(Turning::new(from, page.turned > 0));
@@ -1091,9 +1100,13 @@ impl Readest {
         let (style, shows) = (self.page_style(window), self.shows());
         let t = self.theme;
         self.speed_entry(window, cx);
+        let (room, pulled) = (self.room, self.pull.is_some());
         let r = self.reader.as_mut().expect("an open book");
+        let same_window = std::mem::replace(&mut r.room, room) == room;
         if style != r.style {
             let resized = (style.width, style.height) != (r.style.width, r.style.height);
+            let colors = |s: &PageStyle| (s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark);
+            r.goes_over = motion::redux().is_some() && same_window && !pulled && (resized || colors(&style) != colors(&r.style));
             r.style = style.clone();
             r.ask(Ask::Style(Box::new(style)));
             if resized && r.page.is_some() {
@@ -1138,7 +1151,7 @@ impl Readest {
         let shot = self.reader.as_ref().and_then(|r| r.page.clone());
         let layers = turn.unwrap_or_else(|| {
             let mut layers: Vec<AnyElement> = self.textured(t.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
-            layers.push(self.render_page(shot.clone(), false).into_any_element());
+            layers.push(self.render_restyled(shot.clone()));
             layers.extend(self.render_ruler(window, cx));
             layers.extend(shot.iter().filter(|_| shown < 1.).flat_map(|shot| self.render_around(shot, true)));
             layers.extend(shot.iter().filter(|p| p.bookmarked && !bars && pulled.is_none()).map(|_| crate::page::ribbon().into_any_element()));
@@ -1672,7 +1685,7 @@ impl Readest {
                 cx.notify();
             }))
         };
-        let (cover, themed, strip, split) = (s.keep_cover_spread, s.apply_theme_to_p_d_f, s.scrolled, s.split_wide_pages);
+        let (cover, themed, inverted, strip, split) = (s.keep_cover_spread, s.apply_theme_to_p_d_f, s.invert_img_color_in_dark, s.scrolled, s.split_wide_pages);
         let comic = r.book.format == "CBZ";
         let (across, trim) = (strip && s.scrolled_direction == "horizontal", if comic { s.trim_comic_margins } else { s.trim_p_d_f_margins });
         let two = s.spread_mode != "none" && !strip;
@@ -1781,6 +1794,13 @@ impl Readest {
             })
             .when(r.fixed && !comic, |el| {
                 el.child(self.pick("Apply Theme Colors", ui::check(themed), cx, move |this, _, _| this.set(|s| s.apply_theme_to_p_d_f = !themed)))
+            })
+            .when(crate::mods::mods().invert_in_menu, |el| {
+                let (label, mark) = toggled("Invert Image In Dark Mode", inverted);
+                el.child(match t.dark {
+                    true => self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.invert_img_color_in_dark = !inverted)).into_any_element(),
+                    false => item(label, mark, &t).opacity(0.4).cursor_default().into_any_element(),
+                })
             })
             .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
             .when(!r.fixed, |el| {

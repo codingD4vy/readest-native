@@ -1351,13 +1351,13 @@ impl Element for Moves {
         let Some(id) = id else { return };
         let (how, lasts, of) = (self.how, self.lasts, (window.window_handle().window_id(), id.clone()));
         let life = motion::life(&of, at, lasts);
-        let (there, _, comes) = life.there.get().now();
-        if comes {
-            window.request_animation_frame();
-        }
-        let seen = how.seen(there, false, at, life.out_of);
-        let leaves = std::rc::Rc::new(move || motion::leaves(&of, &life, lasts).map(|there| how.seen(there, true, at, life.out_of)));
-        window.with_leave(id, seen, leaves, |window| self.child.paint(window, cx));
+        let comes = life.clone();
+        let moving = Rc::new(move || {
+            let (there, _, moves) = comes.there.get().now();
+            (how.seen(there, false, at, comes.out_of), moves)
+        });
+        let leaves = Rc::new(move || motion::leaves(&of, &life, lasts).map(|there| how.seen(there, true, at, life.out_of)));
+        window.with_moving(moving, |window| window.with_leave(id, gpui::Motion::default(), leaves, |window| self.child.paint(window, cx)));
     }
 }
 
@@ -1386,13 +1386,25 @@ pub fn makes_room(page: impl IntoElement, wide: f32) -> AnyElement {
 /// Something that is painted this far from where it is.
 pub struct Aside {
     child: AnyElement,
-    by: Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> gpui::Motion>,
+    by: By,
     /// How it is seen going once it isn't there.
     leaves: Option<(ElementId, gpui::Leaves)>,
 }
 
+enum By {
+    /// As far as this says when it is drawn.
+    Once(Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> gpui::Motion>),
+    /// As this says for each frame, also for those that draw nothing anew.
+    Moves(Box<dyn FnOnce(Bounds<Pixels>) -> gpui::Moving>),
+}
+
 pub fn aside(child: impl IntoElement, by: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> gpui::Motion + 'static) -> Aside {
-    Aside { child: child.into_any_element(), by: Box::new(by), leaves: None }
+    Aside { child: child.into_any_element(), by: By::Once(Box::new(by)), leaves: None }
+}
+
+/// The same for what goes its way without being drawn anew.
+pub fn on_its_way(child: impl IntoElement, by: impl FnOnce(Bounds<Pixels>) -> gpui::Moving + 'static) -> Aside {
+    Aside { child: child.into_any_element(), by: By::Moves(Box::new(by)), leaves: None }
 }
 
 impl Aside {
@@ -1423,11 +1435,19 @@ impl Element for Aside {
     }
 
     fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
-        let by = std::mem::replace(&mut self.by, Box::new(|_, _, _| gpui::Motion::default()));
-        let motion = by(at, window, cx);
-        match (self.leaves.take(), id) {
-            (Some((_, leaves)), Some(id)) => window.with_leave(id, motion, leaves, |window| self.child.paint(window, cx)),
-            _ => window.with_motion(motion, |window| self.child.paint(window, cx)),
+        let by = std::mem::replace(&mut self.by, By::Once(Box::new(|_, _, _| gpui::Motion::default())));
+        let (motion, moving) = match by {
+            By::Once(by) => (by(at, window, cx), None),
+            By::Moves(by) => (gpui::Motion::default(), Some(by(at))),
+        };
+        let leaves = self.leaves.take().zip(id);
+        let paint = |window: &mut Window| match leaves {
+            Some(((_, leaves), id)) => window.with_leave(id, motion, leaves, |window| self.child.paint(window, cx)),
+            None => window.with_motion(motion, |window| self.child.paint(window, cx)),
+        };
+        match moving {
+            Some(moving) => window.with_moving(moving, paint),
+            None => paint(window),
         }
     }
 }
