@@ -2,7 +2,7 @@
 //! (Readest's components/handwriting).
 
 use crate::{
-    Pull, Readest,
+    glass::Glassy, Pull, Readest,
     theme::{self, Theme},
     ui::{self, Raised, icon, tip},
 };
@@ -717,5 +717,5 @@ fn pill(label: &'static str, active: bool, on: bool, t: &Theme) -> Stateful<Div>
 
 fn delete(t: &Theme) -> Stateful<Div> {
     let red = if t.eink { t.text } else { t.error() };
-    div().id("delete-ink").role(gpui::Role::Button).aria_label("Delete").tooltip(tip("Delete", t)).size_8().flex().items_center().justify_center().rounded_md().cursor_pointer().map(|el| { let hover = t.base200; if t.eink { el } else { el.hover(move |s| s.bg(hover)) } }).child(icon("RiDeleteBinLine", 16., red))
+    div().id("delete-ink").role(gpui::Role::Button).aria_label("Delete").tooltip(tip("Delete", t)).size_8().flex().items_center().justify_center().rounded_md().capsule().cursor_pointer().map(|el| { let hover = t.base200; if t.eink { el } else { el.hover(move |s| s.bg(hover)) } }).child(icon("RiDeleteBinLine", 16., red))
 }

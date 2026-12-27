@@ -164,7 +164,7 @@ pub struct Reader {
     pub light: crate::device::Light,
     /// An end of what is selected, or of a highlight, is pulled along; maybe over a corner of the page. And whether a finger selected.
     pub stretch: Option<crate::handles::Stretch>,
-    pub pinch: Option<crate::handles::Pinch>,
+    pub pinch: Option<crate::zoom::Pinch>,
     /// How far a finger slid to the right, over what is seen by itself.
     pub slides: f32,
     pub corner: Option<crate::handles::Corner>,
@@ -548,7 +548,7 @@ impl Readest {
             }
             Tell::Page(page) => {
                 crate::times::arrived();
-                if r.pinch.is_some() && r.page.as_ref().is_none_or(|p| p.zoom != page.zoom) {
+                if r.page.as_ref().is_none_or(|p| p.zoom != page.zoom) && r.pinch.as_mut().is_some_and(|p| !p.goes_on(&page)) {
                     r.pinch = None;
                 }
                 let first = r.page.is_none();
@@ -785,9 +785,9 @@ impl Readest {
                 r.way = None;
                 r.ask(if id == "onGoBack" { Ask::Back } else { Ask::Forward });
             }
-            "onZoomIn" => self.larger(1),
-            "onZoomOut" => self.larger(-1),
-            "onResetZoom" => self.larger(0),
+            "onZoomIn" => self.larger(1, cx),
+            "onZoomOut" => self.larger(-1, cx),
+            "onResetZoom" => self.larger(0, cx),
             _ => return false,
         }
         true
@@ -807,22 +807,6 @@ impl Readest {
     }
 
     /// Larger letters, or a larger PDF; smaller; or, at 0, as they were.
-    pub fn larger(&mut self, by: i32) {
-        let Some(r) = &self.reader else { return };
-        if r.fixed {
-            let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
-            let zoom = (if by == 0 { 1. } else { ((zoom + 0.1 * by as f32) * 10.).round() / 10. }).clamp(0.5, 5.);
-            r.ask(Ask::Zoom(zoom, None));
-            // The book is opened as large again.
-            self.set(|s| s.zoom_level = zoom * 100.);
-        } else {
-            self.set(|s| {
-                let to = if by == 0 { 16. } else { s.default_font_size + by as f32 };
-                s.default_font_size = to.clamp(s.minimum_font_size, 120.);
-            });
-        }
-    }
-
     /// Copies a link to what is selected, which opens it in Readest.
     pub fn copy_link(&mut self, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
@@ -1069,6 +1053,11 @@ impl Readest {
         if touch {
             return self.swiped(e, (x, y), at, window, cx);
         }
+        // Any notch is one step of a tenth, and a touchpad's pinch as much as the fingers do.
+        if command && y != 0. && self.zoom_by((y.clamp(-10., 10.) / 100.).exp(), at, y.abs() >= 10., cx) {
+            return;
+        }
+        let Some(r) = &mut self.reader else { return };
         // Sideways it only moves a page that is larger than the window.
         if r.fixed && !whole && !command && r.roams() && x.abs() > y.abs() {
             return r.ask(Ask::Scroll(-x, 0.));
@@ -1089,7 +1078,7 @@ impl Readest {
             let on = *sum < 0.;
             (*sum, *last) = (0., Some(Instant::now()));
             if command {
-                self.larger(if on { -1 } else { 1 });
+                self.larger(if on { -1 } else { 1 }, cx);
             } else {
                 r.ask(Ask::Turn(if on { 1 } else { -1 }));
             }
@@ -1105,8 +1094,8 @@ impl Readest {
         let same_window = std::mem::replace(&mut r.room, room) == room;
         if style != r.style {
             let resized = (style.width, style.height) != (r.style.width, r.style.height);
-            let colors = |s: &PageStyle| (s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark);
-            r.goes_over = motion::redux().is_some() && same_window && !pulled && (resized || colors(&style) != colors(&r.style));
+            let colors = |s: &PageStyle| (s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark, s.settings.scrolled);
+            r.goes_over = motion::redux().is_some() && same_window && !pulled && (resized || colors(&style) != colors(&r.style) || crate::mods::mods().more_animations);
             r.style = style.clone();
             r.ask(Ask::Style(Box::new(style)));
             if resized && r.page.is_some() {
@@ -1205,7 +1194,7 @@ impl Readest {
             .when(!drawing, |el| el.children(self.render_way_back(cx)).children(self.render_results_bar(cx).or_else(|| self.render_notes_steps(cx))))
             .children(self.render_dock(cx))
             .children(self.render_unfolded(cx))
-            .children(self.reader.as_ref().and_then(|r| r.page.clone()).and_then(|p| self.render_bar(&p, cx)))
+            .children(self.reader.as_ref().and_then(|r| r.page.clone()).and_then(|p| self.render_bar(&p, cx)).map(|bar| ui::moves("page bar", ui::How::Fades, crate::motion::MENU, bar)))
             .when(shown > 0., |el| {
                 let over = self.over_page();
                 let sky = div().absolute().top(-under).left(-over.left).right(-over.right).h(under + px(HEADER)).bg(t.base100);
@@ -1674,7 +1663,7 @@ impl Readest {
     fn page_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, s) = (self.theme, &self.settings);
         let r = self.reader.as_ref().expect("an open book");
-        let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
+        let (zoom, hover) = (r.zoom(), t.on_glass(Kind::Menu).base300);
         let round = |name: &'static str, label: &'static str, on: bool| {
             ui::button(name, 20., label, &t).size_9().rounded_full().when(on, |b| b.bg(t.base300.opacity(0.75)))
         };
@@ -1709,7 +1698,7 @@ impl Readest {
             }
             button.on_click(cx.listener(move |this, _, _, cx| {
                 this.set(|s| zoom_mode(s, to));
-                this.larger(0);
+                this.larger(0, cx);
                 cx.notify();
             }))
         };
@@ -1722,9 +1711,10 @@ impl Readest {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(round("MdZoomOut", "Zoom Out", false).on_click(cx.listener(|this, _, _, _| this.larger(-1))))
-                        .child(ui::link(format!("{:.0}%", zoom * 100.), t.text).on_click(cx.listener(|this, _, _, _| this.larger(0))))
-                        .child(round("MdZoomIn", "Zoom In", false).on_click(cx.listener(|this, _, _, _| this.larger(1)))),
+                        .child(round("MdZoomOut", "Zoom Out", false).on_click(cx.listener(|this, _, _, cx| this.larger(-1, cx))))
+                        .child(div().id("zoom").role(gpui::Role::Button).aria_label("Reset Zoom").tooltip(ui::tip("Reset Zoom", &t)).w_1_2().h_8().flex().items_center().justify_center().rounded_md().capsule().cursor_pointer().hover(move |s| s.bg(hover))
+                            .child(format!("{:.0}%", zoom * 100.)).on_click(cx.listener(|this, _, _, cx| this.larger(0, cx))))
+                        .child(round("MdZoomIn", "Zoom In", false).on_click(cx.listener(|this, _, _, cx| this.larger(1, cx)))),
                 )
                 .child({
                     let step = |name: &'static str, label: &'static str, by: f32, can: bool, cx: &mut Context<Self>| {
@@ -1734,7 +1724,7 @@ impl Readest {
                         }))
                     };
                     let last = s.last_contrast.filter(|_| contrast == 100.).map_or("Reset Contrast".into(), |l| format!("Contrast {l:.0}%"));
-                    let now = div().id("contrast").role(gpui::Role::Button).aria_label("Reset Contrast").tooltip(ui::tip(last, &t)).w_1_2().h_8().flex().items_center().justify_center().gap_1().rounded_md().cursor_pointer().hover(move |s| s.bg(t.base300));
+                    let now = div().id("contrast").role(gpui::Role::Button).aria_label("Reset Contrast").tooltip(ui::tip(last, &t)).w_1_2().h_8().flex().items_center().justify_center().gap_1().rounded_md().capsule().cursor_pointer().hover(move |s| s.bg(hover));
                     div()
                         .mt_2()
                         .flex()
@@ -1763,7 +1753,7 @@ impl Readest {
                         .when(!strip, |el| el.child(fit("TbArrowAutofitHeight", "Fit Height", "fit-height", cx))),
                 )
                 .child(if two {
-                    self.pick("Separate Cover Page", ui::check(cover), cx, move |this, _, _| this.set(|s| s.keep_cover_spread = !cover))
+                    self.keeps("Separate Cover Page", ui::check(cover), cx, move |this, _, _| this.set(|s| s.keep_cover_spread = !cover))
                 } else {
                     item("Separate Cover Page", ui::check(cover), &t).opacity(0.4).cursor_default()
                 })
@@ -1777,13 +1767,13 @@ impl Readest {
                     if across {
                         item(label, mark, &t).opacity(0.4).cursor_default()
                     } else {
-                        self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.lock_horizontal_pan = !locked))
+                        self.keeps(label, mark, cx, move |this, _, _| this.set(|s| s.lock_horizontal_pan = !locked))
                     }
                 })
                 .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
             })
             .when(!r.fixed, |el| {
-                let scrolled = self.pick("Scrolled Mode", ui::check(strip), cx, move |this, _, _| this.set(|s| s.scrolled = !strip));
+                let scrolled = self.keeps("Scrolled Mode", ui::check(strip), cx, move |this, _, _| this.set(|s| s.scrolled = !strip));
                 el.child(scrolled.child(ui::keys("Shift+J", &t)))
             })
             // ponytail: pages that turn need Readest's wipe from line to line; until then it is for strips.
@@ -1793,12 +1783,12 @@ impl Readest {
                 item("Auto Scroll", "", &t).opacity(0.4).cursor_default().child(ui::keys("Shift+A", &t))
             })
             .when(r.fixed && !comic, |el| {
-                el.child(self.pick("Apply Theme Colors", ui::check(themed), cx, move |this, _, _| this.set(|s| s.apply_theme_to_p_d_f = !themed)))
+                el.child(self.keeps("Apply Theme Colors", ui::check(themed), cx, move |this, _, _| this.set(|s| s.apply_theme_to_p_d_f = !themed)))
             })
             .when(crate::mods::mods().invert_in_menu, |el| {
                 let (label, mark) = toggled("Invert Image In Dark Mode", inverted);
                 el.child(match t.dark {
-                    true => self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.invert_img_color_in_dark = !inverted)).into_any_element(),
+                    true => self.keeps(label, mark, cx, move |this, _, _| this.set(|s| s.invert_img_color_in_dark = !inverted)).into_any_element(),
                     false => item(label, mark, &t).opacity(0.4).cursor_default().into_any_element(),
                 })
             })
@@ -1810,11 +1800,11 @@ impl Readest {
             })
             .when(r.fixed && !across, |el| {
                 let (label, mark) = toggled("Split Wide Pages", split);
-                el.child(self.pick(label, mark, cx, move |this, _, _| this.set(|s| s.split_wide_pages = !split)))
+                el.child(self.keeps(label, mark, cx, move |this, _, _| this.set(|s| s.split_wide_pages = !split)))
             })
             .when(r.fixed, |el| {
                 let (label, mark) = toggled("Webtoon Mode", webtoon);
-                el.child(self.pick(label, mark, cx, move |this, _, _| {
+                el.child(self.keeps(label, mark, cx, move |this, _, cx| {
                     this.set(|s| {
                         if !webtoon && !s.scrolled {
                             (s.scrolled, s.scrolled_direction) = (true, "vertical".into());
@@ -1822,12 +1812,12 @@ impl Readest {
                         s.webtoon_mode = !webtoon;
                     });
                     if !webtoon {
-                        this.larger(0);
+                        this.larger(0, cx);
                     }
                 }))
                 .child({
                     let (label, mark) = toggled("Trim White Margins", trim);
-                    self.pick(label, mark, cx, move |this, _, _| this.set(|s| if comic { s.trim_comic_margins = !trim } else { s.trim_p_d_f_margins = !trim })).min_h_11()
+                    self.keeps(label, mark, cx, move |this, _, _| this.set(|s| if comic { s.trim_comic_margins = !trim } else { s.trim_p_d_f_margins = !trim })).min_h_11()
                 })
                 .when(!comic, |el| el.child(self.pick("Speed Reading Mode", "", cx, |this, _, cx| this.speed_read(cx)).child(ui::keys("Shift+V", &t))))
                 .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
@@ -1840,7 +1830,7 @@ impl Readest {
             } else {
                 div().child(self.pick("Sign in to Sync", "MdSyncProblem", cx, |this, window, cx| this.sign_in(window, cx)))
             })).child(
-                div().id("Sync Info").role(gpui::Role::Button).aria_label("Sync Info").tooltip(ui::tip("Sync Info", &t)).mx_1().px_2().h_8().flex().items_center().rounded_md().cursor_pointer().hover(move |s| s.bg(t.base300)).child(ui::icon("MdInfoOutline", 16., t.faint(0.7))).on_click(cx.listener(|this, _, _, cx| this.show_sync_info(cx))),
+                div().id("Sync Info").role(gpui::Role::Button).aria_label("Sync Info").tooltip(ui::tip("Sync Info", &t)).mx_1().px_2().h_8().flex().items_center().rounded_md().capsule().cursor_pointer().hover(move |s| s.bg(t.base300)).child(ui::icon("MdInfoOutline", 16., t.faint(0.7))).on_click(cx.listener(|this, _, _, cx| this.show_sync_info(cx))),
             ))
             .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
             .when(!crate::phone(), |el| el.child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()).child(ui::keys("F11", &t))))
@@ -1930,7 +1920,7 @@ impl Readest {
         let over = || div().absolute().inset_0().flex().items_center();
         let (hover, on) = (t.faint(0.1), r.number.is_some());
         // As wide as the last page needs it, so that nothing beside it moves.
-        let el = div().id("Go to Page").font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)]))).role(gpui::Role::Button).aria_label("Go to Page").relative().px_1().py(px(2.)).rounded_md().whitespace_nowrap().child(div().invisible().child(widest));
+        let el = div().id("Go to Page").font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)]))).role(gpui::Role::Button).aria_label("Go to Page").relative().px_1().py(px(2.)).rounded_md().capsule().whitespace_nowrap().child(div().invisible().child(widest));
         match &r.number {
             Some(field) => el.bg(hover).lined(&t).child(over().px_1().child(field.clone())),
             None => el.cursor_pointer().hover(move |s| s.bg(hover)).fades_in(t, 150.).tooltip(ui::tip("Go to Page", &t)).child(over().justify_center().child(text)).on_click(cx.listener(|this, _, window, cx| this.type_number(window, cx))),

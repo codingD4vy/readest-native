@@ -156,7 +156,12 @@ fn open(book: Option<String>, files: Vec<PathBuf>, cx: &mut App) {
     };
     let options = WindowOptions {
         window_bounds: Some(bounds),
-        titlebar: Some(TitlebarOptions { title: Some("Readest".into()), appears_transparent: true, ..Default::default() }),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Readest".into()),
+            // ponytail: on a Mac the system's own bar stays over ours, with its three buttons.
+            appears_transparent: !cfg!(target_os = "macos"),
+            ..Default::default()
+        }),
         window_decorations: Some(WindowDecorations::Client),
         window_min_size: Some(size(px(360.), px(360.))),
         app_id: Some("readest-native".into()),
@@ -316,6 +321,30 @@ pub fn on_top(window: &Window, on: bool) {
         Ok(())
     };
     let _ = ask(); // a window manager that has no such thing leaves it as it is
+}
+
+#[cfg(target_os = "macos")]
+pub fn on_top(window: &Window, on: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::{c_char, c_void};
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn sel_registerName(name: *const c_char) -> *const c_void;
+        fn objc_msgSend();
+    }
+    let Ok(RawWindowHandle::AppKit(h)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) else { return };
+    // SAFETY: the view is of a window that is open, as it was just asked for it on the app's own thread; both messages
+    // are sent as they are declared: `-[NSView window]` and `-[NSWindow setLevel:]`.
+    unsafe {
+        let send = objc_msgSend as unsafe extern "C" fn();
+        let of: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void = std::mem::transmute(send);
+        let set: unsafe extern "C" fn(*mut c_void, *const c_void, isize) = std::mem::transmute(send);
+        let window = of(h.ns_view.as_ptr(), sel_registerName(c"window".as_ptr()));
+        if !window.is_null() {
+            // NSNormalWindowLevel, and NSFloatingWindowLevel.
+            set(window, sel_registerName(c"setLevel:".as_ptr()), if on { 3 } else { 0 });
+        }
+    }
 }
 
 #[cfg(target_os = "android")]

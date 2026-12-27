@@ -1,4 +1,4 @@
-# Builds the app for Windows and Linux, then tests it. Get it from the run's Artifacts.
+# Builds the app for Windows, Linux and Macs with an Apple chip, then tests it. Get it from the run's Artifacts.
 name: Build
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04]
+        os: [windows-latest, ubuntu-22.04, macos-15]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -41,10 +41,13 @@ jobs:
             target/${{ env.PROFILE }}
           key: ${{ runner.os }}-${{ env.PROFILE }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'patches/*', 'vendor.sh') }}
       - run: cargo build --profile "$PROFILE" --locked -p readest-native
+      - if: runner.os == 'macOS'
+        run: desktop/mac/pack.sh "$PROFILE" && rm "target/$PROFILE/readest-native"
       - uses: actions/upload-artifact@v4
         with:
           name: readest-native-${{ runner.os }}
           path: |
             target/${{ env.PROFILE }}/readest-native
             target/${{ env.PROFILE }}/readest-native.exe
+            target/${{ env.PROFILE }}/readest-native-mac.zip
       - run: cargo test --profile "$PROFILE" --locked

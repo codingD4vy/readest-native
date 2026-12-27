@@ -1,7 +1,7 @@
 //! The voices there are, to hear and to choose from: in the player, and in Settings for each language.
 
 use crate::{
-    Readest,
+    glass::Glassy, Readest,
     field::Field,
     settings::{Options, Sub},
     ui::{self, Fades, icon},
@@ -228,7 +228,7 @@ impl Readest {
             groups.push((name, of.iter().map(|v| row(v, engine(v).0)).collect()));
         }
         let clear = (!asked.is_empty()).then(|| {
-            div().id("clear-voices").role(Role::Button).aria_label("Clear").tooltip(ui::tip("Clear", &t)).size_8().flex_none().flex().items_center().justify_center().rounded_lg().cursor_pointer().hover(move |s| s.bg(t.base200))
+            div().id("clear-voices").role(Role::Button).aria_label("Clear").tooltip(ui::tip("Clear", &t)).size_8().flex_none().flex().items_center().justify_center().rounded_lg().capsule().cursor_pointer().hover(move |s| s.bg(t.base200))
                 .child(icon("MdClose", 16., t.faint(0.6)))
                 .on_click(cx.listener(|this, _, _, cx| this.voices.filter.update(cx, |f, cx| f.set("", cx))))
         });

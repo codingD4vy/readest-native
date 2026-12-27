@@ -2,7 +2,7 @@
 //! components/vocabulary.
 
 use crate::{
-    Menu, Readest,
+    glass::Glassy, Menu, Readest,
     dialogs::Dialog,
     field::{Field, Typed},
     lookup::Over,
@@ -469,7 +469,7 @@ impl Readest {
     /// A small button with a border only on ink.
     fn word_act(&self, label: &'static str) -> Stateful<Div> {
         let t = self.theme;
-        div().id(label).role(Role::Button).aria_label(label).h_6().flex_none().px_2().flex().items_center().rounded_lg().text_xs().line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).cursor_pointer().when(t.eink, |el| el.border_1().border_color(t.text)).hover(move |s| s.bg(t.base300)).fades(t).child(label)
+        div().id(label).role(Role::Button).aria_label(label).h_6().flex_none().px_2().flex().items_center().rounded_lg().capsule().text_xs().line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).cursor_pointer().when(t.eink, |el| el.border_1().border_color(t.text)).hover(move |s| s.bg(t.base300)).fades(t).child(label)
     }
 
     /// A word with all that is kept of it.

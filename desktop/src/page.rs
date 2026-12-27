@@ -207,7 +207,7 @@ impl Marks {
     }
 
     /// What is selected on pages of a PDF.
-    fn paint_shapes(&self, pinch: Option<&crate::handles::Pinch>, origin: Point<Pixels>, window: &mut Window) {
+    fn paint_shapes(&self, pinch: Option<&crate::zoom::Stretched>, origin: Point<Pixels>, window: &mut Window) {
         use readest_core::pdf::PathEl;
         for (seen, shape) in &self.shapes.0 {
             let (mut seen, mut unit) = (*seen, Rect { x: 0., y: 0., width: 1., height: 1. });
@@ -384,12 +384,12 @@ pub fn flat(app: &Readest, page: &Shot, scale: f32, by: f32, sheet: &mut Sheet) 
         };
         under_or_over(false, sheet);
         let (w, h) = (i32::from(tile.image.size(0).width) as usize, i32::from(tile.image.size(0).height) as usize);
-        sheet.lay((w, h, tile.image.as_bytes(0).unwrap_or_default()), (tile.rect.x * scale, tile.rect.y * scale), by);
+        sheet.lay((w, h, tile.image.as_bytes(0).unwrap_or_default()), (tile.rect.x * scale, tile.rect.y * scale), by, 1.);
         under_or_over(true, sheet);
     }
     for (ink, rect) in &page.ink {
         let (w, h) = (i32::from(ink.size(0).width) as usize, i32::from(ink.size(0).height) as usize);
-        sheet.lay((w, h, ink.as_bytes(0).unwrap_or_default()), (rect.x * scale, rect.y * scale), rect.width * scale / w as f32);
+        sheet.lay((w, h, ink.as_bytes(0).unwrap_or_default()), (rect.x * scale, rect.y * scale), rect.width * scale / w as f32, 1.);
     }
 }
 
@@ -411,7 +411,7 @@ impl Restyled {
 }
 
 /// Where the pages of a PDF are on the screen, all together.
-fn all_of(shot: &Shot) -> Rect {
+pub fn all_of(shot: &Shot) -> Rect {
     let all = shot.tiles.iter().map(|t| t.of.unwrap_or(t.rect));
     all.reduce(|a, b| {
         let (x, y) = (a.x.min(b.x), a.y.min(b.y));
@@ -500,7 +500,7 @@ impl Readest {
         let mut marks = self.marks(page.as_deref());
         let lines = r.drawing.as_ref().map(|d| d.over(&self.settings, page.as_ref().map_or(r.style.width, |p| p.board.width)).0).unwrap_or_default();
         let below = px(readest_core::style::Geometry::band_below(&r.style.settings));
-        let pinch = r.pinch.as_ref().filter(|p| p.meant && !moves).map(|p| p.clone());
+        let pinch = r.pinch.as_ref().filter(|p| p.meant && !moves).map(|p| p.now());
         let tint = self.ruler_tint();
         let fresh = r.fresh.clone();
         canvas(|_, _, _| (), move |bounds, _, window, _| {
@@ -515,8 +515,11 @@ impl Readest {
             // As it was, with all that is marked on it, but as large as it is to be.
             let (mut tiles, mut ink) = (page.tiles.clone(), page.ink.clone());
             if let Some(pinch) = &pinch {
+                if pinch.glides {
+                    window.request_animation_frame();
+                }
                 for t in &mut tiles {
-                    t.ratio *= pinch.ratio;
+                    t.ratio *= pinch.ratio();
                     [Some(&mut t.rect), t.of.as_mut()].into_iter().flatten().for_each(|r| pinch.place(r));
                 }
                 ink.iter_mut().map(|i| &mut i.1).chain(marks.rects()).for_each(|r| pinch.place(r));
@@ -661,7 +664,7 @@ impl Readest {
                 .child(
                     div()
                         .size_full()
-                        .rounded_lg()
+                        .rounded_lg().curved(20.)
                         .overflow_hidden()
                         .border_1()
                         .border_color(t.faint(0.2))
@@ -916,7 +919,7 @@ impl Readest {
                 }
                 let id = tool.id;
                 let button = if marked && id == "highlight" {
-                    ui::button("RiDeleteBinLine", 20., "Delete Highlight", &t).rounded_md().on_click(cx.listener(|this, _, _, cx| {
+                    ui::button("RiDeleteBinLine", 20., "Delete Highlight", &t).rounded_md().capsule().on_click(cx.listener(|this, _, _, cx| {
                         if let Some(r) = &mut this.reader
                             && let Some(id) = r.chosen.take()
                         {
@@ -925,7 +928,7 @@ impl Readest {
                         cx.notify();
                     }))
                 } else {
-                    ui::button(tool.icon, 20., tool.label, &t).rounded_md().on_click(cx.listener(move |this, _, window, cx| this.use_tool(id, window, cx)))
+                    ui::button(tool.icon, 20., tool.label, &t).rounded_md().capsule().on_click(cx.listener(move |this, _, window, cx| this.use_tool(id, window, cx)))
                 };
                 buttons.push(button.into_any_element());
             }
@@ -1033,7 +1036,7 @@ pub fn popup_color(t: &Theme) -> Hsla {
 fn card(back: Hsla, line: Hsla, t: &Theme) -> Div {
     div()
         .occlude()
-        .rounded_lg()
+        .rounded_lg().curved(20.)
         .border_1()
         .border_color(line)
         .bg(back)

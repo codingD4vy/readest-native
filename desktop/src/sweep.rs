@@ -38,7 +38,8 @@ fn events(line: &str) -> Option<Vec<Vec<PlatformInput>>> {
     let here = point(px(at(0)), px(at(1)));
     Some(match verb {
         "wheel" => {
-            let turn = ScrollEvent { position: here, delta: ScrollDelta::Pixels(point(px(0.), px(-at(2)))), ..Default::default() };
+            let modifiers = Modifiers { control: more.ends_with("ctrl"), ..Default::default() };
+            let turn = ScrollEvent { position: here, delta: ScrollDelta::Pixels(point(px(0.), px(-at(2)))), modifiers, ..Default::default() };
             (0..at(3).max(1.) as usize).map(|_| vec![PlatformInput::Scroll(turn.clone())]).collect()
         }
         "move" => way(None),

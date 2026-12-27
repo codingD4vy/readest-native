@@ -66,7 +66,7 @@ fn adds(label: &'static str, t: &Theme) -> Stateful<Div> {
 
 impl Readest {
     /// A part of the page that is about the shelf or about the books.
-    fn scoped(&self, label: &'static str, shelf: bool, cx: &mut Context<Self>, set: fn(&mut Self, bool)) -> Div {
+    fn scoped(&self, label: &'static str, shelf: bool, cx: &mut Context<Self>, set: fn(&mut Self, bool)) -> Stateful<Div> {
         let t = &self.theme;
         let sides = [("Library", true), ("Reader", false)].map(|(name, to)| {
             segment(name, shelf == to, t).child(name).on_click(cx.listener(move |this, _, _, cx| {
@@ -74,7 +74,8 @@ impl Readest {
                 cx.notify();
             }))
         });
-        div().flex().items_center().justify_between().child(heading(label, t).my_0()).child(track(t).children(sides))
+        // There are two of them, whose sides have the same names.
+        div().id(label).flex().items_center().justify_between().child(heading(label, t).my_0()).child(track(t).children(sides))
     }
 
     pub fn theme_tab(&self, window: &gpui::Window, cx: &mut Context<Self>) -> Div {

@@ -2,7 +2,7 @@
 //! of thousands scrolls like one of ten.
 
 use crate::{
-    Readest,
+    glass::Glassy, Readest,
     shelf::COVER,
     theme::Theme,
     ui::{Fades, Raised, big, icon, slim},
@@ -400,7 +400,7 @@ impl Readest {
 }
 
 fn turn(label: &'static str, does: &'static str, on: bool, t: &Theme) -> gpui::Stateful<gpui::Div> {
-    let el = div().id(does).role(gpui::Role::Button).aria_label(does).h_11().px_4().flex().items_center().rounded_lg().raised(t, Styled::shadow_none);
+    let el = div().id(does).role(gpui::Role::Button).aria_label(does).h_11().px_4().flex().items_center().rounded_lg().capsule().raised(t, Styled::shadow_none);
     el.font_weight(FontWeight::SEMIBOLD).child(label).map(|el| if on { el.cursor_pointer() } else { el.opacity(0.4) })
 }
 

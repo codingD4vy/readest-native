@@ -1,7 +1,7 @@
 //! Catalogs of books on the web: those that are kept, and their pages, as in Readest's app/opds.
 
 use crate::{
-    Readest,
+    glass::Glassy, Readest,
     dialogs::{Dialog, plain},
     field::{Field, Typed},
     integrations::apart,
@@ -96,7 +96,7 @@ impl Readest {
         let t = self.theme;
         let own = &self.settings.opds_catalogs;
         let small = |label: &'static str| div().text_size(px(12.8)).line_height(px(19.2)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.65)).child(label);
-        let add = div().id("add-catalog").role(Role::Button).aria_label("Add Catalog").h_8().px_3().flex().items_center().gap(px(6.)).rounded_lg().border_1().border_color(if t.eink { t.text } else { t.base200 }).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6)).border_color(t.base300)).fades_in(t, 150.)
+        let add = div().id("add-catalog").role(Role::Button).aria_label("Add Catalog").h_8().px_3().flex().items_center().gap(px(6.)).rounded_lg().capsule().border_1().border_color(if t.eink { t.text } else { t.base200 }).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6)).border_color(t.base300)).fades_in(t, 150.)
             .child(icon("IoAdd", 16., t.text)).child("Add Catalog").on_click(cx.listener(|this, _, _, cx| this.edit_catalog(None, cx)));
         let grid = || div().grid().grid_cols(if self.slim { 1 } else { 2 }).gap_3();
         let card = || div().min_w_0().flex().flex_col().rounded(px(16.)).bg(t.base100).border_1().border_color(if t.eink { t.text } else { t.base200 });
@@ -129,7 +129,7 @@ impl Readest {
         }).collect();
         let known: Vec<AnyElement> = POPULAR.iter().filter(|p| !own.iter().any(|c| c.url.trim().eq_ignore_ascii_case(p.1))).map(|p| {
             let c = Catalog { name: p.0.into(), url: p.1.into(), description: Some(p.2.into()), icon: Some(p.3.into()), ..Default::default() };
-            let act = |label: &'static str| div().id(SharedString::from(format!("{label} {}", p.0))).role(Role::Button).aria_label(format!("{label} {}", p.0)).px_2().py_1().flex().items_center().gap_1().rounded_md().text_xs().line_height(px(16.)).font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200)).fades_in(t, 150.);
+            let act = |label: &'static str| div().id(SharedString::from(format!("{label} {}", p.0))).role(Role::Button).aria_label(format!("{label} {}", p.0)).px_2().py_1().flex().items_center().gap_1().rounded_md().capsule().text_xs().line_height(px(16.)).font_weight(FontWeight::MEDIUM).cursor_pointer().hover(move |s| s.bg(t.base200)).fades_in(t, 150.);
             let (added, opened) = (c.clone(), c.clone());
             card().p_4().gap(px(10.))
                 .child(name(&c).flex_none())

@@ -181,7 +181,7 @@ impl Cloud {
         let path = dir.join("account.json");
         // A damaged sign-in is no more than a sign-in to do again.
         let account = library::load(&path).unwrap_or_default();
-        let system = if cfg!(windows) { "Windows NT 10.0; Win64; x64" } else if cfg!(target_os = "android") { "Linux; Android" } else { "X11; Linux x86_64" };
+        let system = if cfg!(windows) { "Windows NT 10.0; Win64; x64" } else if cfg!(target_os = "android") { "Linux; Android" } else if cfg!(target_os = "macos") { "Macintosh; Intel Mac OS X 10_15_7" } else { "X11; Linux x86_64" };
         let config = || {
             ureq::Agent::config_builder()
                 .http_status_as_error(false)

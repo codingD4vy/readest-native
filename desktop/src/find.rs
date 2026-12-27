@@ -3,7 +3,7 @@
 use crate::{
     glass::{Glassy, Kind, glass},
     Menu, Readest,
-    field::Typed,
+    field::Typed, motion,
     theme::{self, Theme},
     ui::{self, Fades, Raised, icon},
 };
@@ -117,7 +117,7 @@ fn option(label: &'static str, on: bool, off: bool, t: &Theme) -> Stateful<Div> 
         .p_2()
         .flex()
         .items_center()
-        .rounded_md()
+        .rounded_md().curved(10.)
         .map(|el| if off { el.opacity(0.4).cursor_not_allowed() } else { el.cursor_pointer().hover(move |s| s.bg(hover)) })
         .child(div().w(px(18.)).flex_none().when(on, |el| el.child(icon("MdCheck", 14., t.text))))
         .child(div().ml_2().whitespace_nowrap().child(label))
@@ -150,7 +150,7 @@ impl Readest {
         let regex = mode == Mode::Regex;
         ui::menu(&t)
             .p_1()
-            .rounded_lg()
+            .rounded_lg().curved(14.)
             .border_1()
             .border_color(t.base200)
             .when(!all, |el| {
@@ -339,7 +339,6 @@ impl Readest {
             .flex_none()
             .flex()
             .flex_col()
-            .gap_3()
             .p_2()
             .child(
                 div()
@@ -347,7 +346,7 @@ impl Readest {
                     .pl_3()
                     .flex()
                     .items_center()
-                    .rounded_lg()
+                    .rounded_lg().capsule()
                     .bg(t.base100)
                     .child(icon("FaSearch", 16., t.faint(0.5)))
                     .child(div().ml_3().flex_1().min_w_0().h_5().text_size(px(14.)).font_weight(FontWeight::LIGHT).child(side.field.clone()))
@@ -370,20 +369,20 @@ impl Readest {
                             .when(open, |el| el.child(ui::drop_down(Anchor::TopRight, self.render_ways(false, rules, cx)))),
                     ),
             )
-            .children(side.finding.problem.clone().map(|p| div().px_2().text_xs().text_color(t.error()).child(p)))
-            .children(recent.map(|recent| {
+            .children(side.finding.problem.clone().map(|p| div().px_2().pt_3().text_xs().text_color(t.error()).child(p)))
+            .child(ui::at_times("recent searches", recent.map(|recent| {
                 let terms = recent.into_iter().enumerate().map(|(i, term)| {
                     div().id(("recent", i)).flex_none().max_w(relative(0.6)).px_3().py(px(2.)).rounded_full().bg(t.base100).text_xs().text_color(t.faint(0.7)).cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.5))).truncate().child(term.clone())
                         .on_click(cx.listener(move |this, _, window, cx| this.search_for(&term, window, cx)))
                 }).collect::<Vec<_>>();
-                div().flex().items_center().child(div().id("recents").flex_1().min_w_0().flex().gap(px(6.)).overflow_x_scroll().children(terms)).child(
+                div().pt_3().flex().items_center().child(div().id("recents").flex_1().min_w_0().flex().gap(px(6.)).overflow_x_scroll().children(terms)).child(
                     ui::button("MdDeleteOutline", 16., "Clear search history", &t).h_6().on_click(cx.listener(move |this, _, _, cx| {
                         lock(&this.library).set_recent(&hash, Vec::new());
                         this.recall();
                         cx.notify();
                     })),
                 )
-            }))
+            })))
     }
 
     /// A result in the sidebar.
@@ -467,7 +466,7 @@ impl Readest {
             .items_center()
             .when(!self.slim, |el| el.gap_6())
             .overflow_hidden()
-            .rounded_xl()
+            .rounded_xl().capsule()
             .px_2()
             .py_1()
             .bg(t.base100)
@@ -637,7 +636,7 @@ impl Readest {
     pub fn render_to_contents(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         div().flex().flex_none().justify_center().px_4().pb_2().child(
-            div().id("contents").role(gpui::Role::Button).aria_label("Search in book contents").h_9().px_4().flex().items_center().gap_2().rounded_lg().border_1()
+            div().id("contents").role(gpui::Role::Button).aria_label("Search in book contents").h_9().px_4().flex().items_center().gap_2().rounded_lg().capsule().border_1()
                 .border_color(if t.eink { t.text } else { t.base200 }).bg(t.base100).text_color(t.faint(0.8)).text_size(px(14.)).font_weight(FontWeight::MEDIUM).cursor_pointer()
                 .hover(move |s| s.border_color(t.base300).bg(t.base300.opacity(0.4)).text_color(t.text)).fades_in(t, 150.)
                 .child(icon("MdManageSearch", 20., t.faint(0.8))).child("Search in book contents")
@@ -679,8 +678,8 @@ impl Readest {
             return None;
         }
         let lines = terms.into_iter().enumerate().map(|(i, term)| {
-            let gone = term.clone();
-            div()
+            let (gone, id) = (term.clone(), SharedString::from(term.clone()));
+            let line = div()
                 .min_h_11()
                 .px_1()
                 .flex()
@@ -701,7 +700,8 @@ impl Readest {
                             lock(&this.library).set_recent(of, kept);
                             cx.notify();
                         })),
-                )
+                );
+            ui::moved_up(SharedString::from(format!("at {id}")), i as f32 * 44., ui::moves(id, ui::How::Goes, motion::MENU, line))
         });
         let card = div()
             .id("history")
@@ -724,7 +724,7 @@ impl Readest {
             )
             .child(div().id("terms").max_h(px(320.)).overflow_y_scroll().py_1().children(lines))
             .when(!on, |el| el.child(div().px_3().py_2().border_t_1().border_color(t.base200).text_size(px(12.)).text_color(t.faint(0.65)).child("Search by field: author:tolkien or tag:\"science fiction\"")));
-        Some(gpui::deferred(div().absolute().top(px(36.)).left_0().right_0().child(card)).with_priority(2))
+        Some(gpui::deferred(div().absolute().top(px(36.)).left_0().right_0().child(ui::springs(motion::MENU, card))).with_priority(2))
     }
 
     /// Whether the results of a search in all books are in the place of the shelves.

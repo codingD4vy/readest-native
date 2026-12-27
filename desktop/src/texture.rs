@@ -1,7 +1,7 @@
 //! A picture under the pages and the shelf: Readest's Background Image.
 
 use crate::Readest;
-use gpui::{AppContext, Bounds, Context, Corners, IntoElement, Pixels, RenderImage, Styled, canvas, point, px, size};
+use gpui::{AppContext, Bounds, Context, Corners, IntoElement, ParentElement, Pixels, RenderImage, Styled, canvas, div, point, px, size};
 use readest_core::{fonts, library::lock};
 use std::{borrow::Cow, cell::RefCell, collections::HashMap, sync::Arc};
 
@@ -20,8 +20,8 @@ pub const GIVEN: [(&str, &[u8]); 8] = [
 /// What a picture is made for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Look {
-    /// To lie on a color, so much of it showing in percent, in the light or the dark.
-    On(u32, u8, bool),
+    /// To lie on a color, in the light or the dark. How much of it shows is only decided as it is drawn.
+    On(u32, bool),
     /// To cover a card of so many dots. GPUI only looks at the four dots nearest to a place, so a
     /// picture much larger than its card would be grainy there.
     Card(u32, u32),
@@ -42,18 +42,22 @@ impl Textures {
 impl Readest {
     /// What lies over this color here, to be the first thing in what has it.
     pub fn textured(&self, color: u32, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (image, fit) = self.texture_here(color, cx)?;
-        Some(canvas(|_, _, _| (), move |b, _, window, _| lay(&image, &fit, b, window)).absolute().inset_0())
+        let (image, fit, opacity) = self.texture_here(color, cx)?;
+        Some(div().absolute().inset_0().opacity(opacity).child(canvas(|_, _, _| (), move |b, _, window, _| lay(&image, &fit, b, window)).size_full()))
     }
 
-    /// That picture, and how it is laid.
-    pub fn texture_here(&self, color: u32, cx: &mut Context<Self>) -> Option<(Arc<RenderImage>, String)> {
+    /// That picture, how it is laid, and how much of it shows.
+    pub fn texture_here(&self, color: u32, cx: &mut Context<Self>) -> Option<(Arc<RenderImage>, String, f32)> {
         let (id, opacity, fit) = self.settings.texture(self.reader.is_some());
         if id == "none" || self.theme.eink && !self.settings.is_color_eink {
             return None;
         }
-        let (key, fit) = ((id.to_owned(), Look::On(color, (opacity * 100.) as u8, self.theme.dark)), fit.to_owned());
-        Some((self.texture(key, cx)?, fit))
+        let made = self.texture((id.to_owned(), Look::On(color, self.theme.dark)), cx).or_else(|| {
+            // For a new color it stays as it was until it is made for that.
+            let all = self.textures.0.borrow();
+            all.iter().find(|((of, look), made)| of == id && matches!(look, Look::On(..)) && made.is_some()).and_then(|t| t.1.clone())
+        });
+        Some((made?, fit.to_owned(), opacity))
     }
 
     /// One picture as it is wanted. It is made on another thread the first time.
@@ -69,15 +73,17 @@ impl Readest {
         };
         let bytes = given.or_else(own);
         let mut all = self.textures.0.borrow_mut();
-        if all.len() > 24 {
-            all.clear();
+        if all.len() > 40 {
+            // Those of the other kind are still seen, and those that are made for the same.
+            let on = |l: &Look| matches!(l, Look::On(..));
+            all.retain(|k, _| on(&k.1) != on(&key.1) || k.1 == key.1);
         }
         all.insert(key.clone(), None);
         drop(all);
         let look = key.1;
         let made = cx.background_spawn(async move {
             match look {
-                Look::On(color, percent, dark) => blend(&bytes?, color, u32::from(percent), dark),
+                Look::On(color, dark) => blend(&bytes?, color, dark),
                 Look::Card(w, h) => card(&bytes?, w, h),
             }
         });
@@ -105,21 +111,19 @@ fn card(bytes: &[u8], w: u32, h: u32) -> Option<Arc<RenderImage>> {
 
 /// The picture on a color: multiplied with it, or in the dark whichever is lighter, by Readest's
 /// blend modes. GPUI has none, so this is done to the pixels.
-fn blend(bytes: &[u8], color: u32, percent: u32, dark: bool) -> Option<Arc<RenderImage>> {
+fn blend(bytes: &[u8], color: u32, dark: bool) -> Option<Arc<RenderImage>> {
     let mut picture = readest_core::picture(bytes)?.into_rgba8();
     if picture.width().max(picture.height()) > 4096 {
         picture = image::DynamicImage::from(picture).thumbnail(4096, 4096).into_rgba8();
     }
     let under = crate::theme::bytes(color).map(u32::from);
     for p in picture.pixels_mut() {
-        let shows = percent * u32::from(p[3]) / 255;
         let on = [0, 1, 2].map(|i| {
             let (b, t) = (under[i], u32::from(p[i]));
-            let mixed = if dark { b.max(t) } else { b * t / 255 };
-            ((b * (100 - shows) + mixed * shows) / 100) as u8
+            (if dark { b.max(t) } else { b * t / 255 }) as u8
         });
         // As GPUI wants them: blue first.
-        *p = image::Rgba([on[2], on[1], on[0], 255]);
+        *p = image::Rgba([on[2], on[1], on[0], p[3]]);
     }
     Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(picture)])))
 }

@@ -1,4 +1,4 @@
-//! What the system shows of Read Aloud, and its media keys: MPRIS on Linux, the media controls on Windows, a notification on Android.
+//! What the system shows of Read Aloud, and its media keys: MPRIS on Linux, the media controls on Windows and Macs, a notification on Android.
 
 use crate::Readest;
 use futures::{StreamExt, channel::mpsc};

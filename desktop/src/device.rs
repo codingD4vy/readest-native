@@ -56,11 +56,14 @@ pub fn around() -> Around {
 
 /// The picture behind their windows, where it can be told.
 pub fn wallpaper() -> Option<std::path::PathBuf> {
+    // A Mac tells that only to who may control other apps.
+    #[cfg(target_os = "macos")]
+    return None;
     #[cfg(target_os = "android")]
     return None;
     #[cfg(windows)]
     return std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("Microsoft/Windows/Themes/TranscodedWallpaper")).filter(|p| p.exists());
-    #[cfg(not(any(target_os = "android", windows)))]
+    #[cfg(target_os = "linux")]
     {
         use std::path::PathBuf;
         let home = std::env::home_dir()?;
@@ -80,7 +83,7 @@ pub fn wallpaper() -> Option<std::path::PathBuf> {
 }
 
 /// The pictures of Plasma's desktops in its settings: what belongs to no activity is a panel, or of a desktop that was.
-#[cfg_attr(any(target_os = "android", windows), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn papers(config: &str) -> impl Iterator<Item = &str> {
     let (mut group, mut desks) = ("", std::collections::HashSet::new());
     config.lines().filter_map(move |l| {
@@ -100,8 +103,26 @@ fn a_wallpaper_is_of_a_desktop_there_is() {
     assert_eq!(papers(config).collect::<Vec<_>>(), ["file:///new.jpg"]);
 }
 
+/// One of a Mac's settings.
+#[cfg(target_os = "macos")]
+fn default(of: &[&str]) -> Option<String> {
+    let said = std::process::Command::new("defaults").arg("read").args(of).output().ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&said.stdout).trim().to_owned())
+}
+
 /// The color that the system has for what is chosen: on Android, the wallpaper's.
 pub fn accent() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    return Some(match default(&["-g", "AppleAccentColor"]).as_deref() {
+        Some("-1") => 0x8c8c8c,
+        Some("0") => 0xff5257,
+        Some("1") => 0xf7821b,
+        Some("2") => 0xffc600,
+        Some("3") => 0x62ba46,
+        Some("5") => 0xa550a7,
+        Some("6") => 0xf74f9e,
+        _ => 0x007aff,
+    });
     #[cfg(target_os = "android")]
     return u32::from_str_radix(&ask("accent", ""), 16).ok();
     #[cfg(windows)]
@@ -111,7 +132,7 @@ pub fn accent() -> Option<u32> {
         let failed = unsafe { windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut color, &mut opaque) } != 0;
         (!failed).then_some(color & 0xffffff)
     }
-    #[cfg(not(any(target_os = "android", windows)))]
+    #[cfg(target_os = "linux")]
     {
         let config = std::fs::read_to_string(std::env::home_dir()?.join(".config/kdeglobals")).ok()?;
         let said = config.lines().find_map(|l| l.strip_prefix("AccentColor="))?;
@@ -122,6 +143,8 @@ pub fn accent() -> Option<u32> {
 
 /// Whether the reader told the system that they want nothing to move.
 pub fn is_still() -> bool {
+    #[cfg(target_os = "macos")]
+    return default(&["com.apple.universalaccess", "reduceMotion"]).as_deref() == Some("1");
     #[cfg(target_os = "android")]
     return ask("still", "") == "1";
     #[cfg(windows)]
@@ -132,7 +155,7 @@ pub fn is_still() -> bool {
         unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut moves).cast(), 0) };
         moves == 0
     }
-    #[cfg(not(any(target_os = "android", windows)))]
+    #[cfg(target_os = "linux")]
     {
         let desk = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         if desk.contains("KDE") {

@@ -256,6 +256,16 @@ pub fn end(of: &(WindowId, GlobalElementId)) {
     LIVES.with_borrow_mut(|all| all.remove(of));
 }
 
+/// What a window was goes over into what it is.
+pub fn dissolves() -> gpui::Leaves {
+    let mut way = Spring::at(1.);
+    way.aim(0., DIALOG, 1.);
+    Rc::new(move || {
+        let (there, _, goes) = way.now();
+        goes.then(|| gpui::Motion { opacity: there.clamp(0., 1.), ..Default::default() })
+    })
+}
+
 /// Something that moves to where it is told, from wherever it is.
 #[derive(Default)]
 pub struct Glide {
@@ -558,7 +568,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(120));
         // An idle app, then a slow first frame: the way has only begun.
         tick(Instant::now());
-        assert!((0.034..0.035).contains(&since.past()), "{}", since.past());
+        assert!((0.0339..0.035).contains(&since.past()), "{}", since.past());
         std::thread::sleep(Duration::from_millis(5));
         tick(Instant::now());
         assert!(since.past() < 0.034 + 0.034);

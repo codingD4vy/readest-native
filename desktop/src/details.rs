@@ -1,7 +1,7 @@
 //! A book's details, in a dialog or pinned beside the shelf, and changing them: Readest's components/metadata.
 
 use crate::{
-    Menu, Readest,
+    glass::Glassy, Menu, Readest,
     dialogs::{Dialog, bytes, date, goodreads, language, plain, published},
     field::{Field, Typed},
     integrations::apart,
@@ -587,7 +587,7 @@ impl Readest {
     fn render_edit(&self, d: &Details, e: &Edit, wide: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let square = |name: &'static str, label: SharedString, on: bool| {
-            div().id(label.clone()).role(gpui::Role::Button).aria_label(label.clone()).tooltip(ui::tip(label, &t)).size_8().flex_none().flex().items_center().justify_center().rounded_md().cursor_pointer()
+            div().id(label.clone()).role(gpui::Role::Button).aria_label(label.clone()).tooltip(ui::tip(label, &t)).size_8().flex_none().flex().items_center().justify_center().rounded_md().capsule().cursor_pointer()
                 .map(|el| if on { el.bg(if t.eink { t.text } else { t.base300 }) } else { el.hover(move |s| s.bg(t.base200)) }).fades_in(t, 150.).child(icon(name, 16., if on && t.eink { t.base100 } else { t.text }))
         };
         let field = |(key, label, _): Shown, cx: &mut Context<Self>| {
@@ -622,7 +622,7 @@ impl Readest {
             _ => self.render_cover(&d.book, across),
         };
         let tool = |name: &'static str, label: &'static str, on: bool, off: bool| {
-            div().id(label).role(gpui::Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).w(px((across - 4.) / 2.)).h_9().flex().items_center().justify_center().rounded_md().lined(&t).bg(if on { t.base300 } else { t.base200 })
+            div().id(label).role(gpui::Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).w(px((across - 4.) / 2.)).h_9().flex().items_center().justify_center().rounded_md().capsule().lined(&t).bg(if on { t.base300 } else { t.base200 })
                 .map(|el| if off { el.opacity(0.5).cursor_default() } else { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades_in(t, 150.) }).child(icon(name, 16., t.text))
         };
         let cover = div().w(px(across)).flex_none().flex().flex_col().justify_between().gap_2()
@@ -647,7 +647,7 @@ impl Readest {
             );
         let all = shown().count() + 1;
         let bare = |name: &'static str, label: &'static str, off: bool| {
-            div().id(label).role(gpui::Role::Button).aria_label(label).h_10().px_3().flex().items_center().gap(px(6.)).rounded_md().child(icon(name, 16., t.text)).child(label).map(|el| if off { el.opacity(0.5).cursor_default() } else { el.cursor_pointer().hover(move |s| s.bg(t.base200)).fades_in(t, 150.) })
+            div().id(label).role(gpui::Role::Button).aria_label(label).h_10().px_3().flex().items_center().gap(px(6.)).rounded_md().capsule().child(icon(name, 16., t.text)).child(label).map(|el| if off { el.opacity(0.5).cursor_default() } else { el.cursor_pointer().hover(move |s| s.bg(t.base200)).fades_in(t, 150.) })
         };
         let (none, every, asks) = (e.locked.is_empty(), e.locked.len() == all, e.asks);
         let wrong = !e.errors.is_empty();
@@ -658,7 +658,7 @@ impl Readest {
             .child(boxed(&[DESCRIPTION], cx))
             .child(
                 div().mt_2().flex().flex_wrap().items_center().gap_2()
-                    .child(div().id("Auto-Retrieve Metadata").role(gpui::Role::Button).aria_label("Auto-Retrieve Metadata").h_10().px_4().flex().items_center().gap_2().rounded_md().lined(&t).bg(t.base200).child(if asks { ui::spinner(16., t.text, &t).into_any_element() } else { icon("MdOutlineSearch", 16., t.text).into_any_element() }).child("Auto-Retrieve")
+                    .child(div().id("Auto-Retrieve Metadata").role(gpui::Role::Button).aria_label("Auto-Retrieve Metadata").h_10().px_4().flex().items_center().gap_2().rounded_md().capsule().lined(&t).bg(t.base200).child(if asks { ui::spinner(16., t.text, &t).into_any_element() } else { icon("MdOutlineSearch", 16., t.text).into_any_element() }).child("Auto-Retrieve")
                         .map(|el| if asks { el.opacity(0.5) } else { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades_in(t, 150.).on_click(cx.listener(|this, _, _, cx| this.find_details(cx))) }))
                     .child(
                         div().flex().items_center().gap_1().border_l_1().border_color(t.base300).pl_2()

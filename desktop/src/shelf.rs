@@ -735,7 +735,7 @@ impl Readest {
                 .pr_1()
                 .flex()
                 .items_center()
-                .rounded_md()
+                .rounded_md().capsule()
                 .when(by_hand, |el| el.opacity(0.5))
                 .map(|el| match held {
                     Some(_) => el.bg(t.base300).shadow_sm(),
@@ -820,8 +820,8 @@ impl Readest {
             .child(self.pick("Cloud File Transfers", "MdCloudSync", cx, |this, _, _| this.dialog = Some(Dialog::Transfers)).when(moving > 0, |el| {
                 el.child(div().text_xs().text_color(t.quiet).child(moving.to_string()))
             }))
-            .child(self.pick("Auto Import on File Open", ui::check(import), cx, move |this, _, _| this.set(|s| s.auto_import_books_on_open = !import)))
-            .child(self.pick("Open Last Book on Start", ui::check(last), cx, move |this, _, _| this.set(|s| s.open_last_books = !last)))
+            .child(self.keeps("Auto Import on File Open", ui::check(import), cx, move |this, _, _| this.set(|s| s.auto_import_books_on_open = !import)))
+            .child(self.keeps("Open Last Book on Start", ui::check(last), cx, move |this, _, _| this.set(|s| s.open_last_books = !last)))
             .child(rule(&t))
             .when(!crate::phone(), |el| el.child(self.pick("Open Book in New Window", ui::check(windows), cx, move |this, _, _| this.set(|s| s.open_book_in_new_window = !windows)))
             .child(self.pick("Fullscreen", "", cx, |_, window, _| window.toggle_fullscreen()))
@@ -984,7 +984,7 @@ impl Readest {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .rounded(px(8.))
+                            .rounded(px(8.)).capsule()
                             .bg(t.text)
                             .text_color(t.solid)
                             .text_size(px(14.))
@@ -1031,7 +1031,7 @@ impl Readest {
     pub fn render_add_tile(&self, cell: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let width = cover_in(cell);
-        let menu = self.menu == Some(Menu::Import(true));
+        let (menu, on_glass) = (self.menu == Some(Menu::Import(true)), glass(Kind::Shelf, &t).is_some());
         div().map(|el| if self.slim { el.py_2() } else { el.p_4() }).child(
             div()
                 .id("add")
@@ -1040,12 +1040,13 @@ impl Readest {
                 .relative()
                 .w(px(width))
                 .h(px(width * COVER))
-                .rounded(px(4.))
+                .rounded(px(if on_glass { 16. } else { 4. }))
                 .flex()
                 .items_center()
                 .justify_center()
                 .bg(t.base100.opacity(0.5))
                 .lined(&t)
+                .glassy(Kind::Shelf, &t)
                 .hover(move |s| s.bg(t.base300.opacity(0.5)))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1126,6 +1127,14 @@ impl Readest {
             .into_any_element()
     }
 
+    /// The glass that a book lies on, if it does.
+    fn lies_on(&self, inert: bool) -> Option<Div> {
+        let t = self.theme;
+        glass(Kind::Shelf, &t)?;
+        let over = div().size_full().rounded(px(16.)).when(!inert && !self.slim, |el| el.group_hover("tile", move |s| s.bg(t.text.opacity(0.07))));
+        Some(div().absolute().rounded(px(16.)).glassy(Kind::Shelf, &t).child(over))
+    }
+
     pub fn render_tile(&self, item: &Item, cell: f32, on: On, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, look, slim) = (self.theme, on.look, self.slim);
         let width = cover_in(cell);
@@ -1133,19 +1142,21 @@ impl Readest {
             Item::Book(b) => (b.hash.clone(), b.title.clone()),
             Item::Group { name, label, .. } => (format!("group {name}"), label.clone()),
         };
-        let name = SharedString::from(format!("{} {id}", on.shelf));
+        let (name, lies) = (SharedString::from(format!("{} {id}", on.shelf)), self.lies_on(on.inert));
         let tile = div()
             .id(name.clone())
             .role(gpui::Role::Button)
             .aria_label(label.clone())
             .group("tile")
+            .relative()
             .w(px(cell))
             .flex()
             .flex_col()
             .map(|el| match slim {
                 true => el.py_2().pr_4(),
-                false => el.p_4().rounded_md().when(!on.inert, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5)))),
+                false => el.p_4().rounded_md().when(!on.inert && lies.is_none(), |el| el.hover(move |s| s.bg(t.base300.opacity(0.5)))),
             })
+            .children(lies.map(|el| if slim { el.top(px(2.)).bottom(px(2.)).left(px(-6.)).right(px(10.)) } else { el.inset(px(4.)) }))
             .child(div().relative().child(match item {
                 Item::Book(b) => self.cover(b, width, false, look),
                 Item::Group { books, .. } => self.render_covers(books, width, look),
@@ -1488,14 +1499,17 @@ impl Readest {
                 (format!("group {name}"), row)
             }
         };
-        let name = SharedString::from(format!("{} {id}", on.shelf));
+        let (name, lies) = (SharedString::from(format!("{} {id}", on.shelf)), self.lies_on(on.inert));
+        let plain = lies.is_none();
         let line = div()
             .id(name.clone())
             .group("tile")
+            .relative()
             .w_full()
             .px(px(edge()))
-            .when(!on.inert && !self.slim, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5))))
-            .child(div().py_2().border_b_1().border_color(t.base300).child(inside));
+            .when(!on.inert && !self.slim && plain, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5))))
+            .children(lies.map(|el| el.top(px(2.)).bottom(px(2.)).left(px(edge() - 6.)).right(px(edge() - 6.))))
+            .child(div().py_2().border_b_1().border_color(if plain { t.base300 } else { gpui::transparent_black() }).child(inside));
         self.pressed(name, line, item, on, 1., cx)
     }
 
@@ -1515,7 +1529,7 @@ impl Readest {
             self.pick(label, "", cx, move |this, window, cx| does(this, &hash, window, cx)).py(px(6.))
         };
         let (moved, asked) = (book.clone(), book.clone());
-        let reveal = if cfg!(windows) { "Show in File Explorer" } else { "Show in File Manager" };
+        let reveal = if cfg!(windows) { "Show in File Explorer" } else if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in File Manager" };
         Some(
             ui::menu(&t)
                 .min_w(px(200.))
@@ -1580,7 +1594,7 @@ impl Readest {
                 .gap_y_3()
                 .when(few, |el| el.w(px(320.)).grid().grid_cols(4))
                 .p_4()
-                .rounded_lg()
+                .rounded_lg().curved(20.)
                 .bg(t.base300)
                 .text_xs()
                 .line_height(px(16.))

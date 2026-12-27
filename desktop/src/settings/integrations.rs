@@ -2,7 +2,7 @@
 
 use super::{Sub, options};
 use crate::{
-    Readest,
+    glass::Glassy, Readest,
     field::{Field, Typed},
     integrations::apart,
     ui::{self, Fades, card, icon},
@@ -207,7 +207,7 @@ impl Readest {
     fn disconnects(&self, cx: &mut Context<Self>, does: fn(&mut Self)) -> Div {
         let red = self.theme.error();
         div().flex().justify_end().child(
-            div().id("disconnect").role(Role::Button).aria_label("Disconnect").h_10().px_4().flex().items_center().rounded_lg().text_sm().font_weight(FontWeight::MEDIUM).text_color(red).cursor_pointer().hover(move |s| s.bg(red.opacity(0.1))).fades_in(self.theme, 150.).child("Disconnect")
+            div().id("disconnect").role(Role::Button).aria_label("Disconnect").h_10().px_4().flex().items_center().rounded_lg().capsule().text_sm().font_weight(FontWeight::MEDIUM).text_color(red).cursor_pointer().hover(move |s| s.bg(red.opacity(0.1))).fades_in(self.theme, 150.).child("Disconnect")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     does(this);
                     if let Some(to) = this.sub {

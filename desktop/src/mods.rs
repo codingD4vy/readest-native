@@ -1,9 +1,9 @@
 //! What Readest can't do: all of it is off until the reader wants it, and what they want stays on this device, as
 //! Readest's servers know nothing of it.
 
-use crate::{Readest, motion, settings::{Sub, Tab}, ui, windows};
+use crate::{Readest, motion, settings::{Sub, Tab}, theme::Theme, ui, windows};
 use gpui::{AnyElement, App, Context, Div, Window, div, prelude::*, px};
-use readest_core::{library::lock, speech::skips::Skips};
+use readest_core::{library::{Settings, lock}, speech::skips::Skips};
 use serde::{Deserialize, Serialize};
 use std::{cell::Cell, path::Path};
 
@@ -14,6 +14,8 @@ pub struct Mods {
     pub interface_size: f32,
     pub animations: bool,
     pub animation_speed: f32,
+    /// The whole window goes over into its new look.
+    pub more_animations: bool,
     pub liquid_glass: bool,
     /// Not both.
     pub material: bool,
@@ -21,6 +23,8 @@ pub struct Mods {
     pub glass_bars: bool,
     pub glass_menus: bool,
     pub glass_buttons: bool,
+    /// Books lie on it.
+    pub glass_library: bool,
     /// How much color there is in it, in percents, and how blurred what is behind menus is.
     pub glass_tint: f32,
     pub glass_blur: f32,
@@ -37,6 +41,8 @@ pub struct Mods {
     pub contents_borders: bool,
     /// How large their letters are, in percents.
     pub contents_size: f32,
+    /// A zoom keeps the middle of the window where it is, and not what is under the pointer or the fingers.
+    pub zoom_center: bool,
     /// Read Aloud leaves out what isn't the text, and which of it.
     pub clean_aloud: bool,
     pub aloud_furniture: bool,
@@ -150,7 +156,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., liquid_glass: false, material: false, material_from: Source::System, glass_bars: true, glass_menus: true, glass_buttons: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true }
+        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true }
     }
 }
 
@@ -283,12 +289,14 @@ impl Readest {
         let mut moves = vec![self.mod_switch("Animations Redux", "Springy menus, dialogs and panels, and books that move", m.animations, cx, |m, on| m.animations = on)];
         if m.animations {
             moves.push(ui::row("Animation Speed", kept));
+            moves.push(self.mod_switch("Extended Animations", "All goes over into its new look when you change a theme, a size or a mod. It asks more of the device", m.more_animations, cx, |m, on| m.more_animations = on));
         }
-        let mut glass = vec![self.mod_switch("Liquid Glass", if crate::glass::DRAWN { "Bends and blurs what is behind it" } else { "Lets through what is behind it; it doesn't bend that on Windows yet" }, m.liquid_glass, cx, |m, on| (m.liquid_glass, m.material) = (on, m.material && !on))];
+        let mut glass = vec![self.mod_switch("Liquid Glass", if crate::glass::DRAWN { "Bends and blurs what is behind it" } else { "Lets through what is behind it; it doesn't bend that on this system yet" }, m.liquid_glass, cx, |m, on| (m.liquid_glass, m.material) = (on, m.material && !on))];
         if m.liquid_glass {
             glass.push(self.mod_switch("Glass Bars", "They float over the page", m.glass_bars, cx, |m, on| m.glass_bars = on));
             glass.push(self.mod_switch("Glass Menus and Dialogs", "", m.glass_menus, cx, |m, on| m.glass_menus = on));
-            glass.push(self.mod_switch("Glass Buttons", "", m.glass_buttons, cx, |m, on| m.glass_buttons = on));
+            glass.push(self.mod_switch("Glass Buttons", "They are round", m.glass_buttons, cx, |m, on| m.glass_buttons = on));
+            glass.push(self.mod_switch("Glass Library", "Books and groups lie on it. It shows best over a background image", m.glass_library, cx, |m, on| m.glass_library = on));
             glass.push(self.mod_slider("Glass Tint", m.glass_tint, 60., "%", cx, |m, to| m.glass_tint = to));
             glass.push(self.mod_slider("Glass Blur", m.glass_blur, 18., " px", cx, |m, to| m.glass_blur = to));
         }
@@ -329,6 +337,8 @@ impl Readest {
             .child(ui::card(tidy, t))
             .child(ui::heading("Contents", t))
             .child(ui::card(contents, t))
+            .child(ui::heading("Pages", t))
+            .child(ui::card([self.mod_switch("Zoom Toward the Center", "With two fingers, or Ctrl and the mouse wheel. Else what is under them stays there", m.zoom_center, cx, |m, on| m.zoom_center = on)], t))
             .child(ui::heading("Read Aloud", t))
             .child(ui::card(aloud, t))
             .child(ui::heading("Material You", t))
@@ -353,6 +363,19 @@ pub fn skips() -> Skips {
 pub fn moves(eink: bool, cx: &App) -> Option<f32> {
     let m = mods();
     (m.animations && !eink && !cx.reduce_motion()).then_some(m.animation_speed.clamp(0.02, 4.))
+}
+
+/// What the whole window looks different by: its colors, and what is of mods in it but for what a slider sets.
+#[derive(Clone, PartialEq)]
+pub struct Look(Theme, Mods, Option<String>, [bool; 2]);
+
+/// Whether it looks different now, and is to go over into that.
+pub fn differs(was: &mut Option<Look>, t: &Theme, s: &Settings, reading: bool) -> bool {
+    let m = Mods { glass_tint: 0., glass_blur: 0., animation_speed: 1., more_animations: true, ..mods() };
+    let behind = if reading { Some(s.background_texture_id.clone()) } else { s.library_background_texture_id.clone() };
+    let now = Look(Theme { boxes: 1., ..*t }, m, behind, [s.show_pagination_buttons, s.show_footer]);
+    let differs = was.replace(now.clone()).is_some_and(|was| was != now);
+    differs && mods().more_animations && motion::redux().is_some() && !motion::still()
 }
 
 /// Tells the clock that things go by.

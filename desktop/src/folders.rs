@@ -1,7 +1,7 @@
 //! Importing a folder: which of its books, whether they are read where they are, and the folders that are looked through for new
 //! ones (Readest's ImportFromFolderDialog, WatchedFoldersPane and useAutoImportFolders).
 
-use crate::{Readest, dialogs::Dialog, field::{Field, Typed}, settings::options, ui::{self, Fades, Raised, icon}};
+use crate::{glass::Glassy, Readest, dialogs::Dialog, field::{Field, Typed}, settings::options, ui::{self, Fades, Raised, icon}};
 use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, Role, SharedString, Window, div, prelude::*, px};
 use readest_core::{folders::{self, Choice, FORMATS, Found}, library::lock, sync::Do};
 use std::{collections::HashSet, path::{Path, PathBuf}, time::Duration};
@@ -127,7 +127,7 @@ impl Readest {
         });
         let radio = |label: &'static str, says: &'static str, flat: bool, cx: &mut Context<Self>| {
             let on = c.flat == flat;
-            div().id(label).role(Role::RadioButton).aria_label(label).flex().items_start().gap_2().px_1().py_1().rounded_md().cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.5))).fades(t)
+            div().id(label).role(Role::RadioButton).aria_label(label).flex().items_start().gap_2().px_1().py_1().rounded_md().capsule().cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.5))).fades(t)
                 .child(div().mt(px(2.)).size(px(20.)).flex_none().rounded_full().border_1().border_color(if on { t.text } else { t.faint(0.2) }).flex().items_center().justify_center()
                     .when(on, |el| el.child(div().size(px(12.)).rounded_full().bg(t.text))))
                 .child(div().flex_1().min_w_0().child(label).child(small(says).text_color(t.faint(0.6))))
@@ -259,7 +259,7 @@ impl Readest {
         let (t, field) = (self.theme, p.text.clone());
         let small = |text: &'static str| div().text_xs().line_height(px(16.)).text_color(t.faint(0.7)).child(text);
         let ready = !p.text.read(cx).text().trim().is_empty();
-        let paste = div().id("paste").role(Role::Button).aria_label("Paste").h_6().px_2().flex().items_center().gap(px(6.)).rounded_md().text_xs().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.base200)).fades(t)
+        let paste = div().id("paste").role(Role::Button).aria_label("Paste").h_6().px_2().flex().items_center().gap(px(6.)).rounded_md().capsule().text_xs().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.base200)).fades(t)
             .child(icon("MdContentPaste", 14., t.text)).child("Paste")
             .on_click(cx.listener(move |this, _, _, cx| match cx.read_from_clipboard().and_then(|c| c.text()) {
                 Some(text) => field.update(cx, |f, cx| {

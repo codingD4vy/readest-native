@@ -618,7 +618,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
      }
 diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_renderer.rs
 --- gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 14:54:40.343654205 -0800
-+++ gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 17:08:17.296914008 -0800
++++ gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 18:14:30.705629709 -0800
 @@ -225,6 +225,9 @@
      transient_attachments: bool,
      adapter_info: wgpu::AdapterInfo,
@@ -629,7 +629,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      /// Read by the headless renderer to create its render target.
      #[cfg(all(
          not(target_family = "wasm"),
-@@ -234,6 +237,172 @@
+@@ -234,6 +237,182 @@
      max_texture_size: u32,
  }
  
@@ -657,6 +657,10 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +    blur_x: wgpu::RenderPipeline,
 +    blur_y: wgpu::RenderPipeline,
 +    present: wgpu::RenderPipeline,
++    /// Lays a picture over all, as opaque as the blend constant says.
++    over: wgpu::RenderPipeline,
++    /// The scene that is seen so, painted once.
++    kept: Option<(Arc<Scene>, Sheet)>,
 +    /// A pipeline that reads no glasses is still given a buffer.
 +    nothing: wgpu::BindGroup,
 +    /// What is behind the first glass, behind the second, and so on.
@@ -729,6 +733,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("glass"), source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()) });
 +        let layouts = &resources.bind_group_layouts;
 +        let blend = if resources.pipelines.premultiplied_alpha { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::ALPHA_BLENDING };
++        let mixed = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Constant, dst_factor: wgpu::BlendFactor::OneMinusConstant, operation: wgpu::BlendOperation::Add };
 +        // What is drawn along with the rest is given its depth, though it has none.
 +        let pipeline = |label: &str, vertex: &str, fragment: &str, blend: Option<wgpu::BlendState>, textures: usize, deep: bool| {
 +            let mut groups = vec![Some(&layouts.globals), Some(&layouts.instances)];
@@ -754,6 +759,8 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +            blur_x: pipeline("blur_x", "vs_blur", "fs_blur_x", None, 2, false),
 +            blur_y: pipeline("blur_y", "vs_blur", "fs_blur_y", None, 2, false),
 +            present: pipeline("present", "vs_whole", "fs_copy", None, 1, true),
++            over: pipeline("over", "vs_whole", "fs_copy", Some(wgpu::BlendState { color: mixed, alpha: mixed }), 1, true),
++            kept: None,
 +            nothing, layers: Vec::new(),
 +        }
 +    }
@@ -773,28 +780,31 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +        }
 +    }
 +
++    /// One as large as the window, halved so many times.
++    fn sheet(resources: &WgpuResources, format: wgpu::TextureFormat, size: Size<DevicePixels>, halved: u32) -> Sheet {
++        let side = |all: DevicePixels| (all.0 as u32).div_ceil(1 << halved).max(1);
++        let texture = resources.device.create_texture(&wgpu::TextureDescriptor {
++            label: Some("glass"),
++            size: wgpu::Extent3d { width: side(size.width), height: side(size.height), depth_or_array_layers: 1 },
++            mip_level_count: 1,
++            sample_count: 1,
++            dimension: wgpu::TextureDimension::D2,
++            format,
++            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
++            view_formats: &[],
++            texture_binding_view_dimension: None,
++        });
++        let view = texture.create_view(&Default::default());
++        let bind_group = resources.device.create_bind_group(&wgpu::BindGroupDescriptor {
++            label: Some("glass"),
++            layout: &resources.bind_group_layouts.texture,
++            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler) }],
++        });
++        Sheet { texture, view, bind_group }
++    }
++
 +    fn new_layer(resources: &WgpuResources, format: wgpu::TextureFormat, size: Size<DevicePixels>) -> Layer {
-+        let sheet = |halved: u32| {
-+            let side = |all: DevicePixels| (all.0 as u32).div_ceil(1 << halved).max(1);
-+            let texture = resources.device.create_texture(&wgpu::TextureDescriptor {
-+                label: Some("glass"),
-+                size: wgpu::Extent3d { width: side(size.width), height: side(size.height), depth_or_array_layers: 1 },
-+                mip_level_count: 1,
-+                sample_count: 1,
-+                dimension: wgpu::TextureDimension::D2,
-+                format,
-+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-+                view_formats: &[],
-+                texture_binding_view_dimension: None,
-+            });
-+            let view = texture.create_view(&Default::default());
-+            let bind_group = resources.device.create_bind_group(&wgpu::BindGroupDescriptor {
-+                label: Some("glass"),
-+                layout: &resources.bind_group_layouts.texture,
-+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler) }],
-+            });
-+            Sheet { texture, view, bind_group }
-+        };
++        let sheet = |halved| Self::sheet(resources, format, size, halved);
 +        Layer { canvas: sheet(0), halves: std::array::from_fn(|i| [sheet(i as u32 + 1), sheet(i as u32 + 1)]), shows: None, frost: 0., blurred: None }
 +    }
 +}
@@ -802,7 +812,19 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  /// GPU resources of a windowed renderer. A surface is only ever configured against the
  /// device that owns `core`, so it cannot outlive it: there is no surface-only state.
  enum RendererState {
-@@ -1301,6 +1470,8 @@
+@@ -1160,9 +1339,9 @@
+         let frame_view = frame
+             .texture
+             .create_view(&wgpu::TextureViewDescriptor::default());
+-        if let Err(error) =
++        if let Err(error) = core.keep_last(scene, size).and_then(|_| {
+             core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
+-        {
++        }) {
+             log::error!("{error:#}");
+             return false;
+         }
+@@ -1301,6 +1480,8 @@
              transient_attachments: context.supports_transient_attachments(),
              adapter_info: context.adapter.get_info(),
              depth_texture: None,
@@ -811,7 +833,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
              #[cfg(all(
                  not(target_family = "wasm"),
                  any(test, feature = "bench-support", feature = "test-support")
-@@ -1319,6 +1490,7 @@
+@@ -1319,6 +1500,7 @@
          surface_format: wgpu::TextureFormat,
          alpha_mode: wgpu::CompositeAlphaMode,
      ) {
@@ -819,7 +841,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          self.resources.pipelines = Self::create_pipelines(
              &self.resources.device,
              &self.resources.bind_group_layouts,
-@@ -1413,6 +1585,28 @@
+@@ -1413,6 +1595,28 @@
              bytemuck::bytes_of(&globals),
          );
          self.prepare_texture_bind_groups(scene);
@@ -848,7 +870,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          self.ensure_depth_texture(size);
          let depth_view = &self
              .depth_texture
-@@ -1431,14 +1625,58 @@
+@@ -1431,14 +1635,58 @@
                      label: Some("main_encoder"),
                  });
  
@@ -909,7 +931,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                      resolve_target: None,
                      ops: wgpu::Operations {
                          load: wgpu::LoadOp::Clear(clear_color),
-@@ -1456,23 +1694,42 @@
+@@ -1456,23 +1704,42 @@
                  }),
                  ..Default::default()
              });
@@ -957,7 +979,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                  // Quad shaders assign each quad its own depth.
                  // In every other batch type, the depth is fixed to the position of the quad cursor.
                  let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {
-@@ -1559,12 +1816,14 @@
+@@ -1559,12 +1826,27 @@
                      }
                      // Surfaces are macOS-only for video playback and are not
                      // implemented by the WGPU renderer.
@@ -969,17 +991,48 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
              }
 -            if let Some(queries) = queries {
 +            quad_cursor += veils.get(part).is_some_and(Option::is_some) as u32;
++            if last
++                && let Some((_, opacity)) = &scene.over
++                && let Some(kit) = kit.or(self.glass.as_ref())
++                && let Some((_, sheet)) = &kit.kept
++            {
++                pass.set_viewport(0., 0., viewport_width, viewport_height, 0., 1.);
++                pass.set_pipeline(&kit.over);
++                pass.set_bind_group(1, &kit.nothing, &[]);
++                pass.set_bind_group(2, &sheet.bind_group, &[]);
++                let by = f64::from(*opacity);
++                pass.set_blend_constant(wgpu::Color { r: by, g: by, b: by, a: by });
++                pass.draw(0..4, 0..1);
++            }
 +            if let Some(queries) = queries.as_deref_mut().filter(|_| part == 0) {
                  queries.pass_ending(&mut pass);
              }
          }
-@@ -1572,9 +1831,90 @@
+@@ -1572,9 +1854,108 @@
          self.resources()
              .queue
              .submit(std::iter::once(encoder.finish()));
 +        if kit.is_some() {
 +            self.glass = kit;
 +        }
++        Ok(())
++    }
++
++    /// Paints what is seen over a scene, once; and forgets it when it isn't any more.
++    fn keep_last(&mut self, scene: &Scene, size: Size<DevicePixels>) -> Result<()> {
++        let kept = self.glass.as_ref().and_then(|kit| kit.kept.as_ref());
++        let Some((was, _)) = scene.over.as_ref().filter(|_| !self.uses_texture_instance_data) else {
++            if kept.is_some() {
++                self.glass.as_mut().expect("a kit").kept = None;
++            }
++            return Ok(());
++        };
++        if kept.is_some_and(|(k, s)| Arc::ptr_eq(k, was) && (s.texture.width(), s.texture.height()) == (size.width.0 as u32, size.height.0 as u32)) {
++            return Ok(());
++        }
++        let sheet = GlassKit::sheet(&self.resources, self.surface_format, size, 0);
++        self.render_frame(was, &sheet.view, size, wgpu::Color::TRANSPARENT, None)?;
++        self.glass.get_or_insert_with(|| GlassKit::new(&self.resources, self.surface_format)).kept = Some((was.clone(), sheet));
          Ok(())
      }
  

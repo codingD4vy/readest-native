@@ -2,7 +2,7 @@
 
 use super::options;
 use crate::{
-    Readest,
+    glass::Glassy, Readest,
     page::{Tool, tools},
     ui::{self, Fades, Raised, card, heading},
 };
@@ -134,7 +134,7 @@ impl Readest {
             if listens { this.learning = None } else { this.listen_for_key(id, None, cx) }
             cx.notify();
         })));
-        super::dim(can, ui::row(label, div().id(id).flex().items_center().gap_5().children(clear).child(set)))
+        ui::dim(id, can, ui::row(label, div().id(id).flex().items_center().gap_5().children(clear).child(set)))
     }
 
     /// The tools as the reader wants them: those in the toolbar, and the others.
@@ -145,7 +145,7 @@ impl Readest {
         // Tools this app hasn't got stay where they are, for the apps that have.
         let shown: Vec<(usize, &String)> = items.iter().enumerate().filter(|(_, i)| *i == "separator" || known(i).is_some()).collect();
         let hidden: Vec<&Tool> = tools().filter(|t| !items.iter().any(|i| i == t.id)).collect();
-        let small = |label: &'static str, on: bool| div().id(label).role(Role::Button).h_6().px(px(9.)).flex().items_center().rounded_lg().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).child(label).map(|el| if on { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t) } else { el.text_color(t.faint(0.2)) });
+        let small = |label: &'static str, on: bool| div().id(label).role(Role::Button).h_6().px(px(9.)).flex().items_center().rounded_lg().capsule().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).child(label).map(|el| if on { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t) } else { el.text_color(t.faint(0.2)) });
         let all = small("Add all", !hidden.is_empty()).when(!hidden.is_empty(), |el| el.on_click(cx.listener(|this, _, _, cx| {
             this.set(|s| {
                 let others: Vec<String> = s.annotation_toolbar_items.drain(..).filter(|i| i != "separator" && !tools().any(|t| t.id == *i)).collect();
@@ -161,7 +161,7 @@ impl Readest {
         let bar: Vec<_> = shown.iter().map(|&(at, id)| {
             let tool = known(id);
             let label = tool.map_or("Separator", |t| t.label);
-            div().id(("chip", at)).role(Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).size_8().flex().items_center().justify_center().rounded_md().cursor(gpui::CursorStyle::OpenHand).hover(move |s| s.bg(t.base200))
+            div().id(("chip", at)).role(Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).size_8().flex().items_center().justify_center().rounded_md().capsule().cursor(gpui::CursorStyle::OpenHand).hover(move |s| s.bg(t.base200))
                 .child(match tool { Some(tool) => ui::icon(tool.icon, ui::big(20.), t.text).into_any_element(), None => line().into_any_element() })
                 .on_drag(Chip(Some(at), id.clone()), |chip, _, _, cx| { let chip = chip.clone(); cx.new(|_| chip) })
                 .drag_over::<Chip>(move |s, _, _, _| s.bg(t.base200))

@@ -7,7 +7,7 @@ Readest without a browser, in Rust: its library, reader, settings and sync, for 
 | | |
 | --- | --- |
 | `core/` | Everything but the UI: books, page layout and painting, positions, highlights, search, the library, sync. `reader::open` and `sync::Sync` run on threads of their own, for any UI. |
-| `desktop/` | The Windows and Linux app, and the screens of the one for Android |
+| `desktop/` | The app for Windows, Linux and Macs, and the screens of the one for Android |
 | `mobile/` | What is Android's own: its activity, the service that reads aloud, and the script that makes the APK |
 | `patches/`, `vendor.sh` | Patches to Blitz, Stylo, Taffy, Parley, GPUI, its renderer, gpui-mobile, cosmic-text and vello_common |
 
@@ -19,7 +19,7 @@ cargo run --release -p readest-native       # or: ... -p readest-native -- book.
 cargo test --release
 ```
 
-Linux needs `libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev`. A Windows release must be built on Windows; `.github/workflows/build.yml` makes both.
+Linux needs `libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev`. A Windows release must be built on Windows, and one for Macs on a Mac; `.github/workflows/build.yml` makes all three. The Mac app (for Apple chips) is new and was never tried by hand; it is signed by nobody, so a Mac opens it only after System Settings, Privacy & Security, Open Anyway.
 
 For Android, `bash mobile/apk.sh aarch64` makes an APK. It needs the Android SDK and NDK; `.github/workflows/android.yml` shows how. The Android app is not released yet.
 
@@ -85,9 +85,10 @@ Settings, Mods has what Readest doesn't: all of it is off until you turn it on, 
 - Features: turn off what you don't use, from Read Aloud to Statistics; its buttons, menu lines, shortcuts and settings go away, and without page thumbnails none are drawn. The sidebar can stay away from books that have no contents. “Invert Image In Dark Mode” can be put beside “Apply Theme Colors”, in the open book's menu.
 - Contents: the list in the sidebar as Chrome's or Firefox's beside a PDF, by their own stylesheets, with lines for each level and between entries, and its text from 70 to 160 %.
 - Clean Read Aloud: page numbers, the headers and footers that come again on each page, the small numbers of notes, those in brackets like [12] and the footnotes aren't read, each as you choose, and a sentence that goes over to the next page is read whole. A PDF doesn't say what is what: it is told by where a line stands, how large it is, and what the four pages before and after have in the same place. In EPUBs it goes by what the book says of its parts, and finds the page numbers and headers that were left between paragraphs.
+- Zoom Toward the Center: two fingers, or Ctrl and the wheel, keep the middle of the window where it is, and not what is under them.
 - Material You: Android's colors, shapes, switches, sliders and lists, in the color of the wallpaper, of the open book's cover, or of the theme. The colors are made as Material's own library makes them. It and glass take turns.
-- Liquid Glass: menus, dialogs, bars and buttons are glass that bends, blurs and lights what is behind it, and bars float over the page and the books, with a switch for each, and how tinted and how blurred it is. The optics are Morphe's for YouTube (GPL-3.0, `licenses/MORPHE-NOTICE.txt`). On Windows it only lets through what is behind it.
-- Animations Redux: menus grow out of what was pressed, dialogs, panels, tabs and switches move on springs that can be turned back halfway; books fly to their places when the shelf is sorted, narrowed down or resized, and a cover grows into its book, which goes back into it. A page fades over into “Apply Theme Colors” and “Invert Image In Dark Mode”, and glides to its new size beside the sidebar when that is pinned. Nothing waits for it, and nothing moves if the system is set to reduce motion, or on E-Ink.
+- Liquid Glass: menus, dialogs, bars and buttons are glass that bends, blurs and lights what is behind it, buttons are round, bars float over the page and the books, and each book of the library lies on a glass of its own, with a switch for each, and how tinted and how blurred it is. The optics are Morphe's for YouTube (GPL-3.0, `licenses/MORPHE-NOTICE.txt`). On Windows and Macs it only lets through what is behind it.
+- Animations Redux: menus grow out of what was pressed, dialogs, panels, tabs and switches move on springs that can be turned back halfway; books fly to their places when the shelf is sorted, narrowed down or resized, and a cover grows into its book, which goes back into it. A page fades over into “Apply Theme Colors” and “Invert Image In Dark Mode”, and glides to its new size beside the sidebar when that is pinned. Pages that a setting leads to push their way in, and back. With Extended Animations the whole window goes over into a new theme, size or mod, and the page into any other look. Nothing waits for it, and nothing moves if the system is set to reduce motion, or on E-Ink.
 
 ## Compatibility with Readest
 

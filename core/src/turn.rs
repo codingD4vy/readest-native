@@ -52,8 +52,9 @@ impl Sheet {
         }
     }
 
-    /// Lays a picture at this place, `scale` times as large; it isn't premultiplied.
-    pub fn lay(&mut self, (width, height, pixels): (usize, usize, &[u8]), (left, top): (f32, f32), scale: f32) {
+    /// Lays a picture at this place, `scale` times as large, with so much of it showing; it isn't premultiplied.
+    pub fn lay(&mut self, (width, height, pixels): (usize, usize, &[u8]), (left, top): (f32, f32), scale: f32, opacity: f32) {
+        let shows = (opacity * 256.0) as u32;
         let (left, top) = (left.round() as i64, top.round() as i64);
         let ends = |from: i64, size: usize, most: usize| (from.max(0) as usize, (from + (size as f32 * scale).ceil() as i64).clamp(0, most as i64) as usize);
         let ((x0, x1), (y0, y1)) = (ends(left, width, self.width), ends(top, height, self.height));
@@ -63,7 +64,7 @@ impl Sheet {
             for x in x0..x1 {
                 let p = &row[from(x, left, width) * 4..][..4];
                 let to = &mut self.pixels[(y * self.width + x) * 4..][..3];
-                let much = u32::from(p[3]) + u32::from(p[3] >> 7);
+                let much = (u32::from(p[3]) + u32::from(p[3] >> 7)) * shows >> 8;
                 for i in 0..3 {
                     to[i] = mix(to[i], p[i], much);
                 }

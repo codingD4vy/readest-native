@@ -1,4 +1,4 @@
-//! Readest for Windows and Linux.
+//! Readest for Windows, Linux and Macs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;

@@ -1,7 +1,7 @@
 //! The sidebar of an open book: its contents, highlights and bookmarks, and the search in it.
 
 use crate::{
-    Menu, Readest,
+    glass::Glassy, Menu, Readest,
     drags_window,
     field::{Field, Typed},
     find::Finding,
@@ -630,7 +630,7 @@ impl Readest {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_lg()
+                .rounded_lg().capsule()
                 .cursor_pointer()
                 .when(on, |el| track.here(el, &t, t.base300.opacity(0.85)))
                 .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5)))).fades_in(t, 200.)
@@ -658,9 +658,9 @@ impl Readest {
             .relative()
             .children(self.textured(theme::written(t.base200), cx))
             .child(header)
-            .children(search)
+            .child(ui::at_times("search bar", search))
             .when(!short, |el| el.child(card))
-            .child(div().relative().flex_1().min_h_0().when(comes < 1., |el| el.opacity(comes)).child(body))
+            .child(div().relative().flex_1().min_h_0().when(comes < 1., |el| el.opacity(comes)).child(ui::moves(("side body", results as usize), if results { ui::How::Fades } else { ui::How::Goes }, motion::MENU, body)))
             .when(!results, |el| {
                 el.child(
                     div()

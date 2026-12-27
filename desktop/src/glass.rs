@@ -17,15 +17,17 @@ pub enum Kind {
     /// And dialogs, and whatever pops up.
     Menu,
     Button,
+    /// What a book lies on.
+    Shelf,
 }
 
-/// What none is drawn as where the renderer can't: Windows' own.
-/// ponytail: Direct3D has no such shader yet, so there it is a color let through; one goes into its renderer.
-pub const DRAWN: bool = !cfg!(windows);
+/// Whether the renderer can draw it. Where not, it is a color that lets through what is behind.
+/// ponytail: Direct3D and Metal have no such shader yet; one goes into each of those renderers.
+pub const DRAWN: bool = !cfg!(any(windows, target_os = "macos"));
 
 /// How far edges bend what is behind (the least, and as much more with all of it), how wide they are, the most of its
 /// height they take, how far colors go apart, how bright highlights are.
-const LOOKS: [[f32; 7]; 3] = [[5.5, 15., 20., 12., 0.44, 3.55, 0.95], [4.5, 12., 20., 12., 0.30, 2.8, 0.88], [4., 9., 12., 6., 0.44, 2.6, 0.90]];
+const LOOKS: [[f32; 7]; 4] = [[5.5, 15., 20., 12., 0.44, 3.55, 0.95], [4.5, 12., 20., 12., 0.30, 2.8, 0.88], [4., 9., 12., 6., 0.44, 2.6, 0.90], [4., 9., 12., 6., 0.30, 2.6, 0.90]];
 const REFRACTION: f32 = 0.9;
 const DISPERSION: f32 = 0.9;
 const GLOSS: f32 = 0.92;
@@ -33,13 +35,18 @@ const VIBRANCE: f32 = 1.24;
 /// The tint over what is as bright as the text on it.
 const CONTRAST: f32 = 0.55;
 
+fn wants(kind: Kind) -> bool {
+    let m = mods();
+    let on = match kind { Kind::Bar => m.glass_bars, Kind::Menu => m.glass_menus, Kind::Button => m.glass_buttons, Kind::Shelf => m.glass_library };
+    m.liquid_glass && !m.material && on
+}
+
 /// The glass of such a thing, if the reader wants that.
 pub fn glass(kind: Kind, t: &Theme) -> Option<Glass> {
-    let m = mods();
-    let on = match kind { Kind::Bar => m.glass_bars, Kind::Menu => m.glass_menus, Kind::Button => m.glass_buttons };
-    if !m.liquid_glass || m.material || !on || t.eink {
+    if !wants(kind) || t.eink {
         return None;
     }
+    let m = mods();
     let [shift, more_shift, band, more_band, most, dispersion, gloss] = LOOKS[kind as usize];
     let tint = m.glass_tint / 100.;
     // Clear glass is clear everywhere.
@@ -50,7 +57,7 @@ pub fn glass(kind: Kind, t: &Theme) -> Option<Glass> {
         _ => (tint * 1.1).clamp(0.04 * readable, 0.78),
     };
     // Bars are clearer than what one reads.
-    let frost = match kind { Kind::Menu => m.glass_blur, Kind::Bar => m.glass_blur / 2., Kind::Button => 0. };
+    let frost = match kind { Kind::Menu => m.glass_blur, Kind::Bar | Kind::Shelf => m.glass_blur / 2., Kind::Button => 0. };
     let (shadow_alpha, shadow_blur) = match kind { Kind::Menu => (if t.dark { 0.30 } else { 0.16 }, 18.), _ => (if t.dark { 0.22 } else { 0.09 }, 10.5) };
     Some(Glass {
         tint: [c.r, c.g, c.b, tint],
@@ -78,6 +85,16 @@ pub trait Glassy: Styled {
         self = self.border_0();
         (self.style().background, self.style().box_shadow) = (None, None);
         if DRAWN { self.glass(glass) } else { self.bg(t.solid.opacity(0.85)) }
+    }
+
+    /// As round as it can be, where buttons are of glass: Readest's own are nearly square.
+    fn capsule(self) -> Self {
+        if wants(Kind::Button) { self.rounded_full() } else { self }
+    }
+
+    /// Corners such as glass has, for what is as large as a menu, and what lies within one.
+    fn curved(self, by: f32) -> Self {
+        if wants(Kind::Menu) { self.rounded(gpui::px(by)) } else { self }
     }
 }
 

@@ -3,10 +3,10 @@
 
 use crate::{Readest, reader::Reader, theme, ui};
 use gpui::{
-    AnyElement, Bounds, Context, Corners, CursorStyle, DispatchPhase, Hsla, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, TouchPhase, Window,
+    AnyElement, Bounds, Context, Corners, CursorStyle, DispatchPhase, Hsla, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TouchPhase, Window,
     canvas, div, fill, point, prelude::*, px, size,
 };
-use readest_core::{phone, reader::Ask, section::Rect, style::Geometry};
+use readest_core::{phone, reader::Ask, style::Geometry};
 use std::time::{Duration, Instant};
 
 /// How long a corner is held for the page to turn, in ms.
@@ -33,25 +33,6 @@ pub struct Corner {
     turned: bool,
 }
 
-/// Two fingers make a PDF larger: its page as it was is drawn so until they are gone and it is made anew.
-#[derive(Clone)]
-pub struct Pinch {
-    pub ratio: f32,
-    /// Where they were at first, and where they are.
-    from: (f32, f32),
-    to: (f32, f32),
-    /// They went far enough apart, or together, for it to be meant.
-    pub meant: bool,
-}
-
-impl Pinch {
-    /// Where that brings a part of the page.
-    pub fn place(&self, r: &mut Rect) {
-        let by = self.ratio;
-        *r = Rect { x: self.to.0 + (r.x - self.from.0) * by, y: self.to.1 + (r.y - self.from.1) * by, width: r.width * by, height: r.height * by };
-    }
-}
-
 /// The corner of the text a point is in, or has gone out at: whether that is where it goes on.
 fn corner(r: &Reader, (x, y): (f32, f32)) -> Option<bool> {
     let (w, h) = (r.style.width, r.style.height);
@@ -72,41 +53,6 @@ fn corner(r: &Reader, (x, y): (f32, f32)) -> Option<bool> {
 }
 
 impl Readest {
-    pub fn pinched(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
-        // What one finger began is not meant.
-        if e.phase == TouchPhase::Started && let Some(swipe) = self.reader.as_mut().and_then(|r| r.swipe.take()) {
-            self.swipe_ends(swipe, false);
-        }
-        let Some(r) = self.reader.as_mut().filter(|r| r.fixed && r.drawing.is_none()) else { return };
-        let (at, zoom) = (r.at(e.position), r.page.as_ref().map_or(1., |p| p.zoom));
-        if e.phase == TouchPhase::Started {
-            r.stretch = None;
-            r.pinch = Some(Pinch { ratio: 1., from: at, to: at, meant: false });
-        }
-        let Some(p) = &mut r.pinch else { return };
-        p.ratio *= 1. + e.delta;
-        if p.meant {
-            (p.ratio, p.to) = (p.ratio.clamp(0.5 / zoom, 5. / zoom), at);
-        } else if (p.ratio - 1.).abs() > 0.08 {
-            *p = Pinch { ratio: 1., from: at, to: at, meant: true };
-            let _ = r.asks.send(Ask::Spread(true));
-        }
-        if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-            let to = (zoom * p.ratio * 100.).round() / 100.;
-            if !p.meant || to == zoom || e.phase == TouchPhase::Cancelled {
-                if r.pinch.take().is_some_and(|p| p.meant) {
-                    r.ask(Ask::Spread(false));
-                }
-            } else {
-                // Seen until the page is there as large as that.
-                let held = [p.from, p.to];
-                r.ask(Ask::Zoom(to, Some(held)));
-                self.set(|s| s.zoom_level = to * 100.);
-            }
-        }
-        cx.notify();
-    }
-
     /// A finger rests on the page, and may go on from there. Whether it is taken.
     fn holds(&mut self, e: &LongPressEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(r) = &mut self.reader else { return false };

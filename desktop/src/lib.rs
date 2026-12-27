@@ -67,6 +67,7 @@ mod sweep;
 mod vocabulary;
 mod voices;
 mod windows;
+mod zoom;
 
 use glass::Glassy;
 use dialogs::Dialog;
@@ -242,6 +243,7 @@ pub struct Readest {
     going: Option<(Dialog, motion::Moment)>,
     /// Which screens there are, to tell when there are others.
     scene: [bool; 4],
+    look: Option<mods::Look>,
     toast: Option<Toast>,
     /// The PIN is asked for before anything else.
     lock: Option<keep::Pin>,
@@ -366,6 +368,7 @@ impl Readest {
             came: None,
             going: None,
             scene: [false; 4],
+            look: None,
         };
         this.measure(window);
         this.listen_to_driver(window, cx);
@@ -871,7 +874,7 @@ impl Readest {
             .flex()
             .items_start()
             .gap_3()
-            .rounded(px(8.))
+            .rounded(px(8.)).curved(20.)
             .border_1()
             .border_color(if t.eink { t.text } else { t.base300 })
             .bg(t.base100)
@@ -1060,6 +1063,9 @@ impl Render for Readest {
         // What is on another screen didn't come in: it is just there.
         let scene = [self.reader.is_some(), self.browser.is_some(), self.pass.is_some(), self.lock.is_some()];
         mods::tick(self.theme.eink, std::mem::replace(&mut self.scene, scene) != scene, cx);
+        if mods::differs(&mut self.look, &self.theme, &self.settings, self.reader.is_some()) {
+            window.dissolve(motion::dissolves());
+        }
         let t = self.theme;
         if let Some(e) = lock(&self.library).failure() {
             self.toast = Some(Toast { message: e.into(), kind: Said::Failed, goes: false, fade: motion::Fade::eased(0., true), _gone: Task::ready(()) });
@@ -1241,7 +1247,18 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
         // One that went missing is only missing.
         own.iter().for_each(|f| drop(readest_core::fonts::add(f)));
     });
-    app.with_assets(assets::Assets).run(move |cx: &mut App| {
+    let app = app.with_assets(assets::Assets);
+    // The Finder tells of the files it wants opened in a way of its own, also of those the app was started for.
+    #[cfg(target_os = "macos")]
+    let mut asked = {
+        let (sender, asked) = futures::channel::mpsc::unbounded();
+        app.on_open_urls(move |urls| {
+            let files: Vec<PathBuf> = urls.iter().filter_map(|u| url::Url::parse(u).ok()?.to_file_path().ok()).collect();
+            let _ = sender.unbounded_send(files);
+        });
+        asked
+    };
+    app.run(move |cx: &mut App| {
         let library = library.unwrap_or_else(|e| give_up(e));
         assets::add_fonts(cx);
         if cfg!(not(windows)) {
@@ -1249,5 +1266,19 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
             cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         }
         windows::begin(library, dir, files, Some(first), cx).unwrap_or_else(|e| give_up(e));
+        #[cfg(target_os = "macos")]
+        {
+            use futures::StreamExt;
+            gpui::actions!(readest, [Quit]);
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
+            cx.set_menus([gpui::Menu::new("Readest").items([gpui::MenuItem::action("Quit Readest", Quit)])]);
+            cx.spawn(async move |cx| {
+                while let Some(files) = asked.next().await {
+                    cx.update(|cx| windows::open_shelf(files, cx));
+                }
+            })
+            .detach();
+        }
     });
 }

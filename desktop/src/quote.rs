@@ -1,6 +1,6 @@
 //! A passage as a picture to share: Readest's QuoteCardDialog.
 
-use crate::{Readest, dialogs::Dialog, reader::picture, theme, ui::{self, Fades, Raised}};
+use crate::{glass::Glassy, Readest, dialogs::Dialog, reader::picture, theme, ui::{self, Fades, Raised}};
 use gpui::{AnyElement, Context, Div, FontWeight, ObjectFit, RenderImage, Role, SharedString, Styled, Window, div, img, prelude::*, px};
 use readest_core::{fonts, library::lock, quote::{self, COLORS, Card, LAYOUTS, Looks, SHAPES}, section::Image, style::family_of};
 use std::sync::Arc;
@@ -92,7 +92,7 @@ impl Readest {
         div().flex().flex_col().gap_2().child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label)).child(
             div().w_full().flex().rounded_lg().p(px(2.)).bg(t.base200).lined(&t).children(all.map(|(value, name)| {
                 let on = value == now;
-                div().id(SharedString::from(format!("{label} {value}"))).role(Role::RadioButton).aria_label(name).flex_1().flex().justify_center().rounded_md().px_2().py_1().text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().child(name)
+                div().id(SharedString::from(format!("{label} {value}"))).role(Role::RadioButton).aria_label(name).flex_1().flex().justify_center().rounded_md().capsule().px_2().py_1().text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().child(name)
                     .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) }).fades_in(t, 150.)
                     .on_click(cx.listener(move |this, _, _, cx| this.quote_as(|q| set(q, value), cx)))
             })),

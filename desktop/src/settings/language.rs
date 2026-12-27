@@ -2,7 +2,7 @@
 
 use super::{Sub, options};
 use crate::{
-    Readest,
+    glass::Glassy, Readest,
     dialogs::Dialog,
     field::Field,
     lookup::Editing,
@@ -83,7 +83,7 @@ impl Readest {
         ];
         let color = theme::read(&s.translation_color);
         let plain = color.is_some().then(|| {
-            div().id("no translation color").role(Role::Button).aria_label("Default").h_6().px_2().flex().items_center().rounded_md().text_xs().font_weight(FontWeight::SEMIBOLD).cursor_pointer().lined(&t)
+            div().id("no translation color").role(Role::Button).aria_label("Default").h_6().px_2().flex().items_center().rounded_md().capsule().text_xs().font_weight(FontWeight::SEMIBOLD).cursor_pointer().lined(&t)
                 .hover(move |s| s.bg(t.base200)).fades(t).child("Default")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set(|s| s.translation_color.clear());
@@ -130,7 +130,7 @@ impl Readest {
         let own = lines.iter().any(|l| l.own);
         let mode = |to: Editing, name: &'static str, label: &'static str, cx: &mut Context<Self>| {
             let on = editing == to;
-            div().id(label).role(Role::Button).aria_label(label).h_8().px_3().flex().items_center().gap_2().rounded_lg().text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t)
+            div().id(label).role(Role::Button).aria_label(label).h_8().px_3().flex().items_center().gap_2().rounded_lg().capsule().text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t)
                 .when(!on, |el| el.child(icon(name, 16., t.text))).child(if on { "Cancel" } else { label })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sub = Some(Sub::Dictionaries(if on { Editing::No } else { to }));
@@ -140,7 +140,7 @@ impl Readest {
         let modes = own.then(|| div().flex().gap_1().mr(px(-16.)).child(mode(Editing::Names, "MdEdit", "Edit", cx)).child(mode(Editing::Deleting, "MdDelete", "Delete", cx)));
         let rows: Vec<AnyElement> = lines.into_iter().map(|l| self.dictionary_row(l, editing, cx)).collect();
         let add = |label: &'static str| -> Stateful<Div> {
-            div().id(label).role(Role::Button).aria_label(label).flex_1().h(px(44.)).flex().items_center().justify_center().gap(px(10.)).rounded_lg().border_1().border_color(if t.eink { t.text } else { t.base200 }).bg(t.base100).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
+            div().id(label).role(Role::Button).aria_label(label).flex_1().h(px(44.)).flex().items_center().justify_center().gap(px(10.)).rounded_lg().capsule().border_1().border_color(if t.eink { t.text } else { t.base200 }).bg(t.base100).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
                 .hover(move |s| s.border_color(t.base300).bg(t.base300.opacity(0.4))).fades_in(t, 150.)
                 .child(div().size_5().rounded_full().flex().items_center().justify_center().bg(t.base200).child(icon("MdAdd", 14., t.faint(0.6)))).child(label)
         };

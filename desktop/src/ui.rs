@@ -115,7 +115,7 @@ pub fn mute_button(name: &'static str, icon_size: f32, label: SharedString, t: &
         .flex()
         .items_center()
         .justify_center()
-        .rounded_lg()
+        .rounded_lg().capsule()
         .when(t.material.is_some(), |el| el.rounded_full())
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
@@ -173,7 +173,7 @@ fn bare_plate(label: SharedString, back: Hsla, front: Hsla, t: &Theme) -> Statef
         .items_center()
         .justify_center()
         .gap_2()
-        .rounded_lg()
+        .rounded_lg().capsule()
         .when(t.material.is_some(), |el| el.rounded_full())
         .bg(back)
         .lined(t)
@@ -211,7 +211,7 @@ pub fn alert(title: impl Into<SharedString>, message: Option<SharedString>, insi
 }
 
 /// ponytail: what each system surely has; Readest's `font-mono` is a list of such.
-pub const MONO: &str = if cfg!(windows) { "Consolas" } else { "DejaVu Sans Mono" };
+pub const MONO: &str = if cfg!(windows) { "Consolas" } else if cfg!(target_os = "macos") { "Menlo" } else { "DejaVu Sans Mono" };
 
 /// A box to tick, and what for.
 pub fn checkbox(label: impl Into<SharedString>, on: bool, t: &Theme) -> Stateful<Div> {
@@ -356,10 +356,47 @@ pub fn link(label: impl Into<SharedString>, color: Hsla) -> Stateful<Div> {
     div().id(label.clone()).role(Role::Button).aria_label(label.clone()).text_color(color).cursor_pointer().hover(|s| s.opacity(0.7)).child(label)
 }
 
-/// The card a menu is on.
-pub fn menu(t: &Theme) -> Stateful<Div> {
+/// The card a menu is on, which scrolls as all else does if there is too little room for it.
+#[derive(IntoElement)]
+pub struct Menu {
+    card: Stateful<Div>,
+    from: &'static std::panic::Location<'static>,
+}
+
+impl Styled for Menu {
+    fn style(&mut self) -> &mut gpui::StyleRefinement {
+        self.card.style()
+    }
+}
+
+impl ParentElement for Menu {
+    fn extend(&mut self, all: impl IntoIterator<Item = AnyElement>) {
+        self.card.extend(all);
+    }
+}
+
+impl InteractiveElement for Menu {
+    fn interactivity(&mut self) -> &mut gpui::Interactivity {
+        self.card.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for Menu {}
+
+impl RenderOnce for Menu {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // It begins at its top whenever it is opened.
+        let handle = window.use_keyed_state(ElementId::CodeLocation(*self.from), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        div().relative().flex().flex_col()
+            .child(self.card.track_scroll(&handle))
+            .child(scroll_bar("menu bar", Scroll::Area(handle), Bar::Plain))
+    }
+}
+
+#[track_caller]
+pub fn menu(t: &Theme) -> Menu {
     let t = &t.on_glass(Kind::Menu);
-    div()
+    let card = div()
         .id("menu")
         .role(Role::Menu)
         .occlude()
@@ -368,7 +405,7 @@ pub fn menu(t: &Theme) -> Stateful<Div> {
         .flex()
         .flex_col()
         .p(px(10.))
-        .rounded(px(14.))
+        .rounded(px(14.)).curved(20.)
         .bg(t.base100)
         .raised(&t, under_menu)
         .when_some(t.material, |el, m| el.rounded(px(16.)).p_2().bg(m.menu))
@@ -376,7 +413,8 @@ pub fn menu(t: &Theme) -> Stateful<Div> {
         .text_color(t.text)
         .text_size(px(em(14.)))
         .line_height(px(em(21.)))
-        .font_weight(FontWeight::NORMAL)
+        .font_weight(FontWeight::NORMAL);
+    Menu { card, from: std::panic::Location::caller() }
 }
 
 pub fn rule(t: &Theme) -> Div {
@@ -385,7 +423,105 @@ pub fn rule(t: &Theme) -> Div {
 
 /// A line of a menu, with an icon or a check mark (or room for one), 40 high; 44 in a narrow window.
 pub fn item(label: impl Into<SharedString>, name: &'static str, t: &Theme) -> Stateful<Div> {
-    item_with(label, (!name.is_empty()).then(|| icon(name, big(16.), t.text)), t)
+    let picture = match name {
+        "" => Check(false, t.text).into_any_element(),
+        "MdCheck" => Check(true, t.text).into_any_element(),
+        _ => icon(name, big(16.), t.text).into_any_element(),
+    };
+    item_with(label, Some(picture), t)
+}
+
+/// The mark of a line that is on. With Animations Redux it is put there, and goes, while one looks.
+#[derive(IntoElement)]
+struct Check(bool, Hsla);
+
+/// What was elsewhere when it was drawn last goes from there, with Animations Redux.
+fn goes_to(id: impl Into<ElementId>, to: f32, window: &mut Window, cx: &mut App) -> Spring {
+    window.use_keyed_state(id, cx, |_, _| Spring::at(to)).update(cx, |there, _| {
+        if motion::redux().is_none() {
+            *there = Spring::at(to);
+        }
+        there.go(to, motion::MENU);
+        *there
+    })
+}
+
+impl RenderOnce for Check {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let there = goes_to("check", self.0 as u8 as f32, window, cx);
+        let (seen, _, moves) = there.now();
+        (seen > 0. || moves).then(|| on_its_way(icon("MdCheck", big(16.), self.1), move |b| Rc::new(move || {
+            let (there, _, moves) = there.now();
+            // A bit too large on its way.
+            let over = 0.5 * there * (1. - there);
+            (gpui::Motion { scale: 0.4 + 0.6 * there + over, around: b.center(), opacity: there.min(1.), ..Default::default() }, moves)
+        })))
+        .map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
+    }
+}
+
+/// A row that can't be used now is seen to be so.
+pub fn dim(id: &'static str, can: bool, row: AnyElement) -> AnyElement {
+    Dims(id, if can { 1. } else { 0.5 }, row).into_any_element()
+}
+
+#[derive(IntoElement)]
+struct Dims(&'static str, f32, AnyElement);
+
+impl RenderOnce for Dims {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let there = goes_to(ElementId::Name(format!("dims {}", self.0).into()), self.1, window, cx);
+        on_its_way(div().w_full().child(self.2), move |_| Rc::new(move || {
+            let (opacity, _, moves) = there.now();
+            (gpui::Motion { opacity, ..Default::default() }, moves)
+        }))
+    }
+}
+
+/// One of a list, this far down in it: when others go, it comes up from where it was.
+#[derive(IntoElement)]
+struct Moved(ElementId, f32, AnyElement);
+
+pub fn moved_up(id: impl Into<ElementId>, at: f32, child: impl IntoElement) -> impl IntoElement {
+    Moved(id.into(), at, child.into_any_element())
+}
+
+impl RenderOnce for Moved {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (there, at) = (goes_to(self.0, self.1, window, cx), self.1);
+        on_its_way(self.2, move |_| Rc::new(move || {
+            let (now, _, moves) = there.now();
+            (gpui::Motion { by: point(px(0.), px(now - at)), ..Default::default() }, moves)
+        }))
+    }
+}
+
+/// What is there at times: with Animations Redux it gets its room bit by bit, and what is below it moves along.
+pub fn at_times(id: impl Into<ElementId>, child: Option<impl IntoElement>) -> impl IntoElement {
+    AtTimes(id.into(), child.map(IntoElement::into_any_element))
+}
+
+#[derive(IntoElement)]
+struct AtTimes(ElementId, Option<AnyElement>);
+
+impl RenderOnce for AtTimes {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self(id, child) = self;
+        // How high it is, for when it isn't there any more.
+        let high = window.use_keyed_state(ElementId::Name(format!("{id} high").into()), cx, |_, _| Rc::new(Cell::new((None, px(0.))))).read(cx).clone();
+        let (part, _, goes_on) = goes_to(id, child.is_some() as u8 as f32, window, cx).now();
+        if goes_on {
+            window.request_animation_frame();
+        }
+        match child {
+            // It fades as it goes.
+            Some(child) => {
+                let lines = div().w_full().flex().flex_col().child(moves("at times", How::Goes, motion::MENU, child)).into_any_element();
+                Unfold { lines, part, high: Some(high) }.into_any_element()
+            }
+            None => div().h(high.get().1 * part).flex_none().into_any_element(),
+        }
+    }
 }
 
 pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>, t: &Theme) -> Stateful<Div> {
@@ -399,7 +535,7 @@ pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>,
         .items_center()
         .px_1()
         .py(px(10.))
-        .rounded_md()
+        .rounded_md().curved(10.)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .map(|el| if slim() { el.text_size(px(16.)).line_height(px(24.)) } else { el.text_size(px(14.)).line_height(px(20.)) })
@@ -588,7 +724,7 @@ pub fn input(field: &Entity<Field>, t: &Theme) -> Div {
         .h_10()
         .px_3()
         .py(px(9.))
-        .rounded_lg()
+        .rounded_lg().capsule()
         .border_1()
         .border_color(t.faint(0.2))
         .bg(t.base100)
@@ -1001,10 +1137,11 @@ pub struct Scrolls {
     around: Div,
     inside: Stateful<Div>,
     kind: Bar,
+    at: Option<ScrollHandle>,
 }
 
 pub fn scrolls(around: Div, inside: Stateful<Div>) -> Scrolls {
-    Scrolls { around, inside, kind: Bar::Plain }
+    Scrolls { around, inside, kind: Bar::Plain, at: None }
 }
 
 impl Scrolls {
@@ -1012,12 +1149,19 @@ impl Scrolls {
         self.kind = Bar::Pages;
         self
     }
+
+    /// Its place is kept there, for when it comes back.
+    pub fn at(mut self, at: Option<ScrollHandle>) -> Self {
+        self.at = at;
+        self
+    }
 }
 
 impl RenderOnce for Scrolls {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.inside.interactivity().element_id.clone().expect("a Stateful has one");
-        let handle = window.use_keyed_state(ElementId::Name(format!("{id} at").into()), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        let at = self.at;
+        let handle = at.unwrap_or_else(|| window.use_keyed_state(ElementId::Name(format!("{id} at").into()), cx, |_, _| ScrollHandle::new()).read(cx).clone());
         self.around
             .relative()
             .min_h_0()
@@ -1034,12 +1178,18 @@ impl Readest {
         &self, label: impl Into<SharedString>, icon: &'static str, cx: &mut Context<Self>,
         does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        self.picks(item(label, icon, &self.theme), cx, does)
+        self.keeps(label, icon, cx, move |this, window, cx| {
+            this.menu = None;
+            does(this, window, cx);
+        })
     }
 
-    fn picks(&self, line: Stateful<Div>, cx: &mut Context<Self>, does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
-        line.on_click(cx.listener(move |this, _, window, cx| {
-            this.menu = None;
+    /// One that leaves it open: what it does is seen, and may be undone at once.
+    pub fn keeps(
+        &self, label: impl Into<SharedString>, icon: &'static str, cx: &mut Context<Self>,
+        does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        item(label, icon, &self.theme).on_click(cx.listener(move |this, _, window, cx| {
             does(this, window, cx);
             cx.notify();
         }))
@@ -1048,9 +1198,12 @@ impl Readest {
     /// The line that syncs, and tells when that was.
     pub fn pick_sync(&self, cx: &mut Context<Self>, does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Div {
         let line = match self.syncing {
-            true => self.picks(item_with(self.synced(), Some(SyncIcon(self.theme)), &self.theme), cx, does),
-            false => self.pick(self.synced(), "MdSync", cx, does),
-        };
+            true => item_with(self.synced(), Some(SyncIcon(self.theme)), &self.theme),
+            false => item(self.synced(), "MdSync", &self.theme),
+        }.on_click(cx.listener(move |this, _, window, cx| {
+            does(this, window, cx);
+            cx.notify();
+        }));
         // As wide as the longest it ever says, so that the menu stays as wide while it is open.
         let longest = item("Synced a few seconds ago", "", &self.theme);
         div().flex().flex_col().child(line).child(div().h_0().overflow_hidden().invisible().child(longest))
@@ -1086,7 +1239,7 @@ impl Readest {
     /// The lines that `fold` opens, as far as they are open.
     pub fn unfolds(&self, key: &str, lines: impl FnOnce(Div) -> Div) -> Option<Unfold> {
         let part = self.unfolded.get(key)?[0].show_now();
-        (part > 0.).then(|| Unfold { lines: lines(div().w_full().flex().flex_col()).into_any_element(), part })
+        (part > 0.).then(|| Unfold { lines: lines(div().w_full().flex().flex_col()).into_any_element(), part, high: None })
     }
 
     /// A number with − and +.
@@ -1254,7 +1407,7 @@ pub fn dialog_box(width: f32, t: &Theme) -> Stateful<Div> {
         .max_h_full()
         .flex()
         .flex_col()
-        .rounded(px(if t.material.is_some() { 28. } else { 16. }))
+        .rounded(px(if t.material.is_some() { 28. } else { 16. })).curved(26.)
         .overflow_hidden()
         .bg(t.base100)
         .text_color(t.text)
@@ -1270,6 +1423,8 @@ pub enum How {
     /// Out of what was pressed, and back into it.
     Grows,
     Fades,
+    /// It is there at once, and fades as it goes.
+    Goes,
     /// From so many times its own width and height away.
     From(f32, f32),
     /// From its own height below, faintly; or from above, for -1.
@@ -1290,12 +1445,16 @@ impl How {
                 gpui::Motion { scale: 1. - 0.1 * off, around, opacity: (2. * there).min(1.), ..all }
             }
             Self::Tip(x, low) => Self::Grows.seen(there, goes, b, Some(point(b.left() + px(x), if low { b.bottom() } else { b.top() }))),
-            Self::Fades => gpui::Motion { opacity: there, ..all },
+            Self::Goes if !goes => all,
+            Self::Fades | Self::Goes => gpui::Motion { opacity: there, ..all },
             Self::Rises(y) => gpui::Motion { by: point(px(0.), b.size.height * (y * off)), scale: 1. - 0.06 * off, around: b.center(), opacity: (1.5 * there).min(1.), ..all },
             Self::From(x, y) => gpui::Motion { by: point(b.size.width * (x * off), b.size.height * (y * off)), ..all },
-            // The old one is gone before the new one is there.
+            // What leads further pushes its way in: both are whole, side by side.
+            Self::Turns if motion::WAY.get().abs() > 1. => {
+                gpui::Motion { by: point(b.size.width * (off * motion::WAY.get().signum() * if goes { -1. } else { 1. }), px(0.)), ..all }
+            }
             Self::Turns => {
-                let (way, shows) = (motion::WAY.get(), if goes { 3. * there - 2. } else { 1.5 * there - 0.5 });
+                let (way, shows) = (motion::WAY.get(), if goes { 2. * there - 1. } else { 1.25 * there - 0.25 });
                 gpui::Motion { by: point(px(28. * off * if goes { -way } else { way }), px(0.)), opacity: shows.clamp(0., 1.), ..all }
             }
         }
@@ -1357,7 +1516,8 @@ impl Element for Moves {
             (how.seen(there, false, at, comes.out_of), moves)
         });
         let leaves = Rc::new(move || motion::leaves(&of, &life, lasts).map(|there| how.seen(there, true, at, life.out_of)));
-        window.with_moving(moving, |window| window.with_leave(id, gpui::Motion::default(), leaves, |window| self.child.paint(window, cx)));
+        let paint = |window: &mut Window| window.with_moving(moving, |window| window.with_leave(id, gpui::Motion::default(), leaves, |window| self.child.paint(window, cx)));
+        if matches!(how, How::Turns) { window.with_clip(at, paint) } else { paint(window) }
     }
 }
 
@@ -1543,7 +1703,7 @@ impl Track {
             let at = Bounds::new(from + point(now[0], now[1]), size(now[2], now[3]));
             let at = most.map_or(at, |most| Bounds::centered_at(at.center(), most.min(&at.size)));
             match drop {
-                Some(drop) => window.paint_glass(at, px(round).into(), drop),
+                Some(drop) => window.paint_glass(at, (at.size.height / 2.).into(), drop),
                 None => window.paint_quad(fill(at, color).corner_radii(px(round).min(at.size.height / 2.))),
             }
         }).absolute().top_0().left_0().size_0().into_any_element())
@@ -1846,6 +2006,8 @@ impl<T: InteractiveElement> Fades for T {}
 pub struct Unfold {
     lines: AnyElement,
     part: f32,
+    /// How wide it was, by which its lines are broken, and how high it was then.
+    high: Option<Rc<Cell<(Option<Pixels>, Pixels)>>>,
 }
 
 impl Element for Unfold {
@@ -1861,15 +2023,23 @@ impl Element for Unfold {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let whole = self.lines.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
+        let wide = self.high.as_ref().and_then(|h| h.get().0);
+        let whole = self.lines.layout_as_root(size(wide.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite), AvailableSpace::MaxContent), window, cx);
         let mut style = gpui::Style { flex_shrink: 0., ..Default::default() };
-        style.min_size.width = whole.width.into();
+        match &self.high {
+            Some(high) => high.set((wide, whole.height)),
+            None => style.min_size.width = whole.width.into(),
+        }
         style.size.height = (whole.height * self.part).into();
         (window.request_layout(style, [], cx), ())
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
         let room = size(AvailableSpace::Definite(at.size.width), AvailableSpace::MaxContent);
+        if let Some(high) = &self.high && high.get().0 != Some(at.size.width) {
+            high.set((Some(at.size.width), high.get().1));
+            window.request_animation_frame();
+        }
         window.with_content_mask(Some(ContentMask { bounds: at }), |window| self.lines.prepaint_as_root(at.origin, room, window, cx));
     }
 

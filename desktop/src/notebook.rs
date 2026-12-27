@@ -236,7 +236,7 @@ impl Readest {
         let track = ui::Track::default();
         let switch = |name: &'static str, label: &'static str, to: &'static str, cx: &mut Context<Self>| {
             let on = tab == to;
-            div().id(label).role(Role::Tab).aria_label(label).aria_selected(on).flex_1().m(px(6.)).h_10().flex().items_center().justify_center().rounded_lg().cursor_pointer().when(!on, |el| el.tooltip(ui::tip(label, &t)))
+            div().id(label).role(Role::Tab).aria_label(label).aria_selected(on).flex_1().m(px(6.)).h_10().flex().items_center().justify_center().rounded_lg().capsule().cursor_pointer().when(!on, |el| el.tooltip(ui::tip(label, &t)))
                 .when(on, |el| track.here(el, &t, t.base300.opacity(0.85)).lined(&t)).child(icon(name, 20., t.text))
                 .on_click(cx.listener(move |this, _, _, cx| this.show_notebook(to, cx)))
         };
@@ -270,7 +270,7 @@ impl Readest {
         let Some(field) = &n.field else { return div().flex_1() };
         // A finger needs more than a pointer.
         let tall = if self.slim { 44. } else { 32. };
-        let small = |label: &'static str| div().id(label).role(Role::Button).aria_label(label).h(px(tall)).px_2().flex().items_center().gap_1().rounded_lg().text_xs().cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.7))).fades(t).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+        let small = |label: &'static str| div().id(label).role(Role::Button).aria_label(label).h(px(tall)).px_2().flex().items_center().gap_1().rounded_lg().capsule().text_xs().cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.7))).fades(t).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         let mut excerpts: Vec<_> = r.notes.iter().filter(|n| n.kind == "excerpt" && n.text.as_ref().is_some_and(|t| !t.is_empty())).cloned().collect();
         excerpts.sort_by_key(|n| n.created_at);
         let lines: Vec<AnyElement> = excerpts.into_iter().map(|e| {

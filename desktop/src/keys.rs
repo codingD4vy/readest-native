@@ -1,7 +1,7 @@
 //! Which key does what: Readest's shortcuts (helpers/shortcuts.ts), and those the reader chose instead.
 
 use crate::{
-    mods::hides_action,
+    glass::Glassy, mods::hides_action,
     Menu, Readest,
     dialogs::Dialog,
     settings::{Sub, Tab},
@@ -450,7 +450,7 @@ impl Readest {
         let t = self.theme;
         let chosen = &self.settings.custom_shortcuts;
         let any = !chosen.is_empty();
-        let all = div().id("reset-all").role(Role::Button).h_8().px_2().flex().items_center().rounded_md().text_sm().font_weight(FontWeight::SEMIBOLD).child("Reset all")
+        let all = div().id("reset-all").role(Role::Button).h_8().px_2().flex().items_center().rounded_md().capsule().text_sm().font_weight(FontWeight::SEMIBOLD).child("Reset all")
             .map(|el| if any { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t).on_click(cx.listener(|this, _, _, cx| {
                 this.learning = None;
                 this.set(|s| s.custom_shortcuts.clear());
@@ -472,7 +472,7 @@ impl Readest {
         let own = self.settings.custom_shortcuts.contains_key(id);
         let listens = self.learning.as_ref().filter(|l| l.id == id);
         let listening = || {
-            div().id("listening").role(Role::Button).h_8().px_3().flex().items_center().rounded_lg().bg(t.text).text_color(t.solid).text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().child("Listening…")
+            div().id("listening").role(Role::Button).h_8().px_3().flex().items_center().rounded_lg().capsule().bg(t.text).text_color(t.solid).text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().child("Listening…")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.learning = None;
                     cx.notify();
@@ -516,7 +516,7 @@ impl Readest {
         if listens.is_some_and(|l| l.instead.is_none()) {
             items.push(listening());
         } else if keys.is_empty() {
-            items.push(div().id("set").role(Role::Button).h_8().px_2().flex().items_center().rounded_md().text_size(px(11.2)).cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6))).fades_in(t, 150.).child("Set key").on_click(cx.listener(move |this, _, _, cx| this.listen_for_key(id, None, cx))).into_any_element());
+            items.push(div().id("set").role(Role::Button).h_8().px_2().flex().items_center().rounded_md().capsule().text_size(px(11.2)).cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6))).fades_in(t, 150.).child("Set key").on_click(cx.listener(move |this, _, _, cx| this.listen_for_key(id, None, cx))).into_any_element());
         }
         div().id(id).group("shortcut").w_full().flex().items_center().gap_4().child(div().flex_1().min_w_0().child(a.label)).child(div().max_w(gpui::relative(0.6)).flex().flex_wrap().justify_end().items_center().gap_1().children(items)).into_any_element()
     }

@@ -1,7 +1,7 @@
 //! Reading Statistics, as Readest shows them (components/stats).
 
 use crate::{
-    Menu, Readest,
+    glass::Glassy, Menu, Readest,
     dialogs::{Dialog, language},
     lock, theme,
     ui::{self, Fades, Raised, heading, icon, row},
@@ -300,7 +300,7 @@ impl Readest {
         let t = self.theme;
         div().w_full().flex().rounded_lg().p(px(2.)).bg(t.base200).lined(&t).children([(Range::Week, "Week"), (Range::Month, "Month"), (Range::Year, "Year")].map(|(range, label)| {
             let on = range == now;
-            let el = div().id(label).role(Role::RadioButton).aria_label(label).flex_1().flex().justify_center().rounded_md().px_3().py_1().text_sm().font_weight(FontWeight::MEDIUM).child(label)
+            let el = div().id(label).role(Role::RadioButton).aria_label(label).flex_1().flex().justify_center().rounded_md().capsule().px_3().py_1().text_sm().font_weight(FontWeight::MEDIUM).child(label)
                 .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) }).fades_in(t, 150.);
             self.on_stats(el, cx, move |s| if !on { set(s, range) })
         }))
@@ -658,7 +658,7 @@ impl Readest {
                     div().flex().items_center()
                         .child(turn("MdChevronLeft", "Previous Month", Some(Range::Month.from(s.month, -1)), cx))
                         .child(turn("MdChevronRight", "Next Month", (!current).then(|| Range::Month.from(s.month, 1)), cx))
-                        .child(div().id("Today").role(Role::Button).aria_label("Today").h_11().px_3().flex().items_center().rounded_lg().text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.faint(0.1))).fades(t).child("Today").on_click(cx.listener(move |this, _, _, cx| go(this, now, cx)))),
+                        .child(div().id("Today").role(Role::Button).aria_label("Today").h_11().px_3().flex().items_center().rounded_lg().capsule().text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.faint(0.1))).fades(t).child("Today").on_click(cx.listener(move |this, _, _, cx| go(this, now, cx)))),
                 ),
             )
             .child(
@@ -701,7 +701,7 @@ impl Readest {
     fn stats_books(&self, s: &Showing, f: &Figures, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let selecting = s.selecting;
-        let flat = |id: &'static str| div().id(id).role(Role::Button).aria_label(id).h_8().px_3().flex().items_center().gap_2().rounded_lg().text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.faint(0.1))).fades(t);
+        let flat = |id: &'static str| div().id(id).role(Role::Button).aria_label(id).h_8().px_3().flex().items_center().gap_2().rounded_lg().capsule().text_sm().font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(move |s| s.bg(t.faint(0.1))).fades(t);
         let select = self.on_stats(if selecting { flat("Cancel").child("Cancel") } else { flat("Select").child(icon("MdChecklist", 16., t.text)).child("Select") }, cx, |s| {
             s.selecting = !s.selecting;
             s.checked.clear();
@@ -877,7 +877,7 @@ impl Readest {
                 })
                 .child(
                     div().flex().child(
-                        div().id("More Statistics").role(Role::Button).aria_label("More Statistics").ml(px(-12.)).mt_2().h_8().px_3().flex().items_center().gap_1().rounded_lg().text_sm().cursor_pointer().hover(move |s| s.bg(t.faint(0.1))).fades_in(t, 150.).child("More Statistics").child(icon("MdChevronRight", 20., t.text))
+                        div().id("More Statistics").role(Role::Button).aria_label("More Statistics").ml(px(-12.)).mt_2().h_8().px_3().flex().items_center().gap_1().rounded_lg().capsule().text_sm().cursor_pointer().hover(move |s| s.bg(t.faint(0.1))).fades_in(t, 150.).child("More Statistics").child(icon("MdChevronRight", 20., t.text))
                             .on_click(cx.listener(move |this, _, _, cx| this.open_stats(Some(to.clone()), cx))),
                     ),
                 )

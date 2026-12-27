@@ -524,18 +524,18 @@ impl Readest {
         // Blue first, as GPUI has its pictures.
         let color = |c: u32| { let [r, g, b] = theme::bytes(c); [b, g, r] };
         let mut sheet = Sheet::new((s.width * scale).round() as usize, (s.height * scale).round() as usize, color(t.paper));
-        if let Some((image, fit)) = self.texture_here(t.paper, cx) {
+        if let Some((image, fit, opacity)) = self.texture_here(t.paper, cx) {
             let own = image.size(0);
             crate::texture::places(&image, &fit, (s.width, s.height), |place, by| {
                 let pixels = image.as_bytes(0).unwrap_or_default();
-                sheet.lay((i32::from(own.width) as usize, i32::from(own.height) as usize, pixels), (place.0 * scale, place.1 * scale), by * scale);
+                sheet.lay((i32::from(own.width) as usize, i32::from(own.height) as usize, pixels), (place.0 * scale, place.1 * scale), by * scale, opacity);
             });
         }
         crate::page::flat(self, shot, scale, scale / window.scale_factor(), &mut sheet);
         if let Some(around) = self.around_as_html(shot) {
             let image = crate::reader::picture(section::label(&around, s.width, s.height, scale));
             let own = image.size(0);
-            sheet.lay((i32::from(own.width) as usize, i32::from(own.height) as usize, image.as_bytes(0).unwrap_or_default()), (0., 0.), 1.);
+            sheet.lay((i32::from(own.width) as usize, i32::from(own.height) as usize, image.as_bytes(0).unwrap_or_default()), (0., 0.), 1., 1.);
         }
         sheet
     }

@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
-description = "Readest's native desktop app for Windows and Linux"
+description = "Readest's native desktop app for Windows, Linux and Macs"
 
 [features]
 # To measure what everything costs: see src/sweep.rs.
@@ -32,6 +32,11 @@ x11rb = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Shaders are compiled as the app starts: Xcode has the compiler for them as a download of its own.
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
+url = "2"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }

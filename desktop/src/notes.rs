@@ -2,7 +2,7 @@
 //! be done with many of them at once; and the bar on the page that goes from one to the next.
 
 use crate::{
-    Menu, Readest,
+    glass::Glassy, Menu, Readest,
     field::{Field, Typed},
     find::Step,
     motion::Fade,
@@ -382,7 +382,7 @@ impl Readest {
             }))
         });
         let end = |this: &mut Self| this.reader.iter_mut().for_each(|r| (r.side.notes.picked, r.side.notes.asks) = (None, false));
-        let button = |label: &'static str| div().id(label).role(gpui::Role::Button).aria_label(label).h_8().px_2().flex().items_center().rounded_lg().text_size(px(14.)).line_height(px(20.)).cursor_pointer().child(label);
+        let button = |label: &'static str| div().id(label).role(gpui::Role::Button).aria_label(label).h_8().px_2().flex().items_center().rounded_lg().capsule().text_size(px(14.)).line_height(px(20.)).cursor_pointer().child(label);
         let colored = notes.iter().any(|n| n.style.is_some());
         let own = self.settings.user_highlight_colors.iter().map(|c| c.hex.clone());
         let dots = COLORS.iter().map(|c| c.0.to_owned()).chain(own).map(|c| {

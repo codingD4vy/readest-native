@@ -28,6 +28,22 @@ pub fn battery() -> Option<u32> {
     (known && percent <= 100).then_some(percent.into())
 }
 
+/// Asked for once a minute, as a program has to say it.
+#[cfg(target_os = "macos")]
+pub fn battery() -> Option<u32> {
+    use std::{cell::Cell, process::Command, time::{Duration, Instant}};
+    thread_local! {
+        static SAID: Cell<Option<(Instant, Option<u32>)>> = const { Cell::new(None) };
+    }
+    if let Some((_, percent)) = SAID.get().filter(|s| s.0.elapsed() < Duration::from_secs(60)) {
+        return percent;
+    }
+    let said = Command::new("pmset").args(["-g", "batt"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let percent = said.split_once('%').and_then(|(before, _)| before.rsplit(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
+    SAID.set(Some((Instant::now(), percent)));
+    percent
+}
+
 #[cfg(target_os = "android")]
 pub fn battery() -> Option<u32> {
     crate::device::ask("battery", "").parse().ok().filter(|p| *p <= 100)
@@ -38,6 +54,9 @@ pub struct Awake {
     /// The desktop lets go of the screen when this ends.
     #[cfg(target_os = "linux")]
     _bus: zbus::blocking::Connection,
+    /// The Mac's own program for that, which ends with this app at the latest.
+    #[cfg(target_os = "macos")]
+    keeps: std::process::Child,
 }
 
 impl Awake {
@@ -51,6 +70,12 @@ impl Awake {
         ask().map_err(|e| format!("Can't keep the screen awake: {e}"))
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn new() -> Result<Self, String> {
+        let keeps = std::process::Command::new("caffeinate").args(["-d", "-i", "-w", &std::process::id().to_string()]).spawn();
+        Ok(Self { keeps: keeps.map_err(|e| format!("Can't keep the screen awake: {e}"))? })
+    }
+
     #[cfg(target_os = "android")]
     pub fn new() -> Result<Self, String> {
         crate::device::want("awake", "1");
@@ -61,6 +86,14 @@ impl Awake {
     pub fn new() -> Result<Self, String> {
         execution_state(0x8000_0003); // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
         Ok(Self {})
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Awake {
+    fn drop(&mut self) {
+        let _ = self.keeps.kill();
+        let _ = self.keeps.wait();
     }
 }
 

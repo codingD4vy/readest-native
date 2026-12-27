@@ -13,7 +13,7 @@ pub use integrations::Joining;
 pub use language::Naming;
 
 use crate::{
-    Menu, Readest,
+    glass::Glassy, Menu, Readest,
     dialogs::Dialog,
     phone,
     ui::{self, Fades, Raised, heading, icon, noted, row},
@@ -137,7 +137,7 @@ impl Readest {
         } else {
             knob
         };
-        dim(can, noted(label, note, knob, &self.theme))
+        ui::dim(label, can, noted(label, note, knob, &self.theme))
     }
 
     fn number(&self, label: &'static str, value: f32, step: f32, range: (f32, f32), cx: &mut Context<Self>, set: fn(&mut Settings, f32)) -> AnyElement {
@@ -281,7 +281,7 @@ impl Readest {
             .flex()
             .items_center()
             .gap_2()
-            .rounded_lg()
+            .rounded_lg().capsule()
             .map(|el| if boxed { el.h_10().border_1().border_color(if t.eink { t.text } else { t.base200 }) } else { el.bg(t.base200).lined(&t) })
             .cursor_pointer()
             .hover(move |s| if boxed { s.border_color(t.base300) } else { s.bg(t.base300) }).fades(t)
@@ -339,7 +339,7 @@ impl Readest {
                 .flex()
                 .items_center()
                 .gap_1()
-                .rounded_lg()
+                .rounded_lg().capsule()
                 .cursor_pointer()
                 .font_weight(FontWeight::SEMIBOLD)
                 .flex_none()
@@ -448,12 +448,20 @@ impl Readest {
         let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + self.joining.as_ref().map_or(0, Joining::long) * 10 } else { 0 });
         let foot = self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx));
         // The pages of a tab are further on than the tab, and so are the tabs after it.
-        let (place, seen) = ((tab as usize, id.1), window.use_keyed_state("place", cx, |_, _| (tab as usize, id.1)));
-        let was = seen.update(cx, |s, _| std::mem::replace(s, place));
+        let (place, seen) = ((tab as usize, id.1), window.use_keyed_state("place", cx, |_, _| ((tab as usize, id.1), gpui::ScrollHandle::new())));
+        // The tab has its place again when one comes back from what it leads to.
+        let (was, tab_at) = seen.update(cx, |(s, at), _| {
+            if s.0 != place.0 {
+                *at = Default::default();
+            }
+            (std::mem::replace(s, place), at.clone())
+        });
         if was != place {
-            crate::motion::WAY.set(if place > was { 1. } else { -1. });
+            // Into what a tab leads to, and back; or from tab to tab.
+            let far = if place.0 == was.0 { 2. } else { 1. };
+            crate::motion::WAY.set(if place > was { far } else { -far });
         }
-        let page = ui::scrolls(div().flex_1(), div().id(id).px(px(self.side())).pt(px(if self.slim { 24. } else { 16. })).pb_6().child(page)).pages();
+        let page = ui::scrolls(div().flex_1(), div().id(id).px(px(self.side())).pt(px(if self.slim { 24. } else { 16. })).pb_6().child(page)).pages().at((id.1 < 10).then_some(tab_at));
         let page = ui::moves(("page", id.1), ui::How::Turns, crate::motion::PAGE, page);
         if self.slim {
             return self.sheet_dialog(part, t.base200, div().flex_1().min_h_0().flex().flex_col().child(bar).child(page).children(foot), cx);
@@ -486,7 +494,7 @@ impl Readest {
             .px_3()
             .flex()
             .items_center()
-            .rounded_md()
+            .rounded_md().capsule()
             .bg(t.base200)
             .hover({
                 let over = t.base300;
@@ -505,9 +513,4 @@ impl Readest {
             div().relative().h(px(200.)).p_4().rounded(px(16.)).bg(t.base100).border_1().border_color(if t.eink { t.text } else { t.base200 }).child(self.css.clone()).when(changed, |el| el.child(apply)),
         )
     }
-}
-
-/// A row that can't be used now is seen to be so.
-fn dim(can: bool, row: AnyElement) -> AnyElement {
-    if can { row } else { div().w_full().opacity(0.5).child(row).into_any_element() }
 }

@@ -668,7 +668,7 @@ impl Readest {
         let shown = all.iter().find(|l| l.0 == now).map_or_else(|| now.to_owned().into(), |l| l.1.clone());
         let open = self.menu == Some(Menu::Choice(id.into()));
         let now = now.to_owned();
-        let button = div().id(id).role(Role::ComboBox).h_8().pl_3().pr_2().flex().items_center().gap_2().rounded_lg().text_sm().cursor_pointer().hover(move |s| s.bg(t.base200)).child(shown).child(icon("FiChevronDown", 14., t.text))
+        let button = div().id(id).role(Role::ComboBox).h_8().pl_3().pr_2().flex().items_center().gap_2().rounded_lg().capsule().text_sm().cursor_pointer().hover(move |s| s.bg(t.base200)).child(shown).child(icon("FiChevronDown", 14., t.text))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = Some(Menu::Choice(id.into()));
                 cx.notify();
