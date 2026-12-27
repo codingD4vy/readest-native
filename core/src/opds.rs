@@ -5,10 +5,11 @@ use crate::{
     web::{self, Headers, encoded},
 };
 use md5::{Digest, Md5};
+use regex::Regex;
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{fs, io, path::{Path, PathBuf}};
+use std::{collections::{HashSet, VecDeque}, fs, io, path::{Path, PathBuf}, sync::LazyLock};
 use url::Url;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -65,10 +66,22 @@ pub struct Nav {
     pub says: String,
     pub href: String,
     pub count: Option<u64>,
+    /// It has the newest books; and it leads on into the catalog, not back or to the same in another order.
+    newest: bool,
+    deeper: bool,
+}
+
+impl Nav {
+    fn new(title: String, says: String, link: &Link) -> Self {
+        let deeper = !["http://opds-spec.org/facet", "self", "start", "up", "top", "search"].iter().any(|r| link.is(r)) && (link.kind.is_empty() || link.is_catalog());
+        Self { title, says, href: link.href.clone(), count: link.count, newest: link.is("http://opds-spec.org/sort/new"), deeper }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Publication {
+    /// What its catalog knows it by.
+    id: String,
     pub title: String,
     pub subtitle: String,
     /// Names, and where there is more of them.
@@ -565,6 +578,7 @@ fn publication1(entry: Node, base: &Url) -> Publication {
         (name.replace('|', ","), more)
     });
     Publication {
+        id: child_text(entry, "id"),
         title: child_text(entry, "title"),
         authors: people.filter(|a| !a.0.is_empty()).collect(),
         publisher: child_text(entry, "publisher"),
@@ -599,7 +613,7 @@ fn feed1(root: Node, base: &Url) -> Feed {
             groups[k].publications.push(publication1(entry, base));
         } else if let Some(link) = own.iter().find(|l| l.is_catalog()).or(own.first()) {
             let says = child(entry, "summary").or(child(entry, "content")).filter(|n| n.attribute("type").is_none_or(|t| t == "text")).map(text).unwrap_or_default();
-            groups[k].navigation.push(Nav { title: child_text(entry, "title"), says, href: link.href.clone(), count: link.count });
+            groups[k].navigation.push(Nav::new(child_text(entry, "title"), says, link));
         }
     }
     let mut facets: Vec<(String, Vec<Link>)> = Vec::new();
@@ -648,6 +662,7 @@ fn publication2(v: &Value, base: &Url) -> Publication {
     let mut images: Vec<(&Value, u64)> = many(&v["images"]).into_iter().map(|i| (i, i["width"].as_u64().unwrap_or(0))).collect();
     images.sort_by_key(|i| std::cmp::Reverse(i.1));
     Publication {
+        id: m["identifier"].as_str().or(m["id"].as_str()).unwrap_or_default().into(),
         title: said(&m["title"]),
         subtitle: said(&m["subtitle"]),
         authors: many(&m["author"]).into_iter().map(|a| (said(a), links2(&a["links"], base).into_iter().find(Link::is_catalog).map(|l| l.href))).filter(|a| !a.0.is_empty()).collect(),
@@ -668,7 +683,7 @@ fn group2(v: &Value, base: &Url) -> Group {
     Group {
         title: said(&v["metadata"]["title"]),
         all: links.iter().find(|l| l.is("self")).or(links.first()).map(|l| l.href.clone()),
-        navigation: many(&v["navigation"]).into_iter().zip(links2(&v["navigation"], base)).map(|(_, l)| Nav { title: l.title, says: String::new(), href: l.href, count: l.count }).collect(),
+        navigation: many(&v["navigation"]).into_iter().zip(links2(&v["navigation"], base)).map(|(_, l)| Nav::new(l.title.clone(), String::new(), &l)).collect(),
         publications: many(&v["publications"]).into_iter().map(|p| publication2(p, base)).collect(),
     }
 }
@@ -682,6 +697,232 @@ fn feed2(v: &Value, base: &Url) -> Feed {
         facets: many(&v["facets"]).into_iter().map(|f| (said(&f["metadata"]["title"]), links2(&f["links"], base))).collect(),
         links: links2(&v["links"], base),
     }
+}
+
+// New books of the catalogs whose reader wants them.
+
+/// What is known of a catalog's books: `OPDS/<id>.json`, as Readest keeps it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Known {
+    pub catalog_id: String,
+    pub last_checked_at: u64,
+    /// Those that were had, or given up.
+    known_entry_ids: Vec<String>,
+    pub failed_entries: Vec<Missed>,
+    /// Those that were there when the catalog was opened last; none before it was looked at for the first time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seen_entry_ids: Option<Vec<String>>,
+    #[serde(rename = "seenURL", skip_serializing_if = "Option::is_none")]
+    seen_url: Option<String>,
+    pub new_entry_ids: Vec<String>,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
+}
+
+/// A book that couldn't be had.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Missed {
+    pub entry_id: String,
+    pub href: String,
+    pub title: String,
+    pub attempts: u32,
+    pub last_attempt_at: u64,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
+}
+
+/// What a catalog does with new books.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum News {
+    Off,
+    Show,
+    Download,
+}
+
+impl Catalog {
+    pub fn news(&self) -> News {
+        let is = |name: &str| self.rest.get(name).and_then(Value::as_bool).unwrap_or(false);
+        if is("autoDownload") { News::Download } else if is("showNew") { News::Show } else { News::Off }
+    }
+
+    pub fn set_news(&mut self, news: News) {
+        // Off is written down, too: what isn't there keeps its old value on the server.
+        self.rest.insert("autoDownload".into(), (news == News::Download).into());
+        self.rest.insert("showNew".into(), (news == News::Show).into());
+    }
+}
+
+/// This many books are remembered of a catalog; so often one is tried; and so many pages of a feed, deep in it, and in all are read.
+const REMEMBERED: usize = 2000;
+const TRIES: u32 = 3;
+const PAGES: (usize, usize, usize) = (5, 5, 50);
+
+fn known_at(library: &Path, id: &str) -> PathBuf {
+    library.join("OPDS").join(format!("{}.json", crate::cloud::safe_name(id)))
+}
+
+pub fn known(library: &Path, id: &str) -> Known {
+    crate::library::load(&known_at(library, id)).ok().flatten().unwrap_or_default()
+}
+
+fn keep(library: &Path, id: &str, mut known: Known) -> Result<()> {
+    known.catalog_id = id.to_owned();
+    let extra = known.known_entry_ids.len().saturating_sub(REMEMBERED);
+    known.known_entry_ids.drain(..extra);
+    fs::create_dir_all(library.join("OPDS")).map_err(|e| e.to_string())?;
+    crate::library::store(&known_at(library, id), &known)
+}
+
+/// The reader opened the catalog: what was new there isn't any more.
+pub fn saw(library: &Path, id: &str) {
+    let mut known = known(library, id);
+    if !known.new_entry_ids.is_empty() {
+        let new = std::mem::take(&mut known.new_entry_ids);
+        known.seen_entry_ids.get_or_insert_default().extend(new);
+        let _ = keep(library, id, known); // Else it stays new.
+    }
+}
+
+/// What failed is tried anew at once, or not at all any more.
+pub fn settle(library: &Path, id: &str, again: bool, which: Option<&str>) {
+    let mut known = known(library, id);
+    let (chosen, mut left): (Vec<Missed>, Vec<Missed>) = std::mem::take(&mut known.failed_entries).into_iter().partition(|m| which.is_none_or(|w| w == m.entry_id));
+    if again {
+        left.extend(chosen.into_iter().map(|m| Missed { last_attempt_at: 0, ..m }));
+    } else {
+        known.known_entry_ids.extend(chosen.into_iter().map(|m| m.entry_id));
+    }
+    known.failed_entries = left;
+    let _ = keep(library, id, known); // Else it is still there.
+}
+
+/// A book of a catalog, and the file it is had by.
+type Offer = (String, String, Link);
+
+/// Only what can be had without a word, and opened. One without a name goes by its address.
+fn offers(feed: &Feed) -> impl Iterator<Item = Offer> + '_ {
+    feed.groups.iter().flat_map(|g| &g.publications).filter_map(|p| {
+        let free = |open: bool| p.links.iter().filter(move |l| l.is(&format!("{ACQUISITION}/open-access")) || !open && l.is(ACQUISITION)).filter(|l| !l.href.is_empty() && !l.format().is_empty()).min_by_key(|l| l.rank());
+        let link = free(true).or(free(false))?.clone();
+        Some((if p.id.is_empty() { link.href.clone() } else { p.id.clone() }, if p.title.is_empty() { "Untitled".into() } else { p.title.clone() }, link))
+    })
+}
+
+/// Where a catalog has its newest books, if it says so: by what a link is, what it is called, or how its address looks.
+fn newest(feed: &Feed) -> Option<String> {
+    static TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(newest|new\s+(?:books|titles|releases?|additions?)|recently\s+added|recent|latest|most\s+recent|by\s+date)\b").expect("a pattern"));
+    static HREF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:sort_order=release_date|sort=(?:new|date|added|date_added|recent|release_date|release_date_desc)|\b(?:new[-_]?releases?|newest|recently[-_]?added|by[-_]?date)\b|/new(?:[/?#]|$))").expect("a pattern"));
+    let ways = || feed.links.iter().map(|l| (l.is("http://opds-spec.org/sort/new"), &l.title, &l.href)).chain(feed.groups.iter().flat_map(|g| &g.navigation).map(|n| (n.newest, &n.title, &n.href))).filter(|w| !w.2.is_empty());
+    ways().find(|w| w.0).or_else(|| ways().find(|w| TITLE.is_match(w.1))).or_else(|| ways().find(|w| HREF.is_match(w.2))).map(|w| w.2.clone())
+}
+
+/// The books of a catalog that aren't known: of its feed of new ones, or of all the folders in it. `whole`: a page that can't be
+/// read is no end of the list.
+fn look(address: &str, known: &HashSet<&str>, whole: bool, open: &dyn Fn(&str) -> Result<Feed>) -> Result<Vec<Offer>> {
+    let mut start = open(address)?;
+    let mut seen = HashSet::from([address.to_owned()]);
+    let by_folder = match newest(&start) {
+        Some(at) => {
+            if seen.insert(at.clone()) {
+                match open(&at) {
+                    Ok(feed) if feed.groups.iter().any(|g| !g.publications.is_empty()) => start = feed,
+                    Err(e) if whole => return Err(e),
+                    _ => {}
+                }
+            }
+            false
+        }
+        None => true,
+    };
+    let (mut out, mut had, mut asked) = (Vec::new(), HashSet::new(), 1);
+    let mut next = VecDeque::from([(Some(start), String::new(), 0, 1)]);
+    while let Some((feed, at, depth, page)) = next.pop_front() {
+        let feed = match feed {
+            Some(feed) => feed,
+            None if asked >= PAGES.2 => break,
+            None => {
+                asked += 1;
+                match open(&at) {
+                    Ok(feed) => feed,
+                    Err(e) if whole && page > 1 => return Err(e),
+                    Err(_) => continue,
+                }
+            }
+        };
+        out.extend(offers(&feed).filter(|o| !known.contains(&*o.0) && had.insert(o.0.clone())));
+        if let Some(more) = feed.to("next").filter(|_| page < PAGES.0) && seen.insert(more.to_owned()) {
+            next.push_back((None, more.to_owned(), depth, page + 1));
+        }
+        if by_folder && depth < PAGES.1 {
+            for nav in feed.groups.iter().flat_map(|g| &g.navigation).filter(|n| n.deeper && seen.insert(n.href.clone())) {
+                next.push_back((None, nav.href.clone(), depth + 1, 1));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Looks for new books in a catalog. It counts them, or gets them, and gives each to the library before it is known to be there: so
+/// none is lost if the app goes meanwhile. How many came.
+pub fn check(library: &Path, catalog: &Catalog, mut add: impl FnMut(&Path) -> Result<()>) -> Result<usize> {
+    let open = |address: &str| match open(catalog, address)? {
+        Page::Feed(feed) => Ok(feed),
+        Page::Book(book) => Ok(Feed { groups: vec![Group { publications: vec![book], ..Default::default() }], ..Default::default() }),
+    };
+    checked(library, catalog, &open, &mut |link, title| {
+        let to = std::env::temp_dir().join(format!("readest-{}", crate::library::id()));
+        let done = download(catalog, link, title, &to, |_| {}).and_then(|file| add(&file));
+        let _ = fs::remove_dir_all(to); // The system clears it at last.
+        done
+    })
+}
+
+fn checked(library: &Path, catalog: &Catalog, open: &dyn Fn(&str) -> Result<Feed>, get: &mut dyn FnMut(&Link, &str) -> Result<()>) -> Result<usize> {
+    let mut all = known(library, &catalog.id);
+    let now = crate::library::now();
+    if catalog.news() != News::Download {
+        let there: Vec<String> = look(&catalog.url, &HashSet::new(), true, open)?.into_iter().map(|o| o.0).collect();
+        // The reader may have opened it meanwhile. What a catalog has when it is first looked at isn't new.
+        all = known(library, &catalog.id);
+        let before = all.seen_entry_ids.take().filter(|_| all.seen_url.as_deref() == Some(&catalog.url)).unwrap_or_else(|| there.clone());
+        let seen: HashSet<&String> = before.iter().chain(&all.known_entry_ids).collect();
+        let (old, new): (Vec<String>, Vec<String>) = there.iter().cloned().partition(|id| seen.contains(id));
+        let mut gone: Vec<String> = seen.into_iter().filter(|id| !there.contains(id)).cloned().collect();
+        gone.sort();
+        gone.truncate(REMEMBERED);
+        gone.extend(old);
+        let count = new.len();
+        (all.last_checked_at, all.new_entry_ids, all.seen_entry_ids, all.seen_url) = (now, new, Some(gone), Some(catalog.url.clone()));
+        keep(library, &catalog.id, all)?;
+        return Ok(count);
+    }
+    let found = look(&catalog.url, &all.known_entry_ids.iter().map(String::as_str).collect(), false, open);
+    let waits = |m: &Missed| m.attempts >= TRIES || now.saturating_sub(m.last_attempt_at) < 60_000 << m.attempts;
+    let mut wanted: Vec<Offer> = found.as_ref().map(|f| f.iter().filter(|o| !all.failed_entries.iter().any(|m| m.entry_id == o.0 && waits(m))).cloned().collect()).unwrap_or_default();
+    for m in all.failed_entries.iter().filter(|m| !waits(m)) {
+        if !wanted.iter().any(|w| w.0 == m.entry_id) {
+            wanted.push((m.entry_id.clone(), m.title.clone(), Link { href: m.href.clone(), ..Default::default() }));
+        }
+    }
+    let mut count = 0;
+    for (id, title, link) in wanted {
+        let before = all.failed_entries.iter().position(|m| m.entry_id == id).map(|i| all.failed_entries.remove(i));
+        let attempts = before.map_or(0, |m| m.attempts) + 1;
+        match get(&link, &title) {
+            Ok(()) => {
+                count += 1;
+                all.known_entry_ids.push(id);
+            }
+            Err(_) if attempts >= TRIES => all.known_entry_ids.push(id),
+            Err(_) => all.failed_entries.push(Missed { entry_id: id, href: link.href, title, attempts, last_attempt_at: crate::library::now(), ..Default::default() }),
+        }
+        keep(library, &catalog.id, all.clone())?;
+    }
+    all.last_checked_at = now;
+    keep(library, &catalog.id, all)?;
+    found.map(|_| count)
 }
 
 #[cfg(test)]
@@ -705,7 +946,7 @@ mod tests {
         assert_eq!((feed.title.as_str(), feed.to("next"), feed.can_search()), ("Books \u{a0}& more", Some("https://books.test/opds/?page=2"), true));
         assert_eq!((feed.facets[0].0.as_str(), feed.facets[0].1[0].is_on()), ("Order", true));
         let main = &feed.groups[0];
-        assert_eq!(main.navigation[0], Nav { title: "By author".into(), says: "All of them".into(), href: "https://books.test/opds/authors".into(), count: Some(12) });
+        assert_eq!(main.navigation[0], Nav { title: "By author".into(), says: "All of them".into(), href: "https://books.test/opds/authors".into(), count: Some(12), newest: false, deeper: true });
         let alice = &main.publications[0];
         assert_eq!((alice.by().as_str(), alice.about.as_str(), alice.covers[0].as_str()), ("Carroll, Lewis", "<div>A <b>girl</b></div>", "https://books.test/large.png"));
         // The best format first, and as safe as the page.
@@ -732,5 +973,66 @@ mod tests {
         let sent = digest(r#"Digest realm="testrealm@host.com", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="5ccc""#, "Mufasa", "Circle Of Life", "/dir/index.html");
         assert!(sent.contains("response=\"670fd8c2df070c60b045671b8b24ff02\""), "{sent}");
         assert!(sent.contains("opaque=\"5ccc\"") && !sent.contains("Circle"));
+    }
+
+    /// A shelf of feeds: the first is a root with two folders, the second of which has two pages.
+    fn shelf(address: &str, extra: &str) -> Result<Feed> {
+        let book = |n: &str| format!(r#"<entry><id>{n}</id><title>Book {n}</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/{n}.epub"/></entry>"#);
+        let folder = |to: &str, rel: &str| format!(r#"<entry><title>{to}</title><link rel="{rel}" type="application/atom+xml;profile=opds-catalog" href="/{to}"/></entry>"#);
+        let inside = match address.rsplit('/').next().unwrap() {
+            "root" => folder("a", "subsection") + &folder("root", "up") + &folder("b", "subsection"),
+            "a" => book("1") + r#"<entry><id>9</id><title>Dear</title><link rel="http://opds-spec.org/acquisition/buy" type="application/epub+zip" href="/9.epub"/></entry>"#,
+            "b" => book("2") + r#"<link rel="next" type="application/atom+xml" href="/c"/>"#,
+            "c" => book("3") + extra,
+            "gone" => return Err("gone".into()),
+            _ => unreachable!("{address}"),
+        };
+        match read(&format!(r#"<feed xmlns="http://www.w3.org/2005/Atom">{inside}</feed>"#), &Url::parse(address).unwrap())? {
+            Read::Page(Page::Feed(feed)) => Ok(feed),
+            _ => Err("no feed".into()),
+        }
+    }
+
+    #[test]
+    fn new_books_are_told_and_had() {
+        let dir = std::env::temp_dir().join(format!("readest-news-{}", std::process::id()));
+        let mut catalog = Catalog { id: "one".into(), url: "https://books.test/root".into(), ..Default::default() };
+        assert_eq!(catalog.news(), News::Off);
+        // What is there at first isn't new, what comes later is until the catalog is opened.
+        catalog.set_news(News::Show);
+        let mut none = |_: &Link, _: &str| -> Result<()> { unreachable!() };
+        let more = r#"<entry><id>4</id><title>Four</title><link rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip" href="/4.epub"/></entry>"#;
+        assert_eq!(checked(&dir, &catalog, &|a| shelf(a, ""), &mut none), Ok(0));
+        assert_eq!(checked(&dir, &catalog, &|a| shelf(a, more), &mut none), Ok(1));
+        assert_eq!(known(&dir, "one").new_entry_ids, ["4"]);
+        saw(&dir, "one");
+        assert_eq!(checked(&dir, &catalog, &|a| shelf(a, more), &mut none), Ok(0));
+        // Each is got once; what fails is tried later, and in the end no more.
+        catalog.set_news(News::Download);
+        let mut asked = Vec::new();
+        let mut get = |link: &Link, title: &str| {
+            asked.push(title.to_owned());
+            if link.href.ends_with("/2.epub") { Err("broken".into()) } else { Ok(()) }
+        };
+        assert_eq!(checked(&dir, &catalog, &|a| shelf(a, ""), &mut get), Ok(2));
+        assert_eq!(checked(&dir, &catalog, &|a| shelf(a, ""), &mut get), Ok(0));
+        settle(&dir, "one", true, None);
+        assert_eq!(checked(&dir, &catalog, &|a| shelf(a, ""), &mut get), Ok(0));
+        settle(&dir, "one", false, Some("2"));
+        assert_eq!(checked(&dir, &catalog, &|a| shelf(a, more), &mut get), Ok(1));
+        assert_eq!((asked.join(","), known(&dir, "one").failed_entries.len()), ("Book 1,Book 2,Book 3,Book 2,Four".into(), 0));
+        // A catalog that can't be read says so, and what is known stays.
+        catalog.url = "https://books.test/gone".into();
+        assert!(checked(&dir, &catalog, &|a| shelf(a, ""), &mut none).is_err() && known(&dir, "one").known_entry_ids.len() == 4);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_feed_of_the_newest_is_taken() {
+        let of = |title: &str, href: &str, rel: &str| {
+            let feed = format!(r#"<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>All</title><link type="application/atom+xml;profile=opds-catalog" href="/all"/></entry><entry><title>{title}</title><link rel="{rel}" type="application/atom+xml;profile=opds-catalog" href="{href}"/></entry></feed>"#);
+            match read(&feed, &Url::parse("https://books.test/").unwrap()) { Ok(Read::Page(Page::Feed(feed))) => newest(&feed), _ => None }
+        };
+        assert_eq!([of("X", "/x", "http://opds-spec.org/sort/new"), of("Recently Added", "/y", ""), of("Z", "/opds/new", ""), of("News of the world", "/w", "")].map(|a| a.is_some()), [true, true, true, false]);
     }
 }

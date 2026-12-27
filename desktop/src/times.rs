@@ -97,7 +97,8 @@ impl Readest {
             }
             "library" => self.leave_book(true, window, cx),
             "about" => self.dialog = Some(Dialog::About),
-            "transfers" => self.dialog = Some(Dialog::Transfers),
+            "novel" => self.ask_for_novel(window, cx),
+            "transfers" => self.dialog = Some(Dialog::Transfers(0)),
             "stats" => self.open_stats(None, cx),
             "backup" => keep(self, Keep::Backup { state: State::Idle, restores: false, books: true, settings: true, keys: false }, cx),
             "cache" => keep(self, Keep::Cache { state: State::Idle, files: None, deleted: false, asks: false }, cx),

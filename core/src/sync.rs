@@ -12,8 +12,8 @@ use crate::{
     shared::Keys,
 };
 use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc},
+    collections::{HashSet, VecDeque},
+    sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, Ordering}, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -109,8 +109,7 @@ type Cover = (String, Option<u64>);
 pub struct Sync {
     asks: mpsc::Sender<Do>,
     moves: Move,
-    /// The files on their way, or waiting for it.
-    moving: Arc<Mutex<HashSet<File>>>,
+    files: Arc<Files>,
     thread: Mutex<Option<JoinHandle<()>>>,
     pub cloud: Arc<Cloud>,
     queue: Arc<Mutex<Queue>>,
@@ -142,20 +141,16 @@ impl Sync {
         let cloud = Arc::new(Cloud::open(lock(&library).dir())?);
         let tell: Tell = Arc::new(tell);
         let (asks, inbox) = mpsc::channel();
-        let (files, file_asks) = mpsc::channel::<File>();
-        let moving = Arc::new(Mutex::new(HashSet::new()));
+        let files: Arc<Files> = Arc::default();
         let moves: Move = {
-            let moving = moving.clone();
-            Arc::new(move |file: File| if moving.lock().unwrap().insert(file.clone()) {
-                let _ = files.send(file);
-            })
+            let files = files.clone();
+            Arc::new(move |file: File| files.add(file))
         };
-        let transfers = Transfers { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), asks: asks.clone(), moving: moving.clone() };
-        let (transfers, file_asks) = (Arc::new(transfers), Arc::new(Mutex::new(file_asks)));
+        let transfers = Arc::new(Transfers { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), asks: asks.clone(), files: files.clone() });
         // Two books at a time, as in Readest.
         for _ in 0..2 {
-            let (transfers, asks) = (transfers.clone(), file_asks.clone());
-            thread::spawn(move || transfers.run(&asks));
+            let transfers = transfers.clone();
+            thread::spawn(move || transfers.run());
         }
         let (covers, cover_asks) = mpsc::channel();
         let covered = Arc::new(Mutex::new(HashSet::new()));
@@ -169,7 +164,7 @@ impl Sync {
             moves: moves.clone(), moved: HashSet::new(), keys: cloud.keys(), asked_keys: false,
         };
         let thread = thread::Builder::new().name("sync".into()).spawn(move || worker.run(inbox)).map_err(|e| e.to_string())?;
-        Ok(Self { asks, moves, moving, thread: Mutex::new(Some(thread)), cloud, queue })
+        Ok(Self { asks, moves, files, thread: Mutex::new(Some(thread)), cloud, queue })
     }
 
     /// These books are in sight: their covers come first.
@@ -197,7 +192,27 @@ impl Sync {
 
     /// Whether this file is on its way here.
     pub fn is_coming(&self, of: &str) -> bool {
-        self.moving.lock().unwrap().contains(&(of.to_owned(), false))
+        self.files.0.lock().unwrap().all.contains(&(of.to_owned(), false))
+    }
+
+    /// The books whose files wait for others, and whether they go up; and whether they all do.
+    pub fn waiting(&self) -> (Vec<(String, bool)>, bool) {
+        let files = self.files.0.lock().unwrap();
+        (files.waiting.iter().filter(|f| !f.0.contains('/')).cloned().collect(), files.paused)
+    }
+
+    /// Nothing more begins until this is said again; what is on its way gets there.
+    pub fn pause(&self, on: bool) {
+        self.files.0.lock().unwrap().paused = on;
+        self.files.1.notify_all();
+    }
+
+    /// This one, or none that waits, is moved after all.
+    pub fn leave(&self, file: Option<&(String, bool)>) {
+        let files = &mut *self.files.0.lock().unwrap();
+        let gone = |f: &File| file.map_or(!f.0.contains('/'), |file| file == f);
+        files.all.retain(|f| !(files.waiting.contains(f) && gone(f)));
+        files.waiting.retain(|f| !gone(f));
     }
 
     pub fn sender(&self) -> mpsc::Sender<Do> {
@@ -961,21 +976,66 @@ impl Worker {
     }
 }
 
+/// The files that are to be moved, and what tells of more.
+#[derive(Default)]
+struct Files(Mutex<Moving>, Condvar);
+
+#[derive(Default)]
+struct Moving {
+    waiting: VecDeque<File>,
+    /// Those, and the ones on their way: none is asked for twice.
+    all: HashSet<File>,
+    paused: bool,
+}
+
+impl Files {
+    fn add(&self, file: File) {
+        let mut files = self.0.lock().unwrap();
+        if files.all.insert(file.clone()) {
+            files.waiting.push_back(file);
+            self.1.notify_one();
+        }
+    }
+
+    fn next(&self) -> File {
+        let files = self.0.lock().unwrap();
+        self.1.wait_while(files, |f| f.paused || f.waiting.is_empty()).unwrap().waiting.pop_front().expect("one waits")
+    }
+
+    fn is_done(&self, file: &File) {
+        self.0.lock().unwrap().all.remove(file);
+    }
+}
+
+#[test]
+fn files_wait_their_turn() {
+    let files = Files::default();
+    let of = |name: &str| (name.to_owned(), true);
+    ["a", "b", "a", "c"].into_iter().for_each(|n| files.add(of(n)));
+    assert_eq!(files.next(), of("a"));
+    // It is still on its way.
+    files.add(of("a"));
+    assert_eq!(files.0.lock().unwrap().waiting, [of("b"), of("c")]);
+    files.is_done(&of("a"));
+    files.add(of("a"));
+    assert_eq!([files.next(), files.next(), files.next()], [of("b"), of("c"), of("a")]);
+}
+
 /// Book files, on threads of their own, so that a large one keeps nothing else waiting.
 struct Transfers {
     library: Shared,
     cloud: Arc<Cloud>,
     tell: Tell,
     asks: mpsc::Sender<Do>,
-    moving: Arc<Mutex<HashSet<File>>>,
+    files: Arc<Files>,
 }
 
 impl Transfers {
-    fn run(&self, files: &Mutex<mpsc::Receiver<File>>) {
-        let next = || files.lock().unwrap().recv();
-        while let Ok(file) = next() {
+    fn run(&self) {
+        loop {
+            let file = self.files.next();
             self.transfer(&file.0, file.1);
-            self.moving.lock().unwrap().remove(&file);
+            self.files.is_done(&file);
         }
     }
 
@@ -992,7 +1052,7 @@ impl Transfers {
                 lock(&self.library).files_came(of);
             })
         };
-        self.moving.lock().unwrap().remove(&(of.to_owned(), up));
+        self.files.is_done(&(of.to_owned(), up));
         match moved {
             Ok(()) if up => drop(self.asks.send(Do::Changed)),
             Ok(()) => (self.tell)(News::File(of.to_owned())),

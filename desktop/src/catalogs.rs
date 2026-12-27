@@ -11,10 +11,22 @@ use futures::StreamExt;
 use gpui::{Anchor, AnyElement, Context, Div, Entity, FontWeight, ObjectFit, RenderImage, Role, ScrollHandle, SharedString, Stateful, Task, Window, div, img, prelude::*, px};
 use readest_core::{
     library::lock,
-    opds::{self, Catalog, Feed, Group, Link, Nav, POPULAR, Page, Publication},
+    opds::{self, Catalog, Feed, Group, Link, Nav, News, POPULAR, Page, Publication},
     web,
 };
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}}, time::Duration};
+
+/// The catalogs are being looked through; and a window sees to that.
+static CHECKS: AtomicBool = AtomicBool::new(false);
+static WATCHED: AtomicBool = AtomicBool::new(false);
+
+const NEWS: [(News, &str); 3] = [(News::Off, "Off"), (News::Show, "Show"), (News::Download, "Download")];
+
+/// A dialog about a catalog, and the one it lies over.
+pub struct Over<T> {
+    pub of: T,
+    pub back: Option<Box<Dialog>>,
+}
 
 /// A page that was gone to.
 struct Stop {
@@ -107,9 +119,33 @@ impl Readest {
         let cards: Vec<AnyElement> = own.iter().enumerate().map(|(i, c)| {
             let menu = self.menu == Some(crate::Menu::Choice(c.id.clone().into()));
             let (id, edited, removed, opened) = (c.id.clone(), c.id.clone(), c.id.clone(), c.clone());
+            let news = c.news();
+            // ponytail: read anew each time the cards are drawn, which takes some 0.2 ms; keep it here if that is ever felt.
+            let known = (news != News::Off).then(|| opds::known(&lock(&self.library).dir().to_owned(), &c.id)).unwrap_or_default();
+            let (new, missed, failed) = (if news == News::Show { known.new_entry_ids.len() } else { 0 }, if news == News::Download { known.failed_entries.len() } else { 0 }, c.id.clone());
+            let choice = self.value(true, SharedString::from(format!("New books {}", c.id)), NEWS.iter().find(|n| n.0 == news).map_or("", |n| n.1), NEWS.map(|n| (n.1.into(), n.1.into())).to_vec(), cx, {
+                let catalog = c.clone();
+                move |this, to, cx| {
+                    let to = NEWS.iter().find(|n| n.1 == to).map_or(News::Off, |n| n.0);
+                    // One word may bring a thousand books.
+                    if news == News::Download || to == News::Download {
+                        this.dialog = Some(Dialog::News(Over { of: (catalog.clone(), to), back: this.dialog.take().map(Box::new) }));
+                        return cx.notify();
+                    }
+                    this.set_news(&catalog, to, cx);
+                }
+            });
+            let status = div().flex().h(px(14.)).text_size(px(11.)).line_height(px(14.)).text_color(t.faint(0.55))
+                .when(known.last_checked_at > 0, |el| el.child(format!("Last synced {}", crate::notes::ago(known.last_checked_at))))
+                .when(missed > 0, |el| el.when(known.last_checked_at > 0, |el| el.child(div().px_1().child("·"))).child(div().id("failed").text_color(t.error()).hover(|s| s.underline()).child(format!("{missed} failed")).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.dialog = Some(Dialog::Missed(Over { of: failed.clone(), back: this.dialog.take().map(Box::new) }));
+                    cx.notify();
+                }))));
             card().id(("catalog", i)).p_4().gap(px(10.)).cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.6))).fades_in(t, 150.)
                 .child(
-                    div().flex().items_center().gap_2().child(name(c)).child(
+                    div().flex().items_center().gap_2().child(name(c).when(new > 0, |el| el.child(div().flex_none().h_5().px_2().flex().items_center().rounded_full().bg(t.text).text_color(t.base100).text_xs().child(format!("{new} new")))))
+                    .child(
                         div().relative().occlude().mr(px(-6.))
                             .child(ui::button("IoEllipsisVertical", 16., "Catalog actions", &t).size_7().on_click(cx.listener(move |this, _, _, cx| {
                                 this.menu = Some(crate::Menu::Choice(id.clone().into()));
@@ -124,6 +160,9 @@ impl Readest {
                 )
                 .children(c.description.clone().filter(|d| !d.is_empty()).map(|d| div().truncate().text_xs().text_color(t.faint(0.7)).child(d)))
                 .child(div().truncate().text_size(px(11.)).line_height(px(16.)).text_color(t.faint(0.55)).child(c.url.clone()))
+                .child(div().mt_auto().flex().flex_col().gap(px(2.))
+                    .child(div().id("news").occlude().on_click(|_, _, cx| cx.stop_propagation()).flex().items_center().justify_between().gap_2().text_xs().child(div().text_color(t.faint(0.8)).child("New books")).child(choice))
+                    .child(status))
                 .on_click(cx.listener(move |this, _, window, cx| this.browse(opened.clone(), window, cx)))
                 .into_any_element()
         }).collect();
@@ -156,6 +195,120 @@ impl Readest {
             .children(none)
             .child(grid().children(cards))
             .when(!known.is_empty(), |el| el.child(div().mt_10().mb_3().pl_4().child(small("Popular Catalogs"))).child(grid().children(known)))
+    }
+
+    fn set_news(&mut self, catalog: &Catalog, news: News, cx: &mut Context<Self>) {
+        self.set(|s| s.opds_catalogs.iter_mut().filter(|c| c.id == catalog.id).for_each(|c| c.set_news(news)));
+        if news != News::Off {
+            self.check_catalogs(true, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn render_news(&self, catalog: &Catalog, to: News, cx: &mut Context<Self>) -> AnyElement {
+        let stops = to != News::Download;
+        let name = &catalog.name;
+        let (title, about) = if stops { (format!("Stop auto-downloading from “{name}”?"), "New publications from this catalog will no longer be downloaded automatically.") } else {
+            (format!("Auto-download from “{name}”?"), "Readest will automatically download every new publication from this catalog when the app syncs. This may download a large number of books.")
+        };
+        let yes = if stops { ("Turn Off", [self.theme.text, self.theme.base100]) } else { ("Enable", crate::theme::WARNING.map(crate::theme::hsla)) };
+        let catalog = catalog.clone();
+        self.asks(title, about.into(), yes, cx, move |this, _, cx| this.set_news(&catalog, to, cx))
+    }
+
+    /// The books of a catalog that couldn't be had.
+    pub fn render_missed(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let dir = lock(&self.library).dir().to_owned();
+        let missed = opds::known(&dir, id).failed_entries;
+        let settle = |label: &'static str, again: bool, which: Option<String>, cx: &mut Context<Self>| {
+            let (dir, id) = (dir.clone(), id.to_owned());
+            let [back, front] = if again { [t.primary, t.on_primary()] } else { [t.base200, t.text] };
+            ui::plate(label, back, front, &t).h_6().px_2().text_xs().on_click(cx.listener(move |this, _, _, cx| {
+                opds::settle(&dir, &id, again, which.as_deref());
+                if again {
+                    this.check_catalogs(true, cx);
+                }
+                cx.notify();
+            }))
+        };
+        let rows: Vec<Div> = missed.iter().map(|m| {
+            div().p_3().flex().items_start().justify_between().gap_3().rounded_md().border_1().border_color(t.base300)
+                .child(div().flex_1().min_w_0().child(div().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(ui::said(m.title.clone()))).child(div().truncate().text_xs().text_color(t.faint(0.6)).child(m.href.clone()))
+                    .child(div().mt_1().text_xs().text_color(t.faint(0.5)).child(format!("Attempts: {}", m.attempts))))
+                .child(div().flex_none().flex().flex_col().gap_1().child(settle("Retry", true, Some(m.entry_id.clone()), cx)).child(settle("Skip", false, Some(m.entry_id.clone()), cx)))
+        }).collect();
+        let body = div().px_6().pt_2().pb_6().flex().flex_col().gap_4()
+            .map(|el| if rows.is_empty() { el.child(div().py_8().text_center().text_sm().text_color(t.faint(0.6)).child("No failed downloads")) } else {
+                el.child(ui::scrolls(div().max_h(px(384.)), div().id("missed").flex().flex_col().gap_2().children(rows)))
+                    .child(div().flex().justify_end().gap_2().child(settle("Skip all", false, None, cx).h_8()).child(settle("Retry all", true, None, cx).h_8()))
+            });
+        self.panel("Failed downloads", 512., body, cx)
+    }
+
+    /// Looks for new books in the catalogs whose reader wants to know of them. `asked`: what came of it is said.
+    pub fn check_catalogs(&mut self, asked: bool, cx: &mut Context<Self>) {
+        let catalogs: Vec<Catalog> = self.settings.opds_catalogs.iter().filter(|c| c.news() != News::Off).cloned().collect();
+        if catalogs.is_empty() || CHECKS.swap(true, Relaxed) {
+            return;
+        }
+        let library = self.library.clone();
+        let (tell, mut told) = futures::channel::mpsc::unbounded();
+        let done = apart(move || {
+            let dir = lock(&library).dir().to_owned();
+            let (mut came, mut failed) = (0, 0);
+            for catalog in catalogs {
+                let got = opds::check(&dir, &catalog, |file| {
+                    let book = readest_core::library::take_in(&dir, file, false)?;
+                    let hash = book.hash.clone();
+                    let left = lock(&library).add(book);
+                    let _ = tell.unbounded_send((hash, left));
+                    Ok(())
+                });
+                match got {
+                    Ok(count) if catalog.news() == News::Download => came += count,
+                    Ok(_) => {}
+                    Err(_) => failed += 1,
+                }
+            }
+            (came, failed)
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some((hash, left)) = told.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.shelf.changed(&this.library);
+                    this.send_new(hash, left);
+                    cx.notify();
+                });
+            }
+            let (came, failed) = done.await.unwrap_or_default();
+            CHECKS.store(false, Relaxed);
+            let _ = this.update(cx, |this, cx| {
+                if asked && failed > 0 {
+                    this.say(format!("Failed to sync {failed} OPDS catalog(s)"), true, cx);
+                } else if asked && came > 0 {
+                    this.say(format!("{came} new item(s) downloaded from OPDS"), false, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// At the start, and every five minutes from then on.
+    pub fn watch_catalogs(cx: &mut Context<Self>) {
+        // One window does for all.
+        if WATCHED.swap(true, Relaxed) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            while this.update(cx, |this, cx| this.check_catalogs(false, cx)).is_ok() {
+                cx.background_executor().timer(Duration::from_secs(300)).await;
+            }
+            WATCHED.store(false, Relaxed);
+        })
+        .detach();
     }
 
     pub fn show_catalogs(&mut self) {
@@ -304,6 +457,7 @@ impl Readest {
             }));
         });
         let address = catalog.url.clone();
+        opds::saw(&lock(&self.library).dir().to_owned(), &catalog.id);
         self.browser = Some(Browser { catalog, stops: Vec::new(), at: 0, search, waits: None, _typed, covers: HashMap::new(), _covers: None, getting: None, got: HashMap::new(), first: None });
         self.visit(address, cx);
         self.focus.focus(window, cx);

@@ -78,7 +78,7 @@ pub enum Source {
     System,
     /// Of the book that is open.
     Cover,
-    /// The accent of the theme color.
+    /// The page of the theme color, or its text or accent.
     Theme,
 }
 

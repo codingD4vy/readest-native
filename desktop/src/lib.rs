@@ -37,6 +37,7 @@ mod mods;
 mod motion;
 mod notebook;
 mod notes;
+mod novel;
 mod page;
 mod palette;
 mod passing;
@@ -381,6 +382,7 @@ impl Readest {
         })
         .detach();
         Self::hear_phone(window, cx);
+        Self::watch_catalogs(cx);
         let last = || this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty() && cx.windows().len() < 2);
         match book.or_else(last) {
             Some(hash) => this.open_book(&hash, window, cx),
@@ -532,6 +534,17 @@ impl Readest {
         self.add_found(files.into_iter().map(found).collect(), open, false, window, cx);
     }
 
+    /// A book is new here: the other devices are to have it, and to lose those it stands for now.
+    pub fn send_new(&mut self, hash: String, left: Vec<String>) {
+        if self.account.is_some() {
+            self.sync.ask(Do::Changed);
+            if self.settings.sync_books {
+                self.sync.ask(Do::Upload(hash));
+            }
+            left.into_iter().for_each(|old| self.sync.ask(Do::Remove(old)));
+        }
+    }
+
     /// The same for files that say themselves which group they go in. `quiet`: nobody asked, so what fails isn't said.
     pub fn add_found(&mut self, files: Vec<readest_core::folders::Found>, open: bool, quiet: bool, window: &mut Window, cx: &mut Context<Self>) {
         if files.is_empty() {
@@ -570,12 +583,8 @@ impl Readest {
                                 }
                             }
                             this.shelf.changed(&this.library);
-                            if this.account.is_some() && !passing {
-                                this.sync.ask(Do::Changed);
-                                if this.settings.sync_books {
-                                    this.sync.ask(Do::Upload(hash.clone()));
-                                }
-                                left.into_iter().for_each(|old| this.sync.ask(Do::Remove(old)));
+                            if !passing {
+                                this.send_new(hash.clone(), left);
                             }
                             (last, count) = (Some(hash), count + 1);
                         }
@@ -744,7 +753,11 @@ impl Readest {
             self.end_passphrase();
             return cx.notify();
         }
-        if let Some(dialog) = self.dialog.take() {
+        if let Some(mut dialog) = self.dialog.take() {
+            if let Dialog::News(crate::catalogs::Over { back, .. }) | Dialog::Missed(crate::catalogs::Over { back, .. }) = &mut dialog && let Some(back) = back.take() {
+                self.dialog = Some(*back);
+                return cx.notify();
+            }
             match dialog {
                 Dialog::SignIn(_) => self.sync.ask(Do::CancelSignIn),
                 Dialog::Conflict => self.end_conflict(),

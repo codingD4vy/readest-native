@@ -629,7 +629,7 @@ impl Readest {
 
     fn import_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut own = self.imports(cx);
-        let far = own.split_off(own.len() - 2);
+        let far = own.split_off(own.len() - 3);
         ui::menu(&self.theme).children(own).child(ui::rule(&self.theme)).children(far)
     }
 
@@ -639,6 +639,7 @@ impl Readest {
             self.pick("From Local File", "IoFileTray", cx, |this, window, cx| this.choose_files(false, window, cx)),
             self.pick("From Directory", "IoFileTray", cx, |this, window, cx| this.choose_files(true, window, cx)),
             self.pick("From Pasted Text", "MdContentPaste", cx, |this, window, cx| this.paste_book(window, cx)),
+            self.pick("From Web Novel", "MdMenuBook", cx, |this, window, cx| this.ask_for_novel(window, cx)),
             self.pick("From Feed URL", "MdRssFeed", cx, |this, window, cx| this.ask_for_feed(window, cx)),
             self.pick("Online Library", "LuLibrary", cx, |this, _, _| this.show_catalogs()),
         ];
@@ -880,7 +881,7 @@ impl Readest {
                 }
                 None => el.child(self.pick("Sign In", "PiUserCircle", cx, |this, window, cx| this.sign_in(window, cx))),
             })
-            .child(self.pick("Cloud File Transfers", "MdCloudSync", cx, |this, _, _| this.dialog = Some(Dialog::Transfers)).when(moving > 0, |el| {
+            .child(self.pick("Cloud File Transfers", "MdCloudSync", cx, |this, _, _| this.dialog = Some(Dialog::Transfers(0))).when(moving > 0, |el| {
                 el.child(div().text_xs().text_color(t.quiet).child(moving.to_string()))
             }))
             .child(self.keeps("Auto Import on File Open", ui::check(import), cx, move |this, _, _| this.set(|s| s.auto_import_books_on_open = !import)))

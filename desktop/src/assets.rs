@@ -41,7 +41,7 @@ icons! {
     "MdOutlineAutoMode" "MdOutlineCancel" "MdOutlineCheck" "MdOutlineCloudDownload" "MdOutlineCloudUpload"
     "MdOutlineDarkMode" "MdOutlineDelete" "MdOutlineDragIndicator" "MdOutlineEdit" "MdOutlineHeadphones"
     "MdOutlineInfo" "MdOutlineLightMode" "MdOutlineMenu" "MdOutlinePause" "MdOutlinePushPin" "MdOutlineScreenRotation"
-    "MdOutlineSearch" "MdOutlineSensors" "MdOutlineTextRotationNone" "MdPauseCircleFilled" "MdPlayArrow"
+    "MdOutlineSearch" "MdOutlineSensors" "MdOutlineTextRotationNone" "MdDeleteSweep" "MdPause" "MdPauseCircleFilled" "MdPlayArrow"
     "MdPlayCircleFilled" "MdPodcasts" "MdPushPin" "MdQrCode2" "MdRefresh" "MdRemove" "MdRestartAlt" "MdSearch"
     "MdSettings" "MdSkipNext" "MdSkipPrevious" "MdSort" "MdStop" "MdSync" "MdSyncProblem" "MdTaskAlt" "MdTextDecrease"
     "MdTextIncrease" "MdVolumeUp" "MdWarning" "MdZoomIn" "MdZoomOut" "MenuArrow" "PiBookmarkSimple" "PiBooks"
@@ -112,7 +112,7 @@ looks! {
     "MdCloudUpload" "cloud_upload-fill" "cloud-upload", "MdCollectionsBookmark" "collections_bookmark" "albums-outline",
     "MdComment" "comment" "chatbox-ellipses-outline", "MdContentCopy" "content_copy" "copy-outline",
     "MdContentPaste" "content_paste" "clipboard-outline", "MdContrast" "contrast" "contrast-outline",
-    "MdDataObject" "data_object" "code-slash-outline", "MdDelete" "delete" "trash-outline", "MdDeleteOutline" "delete" "trash-outline",
+    "MdDataObject" "data_object" "code-slash-outline", "MdDelete" "delete" "trash-outline", "MdDeleteOutline" "delete" "trash-outline", "MdDeleteSweep" "delete_sweep" "trash-outline",
     "MdDragIndicator" "drag_indicator" "reorder-three-outline", "MdEdit" "edit" "pencil-outline", "MdError" "error-fill" "alert-circle",
     "MdExpandLess" "keyboard_arrow_up" "chevron-up-outline", "MdExpandMore" "keyboard_arrow_down" "chevron-down-outline",
     "MdFavorite" "favorite-fill" "heart", "MdFavoriteBorder" "favorite" "heart-outline", "MdFilterList" "filter_list" "filter-outline",
@@ -133,7 +133,7 @@ looks! {
     "MdOutlineLightMode" "light_mode" "sunny-outline", "MdOutlineMenu" "menu" "menu-outline", "MdOutlinePause" "pause" "pause-outline",
     "MdOutlinePushPin" "keep" "pin-outline", "MdOutlineScreenRotation" "mobile_rotate" "", "MdOutlineSearch" "search" "search-outline",
     "MdOutlineSensors" "sensors" "radio-outline", "MdOutlineTextRotationNone" "text_rotation_none" "",
-    "MdPauseCircleFilled" "pause_circle-fill" "pause-circle", "MdPlayArrow" "play_arrow-fill" "play",
+    "MdPause" "pause-fill" "pause", "MdPauseCircleFilled" "pause_circle-fill" "pause-circle", "MdPlayArrow" "play_arrow-fill" "play",
     "MdPlayCircleFilled" "play_circle-fill" "play-circle", "MdPodcasts" "podcasts" "radio-outline", "MdPushPin" "keep-fill" "pin",
     "MdQrCode2" "qr_code_2" "qr-code-outline", "MdRefresh" "refresh" "refresh-outline", "MdRemove" "remove" "remove-outline",
     "MdRestartAlt" "restart_alt" "reload-outline", "MdRssFeed" "rss_feed" "logo-rss", "MdSearch" "search" "search-outline",

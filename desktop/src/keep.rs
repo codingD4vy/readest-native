@@ -352,6 +352,14 @@ impl Readest {
         el.when(!name.is_empty(), |el| el.flex_row_reverse().child(icon(name, 20., t.text))).when(!on, |el| el.opacity(0.4).cursor_default())
     }
 
+    pub fn progress_bar(&self, id: &'static str, part: f32) -> AnyElement {
+        let t = self.theme;
+        match &t.material {
+            Some(m) => crate::material::wavy(id, part, &t, m).into_any_element(),
+            None => div().h_2().w_full().rounded_full().overflow_hidden().bg(t.base200).child(ui::grows(id, part, 300., div().h_full().rounded_full().bg(t.primary), &t)).into_any_element(),
+        }
+    }
+
     /// Work on its way: a bar, what is next, and how much there is.
     fn progress(&self, title: &'static str, (at, of, what): &Work, of_what: &str, window: &mut Window) -> Div {
         let t = self.theme;
@@ -366,10 +374,7 @@ impl Readest {
                     .child(div().font_weight(FontWeight::MEDIUM).child(title))
                     .child(div().text_color(t.faint(0.7)).child(format!("{:.0}%", part * 100.))),
             )
-            .child(match &t.material {
-                Some(m) => crate::material::wavy(title, part, &t, m).into_any_element(),
-                None => div().h_2().w_full().rounded_full().overflow_hidden().bg(t.base200).child(ui::grows(title, part, 300., div().h_full().rounded_full().bg(t.primary), &t)).into_any_element(),
-            })
+            .child(self.progress_bar(title, part))
             .when(!what.is_empty(), |el| el.child(div().truncate().text_xs().text_color(t.faint(0.6)).child(what.clone())))
             .child(div().text_xs().text_color(t.faint(0.6)).child(format!("{at} of {of} {of_what}")))
     }

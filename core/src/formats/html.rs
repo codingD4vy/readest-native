@@ -228,6 +228,13 @@ pub fn file_as_id(name: &str) -> Vec<Identifier> {
     vec![Identifier { scheme: None, value: name.to_owned() }]
 }
 
+/// What is in an element, as it is written.
+pub fn inner(dom: Dom, n: NodeId) -> String {
+    let mut out = String::new();
+    dom.nodes(n).iter().for_each(|&c| write(dom, c, false, &HashMap::new(), &mut out));
+    out
+}
+
 /// A page as it can be read again. What was hidden when it was saved stays so; scripts say nothing here.
 fn written(dom: Dom, title: &str) -> String {
     let mut whole = format!("<html><head><title>{}</title></head><body>", escape(title));

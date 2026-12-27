@@ -22,7 +22,8 @@ pub enum Dialog {
     Status(Vec<String>),
     /// These books, and whether only from this device.
     Delete(Vec<String>, Way),
-    Transfers,
+    /// Which of them are shown: all, or those of `SHOWN`.
+    Transfers(usize),
     About,
     /// What syncs; the passphrase for sign-ins, and whether it is to be forgotten.
     Sync,
@@ -41,6 +42,9 @@ pub enum Dialog {
     /// The catalogs on the web, and one of them being written.
     Catalogs,
     Catalog,
+    /// What a catalog is to do with new books, before it does; the books it couldn't get; and what was open before.
+    News(crate::catalogs::Over<(readest_core::opds::Catalog, readest_core::opds::News)>),
+    Missed(crate::catalogs::Over<String>),
     /// Which of two places a book is at.
     Conflict,
     /// What is replaced in the book.
@@ -66,6 +70,7 @@ pub enum Dialog {
     /// A text to make a book of.
     Paste(crate::folders::Pasting),
     Comic(crate::folders::Pictures),
+    Novel(Box<crate::novel::Fetching>),
     Share(Box<crate::share::Sharing>),
     SyncInfo(Option<Box<crate::share::Naming>>),
     /// Settings and actions to search in.
@@ -197,7 +202,7 @@ impl Readest {
             Dialog::Groups(g) => self.render_groups(g, cx),
             Dialog::Status(books) => self.render_set_status(books, cx),
             Dialog::Delete(books, way) => self.render_delete(books, *way, cx),
-            Dialog::Transfers => self.render_transfers(cx),
+            &Dialog::Transfers(shown) => self.render_transfers(shown, cx),
             Dialog::About => self.render_about(cx),
             Dialog::Palette(p) => self.render_palette(p, cx),
             Dialog::Sync => self.render_sync(cx),
@@ -232,9 +237,12 @@ impl Readest {
             Dialog::Folder(i) => self.render_folder(i, cx),
             Dialog::Paste(p) => self.render_paste(p, cx),
             Dialog::Comic(p) => self.render_comic(p, cx),
+            Dialog::Novel(f) => self.render_novel(f, cx),
             Dialog::Feed(f) => self.render_add_feed(f, cx),
             Dialog::Quote(q) => self.render_quote(q, window, cx),
             Dialog::Catalogs => self.render_catalogs(cx),
+            Dialog::News(n) => self.render_news(&n.of.0, n.of.1, cx),
+            Dialog::Missed(m) => self.render_missed(&m.of, cx),
             Dialog::Catalog => self.render_catalog_form(cx)?,
             Dialog::Shortcuts => self.render_shortcuts(cx),
         })
@@ -295,7 +303,7 @@ impl Readest {
     }
 
     /// Asks over the middle of the window before something is done.
-    pub fn asks(&self, title: &'static str, message: String, yes: (&'static str, [gpui::Hsla; 2]), cx: &mut Context<Self>, does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
+    pub fn asks(&self, title: impl Into<gpui::SharedString>, message: String, yes: (&'static str, [gpui::Hsla; 2]), cx: &mut Context<Self>, does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
         let t = self.theme;
         let no = ui::cancel(&t).on_click(cx.listener(|this, _, window, cx| {
             this.close_dialog(window, cx);
@@ -374,7 +382,8 @@ impl Readest {
         self.low(inside, cx)
     }
 
-    fn render_transfers(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Readest's TransferQueuePanel.
+    fn render_transfers(&self, shown: usize, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let (up, down): (Vec<_>, Vec<_>) = {
             let library = lock(&self.library);
@@ -392,60 +401,82 @@ impl Readest {
                 }))
             })
         };
-        let lines = self.transfers.iter().rev().map(|x| {
-            let red = theme::hsla(0xff6f70);
-            let state = match (&x.failed, x.done >= 1., x.up) {
-                (Some(e), ..) => div().text_color(red).child(e.clone()),
+        // What waits is known to the sync alone.
+        let (waiting, paused) = self.sync.waiting();
+        let state = |x: &crate::Transfer| if x.failed.is_some() { 3 } else if x.done >= 1. { 2 } else { 1 };
+        let count = |of: usize| self.transfers.iter().filter(|x| state(x) == of).count();
+        let (active, done, failed) = (count(1), count(2), count(3));
+        let line = |up: bool, title: String, bad: bool, says: Div, more: Option<AnyElement>, button: Option<AnyElement>| {
+            div().p_3().flex().items_center().gap_3()
+                .child(icon(if up { "MdOutlineCloudUpload" } else { "MdOutlineCloudDownload" }, 18., if bad { theme::hsla(0xff6f70) } else { t.text }))
+                .child(div().flex_1().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).child(crate::ui::said(title))).child(says.text_xs().text_color(if bad { theme::hsla(0xff6f70) } else { t.faint(0.6) })).children(more))
+                .children(button)
+        };
+        let mut lines: Vec<(usize, Div)> = self.transfers.iter().rev().map(|x| {
+            let says = match (&x.failed, x.done >= 1., x.up) {
+                (Some(e), ..) => div().child(e.clone()),
                 (None, true, true) => div().child("Uploaded"),
                 (None, true, false) => div().child("Downloaded"),
-                (None, false, up) => div().child(format!("{} {:.0}%", if up { "Uploading" } else { "Downloading" }, x.done * 100.)),
+                (None, false, up) => div().flex().gap_1().child(if up { "Uploading" } else { "Downloading" }).child(format!("{:.0}%", x.done * 100.)),
             };
+            let bar = (state(x) == 1).then(|| div().mt_1().h(px(6.)).rounded_full().overflow_hidden().bg(t.base300).child(div().h_full().w(relative(x.done)).bg(t.primary)).into_any_element());
             let (hash, up) = (x.hash.clone(), x.up);
-            div()
-                .p_3()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(icon(if x.up { "MdOutlineCloudUpload" } else { "MdOutlineCloudDownload" }, 18., if x.failed.is_some() { red } else { t.text }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(crate::ui::said(x.title.clone())))
-                        .child(state.text_xs().text_color(t.faint(0.6)))
-                        .when(x.done < 1. && x.failed.is_none(), |el| {
-                            el.child(div().mt_1().h(px(6.)).rounded_full().overflow_hidden().bg(t.base300).child(div().h_full().w(relative(x.done)).bg(t.primary)))
-                        }),
-                )
-                .when(x.failed.is_some(), |el| {
-                    el.child(ui::button("MdRefresh", 18., "Retry", &t).on_click(cx.listener(move |this, _, _, cx| {
-                        this.transfers.retain(|t| t.hash != hash);
-                        this.sync.ask(if up { Do::Upload(hash.clone()) } else { Do::Download(hash.clone()) });
-                        cx.notify();
-                    })))
-                })
-        });
-        let lines = lines.collect::<Vec<_>>();
+            let again = x.failed.is_some().then(|| ui::button("MdRefresh", 18., "Retry", &t).on_click(cx.listener(move |this, _, _, cx| {
+                this.transfers.retain(|t| t.hash != hash);
+                this.sync.ask(if up { Do::Upload(hash.clone()) } else { Do::Download(hash.clone()) });
+                cx.notify();
+            })).into_any_element());
+            (state(x), line(x.up, x.title.clone(), x.failed.is_some(), says, bar, again))
+        }).collect();
+        let titles = lock(&self.library);
+        lines.extend(waiting.iter().map(|file| {
+            let own = file.clone();
+            let leave = ui::button("MdClose", 18., "Cancel", &t).on_click(cx.listener(move |this, _, _, cx| {
+                this.sync.leave(Some(&own));
+                cx.notify();
+            }));
+            (1, line(file.1, titles.book(&file.0).map(|b| b.title.clone()).unwrap_or_default(), false, div().child("Waiting..."), None, Some(leave.into_any_element())))
+        }));
+        drop(titles);
+        // What is on its way, what waits, what failed, and what is done.
+        lines.sort_by_key(|l| [0, 0, 2, 1][l.0]);
+        lines.retain(|l| shown == 0 || l.0 == shown);
+        let tabs = ["All", "Active", "Completed", "Failed"].into_iter().enumerate().map(|(i, label)| {
+            let el = div().id(label).role(gpui::Role::Tab).aria_label(label).aria_selected(i == shown).rounded_lg().px_3().py_1().text_sm().cursor_pointer().child(label);
+            let el = if i == shown { el.bg(t.primary).text_color(t.on_primary()) } else { el.bg(t.base200).hover(move |s| s.bg(t.base300)) };
+            crate::ui::Fades::fades_in(el, t, 150.).on_click(cx.listener(move |this, _, _, cx| {
+                this.dialog = Some(Dialog::Transfers(i));
+                cx.notify();
+            })).into_any_element()
+        }).collect::<Vec<_>>();
+        let number = |label: &'static str, n: usize| div().flex().child(label).child(format!(": {n}"));
+        let act = |there: bool, name: &'static str, label: &'static str, cx: &mut Context<Self>, does: fn(&mut Self)| {
+            there.then(|| ui::plate(label, gpui::transparent_black(), t.text, &t).h_8().px_3().gap_1().flex_row_reverse().child(icon(name, 16., t.text)).on_click(cx.listener(move |this, _, _, cx| {
+                does(this);
+                cx.notify();
+            })))
+        };
+        let foot = [
+            act(failed > 0, "MdRefresh", "Retry All", cx, |this| {
+                let failed: Vec<_> = this.transfers.extract_if(.., |x| x.failed.is_some()).collect();
+                failed.into_iter().for_each(|x| this.sync.ask(if x.up { Do::Upload(x.hash) } else { Do::Download(x.hash) }));
+            }),
+            act(!waiting.is_empty(), "MdDeleteSweep", "Clear Pending", cx, |this| this.sync.leave(None)),
+            act(done > 0, "MdDeleteSweep", "Clear Completed", cx, |this| this.transfers.retain(|x| x.failed.is_some() || x.done < 1.)),
+            act(failed > 0, "MdDeleteSweep", "Clear Failed", cx, |this| this.transfers.retain(|x| x.failed.is_none())),
+        ];
         let none = if signed_in { "No transfers" } else { "Sign in to keep your books in the cloud" };
         let body = div()
-            .child(
-                div()
-                    .px_4()
-                    .pb_2()
-                    .flex()
-                    .justify_end()
-                    .border_b_1()
-                    .border_color(t.base300)
-                    .children(all("MdCloudUpload", "Upload All", up, true, cx))
-                    .children(all("MdCloudDownload", "Download All", down, false, cx)),
-            )
-            .child(ui::scrolls(
-                div().h(px(400.)),
-                div().id("transfers").p_2().children(lines).when(self.transfers.is_empty(), |el| {
-                    el.child(div().pt_16().text_center().text_color(t.faint(0.6)).child(none))
-                }),
-            ))
-;
+            .child(div().px_4().pb_2().flex().justify_end()
+                .children(all("MdCloudUpload", "Upload All", up, true, cx)).children(all("MdCloudDownload", "Download All", down, false, cx))
+                .child(ui::button(if paused { "MdPlayArrow" } else { "MdPause" }, 18., if paused { "Resume Transfers" } else { "Pause Transfers" }, &t).on_click(cx.listener(move |this, _, _, cx| {
+                    this.sync.pause(!paused);
+                    cx.notify();
+                }))))
+            .child(div().px_4().py_2().flex().flex_wrap().gap_x_4().text_sm().bg(t.base200).child(number("Active", active)).child(number("Pending", waiting.len())).child(number("Completed", done)).child(number("Failed", failed)))
+            .child(div().p_4().flex().gap_2().border_b_1().border_color(t.base300).children(tabs))
+            .child(ui::scrolls(div().h(px(320.)), div().id("transfers").p_2().map(|el| if lines.is_empty() { el.child(div().py_8().text_center().text_color(t.faint(0.6)).child(none)) } else { el.children(lines.into_iter().map(|l| l.1)) })))
+            .when(foot.iter().any(Option::is_some), |el| el.child(div().p_4().flex().flex_wrap().items_center().justify_around().gap_2().border_t_1().border_color(t.base300).children(foot.into_iter().flatten())));
         self.panel("Cloud File Transfers", 512., body, cx)
     }
 

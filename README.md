@@ -71,6 +71,10 @@ Simplified Chinese can be read as traditional and the other way around, with Ope
 
 **From Feed URL** makes a book of an RSS, Atom or JSON feed, or of the one that a page names, with a chapter for each article. New ones are fetched when it is opened and are there the next time. An article that the feed has only the beginning of is taken from its page. Pictures are kept with it, so it can be read without a connection. As in Readest, there is no file of it: the cloud keeps its address, and every device makes the book itself.
 
+A catalog can be watched for new books, every five minutes while the app runs: with **Show** it tells how many there are, with **Download** they are fetched.
+
+**From Web Novel** makes a book of a novel's chapters: from the page that lists them it finds their names and order, you choose which to have, and they are fetched, four at a time, with their pictures. A chapter that can't be had gets a page that says so.
+
 On Android, a page that is shared with the app from a browser becomes a book with its article.
 
 ## Languages
@@ -102,7 +106,7 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 ## Not there yet
 
 - Word Lens
-- Web novels
+- Web novels whose pages only a script fills, or that need a sign-in
 - Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
 - Voices without a connection on computers, Vim's keys to find something on a page
 - Vertical and right-to-left books open, but are laid out wrong. Small kana stand beside their kanji, and tables wider than the page are cut off.

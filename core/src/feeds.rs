@@ -51,7 +51,7 @@ struct Feed {
     items: Vec<(Article, String)>,
 }
 
-fn digest(text: &str) -> String {
+pub(crate) fn digest(text: &str) -> String {
     Md5::digest(text).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -64,15 +64,18 @@ fn get(url: &str) -> Result<(String, Url)> {
     let at = Url::parse(&ureq::ResponseExt::get_uri(&answer).to_string()).unwrap_or(asked);
     let said = answer.headers().get("content-type").and_then(|t| t.to_str().ok()).unwrap_or_default().to_owned();
     let bytes = answer.body_mut().with_config().limit(5 << 20).read_to_vec().map_err(|e| e.to_string())?;
-    // Old pages are in the letters of their country, and say so in the answer or at their beginning.
+    Ok((letters(&said, &bytes).map_or_else(|| epub::decode(&bytes), |l| l.decode(&bytes).0.into_owned()), at))
+}
+
+/// Old pages are in the letters of their country, and say so in the answer or at their beginning.
+pub(crate) fn letters(said: &str, bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
     static LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)charset\s*=\s*["']?([\w-]+)"#).expect("a pattern"));
-    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).into_owned();
-    let letters = [said, start].iter().find_map(|t| encoding_rs::Encoding::for_label(LETTERS.captures(t)?[1].as_bytes()));
-    Ok((letters.map_or_else(|| epub::decode(&bytes), |l| l.decode(&bytes).0.into_owned()), at))
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+    [said, &*start].iter().find_map(|t| encoding_rs::Encoding::for_label(LETTERS.captures(t)?[1].as_bytes()))
 }
 
 /// A picture on the web, if it is there.
-fn picture(url: &Url) -> Option<Vec<u8>> {
+pub(crate) fn picture(url: &Url) -> Option<Vec<u8>> {
     let mut answer = web::agent(false).get(url.as_str()).call().ok()?;
     answer.status().is_success().then(|| answer.body_mut().with_config().limit(16 << 20).read_to_vec().ok()).flatten()
 }
@@ -187,12 +190,12 @@ fn kept(dir: &Path, name: &str) -> PathBuf {
 
 static PICTURE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#" src="([^"]*)""#).expect("a pattern"));
 
-fn unescaped(text: &str) -> String {
+pub(crate) fn unescaped(text: &str) -> String {
     text.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
 /// Gives the pictures of a cleaned page that are on the web another address: there is no browser to fetch them when it is read.
-fn with_pictures(html: &str, link: &str, mut place: impl FnMut(Url) -> Option<String>) -> String {
+pub(crate) fn with_pictures(html: &str, link: &str, mut place: impl FnMut(Url) -> Option<String>) -> String {
     let base = Url::parse(link).ok();
     PICTURE.replace_all(html, |c: &Captures| {
         let src = unescaped(&c[1]);
@@ -220,40 +223,70 @@ pub fn clip(url: &str) -> Result<PathBuf> {
 
 /// As Readest's buildEpub.ts and convertToEpub.ts make it, with a line in the contents for each heading. The same article makes the same book.
 fn article_epub(title: &str, by: &str, content: &str, pictures: &[(String, Vec<u8>)]) -> zip::result::ZipResult<Vec<u8>> {
-    use std::io::Write;
     static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<h([1-6])((?: [^>]*)?)>(.*?)</h[1-6]>").expect("a pattern"));
     static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new("<[^>]*>").expect("a pattern"));
     let (title, by) = (escape(title), escape(by));
-    let mut points = vec![(title.clone(), String::new())];
+    let mut points = vec![(title.clone(), "chapter1.xhtml".to_owned())];
     let content = HEADING.replace_all(content, |c: &Captures| {
         let (words, id) = (TAG.replace_all(&c[3], "").trim().to_owned(), format!("part{}", points.len()));
         if words.is_empty() || words == title {
             return if words.is_empty() { c[0].to_owned() } else { String::new() };
         }
-        points.push((words, format!("#{id}")));
+        points.push((words, format!("chapter1.xhtml#{id}")));
         format!("<h{0}{1}><a id=\"{id}\"></a>{2}</h{0}>", &c[1], &c[2], &c[3])
     }).into_owned();
     let language = language_of(&TAG.replace_all(&content, " "));
-    let points: String = points.iter().enumerate().map(|(i, (words, at))| format!("<navPoint id=\"point{i}\" playOrder=\"{}\"><navLabel><text>{words}</text></navLabel><content src=\"OEBPS/chapter1.xhtml{at}\"/></navPoint>", i + 1)).collect();
-    let kind = |bytes: &[u8]| image::guess_format(bytes).map_or("image/svg+xml", |f| f.to_mime_type());
-    let items: String = pictures.iter().map(|(name, bytes)| format!("<item id=\"p{name}\" href=\"OEBPS/images/{name}\" media-type=\"{}\"/>", kind(bytes))).collect();
     let id = digest(&format!("{title}{content}"));
     let who = if by.is_empty() { String::new() } else { format!("<p>{by}</p>") };
-    let files = [
-        ("mimetype", "application/epub+zip".to_owned()),
-        ("META-INF/container.xml", r#"<?xml version="1.0" encoding="UTF-8"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#.into()),
-        ("toc.ncx", format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><head><meta name=\"dtb:uid\" content=\"readest:{id}\"/></head><docTitle><text>{title}</text></docTitle><navMap>{points}</navMap></ncx>")),
-        ("OEBPS/chapter1.xhtml", format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" lang=\"{language}\" xml:lang=\"{language}\"><head><title>{title}</title><style>{}</style></head><body><h1>{title}</h1>{who}{content}</body></html>", crate::formats::html::STYLE)),
-        ("content.opf", format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"book-id\" version=\"2.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>{title}</dc:title><dc:language>{language}</dc:language><dc:creator>{by}</dc:creator><dc:identifier id=\"book-id\">readest:{id}</dc:identifier></metadata><manifest><item id=\"chap1\" href=\"OEBPS/chapter1.xhtml\" media-type=\"application/xhtml+xml\"/>{items}<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/></manifest><spine toc=\"ncx\"><itemref idref=\"chap1\"/></spine></package>")),
+    let page = (title.clone(), format!("<h1>{title}</h1>{who}{content}"));
+    packed(&Pack { title: &title, by: &by, id: &id, language: &language, pages: &[page], points, pictures, cover: None })
+}
+
+/// What a book is made of; its texts are escaped already.
+pub(crate) struct Pack<'a> {
+    pub title: &'a str,
+    pub by: &'a str,
+    pub id: &'a str,
+    pub language: &'a str,
+    /// What each is called, and what it says.
+    pub pages: &'a [(String, String)],
+    /// The contents, and where each line leads: the pages are `chapter1.xhtml` and so on.
+    pub points: Vec<(String, String)>,
+    pub pictures: &'a [(String, Vec<u8>)],
+    pub cover: Option<&'a [u8]>,
+}
+
+pub(crate) fn packed(book: &Pack) -> zip::result::ZipResult<Vec<u8>> {
+    use std::io::Write;
+    let Pack { title, by, id, language, .. } = book;
+    let points: String = book.points.iter().enumerate().map(|(i, (words, at))| format!("<navPoint id=\"point{i}\" playOrder=\"{}\"><navLabel><text>{words}</text></navLabel><content src=\"OEBPS/{at}\"/></navPoint>", i + 1)).collect();
+    let kind = |bytes: &[u8]| image::guess_format(bytes).map_or("image/svg+xml", |f| f.to_mime_type());
+    let mut items: String = book.pictures.iter().map(|(name, bytes)| format!("<item id=\"p{name}\" href=\"OEBPS/images/{name}\" media-type=\"{}\"/>", kind(bytes))).collect();
+    let mut cover = "";
+    if let Some(bytes) = book.cover {
+        cover = "<meta name=\"cover\" content=\"cover\"/>";
+        items += &format!("<item id=\"cover\" href=\"OEBPS/images/cover\" media-type=\"{}\"/>", kind(bytes));
+    }
+    let numbers = || (1..=book.pages.len()).map(|i| i.to_string());
+    let pages: String = numbers().map(|i| format!("<item id=\"chap{i}\" href=\"OEBPS/chapter{i}.xhtml\" media-type=\"application/xhtml+xml\"/>")).collect();
+    let spine: String = numbers().map(|i| format!("<itemref idref=\"chap{i}\"/>")).collect();
+    let mut files = vec![
+        ("mimetype".to_owned(), "application/epub+zip".to_owned()),
+        ("META-INF/container.xml".into(), r#"<?xml version="1.0" encoding="UTF-8"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#.into()),
+        ("toc.ncx".into(), format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><head><meta name=\"dtb:uid\" content=\"readest:{id}\"/></head><docTitle><text>{title}</text></docTitle><navMap>{points}</navMap></ncx>")),
     ];
+    files.extend(book.pages.iter().zip(numbers()).map(|((name, says), i)| {
+        (format!("OEBPS/chapter{i}.xhtml"), format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" lang=\"{language}\" xml:lang=\"{language}\"><head><title>{name}</title><style>{}</style></head><body>{says}</body></html>", crate::formats::html::STYLE))
+    }));
+    files.push(("content.opf".into(), format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"book-id\" version=\"2.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>{title}</dc:title><dc:language>{language}</dc:language><dc:creator>{by}</dc:creator><dc:identifier id=\"book-id\">readest:{id}</dc:identifier>{cover}</metadata><manifest>{pages}{items}<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/></manifest><spine toc=\"ncx\">{spine}</spine></package>")));
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let packed = zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
     let stored = packed.compression_method(zip::CompressionMethod::Stored);
     for (name, text) in &files {
-        zip.start_file(*name, if *name == "mimetype" { stored } else { packed })?;
+        zip.start_file(name, if name == "mimetype" { stored } else { packed })?;
         zip.write_all(text.as_bytes())?;
     }
-    for (name, bytes) in pictures {
+    for (name, bytes) in book.pictures.iter().map(|(name, bytes)| (&**name, &**bytes)).chain(book.cover.map(|c| ("cover", c))) {
         zip.start_file(format!("OEBPS/images/{name}"), stored)?;
         zip.write_all(bytes)?;
     }

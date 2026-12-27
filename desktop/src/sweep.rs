@@ -88,7 +88,11 @@ pub async fn step(app: &WeakEntity<Readest>, line: &str, cx: &mut AsyncWindowCon
             let at = Instant::now();
             for event in some {
                 // Not from within the app, which gets it.
-                cx.update(|window, cx| window.dispatch_event(event, cx))?;
+                cx.update(|window, cx| match &event {
+                    // What is typed is for the field that has the focus.
+                    PlatformInput::KeyDown(key) if key.prefer_character_input => drop(window.dispatch_keystroke(key.keystroke.clone(), cx)),
+                    _ => drop(window.dispatch_event(event, cx)),
+                })?;
             }
             act = act.max(at.elapsed());
         },
