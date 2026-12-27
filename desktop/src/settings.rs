@@ -3,6 +3,7 @@
 mod behavior;
 mod colors;
 mod font;
+mod inbox;
 mod integrations;
 mod language;
 mod layout;
@@ -10,6 +11,7 @@ mod services;
 mod voice;
 pub use behavior::quick;
 pub use font::{FontList, face};
+pub use inbox::Mailbox;
 pub use integrations::Joining;
 pub use language::Naming;
 pub use services::{From as AisFrom, Serving};
@@ -48,6 +50,7 @@ pub enum Sub {
     Kosync,
     Readwise,
     Catalogs,
+    Inbox,
     /// The AI services, the translators and prompts, the voices of the reader's own services, and one of these being set up.
     Ais(AisFrom),
     Translators,
@@ -454,6 +457,7 @@ impl Readest {
             Tab::Integrations if self.sub == Some(Sub::Kosync) => self.kosync_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Readwise) => self.readwise_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Catalogs) => self.catalogs_page(cx),
+            Tab::Integrations if self.sub == Some(Sub::Inbox) => self.mailbox_page(cx),
             Tab::Integrations => self.integrations_tab(cx),
             Tab::Voice => self.voice_tab(cx),
             Tab::Custom => self.custom_tab(cx),

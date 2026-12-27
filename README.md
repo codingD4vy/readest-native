@@ -8,7 +8,7 @@ Readest without a browser, in Rust: its library, reader, settings and sync, for 
 | --- | --- |
 | `core/` | Everything but the UI: books, page layout and painting, positions, highlights, search, the library, sync. `reader::open` and `sync::Sync` run on threads of their own, for any UI. |
 | `desktop/` | The app for Windows, Linux and Macs, and the screens of the one for Android |
-| `mobile/` | What is Android's own: its activity, the service that reads aloud, and the script that makes the APK |
+| `mobile/` | What is Android's own: its activity, the service that reads aloud, the widgets for the home screen, and the script that makes the APK |
 | `patches/`, `vendor.sh` | Patches to Blitz, Stylo, Taffy, Parley, GPUI, its renderer, gpui-mobile, cosmic-text and vello_common |
 
 ## Build
@@ -21,7 +21,7 @@ cargo test --release
 
 Linux needs `libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev`. A Windows release must be built on Windows, and one for Macs on a Mac; `.github/workflows/build.yml` makes all three. The Mac app (for Apple chips) is new and was never tried by hand; it is signed by nobody, so a Mac opens it only after System Settings, Privacy & Security, Open Anyway.
 
-For Android, `bash mobile/apk.sh aarch64` makes an APK. It needs the Android SDK and NDK; `.github/workflows/android.yml` shows how. The Android app is not released yet.
+For Android, `bash mobile/apk.sh aarch64` makes an APK. It has two widgets, a shelf and the book that is read now. It needs the Android SDK and NDK; `.github/workflows/android.yml` shows how. The Android app is not released yet.
 
 `cargo build --profile quick` is much faster to build and nearly as fast to run.
 
@@ -89,6 +89,8 @@ A catalog can be watched for new books, every five minutes while the app runs: w
 **From Web Novel** makes a book of a novel's chapters: from the page that lists them it finds their names and order, you choose which to have, and they are fetched, four at a time, with their pictures. A chapter that can't be had gets a page that says so.
 
 On Android, a page that is shared with the app from a browser becomes a book with its article.
+
+Books mailed to your own Readest address, or sent by its browser extension, are taken in by one of your devices; which of them do so, the address and who may write to it are in Settings, Integrations, **Send to Readest**. The address is one of Readest's paid features.
 
 ## Languages
 

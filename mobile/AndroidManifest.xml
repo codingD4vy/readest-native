@@ -99,6 +99,23 @@
         </activity>
         <provider android:name=".Sent" android:authorities="com.readest.native_app.sent" android:exported="false" android:grantUriPermissions="true" />
         <activity android:name="dev.gpui.mobile.GpuiPathPicker" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <receiver android:name=".Widgets$Shelf" android:exported="false" android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_bookshelf_info" />
+        </receiver>
+        <receiver android:name=".Widgets$Reading" android:exported="false" android:label="@string/reading_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_reading_info" />
+        </receiver>
+        <activity android:name=".Widgets$Setup" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
         <service android:name=".VoiceService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

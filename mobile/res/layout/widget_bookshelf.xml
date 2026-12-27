@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Its rows (widget_row) and their covers (widget_cell) are put in as many as the reader chose. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+  android:theme="@style/BookshelfWidgetTheme"
+  android:layout_width="match_parent" android:layout_height="match_parent"
+  android:orientation="vertical" android:background="@drawable/widget_card_bg"
+  android:padding="6dp">
+  <TextView android:id="@+id/heading"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:layout_marginHorizontal="4dp" android:visibility="gone"
+    android:textStyle="bold" android:textSize="14sp" android:maxLines="1" android:ellipsize="end"
+    android:textColor="?android:attr/textColorPrimary" />
+  <LinearLayout android:id="@+id/grid"
+    android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+    android:orientation="vertical" />
+  <include layout="@layout/widget_tts_bar" />
+  <TextView android:id="@+id/empty"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:gravity="center" android:visibility="gone" android:textSize="12sp"
+    android:text="@string/widget_open_app" android:textColor="?android:attr/textColorSecondary" />
+</LinearLayout>

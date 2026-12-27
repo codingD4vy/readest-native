@@ -113,6 +113,11 @@ public class ReadestActivity extends GpuiInputActivity {
     }
 
     /** The app asks again once it is back. */
+    @Override protected void onStop() {
+        super.onStop();
+        tell("away", "");
+    }
+
     @Override protected void onPause() {
         super.onPause();
         sense(false);
@@ -494,6 +499,7 @@ public class ReadestActivity extends GpuiInputActivity {
                     if (!value.isEmpty()) it.runOnUiThread(() -> it.recognize(value.split("\n")));
                     return "1";
                 }
+                case "widgets": Widgets.tell(it, value); break;
                 // And as a web page does when a finger rests on text.
                 case "held": it.runOnUiThread(() -> it.getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)); break;
             }

@@ -207,10 +207,15 @@ pub(crate) fn with_pictures(html: &str, link: &str, mut place: impl FnMut(Url) -
 /// A web page as an EPUB of its article and the pictures in that, to be added as a book.
 pub fn clip(url: &str) -> Result<PathBuf> {
     let (page, at) = get(url)?;
-    let (title, by, content) = readable(&page, Some(at.as_str())).ok_or("No readable content")?;
+    clip_page(&page, at.as_str())
+}
+
+/// The same of a page that is here already, from that address.
+pub fn clip_page(page: &str, at: &str) -> Result<PathBuf> {
+    let (title, by, content) = readable(page, Some(at)).ok_or("No readable content")?;
     let title = if title.is_empty() { at.to_string() } else { title };
     let mut pictures = Vec::new();
-    let content = with_pictures(&sanitized(&content), at.as_str(), |u| {
+    let content = with_pictures(&sanitized(&content), at, |u| {
         let name = digest(u.as_str());
         if !pictures.iter().any(|(n, _)| *n == name) {
             pictures.push((name.clone(), picture(&u)?));

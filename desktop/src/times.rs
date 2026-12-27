@@ -170,7 +170,7 @@ impl Readest {
                 self.open_settings(cx);
                 self.tab = TABS.iter().find(|t| t.2 == more).map_or(self.tab, |t| t.0);
                 self.dialog = Some(Dialog::Settings(self.tab));
-                self.sub = [("fonts", Sub::Fonts(false)), ("voices", Sub::Voices), ("dictionaries", Sub::Dictionaries(crate::lookup::Editing::No)), ("shortcuts", Sub::Shortcuts), ("toolbar", Sub::Toolbar), ("kosync", Sub::Kosync), ("readwise", Sub::Readwise), ("catalogs", Sub::Catalogs), ("ais", Sub::Ais(crate::settings::AisFrom::Integrations)), ("translators", Sub::Translators), ("speakers", Sub::Speakers)].into_iter().find(|s| s.0 == more).map(|s| s.1);
+                self.sub = [("fonts", Sub::Fonts(false)), ("voices", Sub::Voices), ("dictionaries", Sub::Dictionaries(crate::lookup::Editing::No)), ("shortcuts", Sub::Shortcuts), ("toolbar", Sub::Toolbar), ("kosync", Sub::Kosync), ("readwise", Sub::Readwise), ("catalogs", Sub::Catalogs), ("inbox", Sub::Inbox), ("ais", Sub::Ais(crate::settings::AisFrom::Integrations)), ("translators", Sub::Translators), ("speakers", Sub::Speakers)].into_iter().find(|s| s.0 == more).map(|s| s.1);
                 self.tab = match self.sub {
                     None => self.tab,
                     Some(Sub::Voices | Sub::Speakers) => SettingsTab::Voice,
@@ -180,7 +180,7 @@ impl Readest {
                     Some(_) => SettingsTab::Integrations,
                 };
                 self.dialog = Some(Dialog::Settings(self.tab));
-                if let Some(to @ (Sub::Kosync | Sub::Readwise)) = self.sub {
+                if let Some(to @ (Sub::Kosync | Sub::Readwise | Sub::Inbox)) = self.sub {
                     self.join(to, cx);
                 }
             }

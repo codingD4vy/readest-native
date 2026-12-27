@@ -459,6 +459,19 @@ pub fn sections<'a>(books: impl Iterator<Item = &'a Arc<Book>>, settings: &Setti
     shown.map(|((s, d), found)| section(s, d, found, settings, open.map_or("", |o| o.1), pace)).filter(|s| !s.items.is_empty()).collect()
 }
 
+/// Every shelf by itself, also one that isn't shown in the library, as a widget on a phone's home screen has it.
+pub fn each(books: &[Arc<Book>], settings: &Settings, pace: &Pace) -> Vec<Section> {
+    let mut books = books.to_vec();
+    books.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.hash.cmp(&b.hash)));
+    let shelves = bookshelves::shelves(settings);
+    (0..shelves.len()).map(|i| {
+        let mut definitions: Vec<_> = shelves.iter().map(|s| s.definition.clone()).collect();
+        definitions[i].enabled = true;
+        let found = bookshelves::share(&books, &definitions).swap_remove(i);
+        section(&shelves[i], definitions[i].clone(), found, settings, "", pace)
+    }).collect()
+}
+
 fn section(shelf: &Shelf, definition: Definition, found: Found, settings: &Settings, group: &str, pace: &Pace) -> Section {
     let view = View::on(settings, shelf, &definition, pace);
     let mut items = arrange(found.books, &view, group);

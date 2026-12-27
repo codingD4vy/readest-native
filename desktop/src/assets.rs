@@ -54,7 +54,7 @@ icons! {
     "RiCheckboxCircleFill" "RiCloseLine" "RiDashboardLine" "RiDatabase2Line" "RiDeleteBin7Line" "RiDeleteBinLine"
     "RiDiscordLine" "RiDownloadCloud2Line" "RiEditLine" "RiEraserLine" "RiErrorWarningFill" "RiFolderOpenLine"
     "RiFontFamily" "RiFontSize" "RiListSettingsLine" "RiLoader2Line" "RiMarkPenLine" "RiMarkdownLine" "RiPencilLine"
-    "RiQuillPenLine" "RiRssLine" "RiSave3Line" "RiShareLine" "RiSparkling2Line" "RiTranslate2" "RiUploadCloud2Line"
+    "RiQuillPenLine" "RiRssLine" "RiSave3Line" "RiSendPlaneLine" "RiShareLine" "RiSparkling2Line" "RiTranslate2" "RiUploadCloud2Line"
     "RiVoiceAiFill" "RxLineHeight" "RxSlider" "SiDuckduckgo" "SiGoogle" "TbArrowAutofitHeight" "TbArrowAutofitWidth"
     "TbArrowBarToRight" "TbBoxMargin" "TbBrandBing" "TbCarouselHorizontal" "TbCarouselVertical" "TbColumns1"
     "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "TbTextDirectionRtl" "TreeItem" "Triangle" "VscLibrary"
@@ -155,7 +155,7 @@ looks! {
     "RiFolderOpenLine" "folder_open" "folder-open-outline", "RiFontFamily" "match_case" "", "RiFontSize" "format_size" "text-outline",
     "RiListSettingsLine" "tune" "options-outline", "RiMarkPenLine" "ink_highlighter" "", "RiMarkdownLine" "markdown" "logo-markdown",
     "RiPencilLine" "edit" "pencil-outline", "RiQuillPenLine" "edit_note" "create-outline", "RiRssLine" "rss_feed" "logo-rss", "RiSave3Line" "save" "save-outline",
-    "RiShareLine" "share" "share-social-outline", "RiSparkling2Line" "wand_stars" "sparkles-outline", "RiTranslate2" "translate" "language-outline",
+    "RiSendPlaneLine" "send" "send-outline", "RiShareLine" "share" "share-social-outline", "RiSparkling2Line" "wand_stars" "sparkles-outline", "RiTranslate2" "translate" "language-outline",
     "RiUploadCloud2Line" "cloud_upload" "cloud-upload-outline", "RiVoiceAiFill" "voice_chat-fill" "", "RxLineHeight" "format_line_spacing" "",
     "RxSlider" "linear_scale" "options-outline", "TbArrowAutofitHeight" "fit_page_height" "", "TbArrowAutofitWidth" "fit_page_width" "",
     "TbArrowBarToRight" "keyboard_tab" "", "TbBoxMargin" "padding" "", "TbCarouselHorizontal" "view_carousel" "", "TbCarouselVertical" "view_day" "",

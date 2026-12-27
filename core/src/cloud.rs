@@ -106,7 +106,7 @@ impl From<ureq::Error> for Error {
     }
 }
 
-type Answer<T> = std::result::Result<T, Error>;
+pub type Answer<T> = std::result::Result<T, Error>;
 
 /// A link that others get a book with.
 #[derive(Clone, Debug, Deserialize)]
@@ -371,7 +371,7 @@ impl Cloud {
         }
     }
 
-    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Answer<Value> {
+    pub(crate) fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Answer<Value> {
         self.api(method, path, Some(&self.token()?), body)
     }
 
@@ -704,7 +704,7 @@ impl Cloud {
     }
 
     /// Gets a file in parts, several at a time.
-    fn fetch(&self, url: &str, file: &mut fs::File, progress: &dyn Fn(u64, u64)) -> Answer<()> {
+    pub(crate) fn fetch(&self, url: &str, file: &mut fs::File, progress: &dyn Fn(u64, u64)) -> Answer<()> {
         let first = self.get(url, Some(&(0..PART)), Some(STUCK))?;
         let size = first.headers().get("Content-Range").and_then(|v| v.to_str().ok()?.rsplit('/').next()?.parse::<u64>().ok());
         let Some(size) = size.filter(|_| first.status() == 206) else {

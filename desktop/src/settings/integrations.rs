@@ -67,7 +67,10 @@ impl Readest {
                 self.service("RiBookReadLine", "Readwise", status(s.readwise.enabled, ""), Sub::Readwise, cx),
             ], &t))
             .child(ui::heading("Content Sources", &t))
-            .child(ui::full_card([self.service("RiRssLine", "OPDS Catalogs", match s.opds_catalogs.len() { 0 => "No catalogs".into(), 1 => "1 catalog".into(), n => format!("{n} catalogs") }, Sub::Catalogs, cx)], &t))
+            .child(ui::full_card([
+                self.service("RiRssLine", "OPDS Catalogs", match s.opds_catalogs.len() { 0 => "No catalogs".into(), 1 => "1 catalog".into(), n => format!("{n} catalogs") }, Sub::Catalogs, cx),
+                self.service("RiSendPlaneLine", "Send to Readest", "Email books to your library".into(), Sub::Inbox, cx),
+            ], &t))
             .child(ui::heading("AI", &t))
             .child(card([self.ais_row(super::AisFrom::Integrations, cx)], &t))
             .when(!cfg!(target_os = "android"), |el| {
@@ -86,6 +89,10 @@ impl Readest {
 
     /// Opens the page of a service, with what is typed there.
     pub fn join(&mut self, to: Sub, cx: &mut Context<Self>) {
+        if to == Sub::Inbox {
+            self.sub = Some(to);
+            return self.open_mailbox(cx);
+        }
         let mut field = |hint: &'static str, text: String, secret: bool, lines: bool| {
             cx.new(|cx| {
                 let mut field = Field::new(hint, cx);

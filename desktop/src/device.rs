@@ -540,7 +540,11 @@ impl Readest {
                             WANTED.lock().unwrap().clear();
                             want("fast", if MOVES.get().2 { "1" } else { "0" });
                             this.reader.iter_mut().for_each(|r| r.light = Light::default());
+                            // What came from other devices since it was closed.
+                            static FIRST: std::sync::Once = std::sync::Once::new();
+                            FIRST.call_once(|| this.tell_widgets());
                         }
+                        "away" => this.tell_widgets(),
                         _ => {}
                     }
                     cx.notify();

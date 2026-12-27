@@ -73,6 +73,7 @@ mod vim;
 mod sweep;
 mod vocabulary;
 mod voices;
+mod widgets;
 mod windows;
 mod words;
 mod zoom;
@@ -270,6 +271,7 @@ pub struct Readest {
     pub locks: syncing::Locks,
     pub joining: Option<settings::Joining>,
     pub serving: Option<settings::Serving>,
+    mailbox: Option<settings::Mailbox>,
     /// What came by itself for a series that is kept on this device.
     kept: HashSet<String>,
     /// The reader's own instructions for the AI that explains words.
@@ -327,6 +329,7 @@ impl Readest {
                     this.look_in_folders(window, cx);
                 }
                 this.sync.ask(this.reader.as_ref().map_or(Do::Library, |r| Do::Book(r.book.hash.clone())));
+                this.drain_inbox(cx);
             }
             this.links_active(active, cx);
             // The focus may only go from one part of a window to another.
@@ -357,7 +360,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
+            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, mailbox: None, kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
             learning: None,
             alone: book.is_some(),
             changed: false,

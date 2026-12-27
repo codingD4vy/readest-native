@@ -15,6 +15,7 @@ pub mod folders;
 pub mod fonts;
 pub mod formats;
 pub mod footnote;
+pub mod inbox;
 pub mod ink;
 pub mod keep;
 pub mod kosync;

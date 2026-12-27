@@ -40,6 +40,16 @@ public class VoiceService extends Service {
     /** Another app wanted to be heard for a moment, and this one goes on after. */
     private boolean resumes;
 
+    /** Whether the book with this cover is read aloud, if only for a moment not. */
+    static boolean reads(String cover) { return wanted && !cover.isEmpty() && cover.equals(says[3]); }
+
+    static boolean plays() { return plays; }
+
+    /** What does that, from outside of the app. */
+    static PendingIntent press(Context context, String key) {
+        return PendingIntent.getService(context, 0, new Intent(context, VoiceService.class).setAction(key), PendingIntent.FLAG_IMMUTABLE);
+    }
+
     // All of these are called on the activity's own thread.
 
     static void says(String value) {
@@ -62,12 +72,16 @@ public class VoiceService extends Service {
             if (plays && !played) now.audio.requestAudioFocus(now.focus);
             now.show();
         }
+        if (plays != played) Widgets.draw(context);
     }
 
     static void ends() {
         wanted = plays = false;
         // One that is still to come sees that by itself.
-        if (now != null) now.stopSelf();
+        if (now != null) {
+            Widgets.draw(now);
+            now.stopSelf();
+        }
     }
 
     @Override public void onCreate() {
@@ -162,7 +176,6 @@ public class VoiceService extends Service {
     }
 
     private Notification.Action button(int icon, String label, String key) {
-        PendingIntent does = PendingIntent.getService(this, 0, new Intent(this, VoiceService.class).setAction(key), PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Action.Builder(Icon.createWithResource("android", icon), label, does).build();
+        return new Notification.Action.Builder(Icon.createWithResource("android", icon), label, press(this, key)).build();
     }
 }
