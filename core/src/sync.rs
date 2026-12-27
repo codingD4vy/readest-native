@@ -125,6 +125,10 @@ enum Share {
     Data(String),
 }
 
+fn ways_of(library: &Shared, kind: folder::Kind) -> folder::Ways {
+    kind.ways(lock(library).settings()).clone()
+}
+
 type Readers = Arc<Mutex<HashMap<String, mpsc::Sender<Ask>>>>;
 
 /// The books in folders of the reader's own servers, on a thread of its own: a first time can take long.
@@ -133,7 +137,7 @@ struct Shares {
     cloud: Arc<Cloud>,
     tell: Tell,
     readers: Readers,
-    known: HashMap<folder::Kind, (folder::WebDav, folder::S3, folder::Known)>,
+    known: HashMap<folder::Kind, ([String; 2], folder::Known)>,
 }
 
 impl Shares {
@@ -191,18 +195,17 @@ impl Shares {
                     continue;
                 }
                 let (place, asked) = (kind.place(&settings), kinds.contains(&kind));
-                let as_it_was = (settings.webdav.clone(), settings.s3.clone());
-                let as_known = |k: &(folder::WebDav, folder::S3, folder::Known)| (&k.0.server_url, &k.0.root_path, &k.1.endpoint, &k.1.bucket) == (&as_it_was.0.server_url, &as_it_was.0.root_path, &as_it_was.1.endpoint, &as_it_was.1.bucket);
-                if !self.known.get(&kind).is_some_and(as_known) {
-                    self.known.insert(kind, (as_it_was.0.clone(), as_it_was.1.clone(), folder::Known::default()));
+                let at = kind.whereabouts(&settings);
+                if self.known.get(&kind).is_none_or(|k| k.0 != at) {
+                    self.known.insert(kind, (at, folder::Known::default()));
                 }
                 let readers = self.readers.clone();
                 let reading = move |hash: &str| lock(&readers).get(hash).cloned();
-                let here = folder::Folder { place: &*place, library: &self.library, known: &self.known[&kind].2, reading: &reading };
-                if lock(&self.library).settings().clone().webdav.ways.device_id.is_empty() {
-                    lock(&self.library).set(|s| folder::Kind::ALL.iter().for_each(|k| k.ways_mut(s).device_id = uuid::Uuid::new_v4().to_string()));
+                let here = folder::Folder { place: &*place, library: &self.library, known: &self.known[&kind].1, reading: &reading };
+                if ways_of(&self.library, kind).device_id.is_empty() {
+                    lock(&self.library).set(|s| kind.ways_mut(s).device_id = uuid::Uuid::new_v4().to_string());
                 }
-                let ways = kind.ways(lock(&self.library).settings()).clone();
+                let ways = ways_of(&self.library, kind);
                 for hash in &books {
                     match here.book(hash, &ways) {
                         Ok(true) => (self.tell)(News::Shelf),
@@ -240,6 +243,7 @@ impl Shares {
                     }
                     Err(e) => Err(e.to_string()),
                 };
+                folder::keep_tokens(&self.library);
                 (self.tell)(News::FolderDone(kind, result));
             }
         }

@@ -22,8 +22,8 @@ use readest_core::{
 pub struct Joining {
     fields: Vec<Entity<Field>>,
     pub self_signed: bool,
-    busy: bool,
-    error: Option<SharedString>,
+    pub busy: bool,
+    pub error: Option<SharedString>,
     /// What is typed when it is connected is kept as it is typed.
     _typed: Vec<Subscription>,
 }
@@ -163,7 +163,12 @@ impl Readest {
                 let root = if w.root_path.is_empty() { "/".to_owned() } else { w.root_path.clone() };
                 vec![field("https://dav.example.com", w.server_url.clone(), false, false), field("Your Username", w.username.clone(), false, false), field("Your Password", w.password.clone(), true, false), field("/", root, false, false)]
             }
-            Sub::Server(Kind::S3) => {
+            Sub::Server(Kind::GoogleDrive) => {
+                let d = &self.settings.google_drive;
+                vec![field("The client ID of your app", d.client_id.clone(), false, false), field("The client secret of your app", d.client_secret.clone(), true, false)]
+            }
+            Sub::Server(kind) if kind.is_drive() => vec![field(if kind == Kind::Dropbox { "The app key of your app" } else { "The client ID of your app" }, kind.drive(&self.settings).client_id.clone(), false, false), field("Paste the code", String::new(), false, false)],
+            Sub::Server(_) => {
                 let s = &self.settings.s3;
                 let region = if s.region.is_empty() { "auto".to_owned() } else { s.region.clone() };
                 vec![field("https://<account-id>.r2.cloudflarestorage.com", s.endpoint.clone(), false, false), field("readest", s.bucket.clone(), false, false), field("auto", region, false, false), field("Your Access Key ID", s.access_key_id.clone(), false, false), field("Your Secret Access Key", s.secret_access_key.clone(), true, false)]
@@ -186,6 +191,8 @@ impl Readest {
             Typed::Enter => this.connect(cx),
             _ => cx.notify(),
         })).collect();
+        // A sign-in that was begun is given up.
+        self.servers.signs = None;
         self.joining = Some(Joining { fields, self_signed, busy: false, error: None, _typed });
         self.sub = Some(to);
     }
@@ -216,6 +223,9 @@ impl Readest {
     }
 
     fn connect(&mut self, cx: &mut Context<Self>) {
+        if let Some(Sub::Server(kind)) = self.sub.filter(|_| self.joining.as_ref().is_some_and(|f| !f.busy)) && self.signs_in(kind, cx) {
+            return;
+        }
         let Some(form) = self.joining.as_mut().filter(|f| !f.busy) else { return };
         let (a, b, c) = (typed(form, 0, cx), typed(form, 1, cx), form.fields.get(2).map(|f| f.read(cx).text().to_owned()).unwrap_or_default());
         type Done = Box<dyn FnOnce(&mut readest_core::library::Settings) + Send>;
@@ -305,7 +315,7 @@ impl Readest {
                 Box::new(move || {
                     let new = super::servers::connect(kind, s)?;
                     Ok(Box::new(move |s: &mut readest_core::library::Settings| {
-                        (s.webdav, s.s3) = (new.webdav, new.s3);
+                        (s.webdav, s.s3, s.google_drive, s.onedrive, s.dropbox) = (new.webdav, new.s3, new.google_drive, new.onedrive, new.dropbox);
                         // Once these are kept.
                         std::thread::spawn(move || {
                             std::thread::sleep(std::time::Duration::from_millis(300));

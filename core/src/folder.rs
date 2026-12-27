@@ -10,6 +10,7 @@
 //! ```
 
 mod dav;
+pub mod drives;
 mod fonts;
 mod s3;
 
@@ -145,26 +146,47 @@ pub struct S3 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     WebDav,
+    GoogleDrive,
     S3,
+    OneDrive,
+    Dropbox,
 }
 
 impl Kind {
-    pub const ALL: [Self; 2] = [Self::WebDav, Self::S3];
+    pub const ALL: [Self; 5] = [Self::WebDav, Self::GoogleDrive, Self::S3, Self::OneDrive, Self::Dropbox];
 
     pub fn name(self) -> &'static str {
-        match self { Self::WebDav => "WebDAV", Self::S3 => "S3" }
+        match self { Self::WebDav => "WebDAV", Self::S3 => "S3", Self::GoogleDrive => "Google Drive", Self::OneDrive => "OneDrive", Self::Dropbox => "Dropbox" }
     }
 
     pub fn ways(self, s: &crate::library::Settings) -> &Ways {
-        match self { Self::WebDav => &s.webdav.ways, Self::S3 => &s.s3.ways }
+        match self { Self::WebDav => &s.webdav.ways, Self::S3 => &s.s3.ways, _ => &self.drive(s).ways }
     }
 
     pub fn ways_mut(self, s: &mut crate::library::Settings) -> &mut Ways {
-        match self { Self::WebDav => &mut s.webdav.ways, Self::S3 => &mut s.s3.ways }
+        match self { Self::WebDav => &mut s.webdav.ways, Self::S3 => &mut s.s3.ways, _ => &mut self.drive_mut(s).ways }
     }
 
     pub fn place(self, s: &crate::library::Settings) -> Box<dyn Place> {
-        match self { Self::WebDav => Box::new(dav::Dav::new(&s.webdav)), Self::S3 => Box::new(s3::Bucket::new(&s.s3)) }
+        match self { Self::WebDav => Box::new(dav::Dav::new(&s.webdav)), Self::S3 => Box::new(s3::Bucket::new(&s.s3)), _ => Box::new(drives::There::new(self, self.drive(s))) }
+    }
+
+    /// Of WebDAV and S3 there is none: only for the other three.
+    pub fn drive(self, s: &crate::library::Settings) -> &drives::Drive {
+        match self { Self::OneDrive => &s.onedrive, Self::Dropbox => &s.dropbox, _ => &s.google_drive }
+    }
+
+    pub fn drive_mut(self, s: &mut crate::library::Settings) -> &mut drives::Drive {
+        match self { Self::OneDrive => &mut s.onedrive, Self::Dropbox => &mut s.dropbox, _ => &mut s.google_drive }
+    }
+
+    pub fn is_drive(self) -> bool {
+        !matches!(self, Self::WebDav | Self::S3)
+    }
+
+    /// Which place it is: what is known of one doesn't go for another.
+    pub fn whereabouts(self, s: &crate::library::Settings) -> [String; 2] {
+        match self { Self::WebDav => [s.webdav.server_url.clone(), s.webdav.root_path.clone()], Self::S3 => [s.s3.endpoint.clone(), s.s3.bucket.clone()], _ => [self.drive(s).client_id.clone(), self.drive(s).account.clone()] }
     }
 }
 
@@ -172,7 +194,19 @@ impl Kind {
 pub fn try_out(kind: Kind, s: &crate::library::Settings) -> Answer<()> {
     match kind {
         Kind::WebDav => dav::Dav::new(&s.webdav).try_out(),
-        Kind::S3 => s3::Bucket::new(&s.s3).list(HOME).map(|_| ()),
+        // Nothing may be there yet.
+        kind => match kind.place(s).list(HOME) { Ok(_) | Err(Trouble::Missing) => Ok(()), Err(e) => Err(e) },
+    }
+}
+
+/// Keeps the sign-ins that were replaced with new ones meanwhile.
+pub fn keep_tokens(library: &Shared) {
+    let mut library = lock(library);
+    for kind in Kind::ALL.into_iter().filter(|k| k.is_drive()) {
+        let old = kind.drive(library.settings()).refresh_token.clone();
+        if let Some(new) = drives::renewed(&old).filter(|n| *n != old) {
+            library.set(|s| kind.drive_mut(s).refresh_token = new);
+        }
     }
 }
 

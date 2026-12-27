@@ -1,6 +1,7 @@
 //! What keeps a library: its backups, moving it, what is left behind in it, reading its books' metadata
 //! again, and the PIN before it. A backup is Readest's (its services/backupService.ts), and goes both ways.
 
+use crate::folder::Kind;
 use crate::{
     formats, homes::Home, ink::merge, kosync::Kosync, opds::Catalog, readwise::Readwise, trackers::Tracker,
     Result,
@@ -26,6 +27,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 /// Told of each step: how many are done, of how many, and what is next.
 pub type Told<'a> = &'a mut dyn FnMut(usize, usize, &str);
 
+const DRIVES: [(&str, Kind); 3] = [("googleDrive", Kind::GoogleDrive), ("onedrive", Kind::OneDrive), ("dropbox", Kind::Dropbox)];
 /// Where Readest keeps those of its settings that are neither a view's nor the system's.
 const READ: &[&str] = &[
     "sideBarWidth", "isSideBarPinned", "notebookWidth", "isNotebookPinned", "notebookActiveTab", "highlightStyle", "highlightStyles", "customHighlightColors", "userHighlightColors", "defaultHighlightLabels",
@@ -39,7 +41,7 @@ const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryT
 /// see to themselves.
 const DEVICE: &[&str] = &[
     "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "keepOffline", "kosync", "readwise", "bookorbit", "grimmory", "hardcover", "neodb", "notion", "pagebound", "anilist", "opdsCatalogs", "absServers", "customTranslators", "translationPrompts", "customTtsServices",
-    "webdav", "s3", "obsidian", "savedBookCoverForLockScreen", "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
+    "webdav", "s3", "googleDrive", "onedrive", "dropbox", "obsidian", "savedBookCoverForLockScreen", "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
 ];
 
 fn fields(settings: &Settings) -> Map<String, Value> {
@@ -72,6 +74,7 @@ fn outward(settings: &Settings, keys: bool) -> Value {
             v
         };
         top.extend([("webdav".to_owned(), own(json!(settings.webdav))), ("s3".to_owned(), own(json!(settings.s3)))]);
+        top.extend(DRIVES.map(|(key, kind)| (key.to_owned(), own(json!(kind.drive(settings))))));
     }
     let catalogs = settings.opds_catalogs.iter().map(|c| {
         let mut c = c.clone();
@@ -161,6 +164,12 @@ fn inward(current: &Settings, backup: &Value) -> Settings {
     if let Some(mut theirs) = Some(&backup["s3"]).filter(|k| has(k, "secretAccessKey")).and_then(|k| crate::folder::S3::deserialize(k).ok()) {
         (theirs.ways.device_id, theirs.ways.last_synced_at) = (current.s3.ways.device_id.clone(), 0);
         settings.s3 = theirs;
+    }
+    for (key, kind) in DRIVES {
+        if let Some(mut theirs) = Some(&backup[key]).filter(|k| has(k, "refreshToken")).and_then(|k| crate::folder::drives::Drive::deserialize(k).ok()) {
+            (theirs.ways.device_id, theirs.ways.last_synced_at) = (kind.ways(current).device_id.clone(), 0);
+            *kind.drive_mut(&mut settings) = theirs;
+        }
     }
     for theirs in backup["opdsCatalogs"].as_array().into_iter().flatten().filter_map(|c| Catalog::deserialize(c).ok()).filter(|c| !c.url.is_empty()) {
         match settings.opds_catalogs.iter_mut().find(|c| c.url == theirs.url) {
