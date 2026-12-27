@@ -115,7 +115,22 @@ impl Book {
 
     /// It is listened to in the player, not read.
     pub fn is_audiobook(&self) -> bool {
-        self.format == "M4B"
+        self.format == "M4B" || self.is_streamed() && crate::abs::media(self) != "ebook"
+    }
+
+    /// It is on an Audiobookshelf server.
+    pub fn is_streamed(&self) -> bool {
+        self.format == "ABS"
+    }
+
+    /// Readest's cloud has no file of it, and doesn't get one.
+    pub fn has_no_file(&self) -> bool {
+        self.is_feed() || self.is_streamed()
+    }
+
+    /// Of an audiobook, in seconds.
+    pub fn lasts(&self) -> Option<f64> {
+        self.duration.or(self.meta("absDuration").and_then(Value::as_f64)).or(self.progress.map(|p| p.1)).filter(|d| *d > 0.0)
     }
 
     pub fn file_name(&self) -> String {
@@ -126,7 +141,7 @@ impl Book {
     }
 
     pub fn can_open(&self) -> bool {
-        formats::NAMES.contains(&&*self.format)
+        formats::NAMES.contains(&&*self.format) || self.is_streamed()
     }
 
     /// 0 to 1.
@@ -898,6 +913,7 @@ settings! {
     webdav: crate::folder::WebDav = Default::default(),
     s3: crate::folder::S3 = Default::default(),
     opds_catalogs: Vec<crate::opds::Catalog> = Vec::new(),
+    abs_servers: Vec<crate::abs::Server> = Vec::new(),
     custom_translators: Vec<crate::services::Service> = Vec::new(),
     translation_prompts: Vec<crate::services::Prompt> = Vec::new(),
     custom_tts_services: Vec<crate::speech::served::Service> = Vec::new(),
@@ -1166,7 +1182,27 @@ impl Library {
     }
 
     pub fn on_shelf(&self) -> impl Iterator<Item = &Arc<Book>> {
-        self.books.iter().filter(|b| b.deleted_at.is_none())
+        // What is on a server that this device doesn't know can't be opened: it isn't shown, as in Readest.
+        let servers = &self.settings.abs_servers;
+        let is_there = move |b: &Book| !b.is_streamed() || crate::abs::Source::of(b).is_some_and(|s| servers.iter().any(|o| o.id == s.server));
+        self.books.iter().filter(move |b| b.deleted_at.is_none() && is_there(b))
+    }
+
+    /// Rows of an Audiobookshelf server that are new or others, and those that are gone from it.
+    pub(crate) fn put_streamed(&mut self, new: Vec<Book>, gone: &[String]) {
+        for book in new {
+            match self.row(&book.hash) {
+                Some(row) => *row = book,
+                None => self.books.push(book.into()),
+            }
+        }
+        for hash in gone {
+            if let Some(row) = self.row(hash) {
+                row.deleted_at = Some(now());
+                row.touch();
+            }
+        }
+        self.save_books();
     }
 
     pub fn rows(&self) -> &[Arc<Book>] {
@@ -1657,6 +1693,7 @@ impl Library {
             _ => {}
         }
         let _ = fs::remove_file(self.book_dir(hash).join(crate::search::TEXTS));
+        let _ = fs::remove_dir_all(self.book_dir(hash).join("abs-offline"));
         self.update(hash, |b| b.downloaded_at = b.is_feed().then(now));
         Ok(())
     }
@@ -1712,7 +1749,7 @@ impl Library {
                     *here = here.merged(row);
                 }
                 // One that never was in the cloud can't be read here: it isn't shown, as in Readest.
-                None if (row.uploaded_at.is_some() || row.is_feed()) && row.deleted_at.is_none() => {
+                None if (row.uploaded_at.is_some() || row.has_no_file()) && row.deleted_at.is_none() => {
                     covers.push(row.hash.clone());
                     let synced = row.changed_at();
                     self.books.push(Book { synced, downloaded_at: row.is_feed().then(now), unsynced: false, ..row }.into());

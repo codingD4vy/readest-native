@@ -151,9 +151,8 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## Not there yet
 
-- Audiobooks
 - Web novels whose pages only a script fills, or that need a sign-in
-- Syncing with Google Drive, OneDrive, Dropbox, iCloud, AniList, Pagebound and Audiobookshelf
+- Syncing with Google Drive, OneDrive, Dropbox, iCloud, AniList and Pagebound
 - In a vertical book a chapter that is meant to go across goes down like the others.
 
 ## For developers

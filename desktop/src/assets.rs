@@ -57,7 +57,7 @@ icons! {
     "RiQuillPenLine" "RiRssLine" "RiSave3Line" "RiSendPlaneLine" "RiShareLine" "RiSparkling2Line" "RiTranslate2" "RiUploadCloud2Line"
     "RiVoiceAiFill" "RxLineHeight" "RxSlider" "SiDuckduckgo" "SiGoogle" "TbArrowAutofitHeight" "TbArrowAutofitWidth"
     "TbArrowBarToRight" "TbBoxMargin" "TbBrandBing" "TbCarouselHorizontal" "TbCarouselVertical" "TbColumns1"
-    "LiaHeadphonesSolid" "TbRewindBackward15" "TbRewindForward30" "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbMusicDown" "TbSunMoon" "TbTextDirectionRtl" "TreeItem" "Triangle" "VscLibrary"
+    "RiHeadphoneLine" "LiaHeadphonesSolid" "TbRewindBackward15" "TbRewindForward30" "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbMusicDown" "TbSunMoon" "TbTextDirectionRtl" "TreeItem" "Triangle" "VscLibrary"
     "VscSymbolColor" "WinClose" "WinMax" "WinMin" "WinRestore"
 }
 

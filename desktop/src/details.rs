@@ -245,7 +245,7 @@ impl Readest {
         let act = |name: &'static str, label: &'static str| ui::button(name, 20., label, &t);
         let row = div().flex().ml(px(-6.)).gap_2()
             .child(act("MdOutlineEdit", "Edit Metadata").on_click(cx.listener(|this, _, _, cx| this.edit_details(cx))))
-            .children(shelf_side.then(|| if there { Some(("MdOutlineCloudDownload", "Download from Cloud", true)) } else { None }).flatten().into_iter().chain((shelf_side && here && !book.is_feed()).then_some(("MdOutlineCloudUpload", "Upload to Cloud", false))).map(|(name, label, down)| {
+            .children(shelf_side.then(|| if there { Some(("MdOutlineCloudDownload", "Download from Cloud", true)) } else { None }).flatten().into_iter().chain((shelf_side && here && !book.has_no_file()).then_some(("MdOutlineCloudUpload", "Upload to Cloud", false))).map(|(name, label, down)| {
                 let moved = moved.clone();
                 act(name, label).on_click(cx.listener(move |this, _, window, cx| {
                     this.dialog = None;

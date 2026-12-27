@@ -25,40 +25,42 @@ static ONE: Mutex<()> = Mutex::new(());
 pub enum Places {
     Koreader(Kosync),
     Home(Home, Box<Account>, Shared),
+    /// The ebook is one of an Audiobookshelf server.
+    Shelf(Shared),
 }
 
 impl Places {
     pub fn strategy(&self) -> &str {
-        match self { Self::Koreader(k) => &k.strategy, Self::Home(_, a, _) => &a.strategy }
+        match self { Self::Koreader(k) => &k.strategy, Self::Home(_, a, _) => &a.strategy, Self::Shelf(_) => "silent" }
     }
 
     pub fn device_id(&self) -> &str {
-        match self { Self::Koreader(k) => &k.device_id, Self::Home(_, a, _) => &a.device_id }
+        match self { Self::Koreader(k) => &k.device_id, Self::Home(_, a, _) => &a.device_id, Self::Shelf(_) => "" }
     }
 
     /// Whether the place goes there by itself.
     pub fn sends(&self) -> bool {
-        self.strategy() != "receive" && match self { Self::Koreader(_) => true, Self::Home(_, a, _) => a.auto_sync }
+        self.strategy() != "receive" && match self { Self::Koreader(_) | Self::Shelf(_) => true, Self::Home(_, a, _) => a.auto_sync }
     }
 
     /// Whether places are there as they are here, and not as KOReader writes them.
     pub fn has_cfis(&self) -> bool {
-        matches!(self, Self::Home(Home::Grimmory, ..))
+        matches!(self, Self::Home(Home::Grimmory, ..) | Self::Shelf(_))
     }
 
     pub fn get(&self, book: &Book) -> Result<Option<Progress>> {
-        match self { Self::Koreader(k) => k.get(book), Self::Home(h, a, library) => h.place(a, library, book) }
+        match self { Self::Koreader(k) => k.get(book), Self::Home(h, a, library) => h.place(a, library, book), Self::Shelf(library) => readest_core::abs::place(library, book) }
     }
 
     pub fn put(&self, book: &Book, place: &str, percentage: f64) {
-        let done = match self { Self::Koreader(k) => k.put(book, place, percentage).map(drop), Self::Home(h, a, library) => h.put(a, library, book, place, percentage) };
+        let done = match self { Self::Koreader(k) => k.put(book, place, percentage).map(drop), Self::Home(h, a, library) => h.put(a, library, book, place, percentage), Self::Shelf(library) => readest_core::abs::put(library, book, place, percentage) };
         if let Err(e) = done {
             eprintln!("the place wasn't sent: {e}");
         }
     }
 
     pub fn name(&self) -> &'static str {
-        match self { Self::Koreader(_) => "KOReader Sync", Self::Home(Home::Orbit, ..) => "BookOrbit Sync", Self::Home(Home::Grimmory, ..) => "Grimmory Sync" }
+        match self { Self::Koreader(_) => "KOReader Sync", Self::Home(Home::Orbit, ..) => "BookOrbit Sync", Self::Home(Home::Grimmory, ..) => "Grimmory Sync", Self::Shelf(_) => "Audiobookshelf" }
     }
 }
 
@@ -71,6 +73,9 @@ pub struct Passes {
 
 impl Readest {
     pub fn places(&self) -> Option<Places> {
+        if self.reader.as_ref().is_some_and(|r| r.book.is_streamed()) {
+            return Some(Places::Shelf(self.library.clone()));
+        }
         let k = &self.settings.kosync;
         if k.enabled && !k.username.is_empty() && !k.userkey.is_empty() {
             return Some(Places::Koreader(k.clone()));

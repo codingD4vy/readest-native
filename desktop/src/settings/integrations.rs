@@ -9,6 +9,7 @@ use crate::{
 };
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Role, SharedString, Subscription, div, prelude::*, px};
 use readest_core::{
+    abs,
     folder::Kind,
     homes::{self, Home},
     kosync::{self, Kosync},
@@ -89,6 +90,7 @@ impl Readest {
             .child(ui::heading("Content Sources", &t))
             .child(ui::full_card([
                 self.service("RiRssLine", "OPDS Catalogs", match s.opds_catalogs.len() { 0 => "No catalogs".into(), 1 => "1 catalog".into(), n => format!("{n} catalogs") }, Sub::Catalogs, cx),
+                self.service("RiHeadphoneLine", "Audiobookshelf", match s.abs_servers.len() { 0 => "No servers".into(), 1 => "1 server".into(), n => format!("{n} servers") }, Sub::Shelves(None), cx),
                 self.service("RiSendPlaneLine", "Send to Readest", "Email books to your library".into(), Sub::Inbox, cx),
             ], &t))
             .child(ui::heading("AI", &t))
@@ -143,6 +145,8 @@ impl Readest {
                 field("Your Password", String::new(), true, false),
                 field(headers, web::typed(&k.custom_headers), false, true),
             ],
+            Sub::Shelves(Some(i)) => self.settings.abs_servers.get(i).map(|s| field("", s.name.clone(), false, false)).into_iter().collect(),
+            Sub::Shelves(None) => vec![field("http://audiobookshelf.local:13378", String::new(), false, false), field("Your Username", String::new(), false, false), field("Your Password", String::new(), true, false)],
             Sub::Readwise => vec![field("Paste your Readwise access token", String::new(), true, false), field(readwise::SERVER, self.settings.readwise.base_url.clone().unwrap_or_default(), false, false)],
             Sub::Server(kind) if kind.ways(&self.settings).enabled => Vec::new(),
             Sub::Tracker(tracker) if !tracker.of(&self.settings).access_token.is_empty() => Vec::new(),
@@ -161,8 +165,11 @@ impl Readest {
             }
             _ => Vec::new(),
         };
-        let connected = to == Sub::Kosync && !k.userkey.is_empty() || matches!(to, Sub::Home(home) if home.is_known(home.of(&self.settings)));
-        let self_signed = if let Sub::Home(home) = to { home.of(&self.settings).allow_self_signed_cert } else { k.allow_self_signed_cert };
+        let connected = to == Sub::Kosync && !k.userkey.is_empty() || matches!(to, Sub::Home(home) if home.is_known(home.of(&self.settings))) || matches!(to, Sub::Shelves(Some(_)));
+        let self_signed = match to { Sub::Home(home) => home.of(&self.settings).allow_self_signed_cert, Sub::Shelves(_) => true, _ => k.allow_self_signed_cert };
+        if let Sub::Shelves(Some(i)) = to {
+            self.ask_libraries(i, cx);
+        }
         if !fields.is_empty() {
             Field::ring(&fields, cx);
         }
@@ -177,6 +184,10 @@ impl Readest {
 
     fn keep_typed(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &mut self.joining else { return };
+        if let Some(Sub::Shelves(Some(i))) = self.sub {
+            let name = typed(form, 0, cx);
+            return self.set(|s| if let Some(s) = s.abs_servers.get_mut(i).filter(|_| !name.is_empty()) { s.name = name });
+        }
         let (name, headers) = (typed(form, 0, cx), web::headers(form.fields[1].read(cx).text()));
         form.error = headers.as_ref().err().map(|e| e.clone().into());
         let home = if let Some(Sub::Home(home)) = self.sub { Some(home) } else { None };
@@ -213,6 +224,28 @@ impl Readest {
                 Box::new(move || {
                     let k = k.connect(&c).map_err(|e| format!("Failed to connect: {e}"))?;
                     Ok(Box::new(move |s| s.kosync = k))
+                })
+            }
+            Some(Sub::Shelves(None)) if !a.is_empty() && !b.is_empty() && !c.is_empty() => {
+                let url = a.trim_end_matches('/').to_owned();
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    form.error = Some("Server URL must start with http:// or https://".into());
+                    return cx.notify();
+                }
+                let id = abs::id_of(&url);
+                let rest = [("contentId".to_owned(), id.clone().into()), ("addedAt".to_owned(), readest_core::library::now().into())].into_iter().collect();
+                let server = abs::Server { id, name: url.split_once("://").map_or(url.clone(), |u| u.1.to_owned()), url, username: Some(b), password: Some(c), allow_self_signed_cert: form.self_signed, rest, ..Default::default() };
+                Box::new(move || {
+                    let client = abs::Client::new(server, None);
+                    let all = client.sign_in().and_then(|()| client.libraries()).map_err(|e| {
+                        eprintln!("{e}");
+                        "Failed to connect to the Audiobookshelf server. Check the URL and credentials.".to_owned()
+                    })?;
+                    let server = abs::Server { library_ids: Some(all.into_iter().map(|l| l.0).collect()), ..client.server.into_inner().unwrap_or_else(|e| e.into_inner()) };
+                    Ok(Box::new(move |s| match s.abs_servers.iter_mut().find(|o| o.id == server.id) {
+                        Some(own) => *own = server,
+                        None => s.abs_servers.push(server),
+                    }))
                 })
             }
             Some(Sub::Readwise) if !a.is_empty() => {
@@ -281,6 +314,9 @@ impl Readest {
                         if let Some(to) = to.filter(|_| this.sub == to) {
                             this.join(to, cx);
                         }
+                        if matches!(to, Some(Sub::Shelves(_))) {
+                            this.sync_shelves(cx);
+                        }
                         this.pull_place(cx);
                         this.notes_changed(cx);
                     }
@@ -348,6 +384,7 @@ impl Readest {
             }
             match this.sub {
                 Some(Sub::Home(home)) if home.is_known(home.of(&this.settings)) => this.set(|s| home.of_mut(s).allow_self_signed_cert = !on),
+                Some(Sub::Shelves(Some(i))) => this.set(|s| if let Some(s) = s.abs_servers.get_mut(i) { s.allow_self_signed_cert = !on }),
                 Some(Sub::Kosync) if !this.settings.kosync.userkey.is_empty() => this.set(|s| s.kosync.allow_self_signed_cert = !on),
                 _ => {}
             }

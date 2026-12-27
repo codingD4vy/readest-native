@@ -305,7 +305,7 @@ impl Readest {
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
-            while this.update(cx, |this, cx| { this.check_catalogs(false, cx); this.drain_inbox(cx) }).is_ok() {
+            while this.update(cx, |this, cx| { this.check_catalogs(false, cx); this.sync_shelves(cx); this.drain_inbox(cx) }).is_ok() {
                 cx.background_executor().timer(Duration::from_secs(300)).await;
             }
             WATCHED.store(false, Relaxed);

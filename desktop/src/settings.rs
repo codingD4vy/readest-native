@@ -9,6 +9,7 @@ mod language;
 mod layout;
 mod servers;
 mod services;
+mod shelves;
 mod voice;
 pub use servers::Servers;
 pub use behavior::quick;
@@ -56,6 +57,8 @@ pub enum Sub {
     Obsidian,
     Tracker(readest_core::trackers::Tracker),
     Home(readest_core::homes::Home),
+    /// Audiobookshelf: all servers, or one of them.
+    Shelves(Option<usize>),
     Catalogs,
     Inbox,
     Nearby,
@@ -468,6 +471,7 @@ impl Readest {
             Tab::Integrations if let Some(Sub::Server(kind)) = self.sub => self.server_page(kind, cx),
             Tab::Integrations if self.sub == Some(Sub::Readwise) => self.readwise_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Obsidian) => self.obsidian_page(cx),
+            Tab::Integrations if let Some(Sub::Shelves(one)) = self.sub => self.shelves_page(one, cx),
             Tab::Integrations if let Some(Sub::Home(home)) = self.sub => self.home_page(home, cx),
             Tab::Integrations if let Some(Sub::Tracker(tracker)) = self.sub => self.tracker_page(tracker, cx),
             Tab::Integrations if self.sub == Some(Sub::Catalogs) => self.catalogs_page(cx),

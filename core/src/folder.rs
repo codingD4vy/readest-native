@@ -587,7 +587,7 @@ impl Folder<'_> {
             }
         }
         let came: HashSet<&String> = some.iter().collect();
-        let own: Vec<Book> = lock(self.library).rows().iter().filter(|b| is_hash(&b.hash) && !b.is_feed()).map(|b| (**b).clone()).collect();
+        let own: Vec<Book> = lock(self.library).rows().iter().filter(|b| is_hash(&b.hash) && !b.has_no_file()).map(|b| (**b).clone()).collect();
         let news = |b: &Book| full || theirs.get(&b.hash).is_none_or(|t| t.deleted_at.is_some() || t.lacks(b));
         let file_too = |b: &Book| ways.sync_books && (full || !uploaded.contains(&b.hash) && b.downloaded_at.is_some());
         let sends: Vec<&Book> = own.iter().filter(|b| pushes && b.deleted_at.is_none() && !came.contains(&b.hash) && (news(b) || file_too(b))).collect();
@@ -642,7 +642,7 @@ impl Folder<'_> {
         }
 
         if pushes {
-            let now_here: Vec<Book> = lock(self.library).rows().iter().filter(|b| is_hash(&b.hash) && !b.is_feed()).map(|b| (**b).clone()).collect();
+            let now_here: Vec<Book> = lock(self.library).rows().iter().filter(|b| is_hash(&b.hash) && !b.has_no_file()).map(|b| (**b).clone()).collect();
             for book in now_here.iter().filter(|b| !unsent.contains(&b.hash)) {
                 // One that was deleted before anybody else heard of it is nobody's business.
                 if book.deleted_at.is_some() && !index.books.contains_key(&book.hash) {

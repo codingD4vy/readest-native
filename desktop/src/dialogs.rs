@@ -477,7 +477,7 @@ impl Readest {
         let t = self.theme;
         let (up, down): (Vec<_>, Vec<_>) = {
             let library = lock(&self.library);
-            let pick = |up: bool| library.books().filter(|b| !b.is_feed() && (b.downloaded_at.is_some(), b.uploaded_at.is_some()) == (up, !up)).map(|b| b.hash.clone()).collect();
+            let pick = |up: bool| library.books().filter(|b| !b.has_no_file() && (b.downloaded_at.is_some(), b.uploaded_at.is_some()) == (up, !up)).map(|b| b.hash.clone()).collect();
             (pick(true), pick(false))
         };
         let signed_in = self.account.is_some();

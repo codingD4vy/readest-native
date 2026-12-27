@@ -136,8 +136,12 @@ fn title_font() -> gpui::Font {
 
 /// What a book's progress is shown as.
 pub fn percent(book: &Book) -> Option<String> {
+    if book.is_audiobook() && readest_core::abs::media(book) == "podcast" {
+        let n = readest_core::abs::episodes(book);
+        return Some(if n == 1 { "1 episode".into() } else { format!("{n} episodes") });
+    }
     if book.is_audiobook() {
-        let (at, all) = (book.progress.map_or(0., |p| p.0), book.duration.or(book.progress.map(|p| p.1))?);
+        let (at, all) = (book.progress.map_or(0., |p| p.0), book.lasts()?);
         let says = audiobook::length(if at > 0. { all - at } else { all });
         return Some(if at > 0. { format!("-{says}") } else { says });
     }
@@ -384,6 +388,9 @@ impl Readest {
 
     /// Sends a book to the cloud, or gets it from there.
     pub fn transfer(&mut self, book: &Book, window: &mut Window, cx: &mut Context<Self>) {
+        if book.is_streamed() {
+            return self.keep_streamed(book.clone(), window, cx);
+        }
         if self.account.is_none() {
             return self.sign_in(window, cx);
         }
@@ -1478,7 +1485,7 @@ impl Readest {
     /// Where the file of a book isn't, and what brings it there.
     fn cloud(book: &Book) -> Option<(&'static str, &'static str)> {
         match (book.uploaded_at.is_some(), book.downloaded_at.is_some()) {
-            _ if book.is_feed() => None,
+            _ if book.has_no_file() => None,
             (false, true) => Some(("LiaCloudUploadAltSolid", "Upload Book")),
             (true, false) => Some(("LiaCloudDownloadAltSolid", "Download Book")),
             _ => None,
@@ -1647,9 +1654,19 @@ impl Readest {
                 .child(line("Show Book Details", cx, Box::new(|this, hash, _, cx| this.show_details(hash, cx))))
                 .child(self.pick(reveal, "", cx, move |_, _, cx| cx.reveal_path(&folder)).py(px(6.)))
                 .child(self.pick("Search on Goodreads", "", cx, move |_, _, cx| cx.open_url(&crate::dialogs::goodreads(&asked))).py(px(6.)))
-                .when(!book.is_feed() && (book.uploaded_at.is_none() || book.downloaded_at.is_none()), |el| {
+                .when(!book.has_no_file() && (book.uploaded_at.is_none() || book.downloaded_at.is_none()), |el| {
                     let label = if book.downloaded_at.is_some() { "Upload Book" } else { "Download Book" };
                     el.child(self.pick(label, "", cx, move |this, window, cx| this.transfer(&moved, window, cx)).py(px(6.)))
+                })
+                .when(book.is_streamed() && readest_core::abs::media(&book) != "podcast", |el| {
+                    let (book, label) = (book.clone(), if book.downloaded_at.is_some() { "Remove Download" } else { "Download Book" });
+                    el.child(self.pick(label, "", cx, move |this, window, cx| match book.downloaded_at {
+                        Some(_) => {
+                            if let Err(e) = lock(&this.library).delete_file(&book.hash) { eprintln!("{e}") }
+                            this.shelf.changed(&this.library);
+                        }
+                        None => this.keep_streamed((*book).clone(), window, cx),
+                    }).py(px(6.)))
                 })
                 .when(self.settings.localsend_enabled && (book.downloaded_at.is_some() || book.file_path.is_some()), |el| {
                     el.child(line("Send to Nearby Device", cx, Box::new(|this, hash, _, cx| this.drop_books(vec![hash.into()], cx))))

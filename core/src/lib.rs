@@ -1,5 +1,6 @@
 //! Opens, lays out, paints and annotates EPUBs and PDFs with no browser and no JavaScript, and
 //! keeps the reader's library the same as in Readest's cloud.
+pub mod abs;
 pub mod anki;
 pub mod audiobook;
 pub mod bilingual;

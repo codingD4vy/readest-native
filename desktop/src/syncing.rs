@@ -38,10 +38,11 @@ const MEDIA: [(&str, &str, &str); 5] = [
     ("book_data", "Book Data", "X-Ray, and who speaks for Multi-role Narration"),
     ("font", "Fonts", "Custom font files"),
 ];
-const ACCOUNT: [(&str, &str, &str); 9] = [
+const ACCOUNT: [(&str, &str, &str); 10] = [
     ("dictionary", "Dictionaries", "Imported dictionary bundles and settings"),
     ("texture", "Backgrounds", "Custom background textures"),
     ("opds_catalog", "OPDS catalogs", "Saved catalog URLs and (encrypted) credentials"),
+    ("abs_server", "Audiobookshelf Servers", "Saved server URLs and (encrypted) credentials"),
     ("custom_translator", "Translators", "AI services, custom translators, prompts, and (encrypted) API keys"),
     ("custom_tts", "TTS Services", "Custom text-to-speech services and (encrypted) API keys"),
     ("vocabulary", "Vocabulary", "Looked-up words, their sentences, and Learning / Mastered marks"),

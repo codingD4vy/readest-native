@@ -16,6 +16,7 @@ use std::{collections::BTreeMap, path::{Path, PathBuf}};
 pub const FONT: &str = "font";
 const DICTIONARY: &str = "dictionary";
 const CATALOG: &str = "opds_catalog";
+const SHELVES: &str = "abs_server";
 pub const AI: &str = "custom_translator";
 pub const PROMPTS: &str = "translation_prompt";
 pub const SPEECH: &str = "custom_tts";
@@ -46,13 +47,17 @@ struct Kind {
     folder: Option<&'static str>,
 }
 
-const KINDS: [Kind; 7] = [
+const KINDS: [Kind; 8] = [
     Kind { name: FONT, list: "customFonts", fields: &["name", "family", "style", "weight", "variable", "byteSize", "downloadedAt"], secret: &[], folder: Some("Fonts") },
     Kind { name: "texture", list: "customTextures", fields: &["name", "byteSize", "downloadedAt"], secret: &[], folder: Some("Images") },
     Kind { name: DICTIONARY, list: "customDictionaries", fields: &["name", "kind", "lang", "addedAt", "unsupported", "unsupportedReason"], secret: &[], folder: Some("Dictionaries") },
     Kind {
         name: CATALOG, list: "opdsCatalogs", secret: &["username", "password"], folder: None,
         fields: &["name", "url", "description", "icon", "customHeaders", "autoDownload", "showNew", "redownloadUpdated", "disabled", "allowSelfSignedCert", "addedAt", "sortOrder"],
+    },
+    Kind {
+        name: SHELVES, list: "absServers", secret: &["username", "password", "accessToken", "refreshToken"], folder: None,
+        fields: &["name", "url", "addedAt", "libraryIds", "disabled", "allowSelfSignedCert", "serverVersion"],
     },
     Kind {
         name: AI, list: "customTranslators", secret: &["apiKey"], folder: None,
@@ -294,7 +299,7 @@ impl Settings {
                     _ => {}
                 }
             }
-            if text(&item, "name").is_empty() || kind.name == CATALOG && text(&item, "url").is_empty() {
+            if text(&item, "name").is_empty() || [CATALOG, SHELVES].contains(&kind.name) && text(&item, "url").is_empty() {
                 continue;
             }
             if let Some(at) = at {

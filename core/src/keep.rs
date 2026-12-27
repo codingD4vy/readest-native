@@ -38,7 +38,7 @@ const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryT
 /// This device's: neither saved nor taken from a backup. Fonts and pictures have files, which a backup hasn't; and services have keys, which
 /// see to themselves.
 const DEVICE: &[&str] = &[
-    "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "keepOffline", "kosync", "readwise", "bookorbit", "grimmory", "hardcover", "neodb", "notion", "opdsCatalogs", "customTranslators", "translationPrompts", "customTtsServices",
+    "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "keepOffline", "kosync", "readwise", "bookorbit", "grimmory", "hardcover", "neodb", "notion", "opdsCatalogs", "absServers", "customTranslators", "translationPrompts", "customTtsServices",
     "webdav", "s3", "obsidian", "savedBookCoverForLockScreen", "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
 ];
 
@@ -82,6 +82,11 @@ fn outward(settings: &Settings, keys: bool) -> Value {
         c
     });
     top.insert("opdsCatalogs".into(), json!(catalogs.collect::<Vec<_>>()));
+    let servers = settings.abs_servers.iter().map(|s| match keys {
+        true => s.clone(),
+        false => crate::abs::Server { username: None, password: None, access_token: None, refresh_token: None, ..s.clone() },
+    });
+    top.insert("absServers".into(), json!(servers.collect::<Vec<_>>()));
     // Readest's names of these, without their keys as the catalogs.
     let (mut ais, mut voices) = (settings.custom_translators.clone(), settings.custom_tts_services.clone());
     if !keys {
@@ -159,6 +164,10 @@ fn inward(current: &Settings, backup: &Value) -> Settings {
             Some(_) => {}
             None => settings.opds_catalogs.push(theirs.named()),
         }
+    }
+    for theirs in listed::<crate::abs::Server>(&backup["absServers"]) {
+        let keyed = theirs.password.is_some();
+        put(&mut settings.abs_servers, theirs, |s| &s.id, keyed);
     }
     for theirs in listed::<Service>(&backup["customTranslators"]) {
         let keyed = !theirs.api_key.is_empty();

@@ -268,6 +268,9 @@ pub struct Readest {
     /// The book that is still read aloud after it was left.
     playing: Option<reader::Reader>,
     audiobook: Option<audiobook::Audiobook>,
+    podcast: Option<audiobook::Podcast>,
+    /// The libraries of the Audiobookshelf server that Settings show.
+    abs_libraries: Option<Result<Vec<(String, String)>, ()>>,
     pub sheet: motion::Sheet,
     /// Between the shelf and a book.
     pass: Option<motion::Pass>,
@@ -411,7 +414,7 @@ impl Readest {
             of_shelf: (true, true),
             label: None,
             pull: None,
-            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(), playing: None, audiobook: None,
+            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(), playing: None, audiobook: None, podcast: None, abs_libraries: None,
             pass: None, seen: None,
             came: None,
             going: None,
@@ -734,7 +737,11 @@ impl Readest {
         if !book.can_open() {
             return self.say(format!("{} books can't be opened here yet.", book.format), true, cx);
         }
-        if book.downloaded_at.is_none() {
+        if book.is_streamed() && !book.is_audiobook() && book.downloaded_at.is_none() {
+            self.wanted = Some(book.hash.clone());
+            return self.keep_streamed(book, window, cx);
+        }
+        if book.downloaded_at.is_none() && !book.is_streamed() {
             if self.account.is_none() {
                 return self.sign_in(window, cx);
             }
@@ -1060,7 +1067,7 @@ impl Readest {
                 if motion::redux().is_some() { this.out_of_cover(page, out.clone()) } else { page }
             } else if this.browser.is_some() {
                 this.render_browser(window, cx)
-            } else if this.audiobook.as_ref().is_some_and(|a| a.shown) {
+            } else if this.podcast.is_some() || this.audiobook.as_ref().is_some_and(|a| a.shown) {
                 this.render_audiobook(window, cx)
             } else {
                 this.render_shelf(window, cx).into_any_element()
