@@ -157,7 +157,6 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 ## Not there yet
 
 - Syncing with iCloud, which only Apple's own systems have
-- In a vertical book a chapter that is meant to go across goes down like the others.
 - Scripts in books
 - Readest's experimental way for the AI to search a book (Reedy)
 

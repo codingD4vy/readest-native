@@ -1007,6 +1007,43 @@ fn a_vertical_book_stands_upright() {
 }
 
 #[test]
+fn a_chapter_that_goes_across_does_so_in_a_vertical_book() {
+    let down = "<p>One two</p><p>Three</p>";
+    let across = "<style>body { -epub-writing-mode: horizontal-tb !important }</style><p>Alpha beta</p><p><a id=\"n\" href=\"https://a.test/\">Gamma</a></p>".to_owned() + &"<p>more of it</p>".repeat(60);
+    let css = "body { -epub-writing-mode: vertical-rl } p { margin: 0; line-height: 40px }";
+    let mut style = style();
+    (style.settings.use_book_layout, style.settings.line_height) = (true, 1.0);
+    let (ui, dir) = opened(made(&[down, down, down, &across], css).to_str().unwrap(), style);
+    ui.page();
+    ui.ask(Ask::Turn(1));
+    ui.ask(Ask::Turn(1));
+    let page = ui.ask(Ask::Turn(1));
+    let image = &page.tiles[0].image;
+    assert!(page.vertical && page.size == (600.0, 800.0) && (image.width, image.height) == (600, 800));
+    let word = |x: f32, y: f32| {
+        ui.0.send(Ask::SelectWord(x, y)).unwrap();
+        ui.until(|t| if let Tell::Selection(s) = t { Some(s.map(|s| (s.text, s.rects[0]))) } else { None })
+    };
+    // Where the first letters are, as they are painted.
+    let ink = |x: usize, y: usize| { let p = &image.pixels[(y * 600 + x) * 4..][..4]; p[3] > 128 && p[0] < 100 };
+    let top = (0..800).find(|&y| (0..600).any(|x| ink(x, y))).unwrap();
+    let left = (0..600).find(|&x| (top..top + 20).any(|y| ink(x, y))).unwrap();
+    let (alpha, at) = word(left as f32 + 4.0, top as f32 + 6.0).unwrap();
+    assert!(alpha == "Alpha" && at.width > at.height && (at.x - left as f32).abs() < 3.0, "{alpha} {at:?} {left} {top}");
+    let (beta, beside) = word(at.x + at.width + 14.0, at.y + at.height / 2.0).unwrap();
+    assert!(beta == "beta" && beside.y == at.y && beside.x > at.x + at.width, "{beta} {beside:?}");
+    let (gamma, below) = word(at.x + 5.0, at.y + at.height / 2.0 + 40.0).unwrap();
+    assert!(gamma == "Gamma" && (below.y - at.y - 40.0).abs() < 1.0 && below.x == at.x, "{gamma} {below:?}");
+    // It has more pages, whose text is in the same places.
+    let next = ui.ask(Ask::Turn(1));
+    assert!(next.progress > page.progress);
+    let (more, there) = word(at.x + 5.0, at.y + at.height / 2.0).unwrap();
+    assert!(more == "more" && (there.x - at.x).abs() < 1.0 && there.width > there.height, "{more} {there:?}");
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn links_to_notes_show_the_note_alone() {
     let text = r##"<p>One<a epub:type="noteref" href="#a1" id="r1">1</a></p><aside epub:type="footnote" id="a1"><p>The first note.</p></aside>
         <p>Two<sup><a href="c1.xhtml#n2" id="r2">2</a></sup></p><div><div><p>Three <a href="c1.xhtml#n3" id="r3">[3]</a></p></div></div>

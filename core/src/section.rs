@@ -330,6 +330,9 @@ pub struct Section {
     height: f32,
     scale: f32,
     vertical: bool,
+    /// Set for a chapter whose lines go across in a book whose lines go down: it is laid out as it stands, and only its places
+    /// are given as on the page that lies.
+    stands: Option<Stands>,
     /// The boxes of tables that are wider than their column, and scroll in place.
     wide: Vec<NodeId>,
     /// How long the strip is, when it is one.
@@ -341,6 +344,14 @@ pub struct Section {
     base_cfi: String,
     /// Its paragraphs that can be translated, once they were asked for.
     sources: Option<Vec<Source>>,
+}
+
+/// How large a tile of the page that lies is, and how far from the left of the screen's page the chapter's own begins.
+#[derive(Clone, Copy)]
+struct Stands {
+    width: f32,
+    height: f32,
+    left: f32,
 }
 
 /// A paragraph that can be translated: what it says, the tiles it is on, and whether its translation is there.
@@ -406,7 +417,7 @@ fn piece(html: &str, width: f32, height: f32, scale: f32, fonts: FontContext, ve
     let mut doc = HtmlDocument::from_html(html, config);
     doc.vertical = vertical;
     doc.resolve(0.0);
-    let mut drawn = Drawn { scene: Scene::new(), width, height, vertical };
+    let mut drawn = Drawn { scene: Scene::new(), width, height, vertical, room: None };
     blitz_paint::paint_scene(&mut drawn.scene, &mut doc, f64::from(scale), width, height, 0, 0);
     Image { opaque: false, ..drawn.paint() }
 }
@@ -418,17 +429,27 @@ pub struct Drawn {
     height: u32,
     /// It lies on its side, and is to stand up.
     vertical: bool,
+    /// How far from the left it is in a picture that is so wide.
+    room: Option<(u32, u32)>,
 }
 
 impl Drawn {
     pub fn paint(self) -> Image {
         let mut pixels = Vec::new();
-        let ((width, height), way) = match self.vertical {
+        let ((mut width, height), way) = match self.vertical {
             true => ((self.height, self.width), kurbo::Affine::new([0.0, 1.0, -1.0, 0.0, self.height.into(), 0.0])),
             false => ((self.width, self.height), kurbo::Affine::IDENTITY),
         };
         VelloCpuImageRenderer::new(width, height).render_to_vec(|scene| scene.append_scene(self.scene, way), &mut pixels);
-        Image { width, height, opaque: pixels.get(3) == Some(&255), pixels }
+        if let Some((left, wide)) = self.room.filter(|r| r.1 > width) {
+            let (from, room) = (left.min(wide - width) as usize * 4, wide as usize * 4);
+            let mut all = vec![0; room * height as usize];
+            for (to, row) in all.chunks_exact_mut(room).zip(pixels.chunks_exact(width as usize * 4)) {
+                to[from..from + row.len()].copy_from_slice(row);
+            }
+            (width, pixels) = (wide, all);
+        }
+        Image { width, height, opaque: pixels.get(3) == Some(&255) && pixels.last() == Some(&255), pixels }
     }
 }
 
@@ -440,6 +461,12 @@ fn settle(doc: &mut HtmlDocument) {
             break;
         }
     }
+}
+
+/// Whether a chapter's lines go down. As foliate-js looks: at the body, or else the first thing in it.
+fn goes_down(doc: &HtmlDocument) -> bool {
+    let Some(body) = doc.query_selector("body").ok().flatten() else { return false };
+    [Some(body), Dom(doc).children(body).next()].into_iter().flatten().any(|n| doc.resolved_style_value(n, "cursor") == "vertical-text")
 }
 
 /// A table that scrolls in place: where the box it is in is on a tile, how far it went there, and how far it can.
@@ -490,7 +517,22 @@ impl Section {
         let item = book.spine.get(index).ok_or("No such chapter")?;
         let g = Geometry::new(style);
         let source = epub::decode(&book.read(&item.path)?);
-        Ok(Self::laid_out(Self::read(book, index, &source, style, fonts, &g), book, index, style, &g))
+        // The reader can want all of it to go down.
+        let may_stand = style.vertical && !g.scrolled && style.settings.writing_mode == "auto";
+        if !may_stand || style::says_vertical(&source, &item.path, &|path| Some(epub::decode(&book.read(path).ok()?))) {
+            let mut doc = Self::read(book, index, &source, style, fonts, &g);
+            settle(&mut doc);
+            if !may_stand || goes_down(&doc) {
+                return Ok(Self::laid_out(doc, book, index, style, &g));
+            }
+        }
+        // One column over all of a tile: the screen's page, or one of the two that are on it.
+        let mut style = PageStyle { vertical: false, beside: false, width: g.high, height: g.tile, ..style.clone() };
+        style.settings.max_column_count = 1;
+        let own = Geometry::new(&style);
+        let mut section = Self::laid_out(Self::read(book, index, &source, &style, fonts, &own), book, index, &style, &own);
+        section.stands = Some(Stands { width: g.tile, height: g.high, left: own.left });
+        Ok(section)
     }
 
     /// The note a link leads to, in a strip of its own. None when it leads to something else.
@@ -521,7 +563,7 @@ impl Section {
         let count = book.spine.len();
         let mut some = vec![count / 4, count / 2, count * 3 / 4];
         some.dedup();
-        let goes_down = |i: usize| {
+        let says = |i: usize| {
             let item = book.spine.get(i)?;
             let source = epub::decode(&book.read(&item.path).ok()?);
             if !style::says_vertical(&source, &item.path, &|path| Some(epub::decode(&book.read(path).ok()?))) {
@@ -529,11 +571,9 @@ impl Section {
             }
             let mut doc = Self::read(book, i, &source, style, fonts, &Geometry::new(style));
             settle(&mut doc);
-            let body = doc.query_selector("body").ok()??;
-            // As foliate-js looks: at the body, or else the first thing in it.
-            [Some(body), Dom(&doc).children(body).next()].into_iter().flatten().any(|n| doc.resolved_style_value(n, "cursor") == "vertical-text").then_some(())
+            goes_down(&doc).then_some(())
         };
-        some.iter().filter(|&&i| goes_down(i).is_some()).count() * 2 > some.len()
+        some.iter().filter(|&&i| says(i).is_some()).count() * 2 > some.len()
     }
 
     fn read(book: &Arc<Book>, index: usize, source: &str, style: &PageStyle, fonts: &FontContext, g: &Geometry) -> HtmlDocument {
@@ -592,7 +632,7 @@ impl Section {
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
         let height = strip.map_or(g.high, |length| length.min((g.high * style.scale).round() / style.scale));
         let base_cfi = book.spine[index].cfi.clone();
-        Self { index, doc, width: g.tile, height, scale: style.scale, vertical: style.vertical, wide, strip, fragments: HashMap::new(), links: None, base_cfi, sources: None }
+        Self { index, doc, width: g.tile, height, scale: style.scale, vertical: style.vertical, stands: None, wide, strip, fragments: HashMap::new(), links: None, base_cfi, sources: None }
     }
 
     /// How many tiles the chapter takes.
@@ -628,7 +668,7 @@ impl Section {
 
     /// How high a tile is: the last of a strip, not all of its picture.
     pub fn tile_height(&self, tile: usize) -> f32 {
-        self.strip.map_or(self.height, |length| (length - self.height * tile as f32).clamp(1.0 / self.scale, self.height))
+        self.strip.map_or(self.stands.map_or(self.height, |s| s.height), |length| (length - self.height * tile as f32).clamp(1.0 / self.scale, self.height))
     }
 
     /// How long the strip is, and each of its tiles but the last.
@@ -642,12 +682,37 @@ impl Section {
     }
 
     fn scroll_to(&mut self, tile: usize) {
-        let (x, y) = self.in_chapter(tile, 0.0, 0.0);
+        let (x, y) = self.inside(tile, 0.0, 0.0);
         self.doc.set_viewport_scroll(Point { x: x.into(), y: y.into() });
     }
 
-    /// Hit tests take the chapter's coordinates; boxes come back in the tile scrolled to.
+    /// A point of a tile as it is on the chapter's own.
+    fn own(&self, x: f32, y: f32) -> (f32, f32) {
+        self.stands.map_or((x, y), |s| (s.height - y - s.left, x))
+    }
+
+    /// A box on the chapter's own tile as it is on the page's.
+    fn given(&self, r: Rect) -> Rect {
+        let Some(s) = self.stands else { return r };
+        Rect { x: r.y, y: s.height - s.left - r.x - r.width, width: r.height, height: r.width }
+    }
+
+    /// The same of one that may be on any tile, when scrolled to the first.
+    fn given_of_all(&self, r: Rect) -> Rect {
+        let Some(s) = self.stands else { return r };
+        let from = self.leftward().unwrap_or(0.0);
+        let tile = ((r.x + 0.5) / self.width).floor() * if from != 0.0 { -1.0 } else { 1.0 };
+        let on_it = self.given(Rect { x: r.x.rem_euclid(self.width), ..r });
+        Rect { x: on_it.x + s.width * tile, ..on_it }
+    }
+
+    /// Where a tile's point is in the chapter, as its fragments and boxes are given.
     pub fn in_chapter(&self, tile: usize, x: f32, y: f32) -> (f32, f32) {
+        self.stands.map_or_else(|| self.inside(tile, x, y), |s| (x + s.width * tile as f32, y))
+    }
+
+    /// Hit tests take the chapter's coordinates; boxes come back in the tile scrolled to.
+    fn inside(&self, tile: usize, x: f32, y: f32) -> (f32, f32) {
         match self.strip {
             // The box of a chapter from right to left is at the right of the window.
             Some(_) => (x + self.doc.root_element().final_layout().location.x, y + self.height * tile as f32),
@@ -663,7 +728,8 @@ impl Section {
         let size = |v: f32| (v * self.scale).round() as u32;
         // The last of a strip is shorter. Stood up it begins at the right, where nothing may be left over.
         let high = if self.vertical && self.strip.is_some() { self.tile_height(tile) } else { self.height };
-        let mut drawn = Drawn { scene: Scene::new(), width: size(self.width), height: size(high), vertical: self.vertical };
+        let room = self.stands.map(|s| (size(s.left), size(s.height)));
+        let mut drawn = Drawn { scene: Scene::new(), width: size(self.width), height: size(high), vertical: self.vertical, room };
         blitz_paint::paint_scene(&mut drawn.scene, &mut self.doc, f64::from(self.scale), drawn.width, drawn.height, 0, 0);
         drawn
     }
@@ -674,7 +740,12 @@ impl Section {
 
     /// The text nearest a point on `tile`.
     pub fn place_at(&self, tile: usize, x: f32, y: f32) -> Option<Place> {
-        let (x, y) = self.in_chapter(tile, x, y);
+        let (x, y) = self.own(x, y);
+        self.place_on(tile, x, y)
+    }
+
+    fn place_on(&self, tile: usize, x: f32, y: f32) -> Option<Place> {
+        let (x, y) = self.inside(tile, x, y);
         let (node, offset) = self.doc.caret_position_from_point(x, y)?;
         Some(Place { node, offset })
     }
@@ -682,7 +753,8 @@ impl Section {
     /// The word at a point that is on it.
     pub fn word_at(&mut self, tile: usize, x: f32, y: f32) -> Option<(Place, Place)> {
         self.scroll_to(tile);
-        let (across, down) = self.in_chapter(tile, x, y);
+        let (x, y) = self.own(x, y);
+        let (across, down) = self.inside(tile, x, y);
         let (node, offset) = self.doc.caret_position_on_text(across, down)?;
         // The caret is at the nearer edge of a letter: at a word's end it could be in the next one.
         self.text(node)?.split_word_bound_indices().find_map(|(from, word)| {
@@ -707,6 +779,7 @@ impl Section {
             .flat_map(|(node, a, b)| self.doc.text_rects(node, a, b).into_iter().map(move |r| (node, r)))
             .filter_map(|(node, r)| self.within(node, Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 }))
             .filter(|r| r.width > 0.0 && r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height)
+            .map(|r| self.given(r))
             .collect()
     }
 
@@ -773,7 +846,7 @@ impl Section {
                 all[i - 1].0.width += all[i - 1].1 / 4.0;
             }
         }
-        all.into_iter().map(|a| a.0).filter(|r| r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height).collect()
+        all.into_iter().map(|a| a.0).filter(|r| r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height).map(|r| self.given(r)).collect()
     }
 
     /// The word or paragraph around a place, as a browser takes them: at the end of a word it is in what comes next.
@@ -817,7 +890,7 @@ impl Section {
                 Some(_) => beyond = 0,
                 None => {}
             }
-            out.extend(found.into_iter().filter(|r| r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height).map(|r| (r, picture)));
+            out.extend(found.into_iter().filter(|r| r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height).map(|r| (self.given(r), picture)));
         }
         out
     }
@@ -896,7 +969,7 @@ impl Section {
 
     /// The tile a point of the chapter is on.
     pub fn tile_of(&self, (x, y): (f32, f32)) -> usize {
-        let tile = if self.strip.is_some() { y / self.height } else if let Some(from) = self.leftward() { ((from - x) / self.width).ceil() } else { x / self.width };
+        let tile = if let Some(s) = self.stands { x / s.width } else if self.strip.is_some() { y / self.height } else if let Some(from) = self.leftward() { ((from - x) / self.width).ceil() } else { x / self.width };
         (tile.max(0.0) as usize).min(self.tiles() - 1)
     }
 
@@ -916,7 +989,8 @@ impl Section {
         });
         // No text: an image. A text that is laid out nowhere has no box.
         let r = r.or_else(|| self.text(place.node).is_none().then(|| self.doc.get_client_bounding_rect(place.node))?)?;
-        Some((r.x as f32, r.y as f32))
+        let r = self.given_of_all(Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 });
+        Some((r.x, r.y))
     }
 
     /// Its paragraphs that can be translated, in order.
@@ -926,7 +1000,10 @@ impl Section {
             let of = |(node, text, done): (NodeId, String, bool)| {
                 let texts = self.texts(node);
                 let boxes = |&n: &NodeId| self.doc.text_rects(n, 0, self.text(n).map_or(0, str::len)).into_iter().filter(|r| r.width > 0.0);
-                let on = |r: blitz_dom::BoundingRect| self.tile_of((r.x as f32, r.y as f32));
+                let on = |r: blitz_dom::BoundingRect| {
+                    let r = self.given_of_all(Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 });
+                    self.tile_of((r.x, r.y))
+                };
                 let first = on(texts.iter().find_map(|n| boxes(n).next())?);
                 let last = on(texts.iter().rev().find_map(|n| boxes(n).next_back())?);
                 Some(Source { text, tiles: first..=last.max(first), done })
@@ -996,13 +1073,14 @@ impl Section {
     /// The box of the line at a point of a tile, if one is there.
     pub fn line_at(&mut self, tile: usize, x: f32, y: f32) -> Option<Rect> {
         self.scroll_to(tile);
-        let (across, down) = self.in_chapter(tile, x, y);
+        let (x, y) = self.own(x, y);
+        let (across, down) = self.inside(tile, x, y);
         let (node, offset) = self.doc.caret_position_on_text(across, down)?;
         let content = self.text(node)?;
         let end = offset + content[offset..].chars().next().map_or(0, char::len_utf8);
         let start = if end > offset { offset } else { content[..offset].char_indices().last()?.0 };
         let r = self.doc.text_rects(node, start, end).into_iter().find(|r| r.width > 0.0)?;
-        Some(Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 })
+        Some(self.given(Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 }))
     }
 
     /// Some of the text from a place on, for a bookmark.
@@ -1068,7 +1146,8 @@ impl Section {
 
     /// The link at a point, or within a finger's width of it: a note's is a small thing to hit.
     pub fn link_at(&mut self, tile: usize, x: f32, y: f32) -> Option<NodeId> {
-        let (x, y) = self.in_chapter(tile, x, y);
+        let (x, y) = self.own(x, y);
+        let (x, y) = self.inside(tile, x, y);
         let on = self.doc.hit(x, y).and_then(|hit| self.link_around(hit.node_id));
         on.or_else(|| {
             self.links().iter().rev().find(|(_, lines)| {
@@ -1118,7 +1197,7 @@ impl Section {
     /// Where a link is on a tile.
     pub fn lines_on(&mut self, tile: usize, node: NodeId) -> Vec<Rect> {
         self.scroll_to(tile);
-        self.lines_of(node)
+        self.lines_of(node).into_iter().map(|r| self.given(r)).collect()
     }
 
     /// Where a link leads.
@@ -1180,7 +1259,8 @@ impl Section {
 
     /// The picture or (true) the table at a point that would open by itself. A link in a table is one, and a table of two pages is the text.
     pub fn medium_at(&self, tile: usize, x: f32, y: f32) -> Option<(NodeId, bool)> {
-        let (x, y) = self.in_chapter(tile, x, y);
+        let (x, y) = self.own(x, y);
+        let (x, y) = self.inside(tile, x, y);
         let dom = self.dom();
         let hit = self.doc.hit(x, y)?.node_id;
         let up = || std::iter::once(hit).chain(dom.up(hit));
@@ -1199,7 +1279,8 @@ impl Section {
 
     /// The note a marker at a point has in one of its attributes, and where the marker is.
     pub fn written_at(&mut self, tile: usize, x: f32, y: f32) -> Option<(String, Vec<Rect>)> {
-        let (across, down) = self.in_chapter(tile, x, y);
+        let (x, y) = self.own(x, y);
+        let (across, down) = self.inside(tile, x, y);
         let node = self.doc.hit(across, down)?.node_id;
         let text = footnote::written(&self.doc, node)?;
         Some((text, self.lines_on(tile, node)))
@@ -1224,7 +1305,8 @@ impl Section {
 
     /// The word at a point that has a hint over it.
     pub fn hinted_at(&self, tile: usize, x: f32, y: f32) -> Option<(Place, Place)> {
-        let (x, y) = self.in_chapter(tile, x, y);
+        let (x, y) = self.own(x, y);
+        let (x, y) = self.inside(tile, x, y);
         let dom = Dom(&self.doc);
         let word = dom.up(self.doc.hit(x, y)?.node_id).find(|&n| dom.has(n, "class", &[crate::lens::CLASS]))?;
         let (node, text) = dom.texts(word).into_iter().next()?;
@@ -1233,7 +1315,8 @@ impl Section {
 
     /// Whether there is text at a point.
     pub fn is_text(&self, tile: usize, x: f32, y: f32) -> bool {
-        let (x, y) = self.in_chapter(tile, x, y);
+        let (x, y) = self.own(x, y);
+        let (x, y) = self.inside(tile, x, y);
         self.doc.caret_position_on_text(x, y).is_some()
     }
 
@@ -1298,10 +1381,10 @@ impl Section {
                 let r = self.doc.text_rects(start.node, start.offset, end.offset).into_iter().find(|r| r.width > 0.0)?;
                 let (x, y, high) = ((r.x + r.width) as f32, r.y as f32, r.height as f32);
                 match key {
-                    '0' => self.place_at(tile, 0.5, y + high / 2.0),
-                    '$' => self.place_at(tile, self.width - 0.5, y + high / 2.0),
-                    'j' => self.place_at(tile, x, y + high * 1.6).filter(|&p| p != from && self.in_order(from, p).0 == from).or_else(|| (tile + 1 < self.tiles()).then(|| self.place_at(tile + 1, x, 1.0))?),
-                    _ => self.place_at(tile, x, y - high * 0.6).filter(|&p| p != from && self.in_order(from, p).1 == from).or_else(|| self.place_at(tile.checked_sub(1)?, x, self.height - 1.0)),
+                    '0' => self.place_on(tile, 0.5, y + high / 2.0),
+                    '$' => self.place_on(tile, self.width - 0.5, y + high / 2.0),
+                    'j' => self.place_on(tile, x, y + high * 1.6).filter(|&p| p != from && self.in_order(from, p).0 == from).or_else(|| (tile + 1 < self.tiles()).then(|| self.place_on(tile + 1, x, 1.0))?),
+                    _ => self.place_on(tile, x, y - high * 0.6).filter(|&p| p != from && self.in_order(from, p).1 == from).or_else(|| self.place_on(tile.checked_sub(1)?, x, self.height - 1.0)),
                 }
             }
             _ => {
@@ -1328,7 +1411,8 @@ impl Section {
     pub fn content_at(&self, tile: usize, x: f32, y: f32) -> Option<(Place, Place)> {
         const WHOLE: [&str; 7] = ["img", "svg", "image", "video", "canvas", "math", "table"];
         // Beside the column is another one's text.
-        let (x, y) = self.in_chapter(tile, x.clamp(0.0, self.width - 0.1), y);
+        let (x, y) = self.own(x, y);
+        let (x, y) = self.inside(tile, x.clamp(0.0, self.width - 0.1), y);
         if let Some(hit) = self.doc.hit(x, y).filter(|h| Dom(&self.doc).is(h.node_id, &WHOLE)) {
             let place = Place { node: hit.node_id, offset: 0 };
             return Some((place, place));
@@ -1388,10 +1472,11 @@ impl Section {
         let rect = |r: blitz_dom::BoundingRect| Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 };
         let text = |n: NodeId, from: usize, to: usize| self.doc.text_rects(n, from, to).into_iter().map(rect).filter(|r| r.width > 0.0).collect::<Vec<_>>();
         if a.node == b.node {
-            return match self.text(a.node) {
+            let all = match self.text(a.node) {
                 Some(_) => text(a.node, a.offset.min(b.offset), a.offset.max(b.offset)),
                 None => self.doc.get_client_bounding_rect(a.node).map(rect).into_iter().collect(),
             };
+            return all.into_iter().map(|r| self.given_of_all(r)).collect();
         }
         let dom = Dom(&self.doc);
         let (a, b) = self.in_order(a, b);
@@ -1418,7 +1503,7 @@ impl Section {
             }
         }
         out.retain(|r| r.width > 0.0 && r.height > 0.0);
-        out
+        out.into_iter().map(|r| self.given_of_all(r)).collect()
     }
 
     /// The parts of text nodes in a range given in either direction.
