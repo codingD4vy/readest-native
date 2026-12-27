@@ -35,7 +35,7 @@ impl<'a> Dom<'a> {
     }
 
     pub fn text(self, n: NodeId) -> String {
-        self.0.get_node(n).map(|n| n.text_content()).unwrap_or_default()
+        self.texts(n).into_iter().map(|t| t.1).collect()
     }
 
     pub fn nodes(self, n: NodeId) -> &'a [NodeId] {
@@ -84,7 +84,7 @@ impl<'a> Dom<'a> {
             if let Some(NodeData::Text(t)) = self.0.get_node(n).map(|n| &n.data) {
                 out.push((n, &*t.content));
             }
-            stack.extend(self.nodes(n).iter().rev());
+            stack.extend(self.nodes(n).iter().rev().filter(|&&n| self.attr(n, crate::marked::INERT).is_none()));
         }
         out
     }

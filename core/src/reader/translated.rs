@@ -17,7 +17,7 @@ pub(super) struct Beside {
     looked: Option<(At, At, bool)>,
     failed: Option<Instant>,
     /// Chapters that lack what is known by now, the one that is being laid out with it, and one that was.
-    stale: Vec<usize>,
+    pub stale: Vec<usize>,
     pub making: Option<usize>,
     pub fresh: Option<(usize, Section)>,
 }

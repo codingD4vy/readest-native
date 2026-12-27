@@ -363,6 +363,7 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
         );
     }
     css += &crate::bilingual::sheet(s);
+    css += &crate::lens::sheet(s);
     css += &crate::marked::sheet(style, &link);
     if style.vertical {
         // Quotation marks and the like have other forms there.

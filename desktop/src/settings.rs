@@ -55,6 +55,7 @@ pub enum Sub {
     /// The AI services, the translators and prompts, the voices of the reader's own services, and one of these being set up.
     Ais(AisFrom),
     Translators,
+    Lens,
     Speakers,
     Serving,
     /// Of the mods: what can be done without, and what belongs to the look that is on.
@@ -110,7 +111,7 @@ impl Tab {
                 disable_swipe disable_pull_down_to_bookmark disable_double_click show_pagination_buttons stable_page_numbers enable_annotation_quick_actions show_instant_draw_button copy_to_notebook keep_selection_after_lookup copy_with_citation
                 is_eink),
             Tab::Language => back!(translation_enabled translation_provider translation_target_lang show_translate_source tts_read_aloud_text translation_font
-                translation_font_style translation_font_size translation_color translation_opacity hide_embedded_translation
+                word_lens_enabled word_lens_level word_lens_hint_lang word_lens_gloss_font_size word_lens_gloss_color translation_font_style translation_font_size translation_color translation_opacity hide_embedded_translation
                 convert_chinese_variant replace_quotation_marks),
             Tab::Integrations => {}
             Tab::Voice => back!(tts_player_style tts_media_metadata tts_skip_inline_annotations tts_hide_text_ahead tts_highlight_granularity tts_highlight_style tts_highlight_color),
@@ -132,7 +133,7 @@ impl Readest {
     }
 
     /// A setting that is on or off.
-    fn toggle(&self, label: &'static str, on: bool, cx: &mut Context<Self>, set: fn(&mut Settings, bool)) -> AnyElement {
+    pub fn toggle(&self, label: &'static str, on: bool, cx: &mut Context<Self>, set: fn(&mut Settings, bool)) -> AnyElement {
         self.toggle_if(true, label, on, cx, set)
     }
 
@@ -443,6 +444,7 @@ impl Readest {
             Tab::Voice if self.sub == Some(Sub::Speakers) => self.speakers_page(cx),
             Tab::Language | Tab::Integrations if let Some(Sub::Ais(from)) = self.sub => self.ais_page(from, cx),
             Tab::Language if self.sub == Some(Sub::Translators) => self.translators_page(cx),
+            Tab::Language if self.sub == Some(Sub::Lens) => self.lens_page(cx),
             _ if self.sub == Some(Sub::Serving) => self.serving_page(window, cx),
             Tab::Font => self.font_tab(cx),
             Tab::Layout => self.layout_tab(cx),
@@ -472,6 +474,7 @@ impl Readest {
             Some(Sub::Translators) => 5,
             Some(Sub::Ais(_)) => 6,
             Some(Sub::Serving) => 7,
+            Some(Sub::Lens) => 8,
             _ => 0,
         };
         let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + deep * 10 } else { 0 });

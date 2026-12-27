@@ -80,6 +80,11 @@ fn own() -> String {
     CHOSEN.with_borrow(Clone::clone).filter(|c| !c.is_empty()).unwrap_or_else(|| ["LC_ALL", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|v| v.len() > 1)).unwrap_or_default())
 }
 
+/// The same as `pt-BR`.
+pub fn own_tag() -> String {
+    own().split(['.', '@']).next().map(|l| l.replace('_', "-")).filter(|l| l.len() >= 2 && l != "POSIX").unwrap_or_else(|| "en".into())
+}
+
 /// The same as `en`.
 pub fn own_lang() -> String {
     own().split(['_', '.', '-']).next().map(str::to_lowercase).filter(|l| l.len() == 2).unwrap_or_else(|| "en".into())

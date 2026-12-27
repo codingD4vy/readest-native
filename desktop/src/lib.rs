@@ -29,6 +29,7 @@ mod handles;
 mod integrations;
 mod keep;
 mod keys;
+mod lens;
 mod lookup;
 mod media;
 #[cfg(target_os = "android")]
@@ -281,6 +282,7 @@ pub struct Readest {
     drops: nearby::Drops,
     casting: roles::Casting,
     audio: chapters::Audio,
+    lens: lens::Lens,
     /// What came by itself for a series that is kept on this device.
     kept: HashSet<String>,
     /// The reader's own instructions for the AI that explains words.
@@ -371,7 +373,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, mailbox: None, drops: Default::default(), casting: Default::default(), audio: chapters::Audio::begin(book.is_none(), cx), kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
+            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, mailbox: None, drops: Default::default(), casting: Default::default(), audio: chapters::Audio::begin(book.is_none(), cx), lens: Default::default(), kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
             learning: None,
             alone: book.is_some(),
             changed: false,
@@ -1224,6 +1226,7 @@ impl Render for Readest {
         self.seek_colors(cx);
         self.settle_books(window, cx);
         self.go_on_fetching(window, cx);
+        self.look_for_hints(cx);
         let others = self.parallel.others.clone();
         let changed = others.iter().fold(std::mem::take(&mut self.changed), |all, o| o.update(cx, |o, _| std::mem::take(&mut o.changed)) || all);
         if changed && (cx.windows().len() > 1 || !others.is_empty()) {

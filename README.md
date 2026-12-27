@@ -71,6 +71,8 @@ With Readest's paid features, **Offline Audio** in the player fetches chapters a
 
 ## Translation
 
+**Word Lens** (Settings, Language) shows a short hint in your language above the words that are hard for you, by the level you choose. The hints for a pair of languages are fetched once, from Readest. A tap on such a word opens the dictionaries. Words marked as learned always have a hint, and those marked as known never. For Chinese books, words are told apart by a simpler rule than Readest's.
+
 The button in a book's header puts a translation under each paragraph, or in its place. It is DeepL's, asked for through Readest's own server, so it needs a sign-in. What was translated is kept in the library's folder (`Cache/translations`) and is not asked for again. Its font, size, color and strength are in Settings, Language, and Read Aloud can read the book, the translation or both. Where Readest has its paid features, your own services can do it instead: DeepL with your own key, or any AI that speaks as OpenAI's does, one on your own computer, too, with prompts of your own. They are asked straight from the device, they sync as in Readest, and an AI can explain words in the Context Dictionary as well.
 
 Simplified Chinese can be read as traditional and the other way around, with OpenCC's dictionaries. That setting is there for who has a system or a book in Chinese, Japanese or Korean.

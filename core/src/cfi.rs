@@ -49,7 +49,11 @@ fn is_skipped(doc: &BaseDocument, id: NodeId) -> bool {
 pub fn children(doc: &BaseDocument, id: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
     for &c in doc.get_node(id).map_or(&[][..], |n| &n.children) {
-        if is_skipped(doc, c) { out.extend(children(doc, c)) } else { out.push(c) }
+        if is_skipped(doc, c) {
+            out.extend(children(doc, c));
+        } else if crate::dom::Dom(doc).attr(c, crate::marked::INERT).is_none() {
+            out.push(c);
+        }
     }
     out
 }

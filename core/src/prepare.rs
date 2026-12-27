@@ -91,7 +91,7 @@ fn letters(text: &str) -> f32 {
 
 /// Readings go over what they are for, as browsers have them. The page engine knows no ruby: each reading is a box that takes
 /// no room in its line, and is moved back over the letters before it.
-fn over_letters(doc: &mut HtmlDocument) {
+fn over_letters(doc: &mut HtmlDocument, hints: f32) {
     /// What is longer could be cut at the end of a line.
     const MOST: f32 = 12.0;
     let dom = Dom(doc);
@@ -132,10 +132,16 @@ fn over_letters(doc: &mut HtmlDocument) {
                 bases = vec![bases.iter().sum()];
             }
             for (i, &rt) in readings.iter().enumerate().take(bases.len()) {
-                // In letters of the reading, which are half as large.
-                let (back, base, own) = (2.0 * bases[i..].iter().sum::<f32>(), 2.0 * bases[i], letters(&dom.text(rt)));
+                // In letters of the reading, which are half as large, or of a hint.
+                let gloss = dom.attr(rt, crate::marked::INERT).is_some();
+                let by = if gloss { 1.0 / hints } else { 2.0 };
+                let (back, base, own) = (by * bases[i..].iter().sum::<f32>(), by * bases[i], letters(&dom.text(rt)) * if gloss { 1.15 } else { 1.0 });
                 let wide = own.max(base);
                 let beyond = (wide - base) / 2.0;
+                // A hint may be longer than its word: that has the room beside it, but for the spaces there.
+                if gloss && beyond / by > 0.1 {
+                    changes.push((ruby, "style", format!("padding:0 {}em", beyond / by - 0.1)));
+                }
                 let style = dom.attr(rt, "style").unwrap_or_default().trim_end_matches(';');
                 changes.push((rt, "style", format!("{style};width:{wide}em;margin:0 {}em 0 {}em", back - base - beyond, -back - beyond)));
                 changes.push((rt, "data-over", String::new()));
@@ -150,7 +156,7 @@ fn over_letters(doc: &mut HtmlDocument) {
 
 /// Changes a chapter whose sheets are loaded. `width` and `height` are the text's on a page.
 pub fn prepare(doc: &mut HtmlDocument, style: &PageStyle, width: f32, height: f32) {
-    over_letters(doc);
+    over_letters(doc, style.settings.size_of_hints());
     let all = |doc: &HtmlDocument, what: &str| doc.query_selector_all(what).unwrap_or_default().to_vec();
     let (pictures, aligns) = (all(doc, "img, svg"), !style.settings.use_book_layout);
     if style.settings.remove_blank_lines {
@@ -227,7 +233,7 @@ pub fn prepare(doc: &mut HtmlDocument, style: &PageStyle, width: f32, height: f3
 #[test]
 fn readings_are_over_their_letters() {
     let mut doc = HtmlDocument::from_html("<ruby>東京<rp>(</rp><rt id=a>とうきょう</rt><rp>)</rp></ruby><ruby><rb>漢</rb><rb>字</rb><rt id=b>かん</rt><rt id=c>じ</rt></ruby>", Default::default());
-    over_letters(&mut doc);
+    over_letters(&mut doc, 0.5);
     let style = |id: &str| { let n = doc.query_selector(id).unwrap().unwrap(); Dom(&doc).attr(n, "style").unwrap().to_owned() };
     // Five over the room of four, so half a letter beyond it on each side; and none of them takes any room.
     assert_eq!(style("#a"), ";width:5em;margin:0 -0.5em 0 -4.5em");

@@ -789,6 +789,13 @@ settings! {
     ui_language: String = String::new(),
     // Books beside their translation
     translation_enabled: bool = false,
+    word_lens_enabled: bool = false,
+    word_lens_level: f32 = 3.,
+    /// Empty: the app's own.
+    word_lens_hint_lang: String = String::new(),
+    word_lens_gloss_font_size: f32 = 0.5,
+    word_lens_gloss_color: String = String::new(),
+    word_lens_auto_download: bool = true,
     /// `deepl`, or `custom:` and the id of a service of the reader's own.
     translation_provider: String = "deepl".into(),
     translation_prompt_id: String = "default".into(),
@@ -939,7 +946,7 @@ const VIEW: &[&str] = &[
     "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "disableSwipe", "disablePullDownToBookmark", "fullscreenClickArea",
     "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
     "showInstantDrawButton", "copyWithCitation", "screenOrientation", "volumeKeysToFlip", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
-    "ttsUseNarration", "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "ttsSkipInlineAnnotations", "keepSelectionAfterLookup", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
+    "ttsUseNarration", "ttsPlayerStyle", "ttsMediaMetadata", "wordLensEnabled", "wordLensLevel", "wordLensHintLang", "wordLensGlossFontSize", "wordLensGlossColor", "ttsHideTextAhead", "ttsSkipInlineAnnotations", "keepSelectionAfterLookup", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
     "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
     "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC", "showTOCThumbnails", "noteExportConfig",
     "translationProvider", "translationPromptId", "translationTargetLang", "showTranslateSource", "ttsReadAloudText", "translationFont", "translationFontStyle", "translationFontSize", "translationColor", "translationOpacity", "hideEmbeddedTranslation",

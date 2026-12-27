@@ -444,6 +444,7 @@ impl Readest {
         if let Some(r) = &self.reader {
             settings.proofread_rules = r.rules.clone();
         }
+        settings.word_lens_hint_lang = self.hint_lang();
         let vertical = self.reader.as_ref().is_some_and(|r| r.vertical());
         // The book's thread is told the language itself, and only to translate what can be.
         let to = self.translates_to();
@@ -651,6 +652,7 @@ impl Readest {
                 }
                 r.selection = selection;
             }
+            Tell::LookUp => self.look_up_selection(None, window, cx),
             Tell::Spoken(rects, ahead) => {
                 r.listening.speaks(rects, true, false);
                 r.listening.ahead = ahead;

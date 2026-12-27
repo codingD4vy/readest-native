@@ -12,6 +12,8 @@ use std::ops::Range;
 
 /// An attribute of elements that a CFI doesn't count, as foliate-js has it.
 pub const SKIP: &str = "cfi-skip";
+/// And of those that are none of the book's text at all.
+pub const INERT: &str = "cfi-inert";
 
 /// Whether any of the settings asks for what is said to be found.
 pub fn finds_dialogue(s: &Settings) -> bool {

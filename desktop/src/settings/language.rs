@@ -55,6 +55,8 @@ impl Readest {
             .child(card([self.choice("Language", &self.settings.ui_language, langs, cx, |s, v| s.ui_language = v)], &t))
             .child(heading("Dictionaries", &t))
             .child(card([self.leads("Manage Dictionaries", "", cx, Sub::Dictionaries(Editing::No))], &t))
+            .child(heading("Word Lens", &t))
+            .child(card([self.leads("Word Lens", "Show a short native-language hint above difficult words.", cx, Sub::Lens)], &t))
             .children(self.translation_cards(cx))
             .children(self.chinese_cards(cx).into_iter().flatten())
     }

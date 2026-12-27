@@ -144,6 +144,8 @@ pub enum Ask {
     Highlight(String, String, String),
     /// Changes a highlight's style and color, or its note.
     Restyle(String, String, String),
+    /// There are other hints over words now: the chapters are laid out with them.
+    Hints,
     /// To be wherever its text is in the book, or no more.
     Global(String),
     /// A bookmark's words are what it is called.
@@ -236,6 +238,8 @@ pub enum Tell<P> {
     /// The page's first sentences and their language, for a voice to be tried with.
     Sample { voice: String, text: String, lang: String },
     Selection(Option<Selection>),
+    /// What is selected is to be looked up.
+    LookUp,
     /// A tap on this highlight.
     Highlight(String),
     /// A tap on nothing in particular, at this x.
@@ -1005,6 +1009,10 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Tap(x, y) if self.over_page.is_some() => self.tap_note(x, y),
             Ask::Tap(x, y) => self.tap(x, y),
             Ask::Point(..) | Ask::Translated(..) => Ok(()),
+            Ask::Hints => {
+                self.beside.stale = self.sections.keys().copied().collect();
+                Ok(())
+            }
             Ask::CloseNote => self.close_note(),
             Ask::ScrollTo(to) => match self.scrolled()? {
                 Some((at, _)) => self.answer(if self.sideways() { Ask::Scroll(if self.rtl() { at - to } else { to - at }, 0.0) } else { Ask::Scroll(0.0, to - at) }),
@@ -1095,7 +1103,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 // What its pictures are drawn with is in no sheet.
                 let colors = (style.vertical, style.paper, style.ink, s.invert_img_color_in_dark, s.override_color, s.transparent_image_background, s.remove_blank_lines, &s.ignore_publisher_fonts);
                 let rules: Vec<_> = s.proofread_rules.iter().filter(|r| r.enabled && !r.only_for_tts).collect();
-                let beside = (s.translation_enabled.then(|| s.translated_in()), &s.convert_chinese_variant, s.replace_quotation_marks);
+                let beside = (s.translation_enabled.then(|| s.translated_in()), &s.convert_chinese_variant, s.replace_quotation_marks, s.word_lens_enabled.then_some((s.word_lens_level.round() as u8, &s.word_lens_hint_lang)));
                 (format!("{g:?} {beside:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size), String::new())
             }
             Doc::Pdf { .. } => (
@@ -2792,6 +2800,11 @@ impl<'a, P: Clone> Reader<'a, P> {
             return if table { self.show_table(&book, i, node) } else { self.show_picture(&book, i, node) };
         }
         let section = self.section(i)?;
+        if let Some((a, b)) = section.hinted_at(tile, across, down).filter(|_| link.is_none()) {
+            self.select(Some(Part::Epub(i, a, b)))?;
+            self.say(Tell::LookUp);
+            return Ok(());
+        }
         let Some(link) = link else {
             if let Some((text, by)) = section.written_at(tile, across, down) {
                 let by = self.on_page((i, tile), by)?;

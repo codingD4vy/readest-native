@@ -569,6 +569,7 @@ impl Section {
         crate::proofread::apply(&mut doc, &style.settings.proofread_rules, |cfi| book.section_of(cfi) == Some(index));
         crate::bilingual::insert(&mut doc, &style.settings);
         crate::marked::mark(&mut doc, style);
+        crate::lens::hint(&mut doc, &style.settings, book.language());
         crate::prepare::prepare(&mut doc, style, g.text_width, g.text_height);
         doc
     }
@@ -1208,6 +1209,15 @@ impl Section {
         footnote::block_at(&self.doc, target(&self.doc, fragment)?)
     }
 
+    /// The word at a point that has a hint over it.
+    pub fn hinted_at(&self, tile: usize, x: f32, y: f32) -> Option<(Place, Place)> {
+        let (x, y) = self.in_chapter(tile, x, y);
+        let dom = Dom(&self.doc);
+        let word = dom.up(self.doc.hit(x, y)?.node_id).find(|&n| dom.has(n, "class", &[crate::lens::CLASS]))?;
+        let (node, text) = dom.texts(word).into_iter().next()?;
+        Some((Place { node, offset: 0 }, Place { node, offset: text.len() }))
+    }
+
     /// Whether there is text at a point.
     pub fn is_text(&self, tile: usize, x: f32, y: f32) -> bool {
         let (x, y) = self.in_chapter(tile, x, y);
@@ -1234,7 +1244,7 @@ impl Section {
             if matches!(n.data, NodeData::Text(_)) {
                 out.push(id);
             }
-            stack.extend(n.children.iter().rev());
+            stack.extend(n.children.iter().rev().filter(|&&n| Dom(doc).attr(n, crate::marked::INERT).is_none()));
         }
         out
     }
