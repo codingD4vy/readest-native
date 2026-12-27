@@ -8,7 +8,10 @@ pub mod hint;
 mod lemma;
 mod mdict;
 mod online;
+mod bgl;
+mod slob;
 mod stardict;
+mod yomitan;
 
 use crate::{Result, sheet::{Files, Sheet}};
 use serde::{Deserialize, Serialize};
@@ -20,6 +23,8 @@ pub const WIKIPEDIA: &str = "builtin:wikipedia";
 /// Readest's AI, on what is meant in the passage. Only for who has an account.
 pub const CONTEXT: &str = "builtin:context";
 pub const XRAY: &str = "builtin:xray";
+/// The phone's own dictionaries, or the Mac's: words are handed to them.
+pub const SYSTEM: &str = "builtin:system";
 
 /// Pages on the web to look a word up on: id, name, address.
 pub const WEB: [(&str, &str, &str); 4] = [
@@ -67,7 +72,7 @@ pub struct Dictionaries {
 
 impl Default for Dictionaries {
     fn default() -> Self {
-        let own = [(WIKTIONARY, true), (WIKIPEDIA, true), (CONTEXT, false), (XRAY, false)].map(|p| (p.0.to_owned(), p.1));
+        let own = [(WIKTIONARY, true), (WIKIPEDIA, true), (CONTEXT, false), (XRAY, false), (SYSTEM, false)].map(|p| (p.0.to_owned(), p.1));
         let web = WEB.map(|w| (w.0.to_owned(), false));
         Self {
             provider_order: own.iter().chain(&web).map(|p| p.0.clone()).collect(),
@@ -91,7 +96,7 @@ impl Default for Dictionaries {
 
 impl Dictionaries {
     pub fn is_on(&self, id: &str) -> bool {
-        self.provider_enabled.get(id).copied().unwrap_or(id != CONTEXT && id != XRAY)
+        self.provider_enabled.get(id).copied().unwrap_or(id != CONTEXT && id != XRAY && id != SYSTEM)
     }
 
     /// A page to look words up on: its name and address.
@@ -106,7 +111,7 @@ impl Dictionaries {
 #[serde(default, rename_all = "camelCase")]
 pub struct Imported {
     pub id: String,
-    /// `stardict`, `mdict` or `dict`.
+    /// `stardict`, `mdict`, `dict`, `slob`, `bgl` or `yomitan`.
     pub kind: String,
     pub name: String,
     pub bundle_dir: String,
@@ -229,6 +234,9 @@ pub fn open(id: &str, own: &[Imported], root: &Path) -> Result<Box<dyn Dictionar
         "stardict" => Box::new(stardict::StarDict::open(it, &dir)?),
         "mdict" => Box::new(mdict::Mdict::open(it, &dir)?),
         "dict" => Box::new(dict::Dict::open(it, &dir)?),
+        "slob" => Box::new(slob::Slob::open(it, &dir)?),
+        "bgl" => Box::new(bgl::Bgl::open(it, &dir)?),
+        "yomitan" => Box::new(yomitan::Yomitan::open(it, &dir)?),
         kind => return Err(format!("{kind} dictionaries aren't supported yet")),
     })
 }
@@ -280,7 +288,7 @@ pub fn import(files: &[std::path::PathBuf], root: &Path) -> Result<(Vec<Imported
     let parts = |p: &Path| {
         let name = name(p);
         let lower = name.to_lowercase();
-        let end = ["dict.dz", "dict", "ifo", "idx.gz", "idx", "syn", "index", "mdx", "mdd", "css"].into_iter().find(|e| lower.ends_with(&format!(".{e}")))?;
+        let end = ["dict.dz", "dict", "ifo", "idx.gz", "idx", "syn", "index", "mdx", "mdd", "css", "slob", "bgl", "zip"].into_iter().find(|e| lower.ends_with(&format!(".{e}")))?;
         Some((name[..name.len() - end.len() - 1].to_owned(), end))
     };
     let (mut made, mut used) = (Vec::new(), Vec::new());
@@ -321,6 +329,10 @@ pub fn import(files: &[std::path::PathBuf], root: &Path) -> Result<(Vec<Imported
                 bundle.extend([("index".into(), text(file)), ("dict".into(), text(dict))]);
                 "dict"
             }
+            "slob" | "bgl" | "zip" => {
+                bundle.insert(end.into(), text(file));
+                if end == "zip" { "yomitan" } else { end }
+            }
             _ => continue,
         };
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
@@ -330,6 +342,9 @@ pub fn import(files: &[std::path::PathBuf], root: &Path) -> Result<(Vec<Imported
         let named = copied.and_then(|()| match kind {
             "stardict" => stardict::StarDict::open(&it, &dir).map(|d| d.name),
             "mdict" => mdict::Mdict::open(&it, &dir).map(|d| d.name),
+            "slob" => slob::Slob::open(&it, &dir).map(|d| d.name),
+            "bgl" => bgl::Bgl::open(&it, &dir).map(|d| d.name),
+            "yomitan" => yomitan::Yomitan::open(&it, &dir).map(|d| d.name),
             _ => dict::Dict::open(&it, &dir).map(|d| d.name),
         });
         match named {

@@ -511,6 +511,12 @@ public class ReadestActivity extends GpuiInputActivity {
                     return "1";
                 }
                 case "widgets": Widgets.tell(it, value); break;
+                // To whichever app takes words: a dictionary, or one that translates.
+                case "define": {
+                    Intent define = new Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain").putExtra(Intent.EXTRA_PROCESS_TEXT, value).putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true);
+                    it.startActivity(define);
+                    break;
+                }
                 // Whether an e-ink screen can be drawn anew, and to do so.
                 case "eink": {
                     if (value.isEmpty()) return Ink.can(it) ? "1" : "";

@@ -148,6 +148,15 @@ impl Readest {
             }
             return self.dock_xray(text.trim().to_owned(), cx);
         }
+        if only.is_none() && cfg!(any(target_os = "android", target_os = "macos")) && self.settings.dictionary_settings.is_on(dictionary::SYSTEM) {
+            let text = text.trim();
+            if cfg!(target_os = "macos") {
+                cx.open_url(&format!("dict://{}", readest_core::web::encoded(text)));
+            } else if crate::device::ask("define", text).starts_with('!') {
+                self.say("No dictionary app found", true, cx);
+            }
+            return;
+        }
         let Some(r) = &self.reader else { return };
         let lang = r.languages.first().cloned().unwrap_or_default();
         let (before, after) = r.selection.as_ref().map(|s| s.around.clone()).unwrap_or_default();

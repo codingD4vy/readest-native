@@ -128,11 +128,13 @@ impl Readest {
                 dictionary::WIKTIONARY => ("Wiktionary".to_owned(), "Built-in", false),
                 dictionary::WIKIPEDIA => ("Wikipedia".to_owned(), "Built-in", false),
                 dictionary::CONTEXT => ("Context Dictionary".to_owned(), "", self.ais().is_empty()),
+                dictionary::SYSTEM if !cfg!(any(target_os = "android", target_os = "macos")) => return None,
+                dictionary::SYSTEM => ("System Dictionary".to_owned(), "", false),
                 dictionary::XRAY => ("X-Ray".to_owned(), "", self.ais().is_empty()),
                 web if web.starts_with("web:") => (s.dictionary_settings.web(web)?.0, "Web", false),
                 id => {
                     let it = s.custom_dictionaries.iter().find(|d| d.id == id && d.deleted_at.is_none())?;
-                    (it.name.clone(), match it.kind.as_str() { "stardict" => "StarDict", "mdict" => "MDict", "slob" => "Slob", "bgl" => "BGL", _ => "DICT" }, it.unsupported || it.unavailable)
+                    (it.name.clone(), match it.kind.as_str() { "stardict" => "StarDict", "mdict" => "MDict", "slob" => "Slob", "bgl" => "BGL", "yomitan" => "Yomitan", _ => "DICT" }, it.unsupported || it.unavailable)
                 }
             };
             Some(Line { id: id.clone(), name, badge, own, dead })
@@ -190,6 +192,7 @@ impl Readest {
                 "DICT bundles need a .index file and a .dict.dz file.",
                 "Slob bundles need a .slob file.",
                 "Babylon dictionaries are single .bgl files.",
+                "Yomitan dictionaries are single .zip files.",
                 "Select all the bundle files together when importing.",
             ]).mt_4())
     }
