@@ -575,6 +575,7 @@ impl Section {
         crate::bilingual::insert(&mut doc, &style.settings);
         crate::marked::mark(&mut doc, style);
         crate::lens::hint(&mut doc, &style.settings, book.language());
+        crate::maths::mark(&mut doc);
         crate::prepare::prepare(&mut doc, style, g.text_width, g.text_height);
         doc
     }

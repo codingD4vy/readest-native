@@ -182,6 +182,11 @@ impl Readest {
                     .child(add("Import Dictionary").on_click(cx.listener(|this, _, _, cx| this.choose_dictionaries(cx))))
                     .child(add("Add Web Search").on_click(cx.listener(|this, _, window, cx| this.name_dictionary(None, window, cx)))),
             )
+            .children(Some(crate::device::lookup_apps()).filter(|a| !a.is_empty()).map(|apps| {
+                let now = apps.iter().find(|a| a.2).map(|a| a.0.clone()).unwrap_or_default();
+                let all = options([("", "Default")]).into_iter().chain(apps.into_iter().map(|a| (a.0.into(), a.1.into()))).collect();
+                div().child(heading("System Dictionary", &t).mt_4()).child(card([self.choice("Lookup App", &now, all, cx, |_, v| crate::device::choose_lookup_app(&v))], &t))
+            }))
             .child(heading("AI", &t).mt_4())
             .child(card([self.ais_row(super::AisFrom::Dictionaries, cx)], &t))
             .children(self.dictionary_ai().map(|ai| self.context_card(&ai, cx)))

@@ -92,7 +92,7 @@ pub const ACTIONS: [Action; 62] = [
 ];
 
 /// Escape does what it does everywhere, whatever else is chosen.
-const ESCAPE: &str = "Escape";
+pub const ESCAPE: &str = "Escape";
 
 /// Names of keys as browsers have them, and as GPUI does.
 const NAMES: [(&str, &str); 15] = [
@@ -141,7 +141,7 @@ fn written(k: &Keystroke) -> Option<String> {
 pub const TURNS: [(&str, &str); 4] = [("pagePrev", "Previous Page"), ("pageNext", "Next Page"), ("sectionPrev", "Previous Section"), ("sectionNext", "Next Section")];
 
 /// What was pressed, as Readest keeps it for a page turner. None for a modifier alone.
-// ponytail: Readest takes a modifier alone, too, and a gamepad's buttons; GPUI tells of neither here.
+// ponytail: Readest takes a modifier alone, too; GPUI doesn't tell of it here.
 fn binding(k: &Keystroke) -> Option<KeyBinding> {
     const SIGNS: [(&str, &str); 21] = [
         ("-_", "Minus"), ("=+", "Equal"), ("[{", "BracketLeft"), ("]}", "BracketRight"), ("\\|", "Backslash"), (";:", "Semicolon"), ("'\"", "Quote"), ("`~", "Backquote"), (",<", "Comma"), (".>", "Period"), ("/?", "Slash"),
@@ -270,13 +270,7 @@ impl Readest {
         if let Some(l) = &self.learning {
             if TURNS.iter().any(|t| t.0 == l.id) {
                 if let Some(key) = binding(&event.keystroke).filter(|_| !event.is_held) {
-                    let id = l.id;
-                    self.learning = None;
-                    self.set(|s| {
-                        // It does only one thing.
-                        s.hardware_page_turner.bindings.values_mut().filter(|b| b.as_ref().is_some_and(|b| b.same(&key))).for_each(|b| *b = None);
-                        s.hardware_page_turner.bindings.insert(id.into(), Some(key));
-                    });
+                    self.learn_turner(&key);
                 }
                 cx.stop_propagation();
                 return cx.notify();
@@ -294,7 +288,7 @@ impl Readest {
         }
         // A phone's Back. What nobody takes leaves the app, as the system has it.
         if crate::phone() && pressed.as_deref() == Some(ESCAPE) {
-            if self.step_back(window, cx) || self.viewer_key(ESCAPE, window, cx) || self.solo_key(ESCAPE, Some(event), cx) || self.reader_back(cx) || self.reader.is_none() && self.shelf_back() {
+            if self.leaves(window, cx) {
             } else if self.reader.is_some() {
                 self.close_book();
             } else {
@@ -310,19 +304,34 @@ impl Readest {
         self.act_on(pressed.unwrap_or_default(), Some(event), window, cx);
     }
 
-    /// A key of a page turner. Held down it turns no more, but it does nothing else either.
+    /// The key that is waited for, for the page turner. False if none is.
+    pub fn learn_turner(&mut self, key: &KeyBinding) -> bool {
+        let Some(id) = self.learning.as_ref().map(|l| l.id).filter(|id| TURNS.iter().any(|t| t.0 == *id)) else { return false };
+        self.learning = None;
+        self.set(|s| {
+            // It does only one thing.
+            s.hardware_page_turner.bindings.values_mut().filter(|b| b.as_ref().is_some_and(|b| b.same(key))).for_each(|b| *b = None);
+            s.hardware_page_turner.bindings.insert(id.into(), Some(key.clone()));
+        });
+        true
+    }
+
     fn turner_key(&mut self, event: &KeyDownEvent, window: &mut Window) -> bool {
+        binding(&event.keystroke).is_some_and(|key| self.turn_by(&key, event.is_held, window))
+    }
+
+    /// A key of a page turner. Held down it turns no more, but it does nothing else either.
+    pub fn turn_by(&mut self, key: &KeyBinding, held: bool, window: &mut Window) -> bool {
         let turner = &self.settings.hardware_page_turner;
         if !turner.enabled || self.menu.is_some() || self.dialog.is_some() || self.cover.is_some() || !self.focus.is_focused(window) || self.reader.as_ref().is_some_and(|r| r.near()) {
             return false;
         }
-        let Some(key) = binding(&event.keystroke) else { return false };
-        let Some(does) = turner.bindings.iter().find(|b| b.1.as_ref().is_some_and(|b| b.same(&key))).map(|b| b.0.clone()) else { return false };
+        let Some(does) = turner.bindings.iter().find(|b| b.1.as_ref().is_some_and(|b| b.same(key))).map(|b| b.0.clone()) else { return false };
         let (by, section) = (if does.ends_with("Next") { 1 } else { -1 }, does.starts_with("section"));
         match self.reader.is_some() {
             // Only a book has parts.
             false if section => return false,
-            _ if event.is_held => {}
+            _ if held => {}
             true if section => self.ask(readest_core::reader::Ask::Section(by)),
             true => self.turn(by),
             false => self.turn_shelf(by > 0, window),
@@ -406,7 +415,7 @@ impl Readest {
     }
 
     /// Leaves what is on top, one after the other. False if nothing is.
-    fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.menu.is_some() {
             self.menu = None;
         } else if self.theme_editor.is_some() {
@@ -421,7 +430,7 @@ impl Readest {
             self.listen_back(view);
         } else if self.dialog.is_some() {
             self.close_dialog(window, cx);
-        } else if self.reader.is_none() && self.leave_player() {
+        } else if self.reader.is_none() && (self.leave_picks() || self.leave_player()) {
         } else {
             return false;
         }

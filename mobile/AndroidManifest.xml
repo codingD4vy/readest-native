@@ -15,6 +15,15 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
     </queries>
     <application android:label="Readest Native" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:hardwareAccelerated="true" android:largeHeap="true" android:supportsRtl="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:extractNativeLibs="true">
         <activity
@@ -102,6 +111,7 @@
         </activity>
         <provider android:name=".Sent" android:authorities="com.readest.native_app.sent" android:exported="false" android:grantUriPermissions="true" />
         <activity android:name="dev.gpui.mobile.GpuiPathPicker" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <receiver android:name=".Lookups$Chosen" android:exported="false" />
         <receiver android:name=".Widgets$Shelf" android:exported="false" android:label="@string/widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

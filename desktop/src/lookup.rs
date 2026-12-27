@@ -349,6 +349,22 @@ impl Readest {
         cx.notify();
     }
 
+    /// Moves what is looked up from its popup to the panel, which stays open then. The word goes back to the toolbar, if it may.
+    fn pin_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Over::Words(l)) = self.reader.as_mut().and_then(|r| r.over.take()) else { return };
+        let word = l.words.last().cloned().unwrap_or_default();
+        self.set(|s| s.is_notebook_pinned = true);
+        if l.asked_of.0 == Some(XRAY) {
+            self.show_notebook(crate::xray::TAB, cx);
+            return self.dock_xray(word, cx);
+        }
+        self.show_notebook("dictionary", cx);
+        // One that a link led to was in no passage.
+        let (first, of) = (l.words.len() == 1, l.asked_of);
+        let passage = if first { of.1 } else { Passage { text: word.clone(), before: String::new(), after: String::new(), ..of.1 } };
+        self.look_up(vec![word], l.lang, l.at, (of.0, passage), l.filed.map(|(lang, at)| (lang, at.filter(|_| first))), window, cx);
+    }
+
     fn over(&self) -> Option<&Over> {
         if let Some(over) = self.vocabulary.as_ref().and_then(|v| v.over.as_ref()) {
             return Some(over);
@@ -629,6 +645,7 @@ impl Readest {
             .child(div().min_w_0().flex_1().flex().items_center().justify_center().gap_1()
                 .child(small("MdVolumeUp", ui::exact(18.), "Speak").flex().when(l.speaks.is_none(), |el| el.opacity(0.6)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| this.say_word(cx))))
                 .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(l.words.last().cloned().unwrap_or_default().replace('\n', " "))))
+            .children((is.is_some() && !self.slim && self.reader.is_some() && self.vocabulary.is_none()).then(|| slot().child(small("MdOutlinePushPin", ui::exact(16.), "Pin to Notebook").opacity(0.6).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, window, cx| this.pin_word(window, cx))))))
             .child(slot().when(manages, |el| el.child(small("MdSettings", ui::exact(16.), "Manage Dictionaries").opacity(0.6).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, _, cx| {
                 if let Some(r) = &mut this.reader {
                     r.close_popups();

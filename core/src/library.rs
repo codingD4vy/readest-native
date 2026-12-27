@@ -802,6 +802,7 @@ settings! {
     volume_keys_to_flip: bool = false,
     autohide_cursor: bool = true,
     reverse_wheel_paging: bool = false,
+    gamepad_enabled: bool = true,
     // Read Aloud
     tts_rate: f32 = 1.3,
     /// By the book's own narrator, where it has one.

@@ -248,7 +248,7 @@ pub fn frame(g: &Geometry) -> String {
     let (left, top, foot) = (g.text_left, g.text_top, g.foot);
     if g.scrolled {
         let around = if g.note { "1em" } else { "0" };
-        return BROWSER.to_owned() + &format!(
+        return BROWSER.to_owned() + crate::maths::SHEET + &format!(
             "html {{ margin: 0 !important; border: 0 !important; box-sizing: content-box !important;
                 width: {width}px !important; min-width: 0 !important; max-width: none !important;
                 height: auto !important; min-height: 0 !important; max-height: none !important;
@@ -257,7 +257,7 @@ pub fn frame(g: &Geometry) -> String {
                 max-height: none !important; margin: 0 !important; padding: {around} !important; position: static !important; }}"
         );
     }
-    BROWSER.to_owned() + &format!(
+    BROWSER.to_owned() + crate::maths::SHEET + &format!(
         "html {{ margin: 0 !important; border: 0 !important; box-sizing: content-box !important;
             width: {width}px !important; min-width: 0 !important; max-width: none !important;
             height: {height}px !important; min-height: 0 !important; max-height: none !important;

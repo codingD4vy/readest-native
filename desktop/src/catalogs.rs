@@ -53,11 +53,29 @@ pub struct Browser {
     getting: Option<f32>,
     /// The books that came from an address: a title may be another in the file.
     got: HashMap<String, String>,
+    /// Books of a feed that are picked, and how those are got.
+    picks: Option<Picks>,
     /// The first feed: it says how the catalog is searched, where others don't.
     first: Option<Arc<Result<Page, String>>>,
 }
 
 /// A catalog's fields, as they are typed.
+/// Books of one feed: by their group and their place in it.
+struct Picks {
+    at: usize,
+    books: Vec<(usize, usize)>,
+    batch: Option<Batch>,
+}
+
+/// Several books to get, one after the other.
+struct Batch {
+    rows: Vec<(String, Vec<Link>, usize, Option<u64>)>,
+    done: usize,
+    busy: bool,
+    /// Those that didn't come, once all were tried.
+    failed: Option<Vec<String>>,
+}
+
 pub struct Form {
     id: Option<String>,
     /// Name, address, user, password, headers, and what it is.
@@ -478,7 +496,7 @@ impl Readest {
         });
         let address = catalog.url.clone();
         opds::saw(&lock(&self.library).dir().to_owned(), &catalog.id);
-        self.browser = Some(Browser { catalog, stops: Vec::new(), at: 0, search, waits: None, _typed, covers: HashMap::new(), _covers: None, getting: None, got: HashMap::new(), first: None });
+        self.browser = Some(Browser { catalog, stops: Vec::new(), at: 0, search, waits: None, _typed, covers: HashMap::new(), _covers: None, getting: None, picks: None, got: HashMap::new(), first: None });
         self.visit(address, cx);
         self.focus.focus(window, cx);
     }
@@ -500,6 +518,7 @@ impl Readest {
     /// A new page, once it is there.
     fn arrive(&mut self, address: String, page: futures::channel::oneshot::Receiver<Result<Page, String>>, cx: &mut Context<Self>) {
         let Some(b) = &mut self.browser else { return };
+        b.picks = None;
         b.stops.truncate(b.at + 1);
         // One search after another is one page to go back from.
         if address.starts_with("search:") && b.stops.last().is_some_and(|s| s.address.starts_with("search:")) {
@@ -594,6 +613,130 @@ impl Readest {
         }).detach();
     }
 
+    /// Picks a book of the feed that is shown, or no longer. `only_in`: held down it is picked, and stays so.
+    fn pick_book(&mut self, book: (usize, usize), only_in: bool, cx: &mut Context<Self>) {
+        let Some(b) = &mut self.browser else { return };
+        let at = b.at;
+        let picks = b.picks.get_or_insert(Picks { at, books: Vec::new(), batch: None });
+        match picks.books.iter().position(|p| *p == book) {
+            Some(i) if !only_in => drop(picks.books.remove(i)),
+            None => picks.books.push(book),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Asks for which file of each.
+    fn ask_batch(&mut self, cx: &mut Context<Self>) {
+        let own = &self.settings.bookorbit;
+        let Some(b) = &mut self.browser else { return };
+        let Some(Ok(Page::Feed(feed))) = b.stop().page.clone().as_deref().cloned() else { return };
+        let Some(picks) = &mut b.picks else { return };
+        let rows = picks.books.iter().filter_map(|&(g, i)| {
+            let p = feed.groups.get(g)?.publications.get(i)?;
+            let (all, best) = p.files();
+            Some((if p.title.is_empty() { "Untitled".to_owned() } else { p.title.clone() }, all.into_iter().cloned().collect(), best, books::number(own, &sounds(p))))
+        }).collect();
+        picks.batch = Some(Batch { rows, done: 0, busy: false, failed: None });
+        cx.notify();
+    }
+
+    fn batch(&mut self) -> Option<&mut Batch> {
+        self.browser.as_mut()?.picks.as_mut()?.batch.as_mut()
+    }
+
+    /// Leaves the question, or what was picked. Not while books are on their way.
+    pub fn leave_picks(&mut self) -> bool {
+        let Some(b) = &mut self.browser else { return false };
+        match b.picks.as_mut().map(|p| &mut p.batch) {
+            None => return false,
+            Some(Some(batch)) if batch.busy => {}
+            Some(batch @ Some(_)) if batch.as_ref().is_some_and(|b| b.failed.is_none()) => *batch = None,
+            Some(_) => b.picks = None,
+        }
+        true
+    }
+
+    fn get_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(catalog) = self.browser.as_ref().map(|b| b.catalog.clone()) else { return };
+        let Some(batch) = self.batch().filter(|b| !b.busy && b.failed.is_none()) else { return };
+        batch.busy = true;
+        let all: Vec<_> = batch.rows.iter().map(|r| (r.0.clone(), r.1[r.2].clone(), r.3)).collect();
+        cx.spawn_in(window, async move |this, cx| {
+            let (mut failed, mut folders) = (Vec::new(), Vec::new());
+            for (title, link, own) in all {
+                let to = std::env::temp_dir().join(format!("readest-{}", readest_core::library::id()));
+                folders.push(to.clone());
+                let (catalog, from, name) = (catalog.clone(), link.href.clone(), title.clone());
+                let got = apart(move || fetched(&catalog, &link, &name, &to, |_| ())).await;
+                let going = this.update_in(cx, |this, window, cx| {
+                    match got {
+                        Ok(Ok((path, hash))) => {
+                            if let Some(b) = &mut this.browser {
+                                b.got.insert(from, hash.clone());
+                            }
+                            this.add(vec![path], false, window, cx);
+                            if let Some(id) = own {
+                                this.pair_orbit(hash, id, cx);
+                            }
+                        }
+                        _ => failed.push(title),
+                    }
+                    if let Some(batch) = this.batch() {
+                        batch.done += 1;
+                    }
+                    cx.notify();
+                });
+                if going.is_err() {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(batch) = this.batch() {
+                    (batch.busy, batch.failed) = (false, Some(failed));
+                }
+                cx.notify();
+            });
+            cx.background_executor().timer(Duration::from_secs(60)).await;
+            folders.into_iter().for_each(|f| drop(std::fs::remove_dir_all(f)));
+        }).detach();
+        cx.notify();
+    }
+
+    fn render_batch(&self, batch: &Batch, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let still = batch.busy || batch.failed.is_some();
+        let rows = batch.rows.iter().enumerate().map(|(i, (title, links, chosen, _))| {
+            let files = links.iter().enumerate().map(|(n, l)| {
+                let on = n == *chosen;
+                let back = if on { t.primary } else { t.base200 };
+                ui::plate(l.format().to_uppercase(), back, if on { t.on_primary() } else { t.text }, &t).id(("file", i * 100 + n)).h_6().px_2().text_xs().when(still, |el| el.opacity(0.6)).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(row) = this.batch().filter(|b| !b.busy && b.failed.is_none()).and_then(|b| b.rows.get_mut(i)) {
+                        row.2 = n;
+                    }
+                    cx.notify();
+                }))
+            });
+            let files = if links.len() > 1 { div().flex_none().flex().gap_1().children(files) } else { div().flex_none().children(links.first().map(|l| l.format().to_uppercase())) };
+            div().w_full().py_2().flex().items_center().justify_between().gap_3().when(i > 0, |el| el.border_t_1().border_color(t.faint(0.1))).child(div().flex_1().min_w_0().child(ui::said(title.clone()))).child(files)
+        });
+        let part = batch.done as f32 / batch.rows.len().max(1) as f32;
+        let progress = still.then(|| {
+            div().py_3().flex().items_center().gap_3()
+                .child(div().flex_1().h_2().rounded_full().overflow_hidden().bg(t.faint(0.15)).child(div().h_full().rounded_full().bg(t.primary).w(gpui::relative(part))))
+                .child(div().flex_none().child(ui::said(format!("{} / {}", batch.done, batch.rows.len()))))
+        });
+        let failed = batch.failed.as_ref().filter(|f| !f.is_empty()).map(|f| div().py_2().text_color(t.error()).child(div().child("Failed to download:")).child(ui::said(f.join(", "))));
+        let list = ui::scrolls(div().max_h(px(320.)), div().id("batch").flex().flex_col().children(rows));
+        let does = cx.listener(|this, _, window, cx| if this.batch().is_some_and(|b| b.failed.is_some()) { this.leave_picks(); cx.notify() } else { this.get_batch(window, cx) });
+        let buttons = div().flex().justify_end().gap_2()
+            .when(batch.failed.is_none(), |el| el.child(ui::cancel(&t).when(batch.busy, |el| el.opacity(0.5)).on_click(cx.listener(|this, _, _, cx| { this.leave_picks(); cx.notify() }))))
+            .child(ui::answer(if batch.failed.is_some() { "Done" } else { "Download" }, [t.primary, t.on_primary()], &t).when(batch.busy, |el| el.opacity(0.5)).on_click(does));
+        let sheet = div().w_full().max_w(px(512.)).p_4().rounded_xl().bg(t.base100).lined(&t).raised(&t, Styled::shadow_xl).flex().flex_col().gap_3().text_sm()
+            .child(div().text_center().font_weight(FontWeight::BOLD).child("Download Selected Books")).child(list).children(progress).children(failed).child(buttons);
+        div().absolute().inset_0().occlude().p_4().flex().items_center().justify_center().bg(gpui::black().opacity(0.4)).child(ui::springs(crate::motion::DIALOG, sheet)).into_any_element()
+    }
+
     fn get_book(&mut self, link: Link, title: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = self.browser.as_mut().filter(|b| b.getting.is_none()) else { return };
         // A shop's page, or one to borrow at, is for the browser.
@@ -609,11 +752,7 @@ impl Readest {
         // BookOrbit's own recording of it comes with it.
         let own = b.book().and_then(|p| books::number(&self.settings.bookorbit, &sounds(p)));
         let done = apart(move || {
-            let path = opds::download(&catalog, &link, &title, &folder, |part| drop(tell.unbounded_send(part)));
-            flow::told("opds", true, flow::What::Books, Some(&title), &path);
-            let path = path?;
-            let hash = readest_core::library::hash(&path).map_err(|e| e.to_string())?;
-            Ok::<_, String>((path, hash))
+            fetched(&catalog, &link, &title, &folder, |part| drop(tell.unbounded_send(part)))
         });
         cx.spawn_in(window, async move |this, cx| {
             while let Some(part) = told.next().await {
@@ -681,8 +820,9 @@ impl Readest {
             _ if let Some(book) = book => self.render_publication(b, book, cx),
             _ => self.render_feed(b, b.feed().expect("a feed"), room, cx),
         };
-        div().size_full().flex().flex_col().bg(t.base100).text_color(t.text)
+        div().relative().size_full().flex().flex_col().bg(t.base100).text_color(t.text)
             .child(self.render_browser_bar(b, book.is_none(), window, cx))
+            .children(b.picks.as_ref().and_then(|p| p.batch.as_ref()).map(|batch| gpui::deferred(self.render_batch(batch, cx))))
             .child(ui::scrolls(div().flex_1().min_h_0(), div().id(("catalog-page", b.at * 2 + usize::from(book.is_some()))).track_scroll(&stop.scroll).child(body)))
             .into_any_element()
     }
@@ -756,6 +896,22 @@ impl Readest {
 
     fn render_feed(&self, b: &Browser, feed: &Feed, room: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        let picks = b.picks.as_ref().filter(|p| p.at == b.at);
+        let selects = feed.groups.iter().flat_map(|g| &g.publications).any(|p| !p.files().0.is_empty()).then(|| match picks {
+            None => ui::plate("", gpui::transparent_black(), t.text, &t).id("Select").aria_label("Select").h_8().px_3().gap(px(6.)).text_sm().child(icon("PiSelectionAll", 16., t.text)).child("Select").on_click(cx.listener(|this, _, _, cx| {
+                if let Some(b) = &mut this.browser {
+                    b.picks = Some(Picks { at: b.at, books: Vec::new(), batch: None });
+                }
+                cx.notify();
+            })).into_any_element(),
+            Some(p) => {
+                let any = !p.books.is_empty();
+                div().flex().flex_none().items_center().gap_2()
+                    .child(div().mr_2().flex().items_center().gap_1().text_sm().text_color(t.faint(0.7)).child(icon("MdCheckCircle", 16., t.faint(0.7))).child(p.books.len().to_string()))
+                    .child(ui::plate("Cancel", gpui::transparent_black(), t.text, &t).h_8().px_3().text_sm().on_click(cx.listener(|this, _, _, cx| { this.leave_picks(); cx.notify() })))
+                    .child(ui::plate("Download", t.primary, t.on_primary(), &t).h_8().px_3().text_sm().when(!any, |el| el.opacity(0.4)).on_click(cx.listener(move |this, _, _, cx| if any { this.ask_batch(cx) }))).into_any_element()
+            }
+        });
         let sides = !feed.facets.is_empty() && room >= 1024.;
         let wide = room - if sides { 280. } else { 0. } - 32.;
         let list = self.settings.opds_view_mode == "list";
@@ -792,7 +948,19 @@ impl Readest {
             }).collect();
             let books: Vec<AnyElement> = group.publications.iter().enumerate().map(|(i, p)| {
                 let cover = self.cover_of(b, p.covers.last(), &p.title);
-                let el = div().id(SharedString::from(format!("book-{g}-{i}"))).role(Role::Button).aria_label(p.series.as_ref().map_or(title(&p.title), |(name, n)| format!("{}, {name}{}", title(&p.title), n.as_ref().map(|n| format!(" #{n}")).unwrap_or_default()))).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                let (gets, on) = (!p.files().0.is_empty(), picks.map(|k| k.books.contains(&(g, i))));
+                // As on the shelf: what is picked is darker, and what can be has a mark.
+                let cover = cover.relative().when_some(on.filter(|_| gets), |el, on| {
+                    let (name, color) = if on { ("MdCheckCircle", t.blue()) } else { ("MdCheckCircleOutline", crate::theme::hsla(0xd1d5db)) };
+                    el.when(on, |el| el.child(div().absolute().inset_0().bg(gpui::black().opacity(0.3)))).child(div().absolute().bottom_1().right_1().child(icon(name, if list { 16. } else { 24. }, color)))
+                });
+                let entity = cx.entity().downgrade();
+                let holds = gets.then(|| div().absolute().inset_0().child(ui::held(move |_, _, cx| entity.update(cx, |this, cx| this.pick_book((g, i), true, cx)).is_ok())));
+                let el = div().id(SharedString::from(format!("book-{g}-{i}"))).role(Role::Button).aria_label(p.series.as_ref().map_or(title(&p.title), |(name, n)| format!("{}, {name}{}", title(&p.title), n.as_ref().map(|n| format!(" #{n}")).unwrap_or_default()))).relative().cursor_pointer().children(holds).when(on.is_some() && !gets, |el| el.opacity(0.4)).on_click(cx.listener(move |this, _, _, cx| {
+                    if this.browser.as_ref().is_some_and(|b| b.picks.is_some()) {
+                        if gets { this.pick_book((g, i), false, cx) }
+                        return;
+                    }
                     if let Some(b) = &mut this.browser {
                         let at = b.at;
                         b.stops[at].book = Some((g, i));
@@ -847,7 +1015,7 @@ impl Readest {
                         }))
                 }))
         });
-        div().child(div().px_4().pt_6().pb_4().when(!feed.title.is_empty(), |el| el.child(div().text_xl().font_weight(FontWeight::BOLD).child(crate::ui::said(feed.title.clone())))).when(!feed.subtitle.is_empty(), |el| el.child(div().mt_1().text_sm().text_color(t.faint(0.7)).child(crate::ui::said(feed.subtitle.clone())))))
+        div().child(div().px_4().pt_6().pb_4().flex().flex_wrap().items_start().justify_between().gap_2().child(div().min_w_0().when(!feed.title.is_empty(), |el| el.child(div().text_xl().font_weight(FontWeight::BOLD).child(crate::ui::said(feed.title.clone())))).when(!feed.subtitle.is_empty(), |el| el.child(div().mt_1().text_sm().text_color(t.faint(0.7)).child(crate::ui::said(feed.subtitle.clone()))))).children(selects))
             .child(div().flex().gap_6().children(filters).child(div().flex_1().min_w_0().children(groups).children(turns)))
             .into_any_element()
     }
@@ -960,6 +1128,15 @@ impl Readest {
     pub fn catalogs_page(&self, cx: &mut Context<Self>) -> Div {
         div().child(self.trail("Integrations", "OPDS Catalogs", cx)).child(self.about("Browse and download books from online catalogs.")).child(self.catalogs(cx))
     }
+}
+
+/// A file of a catalog, and what the library will know it by.
+fn fetched(catalog: &Catalog, link: &Link, title: &str, folder: &std::path::Path, told: impl FnMut(f32)) -> Result<(std::path::PathBuf, String), String> {
+    let path = opds::download(catalog, link, title, folder, told);
+    flow::told("opds", true, flow::What::Books, Some(title), &path);
+    let path = path?;
+    let hash = readest_core::library::hash(&path).map_err(|e| e.to_string())?;
+    Ok((path, hash))
 }
 
 /// Where the recordings of an entry are.

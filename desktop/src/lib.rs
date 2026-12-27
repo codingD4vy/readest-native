@@ -48,6 +48,7 @@ mod notes;
 mod novel;
 #[cfg(not(target_os = "android"))]
 mod own;
+mod pad;
 mod page;
 mod pairing;
 mod palette;
@@ -438,6 +439,8 @@ impl Readest {
         .detach();
         if own {
             Self::hear_phone(window, cx);
+            #[cfg(not(target_os = "android"))]
+            Self::hear_pad(window, cx);
             Self::watch_catalogs(cx);
             readest_core::speech::served::keep_in(lock(&this.library).dir().join("Cache").join("voices.json"));
             this.know_served(false, cx);

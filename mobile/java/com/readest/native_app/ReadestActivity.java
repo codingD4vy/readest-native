@@ -26,7 +26,9 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.view.Display;
 import android.view.HapticFeedbackConstants;
+import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.View;
@@ -155,7 +157,38 @@ public class ReadestActivity extends GpuiInputActivity {
             tell("volume", key == KeyEvent.KEYCODE_VOLUME_UP ? "up" : "down");
             return true;
         }
+        String button = event.isFromSource(InputDevice.SOURCE_GAMEPAD) ? button(key) : null;
+        if (button != null) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) tell("pad", button);
+            return true;
+        }
         return super.dispatchKeyEvent(event);
+    }
+
+    /** A controller's buttons, numbered as browsers do. */
+    private static String button(int key) {
+        int[] all = {KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2,
+            KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_THUMBL, KeyEvent.KEYCODE_BUTTON_THUMBR, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT};
+        for (int i = 0; i < all.length; i++) if (all[i] == key) return "Button" + i;
+        return null;
+    }
+
+    /** Which way the sticks, the cross and the triggers are held: a push is told once. */
+    private final int[] held = new int[8];
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.getAction() != MotionEvent.ACTION_MOVE) return super.dispatchGenericMotionEvent(event);
+        int[] axes = {MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER};
+        String[][] names = {{"Axis0-", "Axis0+"}, {"Axis1-", "Axis1+"}, {"Axis2-", "Axis2+"}, {"Axis3-", "Axis3+"}, {"Button14", "Button15"}, {"Button12", "Button13"}, {null, "Button6"}, {null, "Button7"}};
+        for (int i = 0; i < axes.length; i++) {
+            float at = event.getAxisValue(axes[i]);
+            int way = at > 0.5f ? 1 : at < -0.5f ? -1 : 0;
+            if (way == held[i]) continue;
+            held[i] = way;
+            String name = way == 0 ? null : names[i][way > 0 ? 1 : 0];
+            if (name != null) tell("pad", name);
+        }
+        return true;
     }
 
     /** What lies over the window: the cutout, the status bar's height, the buttons of the navigation bar, the keyboard, how round its corners are. */
@@ -519,11 +552,9 @@ public class ReadestActivity extends GpuiInputActivity {
                 case "widgets": Widgets.tell(it, value); break;
                 case "anki": return Anki.tell(it, value);
                 // To whichever app takes words: a dictionary, or one that translates.
-                case "define": {
-                    Intent define = new Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain").putExtra(Intent.EXTRA_PROCESS_TEXT, value).putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true);
-                    it.startActivity(define);
-                    break;
-                }
+                case "define": Lookups.send(it, value); break;
+                case "lookups": return Lookups.all(it);
+                case "lookup-app": Lookups.choose(it, value); break;
                 // Whether an e-ink screen can be drawn anew, and to do so.
                 case "eink": {
                     if (value.isEmpty()) return Ink.can(it) ? "1" : "";

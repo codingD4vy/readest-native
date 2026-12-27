@@ -205,6 +205,13 @@ impl Link {
 }
 
 impl Publication {
+    /// The files that can be had without a word and opened here, and which of them Readest would rather have.
+    pub fn files(&self) -> (Vec<&Link>, usize) {
+        let all: Vec<&Link> = self.links.iter().filter(|l| (l.is(&format!("{ACQUISITION}/open-access")) || l.is(ACQUISITION)) && !l.href.is_empty() && !l.format().is_empty()).collect();
+        let best = (0..all.len()).min_by_key(|&i| all[i].rank()).unwrap_or(0);
+        (all, best)
+    }
+
     /// The ways to get it, by kind, each with its best format first.
     pub fn ways(&self) -> Vec<Vec<Link>> {
         let mut out: Vec<Vec<Link>> = Vec::new();

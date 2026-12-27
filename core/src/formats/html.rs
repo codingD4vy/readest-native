@@ -27,6 +27,12 @@ const TAGS: [&str; 41] = [
     "h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "hr", "blockquote", "pre", "code", "strong", "em", "b", "i", "u", "s", "del", "ins", "sup", "sub", "span", "ul", "ol", "li", "dl", "dt", "dd", "table", "thead",
     "tbody", "tr", "th", "td", "a", "img", "figure", "figcaption", "section", "",
 ];
+/// And of its formulas, where they may stay.
+const MATHS: [&str; 34] = [
+    "math", "menclose", "merror", "mfenced", "mfrac", "mi", "mlabeledtr", "mmultiscripts", "mn", "mo", "mover", "mpadded", "mphantom", "mprescripts", "mroot", "mrow", "ms", "mspace", "msqrt", "mstyle", "msub", "msubsup", "msup",
+    "mtable", "mtd", "mtext", "mtr", "munder", "munderover", "semantics", "none", "maction", "annotation", "annotation-xml",
+];
+const MATH_ATTRIBUTES: [&str; 12] = ["display", "displaystyle", "mathvariant", "accent", "stretchy", "linethickness", "columnalign", "open", "close", "width", "xmlns", "fence"];
 const ATTRIBUTES: [&str; 8] = ["href", "src", "alt", "title", "colspan", "rowspan", "id", "class"];
 /// These go with all that is in them; the rest leave it.
 const GONE: [&str; 17] = ["script", "style", "iframe", "object", "embed", "form", "input", "head", "title", "template", "noscript", "svg", "math", "audio", "video", "textarea", "select"];
@@ -40,26 +46,36 @@ pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Clean {
+    No,
+    Yes,
+    /// But for formulas.
+    ButMaths,
+}
+
 /// An element and what is in it as XHTML; only what may stay, if asked. Ids that are given stand for their own.
-fn write(dom: Dom, n: NodeId, clean: bool, ids: &HashMap<NodeId, String>, out: &mut String) {
+fn write(dom: Dom, n: NodeId, clean: Clean, ids: &HashMap<NodeId, String>, out: &mut String) {
     // Readability takes a heading beside a few words, as wikis have it, for nothing.
-    let n = if clean { n } else { wrapped_heading(dom, n).unwrap_or(n) };
+    let n = if clean != Clean::No { n } else { wrapped_heading(dom, n).unwrap_or(n) };
     let Some(node) = dom.0.get_node(n) else { return };
     match &node.data {
         NodeData::Text(t) => *out += &escape(&t.content),
         NodeData::Element(e) => {
             let tag = &*e.name.local;
-            if clean && GONE.contains(&tag) || dom.has(n, "class", &["sf-hidden"]) || matches!(tag, "script" | "style") {
+            let math = clean == Clean::ButMaths && MATHS.contains(&tag);
+            let cleans = clean != Clean::No;
+            if cleans && !math && GONE.contains(&tag) || dom.has(n, "class", &["sf-hidden"]) || matches!(tag, "script" | "style") {
                 return;
             }
-            let kept = !clean || TAGS.contains(&tag);
+            let kept = !cleans || math || TAGS.contains(&tag);
             if kept {
                 *out += "<";
                 *out += tag;
                 if let Some(id) = ids.get(&n) {
                     *out += &format!(" id=\"{}\"", escape(id));
                 }
-                for a in e.attrs().iter().filter(|a| if clean { ATTRIBUTES.contains(&&*a.name.local) } else { a.name.local.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) }) {
+                for a in e.attrs().iter().filter(|a| if cleans { ATTRIBUTES.contains(&&*a.name.local) || math && MATH_ATTRIBUTES.contains(&&*a.name.local) } else { a.name.local.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) }) {
                     if &*a.name.local == "id" && ids.contains_key(&n) || a.value.trim_start().to_ascii_lowercase().starts_with("javascript:") {
                         continue;
                     }
@@ -92,11 +108,20 @@ pub fn body(dom: Dom) -> Option<NodeId> {
 }
 
 pub fn sanitized(html: &str) -> String {
+    cleaned(html, Clean::Yes)
+}
+
+/// The same, with its formulas.
+pub fn sanitized_with_maths(html: &str) -> String {
+    cleaned(html, Clean::ButMaths)
+}
+
+fn cleaned(html: &str, clean: Clean) -> String {
     let doc = parse(html);
     let dom = Dom(&doc);
     let mut out = String::new();
     for &n in body(dom).into_iter().flat_map(|b| dom.nodes(b)) {
-        write(dom, n, true, &HashMap::new(), &mut out);
+        write(dom, n, clean, &HashMap::new(), &mut out);
     }
     out
 }
@@ -178,7 +203,7 @@ pub fn book(safe: &str, mut metadata: Metadata, rtl: bool, folder: &str, files: 
             for c in [n].into_iter().chain(dom.inside(n)) {
                 section_of.insert(c, i);
             }
-            write(dom, n, false, &ids, &mut out);
+            write(dom, n, Clean::No, &ids, &mut out);
         }
         notes.number(out, i, &mut unique)
     }).collect();
@@ -231,7 +256,7 @@ pub fn file_as_id(name: &str) -> Vec<Identifier> {
 /// What is in an element, as it is written.
 pub fn inner(dom: Dom, n: NodeId) -> String {
     let mut out = String::new();
-    dom.nodes(n).iter().for_each(|&c| write(dom, c, false, &HashMap::new(), &mut out));
+    dom.nodes(n).iter().for_each(|&c| write(dom, c, Clean::No, &HashMap::new(), &mut out));
     out
 }
 
@@ -239,7 +264,7 @@ pub fn inner(dom: Dom, n: NodeId) -> String {
 fn written(dom: Dom, title: &str) -> String {
     let mut whole = format!("<html><head><title>{}</title></head><body>", escape(title));
     for &n in body(dom).into_iter().flat_map(|b| dom.nodes(b)) {
-        write(dom, n, false, &HashMap::new(), &mut whole);
+        write(dom, n, Clean::No, &HashMap::new(), &mut whole);
     }
     whole + "</body></html>"
 }

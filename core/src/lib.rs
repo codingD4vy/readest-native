@@ -32,6 +32,7 @@ pub mod lens;
 pub mod library;
 pub mod links;
 pub mod marked;
+mod maths;
 pub mod nearby;
 pub mod novel;
 pub mod obsidian;

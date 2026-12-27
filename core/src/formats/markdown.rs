@@ -37,7 +37,7 @@ pub fn open(source: &str, name: &str, zip: Option<(Zip, String)>) -> Made {
         let zip = Mutex::new(zip);
         Box::new(move |path: &str| read_in(&mut zip.lock().unwrap(), path)) as html::Files
     });
-    html::book(&html::sanitized(&html), metadata, false, &folder, files, cover, &Noted(notes))
+    html::book(&html::sanitized_with_maths(&html), metadata, false, &folder, files, cover, &Noted(notes))
 }
 
 /// The block of a few facts that a file may begin with: `key: value`, and lists.
@@ -142,9 +142,8 @@ fn inline_notes(text: &str) -> String {
 }
 
 /// The text without its notes, and those by what they are called.
-/// ponytail: formulas stay as they are written; Readest shows them as MathML, which isn't drawn here.
 fn render(text: &str) -> (String, HashMap<String, String>) {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES | Options::ENABLE_MATH;
     let (mut main, mut notes, mut note) = (Vec::new(), HashMap::new(), None::<(String, Vec<Event>)>);
     let mut linked = 0;
     for event in pulldown_cmark::TextMergeStream::new(Parser::new_ext(text, options)) {
@@ -155,6 +154,8 @@ fn render(text: &str) -> (String, HashMap<String, String>) {
         }
         let event = match event {
             Event::Text(text) if linked == 0 && (text.contains("://") || text.contains("www.")) => Event::InlineHtml(with_links(&text).into()),
+            Event::InlineMath(tex) => Event::InlineHtml(crate::maths::from_tex(tex.trim(), false).into()),
+            Event::DisplayMath(tex) => Event::InlineHtml(crate::maths::from_tex(tex.trim(), true).into()),
             Event::HardBreak => Event::InlineHtml("<br>".into()),
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 note = Some((label.to_string(), Vec::new()));
@@ -225,7 +226,7 @@ impl html::Notes for Noted {
         let mut texts = Vec::new();
         // A note may name another.
         while let Some(label) = placed.get(texts.len()).map(|p| p.0.clone()) {
-            let clean = html::sanitized(&self.0[&label]);
+            let clean = html::sanitized_with_maths(&self.0[&label]);
             texts.push(number(&clean, &mut placed));
         }
         if placed.is_empty() {

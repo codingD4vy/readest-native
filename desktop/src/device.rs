@@ -291,6 +291,27 @@ pub fn ask(_: &str, _: &str) -> String {
     String::new()
 }
 
+/// An app that takes words: its component, its name, and whether words go there.
+pub type LookupApp = (String, String, bool);
+static LOOKUPS: Mutex<Vec<LookupApp>> = Mutex::new(Vec::new());
+
+/// Asked for beforehand, as it takes the system a while.
+fn know_lookup_apps() {
+    let said = ask("lookups", "");
+    let all = said.lines().filter(|_| !said.starts_with('!')).filter_map(|l| { let mut parts = l.split('\t'); Some((parts.next()?.to_owned(), parts.next()?.to_owned(), parts.next()? == "1")) }).collect();
+    *LOOKUPS.lock().unwrap() = all;
+}
+
+pub fn lookup_apps() -> Vec<LookupApp> {
+    LOOKUPS.lock().unwrap().clone()
+}
+
+/// Words go to that one from now on; to none in particular if it is empty.
+pub fn choose_lookup_app(id: &str) {
+    ask("lookup-app", id);
+    LOOKUPS.lock().unwrap().iter_mut().for_each(|a| a.2 = a.0 == id);
+}
+
 /// Asks for it unless that is what was asked for last.
 pub fn want(what: &'static str, value: impl Into<String>) {
     let value = value.into();
@@ -537,6 +558,7 @@ impl Readest {
                                 None => this.turn(by),
                             }
                         }
+                        "pad" => this.pad_pressed(&value, window, cx),
                         #[cfg(target_os = "android")]
                         "media" => crate::media_phone::MediaControlEvent::read(&value).into_iter().for_each(|key| match this.parallel.others.iter().find(|o| o.read(cx).listens().is_some()).cloned() {
                             Some(o) => o.update(cx, |o, cx| o.media_pressed(key, cx)),
@@ -544,6 +566,8 @@ impl Readest {
                         }),
                         // The system may have changed what this app wanted while another was in front.
                         "back" => {
+                            // Apps may have come or gone, and one be chosen.
+                            std::thread::spawn(know_lookup_apps);
                             WANTED.lock().unwrap().clear();
                             want("fast", if MOVES.get().2 { "1" } else { "0" });
                             this.run_nearby(cx);
