@@ -14,9 +14,9 @@ use std::{fs::File, io::{BufReader, Read, Seek, SeekFrom}, path::Path, sync::Laz
 use zip::ZipArchive;
 
 /// The names of files that can be opened, as they end.
-pub const ENDINGS: [&str; 18] = ["epub", "pdf", "mobi", "azw", "azw3", "fb2", "fbz", "zip", "cbz", "txt", "md", "markdown", "textpack", "html", "htm", "mhtml", "mht", "prc"];
+pub const ENDINGS: [&str; 19] = ["epub", "pdf", "mobi", "azw", "azw3", "fb2", "fbz", "zip", "cbz", "txt", "md", "markdown", "textpack", "html", "htm", "mhtml", "mht", "prc", "m4b"];
 /// What formats are called in the library.
-pub const NAMES: [&str; 11] = ["EPUB", "PDF", "MOBI", "AZW", "AZW3", "CBZ", "FB2", "FBZ", "MD", "TEXTBUNDLE", "HTML"];
+pub const NAMES: [&str; 12] = ["EPUB", "PDF", "MOBI", "AZW", "AZW3", "CBZ", "FB2", "FBZ", "MD", "TEXTBUNDLE", "HTML", "M4B"];
 /// Those whose books are pictures of pages.
 pub const FIXED: [&str; 2] = ["PDF", "CBZ"];
 /// The largest file of text that is read whole.
@@ -60,6 +60,9 @@ pub fn format(path: &Path) -> Result<&'static str> {
     }
     if ends(&[".txt"]) {
         return Ok("TXT");
+    }
+    if ends(&[".m4b"]) {
+        return Ok("M4B");
     }
     if start.starts_with(b"PK\x03") || ends_as_zip(&mut file) {
         let Ok(mut zip) = open_zip(path) else { return Ok("EPUB") };

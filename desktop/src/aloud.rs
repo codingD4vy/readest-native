@@ -45,7 +45,7 @@ pub enum View {
 
 /// What is dragged in the player, and how far along it is.
 #[derive(Clone, Copy, PartialEq)]
-enum Held {
+pub enum Held {
     Speed(f32),
     Place(f32),
 }
@@ -159,16 +159,16 @@ impl Listening {
     }
 }
 
-fn clock(seconds: f32, hours: bool) -> String {
+pub fn clock(seconds: f32, hours: bool) -> String {
     let s = seconds.max(0.) as u64;
     if hours || s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-fn rate(rate: f32) -> String {
+pub fn rate(rate: f32) -> String {
     format!("{}×", (rate * 100.).round() / 100.)
 }
 
-const TIMES: [(Timer, &str); 15] = [
+pub const TIMES: [(Timer, &str); 15] = [
     (Timer::Off, "No Timeout"), (Timer::ChapterEnd, "End of Chapter"), (Timer::Minutes(1), "1 minute"), (Timer::Minutes(3), "3 minutes"),
     (Timer::Minutes(5), "5 minutes"), (Timer::Minutes(10), "10 minutes"), (Timer::Minutes(20), "20 minutes"), (Timer::Minutes(30), "30 minutes"),
     (Timer::Minutes(45), "45 minutes"), (Timer::Minutes(60), "1 hour"), (Timer::Minutes(120), "2 hours"), (Timer::Minutes(180), "3 hours"),
@@ -176,11 +176,11 @@ const TIMES: [(Timer, &str); 15] = [
 ];
 
 /// A button that is only its picture, as the card and the player have them.
-fn glyph(name: &'static str, icon_size: f32, pad: f32, label: &'static str, t: &Theme) -> Stateful<Div> {
+pub fn glyph(name: &'static str, icon_size: f32, pad: f32, label: &'static str, t: &Theme) -> Stateful<Div> {
     pressable(icon(name, icon_size, t.text), pad, label, t)
 }
 
-fn pressable(picture: impl IntoElement, pad: f32, label: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+pub fn pressable(picture: impl IntoElement, pad: f32, label: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
     let label = label.into();
     let over = t.text.opacity(0.08);
     div().id(label.clone()).role(Role::Button).aria_label(label.clone()).tooltip(ui::tip(label, t)).flex_none().p(px(pad)).rounded_full().cursor_pointer()
@@ -188,12 +188,12 @@ fn pressable(picture: impl IntoElement, pad: f32, label: impl Into<SharedString>
 }
 
 /// How the player comes: out of the button that starts it, as what is of glass does, or up from below.
-fn comes() -> ui::How {
+pub fn comes() -> ui::How {
     if crate::mods::mods().liquid_glass && !crate::mods::mods().material { ui::How::Grows } else { ui::How::Rises(1.) }
 }
 
 /// Turns around a button while it waits for the voice.
-fn ring(across: f32, t: &Theme) -> impl IntoElement {
+pub fn ring(across: f32, t: &Theme) -> impl IntoElement {
     let color = t.text;
     let turn = if t.eink { 0. } else { (std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() % 1000) as f32 / 1000. };
     ui::drawn(move |b, window| {
@@ -250,6 +250,7 @@ impl Readest {
     /// `goes_on`: from the sentence that is read now.
     fn begin_aloud(&mut self, selection: bool, goes_on: bool, cx: &mut Context<Self>) {
         // Only one voice is heard.
+        self.end_audiobook(cx);
         self.stop_playing();
         self.tell_others(cx, |o, _| if o.listens().is_some() { o.aloud(Aloud::Stop) });
         self.know_served(false, cx);
@@ -433,27 +434,35 @@ impl Readest {
     /// Over the shelf, the book that is still read aloud: a press opens it.
     pub fn render_playing(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
-        let r = self.playing.as_ref().filter(|_| self.shelf.picked.is_none())?;
-        let heard = r.listening.heard.as_deref()?;
-        let hash = r.book.hash.clone();
+        if self.shelf.picked.is_some() {
+            return None;
+        }
+        let (hash, name, heard, beat) = match &self.audiobook {
+            Some(a) => (a.book.hash.clone(), a.book.title.clone(), &a.heard, &a.beat),
+            None => {
+                let r = self.playing.as_ref()?;
+                (r.book.hash.clone(), r.book.title.clone(), r.listening.heard.as_deref()?, &r.listening.beat)
+            }
+        };
         let cover = match self.shelf.covers.get(&hash) {
             Some(path) => crate::covers::picture(&path, 40., 40.).size_10().flex_none().rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
             None => div().size_10().flex_none().rounded_full().lined(&t).bg(t.base200).flex().items_center().justify_center().child(icon("MdMenuBook", ui::big(20.), t.faint(0.4))).into_any_element(),
         };
         let label = if heard.playing { "Pause" } else { "Play" };
         let wide = f32::from(self.room.width);
-        let pill = div().id("playing").role(Role::Button).aria_label(format!("Open Book: {}", r.book.title)).occlude().h(px(56.)).max_w(px(wide - 32.)).when(self.slim, |el| el.min_w(px(wide * 0.6)))
+        let pill = div().id("playing").role(Role::Button).aria_label(format!("Open Book: {name}")).occlude().h(px(56.)).max_w(px(wide - 32.)).when(self.slim, |el| el.min_w(px(wide * 0.6)))
             .px_2().flex().items_center().gap_2().rounded_full().bg(if t.eink { t.base100 } else { t.base300 }).raised(&t, Styled::shadow_lg).glassy(Kind::Bar, &t).text_color(t.text).cursor_pointer()
             .child(cover)
-            .child(div().flex_1().min_w_0().truncate().text_sm().child(crate::ui::said(r.book.title.clone())))
+            .child(div().flex_1().min_w_0().truncate().text_sm().child(crate::ui::said(name)))
             .children(heard.seconds_left.map(|s| div().flex_none().text_xs().text_color(t.text.opacity(0.7)).child(clock(s as f32, false))))
-            .child(pressable(beat::on_disc(&r.listening.beat, heard.playing, 25., &t), 6.5, label, &t).on_click(cx.listener(|this, _, _, cx| {
+            .child(pressable(beat::on_disc(beat, heard.playing, 25., &t), 6.5, label, &t).on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                this.as_playing(|this| this.aloud(Aloud::Toggle));
+                if this.audiobook.is_some() { this.toggle_audiobook(cx) } else { this.as_playing(|this| this.aloud(Aloud::Toggle)) }
             })))
             .child(glyph("MdClose", 20., 4., "Stop reading aloud", &t).on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.stop_playing();
+                this.end_audiobook(cx);
                 cx.notify();
             })))
             .on_click(cx.listener(move |this, _, window, cx| this.open_book(&hash, window, cx)));
@@ -482,13 +491,13 @@ impl Readest {
     }
 
     /// Something to drag along: where it is held is a part of its width. Let go of, that is set.
-    fn pull(&self, id: &'static str, room: f32, as_held: fn(f32) -> Held, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn pull(&self, id: &'static str, room: f32, as_held: fn(f32) -> Held, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let app = cx.entity();
         div().id(id).role(Role::Slider).absolute().inset_0().cursor_pointer().child(canvas(|_, _, _| (), move |b: Bounds<Pixels>, _, window, _| {
             let to = move |x: Pixels| ((x - b.origin.x - px(room)) / (b.size.width - px(2. * room))).clamp(0., 1.);
             let (down, moved, up) = (app.clone(), app.clone(), app.clone());
             let kind = std::mem::discriminant(&as_held(0.));
-            let holds = move |app: &Entity<Self>, cx: &gpui::App| app.read(cx).reader.as_ref().and_then(|r| r.listening.held).is_some_and(|h| std::mem::discriminant(&h) == kind);
+            let holds = move |app: &Entity<Self>, cx: &gpui::App| app.read(cx).held().is_some_and(|h| std::mem::discriminant(&h) == kind);
             window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
                 if phase.bubble() && e.button == MouseButton::Left && b.contains(&e.position) {
                     down.update(cx, |this, cx| this.hold(Some(as_held(to(e.position.x))), cx));
@@ -508,8 +517,15 @@ impl Readest {
         }).size_full()).child(crate::ui::finger())
     }
 
+    /// What is held in the player that is shown: an audiobook's, or that of the open book.
+    fn held(&self) -> Option<Held> {
+        if self.on_player() { self.audiobook.as_ref()?.held } else { self.reader.as_ref()?.listening.held }
+    }
+
     fn hold(&mut self, held: Option<Held>, cx: &mut Context<Self>) {
-        if let Some(r) = &mut self.reader {
+        if self.on_player() {
+            self.audiobook.iter_mut().for_each(|a| a.held = held);
+        } else if let Some(r) = &mut self.reader {
             r.listening.held = held;
         }
         cx.notify();
@@ -522,6 +538,9 @@ impl Readest {
     }
 
     fn let_go(&mut self, cx: &mut Context<Self>) {
+        if self.on_player() {
+            return self.let_go_of_audiobook(cx);
+        }
         let Some(r) = &mut self.reader else { return };
         match r.listening.held.take() {
             Some(Held::Speed(at)) => {
@@ -645,19 +664,7 @@ impl Readest {
         let sheet = div().relative().w_full().h(px(SHEET)).child(sheet.size_full()).child(ui::scroll_bar("sheet-bar", Scroll::List(l.sheet.clone()), ui::Bar::Unseen))
             .when(!t.eink, |el| el.child(mist(0.).top_0()).child(mist(180.).bottom_0())).children(from_here);
 
-        let hours = heard.all >= 3600.;
-        let at = if let Some(Held::Place(p)) = l.held { p * heard.all } else { l.beat.place() * heard.all };
-        let part = |seconds: f32| relative((seconds / heard.all.max(0.1)).clamp(0., 1.));
-        let time = |s: String| div().min_w(px(40.)).text_center().text_xs().child(s);
-        let scrubber = div().w_full().flex().items_center().gap_2().py_1()
-            .child(time(clock(at, hours)))
-            .child(div().relative().flex_1().h(px(16.)).flex().items_center()
-                .child(div().absolute().left_0().right_0().h(px(4.)).rounded_full().bg(t.text.opacity(0.15)))
-                .child(div().absolute().left_0().h(px(4.)).w(part(heard.ready.max(at))).rounded_full().bg(t.text.opacity(0.4)))
-                .child(div().absolute().left_0().h(px(4.)).w(part(at)).rounded_full().bg(t.text))
-                .child(div().absolute().left_0().right(px(12.)).h(px(12.)).child(div().absolute().left(part(at)).size(px(12.)).rounded_full().bg(t.text)))
-                .child(self.pull("Chapter progress", 6., Held::Place, cx)))
-            .child(time(format!("-{}", clock(heard.all - at, hours))));
+        let scrubber = self.scrubber(heard, &l.beat, l.held, cx);
 
         let mode = |on: bool, el: Stateful<Div>| {
             el.h(px(36.)).min_w(px(36.)).px(px(6.)).flex().items_center().justify_center().rounded_full().cursor_pointer().when(on, |el| el.bg(t.base300))
@@ -727,10 +734,27 @@ impl Readest {
             .children(self.end_button(cx))
     }
 
-    fn speeds(&self, cx: &mut Context<Self>) -> Div {
+    pub fn scrubber(&self, heard: &Heard, beat: &Beat, held: Option<Held>, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let held = self.reader.as_ref().and_then(|r| r.listening.held);
-        let now = if let Some(Held::Speed(at)) = held { speed(at) } else { self.settings.tts_rate };
+        let hours = heard.all >= 3600.;
+        let at = if let Some(Held::Place(p)) = held { p * heard.all } else { beat.place() * heard.all };
+        let part = |seconds: f32| relative((seconds / heard.all.max(0.1)).clamp(0., 1.));
+        let time = |s: String| div().min_w(px(40.)).text_center().text_xs().child(s);
+        div().w_full().flex().items_center().gap_2().py_1()
+            .child(time(clock(at, hours)))
+            .child(div().relative().flex_1().h(px(16.)).flex().items_center()
+                .child(div().absolute().left_0().right_0().h(px(4.)).rounded_full().bg(t.text.opacity(0.15)))
+                .child(div().absolute().left_0().h(px(4.)).w(part(heard.ready.max(at))).rounded_full().bg(t.text.opacity(0.4)))
+                .child(div().absolute().left_0().h(px(4.)).w(part(at)).rounded_full().bg(t.text))
+                .child(div().absolute().left_0().right(px(12.)).h(px(12.)).child(div().absolute().left(part(at)).size(px(12.)).rounded_full().bg(t.text)))
+                .child(self.pull("Chapter progress", 6., Held::Place, cx)))
+            .child(time(format!("-{}", clock(heard.all - at, hours))))
+    }
+
+    pub fn speeds(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let rate_now = if self.on_player() { self.audiobook.as_ref().map_or(1., |a| a.rate) } else { self.settings.tts_rate };
+        let now = if let Some(Held::Speed(at)) = self.held() { speed(at) } else { rate_now };
         let part = |v: f32| relative((v - SLOWEST) / (FASTEST - SLOWEST));
         let label = |v: f32, text: String, strong: bool| {
             div().absolute().top_0().left(part(v)).ml(px(-20.)).w(px(40.)).text_center().text_xs()
@@ -790,7 +814,7 @@ pub fn said_by(rules: &[readest_core::proofread::Rule], bare: bool, say: speech:
 }
 
 /// The speed at a part of the ruler, on one of its marks.
-fn speed(at: f32) -> f32 {
+pub fn speed(at: f32) -> f32 {
     ((SLOWEST + at * (FASTEST - SLOWEST)) / 0.05).round() * 0.05
 }
 

@@ -105,7 +105,7 @@ pub fn is_timed(settings: &Settings) -> bool {
 
 /// The minutes a book still takes, unless it says something else in that place.
 pub fn time_left(book: &Book, pace: Option<f64>) -> Option<u64> {
-    let read = matches!(book.reading_status.as_deref(), Some("finished" | "abandoned" | "unread"));
+    let read = book.is_audiobook() || matches!(book.reading_status.as_deref(), Some("finished" | "abandoned" | "unread"));
     let left = book.progress.map(|(at, of)| of - at).filter(|left| !read && *left != 0.)?;
     Some(crate::stats::minutes(left, pace))
 }
@@ -182,6 +182,9 @@ fn last_name_first(name: &str) -> String {
 }
 
 pub fn pages(book: &Book) -> Option<f64> {
+    if book.is_audiobook() {
+        return None;
+    }
     book.page_count.or(book.progress.map(|p| p.1)).filter(|n| *n > 0.0)
 }
 

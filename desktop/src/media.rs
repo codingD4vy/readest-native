@@ -21,6 +21,8 @@ struct Media {
     label: Option<String>,
     line: usize,
     seconds: f32,
+    /// How far it was when the system was told last.
+    told: f32,
     playing: bool,
     _keys: Task<()>,
 }
@@ -43,7 +45,7 @@ impl Readest {
         let me = cx.entity_id();
         MEDIA.with_borrow_mut(|media| {
             let Some(heard) = self.listens() else {
-                if media.as_ref().is_some_and(|m| m.of == me) {
+                if self.audiobook.is_none() && media.as_ref().is_some_and(|m| m.of == me) {
                     *media = None;
                 }
                 return;
@@ -51,7 +53,7 @@ impl Readest {
             let begins = self.reader.as_ref().is_some_and(|r| r.listening.begins);
             if begins {
                 *media = None; // Its name on the bus has to be free first.
-                *media = self.new_media(window, cx);
+                *media = self.reader.as_ref().and_then(|r| self.new_media(&r.book, window, cx));
             }
             if let Some(m) = media.as_mut().filter(|m| m.of == me) {
                 self.tell_media(m, heard, begins);
@@ -59,19 +61,49 @@ impl Readest {
         });
     }
 
-    fn new_media(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Media> {
-        let r = self.reader.as_ref()?;
+    /// The same for an audiobook: its chapter, and how far that is in the whole.
+    pub fn show_audiobook_media(&mut self, begins: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity_id();
+        MEDIA.with_borrow_mut(|media| {
+            let Some(a) = &self.audiobook else { return };
+            if begins {
+                *media = None;
+                *media = self.new_media(&a.book, window, cx);
+            }
+            let Some(m) = media.as_mut().filter(|m| m.of == me) else { return };
+            let (h, label) = (&a.heard, a.label());
+            let (at, all) = (h.at / a.rate, h.all / a.rate);
+            if begins || m.label.as_ref() != Some(&label) || (all - m.seconds).abs() >= 1. {
+                let (book, author) = (&a.book.title, &a.book.author);
+                let named = label.is_empty() || label == *book;
+                let title = if label.is_empty() { book.clone() } else { label.clone() };
+                let artist = if named { author.clone() } else { [&**book, author].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ") };
+                (m.seconds, m.label) = (all, Some(label));
+                let _ = m.controls.set_metadata(MediaMetadata { title: Some(&title), artist: Some(&artist), album: Some(book), cover_url: m.cover.as_deref(), duration: Some(after(all)) });
+                m.line = usize::MAX;
+            }
+            // Told again every fifteen seconds, and when it jumped.
+            let jumped = (at - m.told).abs() >= 15. || at < m.told;
+            if m.line != h.line || m.playing != h.playing || jumped {
+                (m.line, m.playing, m.told) = (h.line, h.playing, at);
+                let progress = Some(MediaPosition(after(at.min(all))));
+                let _ = m.controls.set_playback(if h.playing { MediaPlayback::Playing { progress } } else { MediaPlayback::Paused { progress } });
+            }
+        });
+    }
+
+    fn new_media(&self, book: &readest_core::library::Book, window: &mut Window, cx: &mut Context<Self>) -> Option<Media> {
         let (sender, mut keys) = mpsc::unbounded();
         let mut controls = MediaControls::new(PlatformConfig { display_name: "Readest", dbus_name: "readest", hwnd: handle(window) }).map_err(|e| eprintln!("No media controls: {e:?}")).ok()?;
         controls.attach(move |key| drop(sender.unbounded_send(key))).map_err(|e| eprintln!("No media keys: {e:?}")).ok()?;
         let keys = cx.spawn(async move |this, cx| {
             while let Some(key) = keys.next().await {
-                let _ = this.update(cx, |this, _| this.media_key(key));
+                let _ = this.update(cx, |this, cx| this.media_pressed(key, cx));
             }
         });
-        let cover = self.shelf.covers.get(&r.book.hash).map(|p| if cfg!(windows) { format!("file://{}", p.display()) } else if cfg!(target_os = "android") { p.display().to_string() } else { file_url(&p) });
+        let cover = self.shelf.covers.get(&book.hash).map(|p| if cfg!(windows) { format!("file://{}", p.display()) } else if cfg!(target_os = "android") { p.display().to_string() } else { file_url(&p) });
         Some(Media {
-            of: cx.entity_id(), controls, title: r.book.title.clone(), artist: r.book.author.clone(), album: r.book.title.clone(), cover, label: None,
+            of: cx.entity_id(), controls, title: book.title.clone(), artist: book.author.clone(), album: book.title.clone(), cover, label: None, told: 0.,
             line: usize::MAX, seconds: 0., playing: false, _keys: keys,
         })
     }
@@ -110,6 +142,15 @@ impl Readest {
             let progress = Some(MediaPosition(after(at.min(all))));
             let _ = m.controls.set_playback(if heard.playing { MediaPlayback::Playing { progress } } else { MediaPlayback::Paused { progress } });
         }
+    }
+
+    /// Nothing plays any more.
+    pub fn hide_media(&self, cx: &mut Context<Self>) {
+        MEDIA.with_borrow_mut(|media| drop(media.take_if(|m| m.of == cx.entity_id())));
+    }
+
+    pub fn media_pressed(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.audiobook.is_some() { self.audiobook_key(key, cx) } else { self.media_key(key) }
     }
 
     pub fn media_key(&mut self, key: Key) {

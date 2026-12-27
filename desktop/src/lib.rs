@@ -8,6 +8,7 @@
 mod account;
 mod aloud;
 mod assets;
+mod audiobook;
 mod bar;
 mod bookshelves;
 mod carry;
@@ -266,6 +267,7 @@ pub struct Readest {
     trays: [motion::Fade; 3],
     /// The book that is still read aloud after it was left.
     playing: Option<reader::Reader>,
+    audiobook: Option<audiobook::Audiobook>,
     pub sheet: motion::Sheet,
     /// Between the shelf and a book.
     pass: Option<motion::Pass>,
@@ -409,7 +411,7 @@ impl Readest {
             of_shelf: (true, true),
             label: None,
             pull: None,
-            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(), playing: None,
+            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(), playing: None, audiobook: None,
             pass: None, seen: None,
             came: None,
             going: None,
@@ -740,6 +742,9 @@ impl Readest {
             self.sync.ask(Do::Download(book.hash));
             return cx.notify();
         }
+        if book.is_audiobook() {
+            return self.open_audiobook(book, window, cx);
+        }
         // The one that is read aloud comes back as it is.
         let plays = self.playing.as_ref().is_some_and(|r| r.book.hash == hash);
         // As in Readest, it takes the place of all that are open.
@@ -1055,6 +1060,8 @@ impl Readest {
                 if motion::redux().is_some() { this.out_of_cover(page, out.clone()) } else { page }
             } else if this.browser.is_some() {
                 this.render_browser(window, cx)
+            } else if this.audiobook.as_ref().is_some_and(|a| a.shown) {
+                this.render_audiobook(window, cx)
             } else {
                 this.render_shelf(window, cx).into_any_element()
             }

@@ -539,8 +539,8 @@ impl Readest {
                         }
                         #[cfg(target_os = "android")]
                         "media" => crate::media_phone::MediaControlEvent::read(&value).into_iter().for_each(|key| match this.parallel.others.iter().find(|o| o.read(cx).listens().is_some()).cloned() {
-                            Some(o) => o.update(cx, |o, _| o.media_key(key)),
-                            None => this.media_key(key),
+                            Some(o) => o.update(cx, |o, _| o.media_pressed(key, cx)),
+                            None => this.media_pressed(key, cx),
                         }),
                         // The system may have changed what this app wanted while another was in front.
                         "back" => {

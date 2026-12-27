@@ -78,6 +78,7 @@ pub fn begin(library: Library, root: PathBuf, files: Vec<PathBuf>, first: Option
             this.stays(window, cx);
             this.push_last(true);
             this.stop_playing();
+            this.end_audiobook(cx);
             this.end_book();
         });
         let common = cx.global::<Common>();

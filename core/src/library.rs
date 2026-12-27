@@ -55,6 +55,9 @@ pub struct Book {
     pub cover_hash: Option<String>,
     pub cover_updated_at: Option<u64>,
     pub page_count: Option<f64>,
+    /// Of an audiobook, in seconds; its progress is in those, too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
     pub metadata: Option<Value>,
     pub metadata_updated_at: Option<u64>,
     #[serde(deserialize_with = "or_default")]
@@ -108,6 +111,11 @@ impl Book {
     /// A feed has no file, here or in the cloud: every device makes the book itself.
     pub fn is_feed(&self) -> bool {
         crate::feeds::address(self).is_some()
+    }
+
+    /// It is listened to in the player, not read.
+    pub fn is_audiobook(&self) -> bool {
+        self.format == "M4B"
     }
 
     pub fn file_name(&self) -> String {
@@ -1819,6 +1827,17 @@ pub(crate) fn about(book: &mut Book, path: &Path, name: &str) -> Result<Option<V
             m.title = stem.to_owned();
         }
     };
+    if book.format == "M4B" {
+        let said = crate::audiobook::about(path)?;
+        book.title = if said.title.is_empty() { stem.to_owned() } else { said.title };
+        book.author = said.author;
+        // The parts of one book share those, so the file's name tells them apart.
+        book.meta_hash = Some(meta_hash(&book.title, &[book.author.clone()], &[], Some(stem)));
+        book.source_title = Some(book.title.clone());
+        book.duration = Some(said.duration);
+        book.metadata = Some(json!({ "title": book.title, "author": book.author, "language": "" }));
+        return Ok(said.cover);
+    }
     if book.format == "CBZ" {
         let mut comic = formats::comic::Comic::open(path)?;
         named(&mut comic.metadata, &formats::name_of(path));
@@ -1969,7 +1988,7 @@ pub fn meta_hash(title: &str, authors: &[String], identifiers: &[epub::Identifie
 /// What the exports of one book have in common where each has an id of its own (Readest's `getStableMetadataHash`).
 fn told_apart(book: &Book) -> Option<String> {
     static ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").unwrap());
-    if ["PDF", "HTML", "FB2", "FBZ"].contains(&&*book.format) {
+    if ["PDF", "HTML", "FB2", "FBZ", "M4B"].contains(&&*book.format) {
         return None;
     }
     let meta = book.metadata.as_ref()?.as_object()?;

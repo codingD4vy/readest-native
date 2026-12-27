@@ -520,7 +520,7 @@ fn kept(dialog: &Dialog) -> Option<bool> {
     match dialog {
         Dialog::About | Dialog::Bookshelves(_) | Dialog::Stats | Dialog::Shortcuts | Dialog::Rules => Some(true),
         Dialog::Keep(k) => Some(!k.is_pin()),
-        Dialog::Settings(_) | Dialog::Details | Dialog::Listen(_) | Dialog::Share(_) | Dialog::Catalogs | Dialog::Catalog | Dialog::Conflict | Dialog::Export(_) | Dialog::Import | Dialog::SyncInfo(_) | Dialog::Naming => Some(false),
+        Dialog::Settings(_) | Dialog::Details | Dialog::Listen(_) | Dialog::Audiobook(_) | Dialog::Share(_) | Dialog::Catalogs | Dialog::Catalog | Dialog::Conflict | Dialog::Export(_) | Dialog::Import | Dialog::SyncInfo(_) | Dialog::Naming => Some(false),
         _ => None,
     }
 }

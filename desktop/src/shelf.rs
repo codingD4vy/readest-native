@@ -18,7 +18,7 @@ use gpui::{
     Pixels, Point, ScrollHandle, SharedString, Stateful, TouchPhase, Window, div, point, prelude::*, px,
 };
 use readest_core::{
-    bookshelves,
+    audiobook, bookshelves,
     library::{Book, Criterion, Settings, Shared, lock},
     shelf::{self, Item, Section},
     sync::Do,
@@ -136,6 +136,11 @@ fn title_font() -> gpui::Font {
 
 /// What a book's progress is shown as.
 pub fn percent(book: &Book) -> Option<String> {
+    if book.is_audiobook() {
+        let (at, all) = (book.progress.map_or(0., |p| p.0), book.duration.or(book.progress.map(|p| p.1))?);
+        let says = audiobook::length(if at > 0. { all - at } else { all });
+        return Some(if at > 0. { format!("-{says}") } else { says });
+    }
     let (_, of) = book.progress.filter(|p| p.1 > 0.)?;
     Some(if of == 1. { "100%".into() } else { format!("{:.0}%", book.fraction()? * 100.) })
 }
@@ -1547,6 +1552,7 @@ impl Readest {
                             },
                         )),
                     ))
+                    .when(book.is_audiobook(), |el| el.child(div().id("Audiobook").tooltip(ui::tip("Audiobook", &t)).ml_1().child(icon("LiaHeadphonesSolid", ui::big(15.), t.text))))
                     .children(cloud.map(|(name, label)| {
                         small(name, label).ml(px(44. - ui::big(15.))).on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();

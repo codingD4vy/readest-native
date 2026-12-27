@@ -421,6 +421,7 @@ impl Readest {
             self.listen_back(view);
         } else if self.dialog.is_some() {
             self.close_dialog(window, cx);
+        } else if self.reader.is_none() && self.leave_player() {
         } else {
             return false;
         }

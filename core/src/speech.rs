@@ -9,7 +9,7 @@ pub mod roles;
 pub mod served;
 pub mod skips;
 pub mod speakers;
-mod sound;
+pub(crate) mod sound;
 mod spoken;
 pub mod text;
 

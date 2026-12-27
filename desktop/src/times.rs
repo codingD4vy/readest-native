@@ -180,6 +180,8 @@ impl Readest {
             "web" => self.dialog = Some(Dialog::Web("https://example.com/".into())),
             "syncinfo" => self.show_sync_info(cx),
             "listen" => self.dialog = Some(Dialog::Listen(match more { "chapters" => View::Chapters, "voice" => View::Voice, "roles" => View::Roles, _ => View::Main })),
+            "audiobook" => self.dialog = Some(Dialog::Audiobook(match more { "chapters" => crate::audiobook::Page::Chapters, "timer" => crate::audiobook::Page::Timer, _ => crate::audiobook::Page::Speed })),
+            "leave" => drop(self.leave_player()),
             "contents" => self.show_tab(Tab::Contents, cx),
             "notes" => self.show_tab(Tab::Notes, cx),
             "bookmarks" => self.show_tab(Tab::Bookmarks, cx),
