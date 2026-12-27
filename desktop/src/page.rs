@@ -24,6 +24,14 @@ const WIDE: f32 = 300.;
 const HIGH: f32 = 44.;
 const EDITOR: f32 = 180.;
 
+/// The style of another place where the text of a highlight is.
+const COPY: &str = "copy";
+
+/// How it is drawn.
+fn style_of(h: &Shown) -> &str {
+    if h.copy { COPY } else { &h.style }
+}
+
 /// A highlight as it is on the page.
 pub fn mark(style: &str, color: Hsla, opacity: f32, r: Bounds<Pixels>, vertical: bool, window: &mut Window) {
     let bottom = r.origin.y + r.size.height;
@@ -37,6 +45,15 @@ pub fn mark(style: &str, color: Hsla, opacity: f32, r: Bounds<Pixels>, vertical:
             for i in 1..=(r.size.height / step) as usize {
                 line.line_to(point(r.right() - px(1.) + if i % 2 == 1 { out } else { px(0.) }, r.origin.y + step * i as f32));
             }
+            if let Ok(line) = line.build() {
+                window.paint_path(line, color);
+            }
+        }
+        COPY => {
+            let (from, to) = if vertical { (point(r.right() - px(1.), r.origin.y), point(r.right() - px(1.), bottom)) } else { (point(r.origin.x, bottom - px(0.5)), point(r.right(), bottom - px(0.5))) };
+            let mut line = PathBuilder::stroke(px(1.)).dash_array(&[px(2.), px(2.)]);
+            line.move_to(from);
+            line.line_to(to);
             if let Ok(line) = line.build() {
                 window.paint_path(line, color);
             }
@@ -271,7 +288,7 @@ impl Marks {
         let here = |r: &&Rect| within_it(r) && tile.covers(r) == over;
         for h in self.highlights.iter().filter(|h| !self.is_negative(h)) {
             for r in h.rects.iter().filter(here) {
-                mark(&h.style, if self.t.negative { self.t.text } else { theme::highlight(&h.color) }, self.opacity, quad(r, origin), self.vertical, window);
+                mark(style_of(h), if h.copy { self.t.faint(if self.t.eink { 1. } else { 0.5 }) } else if self.t.negative { self.t.text } else { theme::highlight(&h.color) }, self.opacity, quad(r, origin), self.vertical, window);
             }
         }
         for r in self.reached.iter().filter(here) {
@@ -327,7 +344,7 @@ impl Marks {
     }
 
     fn is_negative(&self, h: &Shown) -> bool {
-        self.t.negative && !["underline", "squiggly"].contains(&&*h.style)
+        self.t.negative && !["underline", "squiggly", COPY].contains(&style_of(h))
     }
 }
 
@@ -417,8 +434,8 @@ pub fn flat(app: &Readest, page: &Shot, scale: f32, by: f32, sheet: &mut Sheet) 
         let under_or_over = |over: bool, sheet: &mut Sheet| {
             for h in &marks.highlights {
                 for r in h.rects.iter().filter(|r| tile.rect.contains(r.x + r.width / 2., r.y + r.height / 2.) && tile.covers(r) == over) {
-                    let (c, _) = color(theme::highlight(&h.color));
-                    let line = ["underline", "squiggly"].contains(&&*h.style);
+                    let (c, _) = color(if h.copy { marks.t.text } else { theme::highlight(&h.color) });
+                    let line = ["underline", "squiggly", COPY].contains(&style_of(h));
                     let r = match line {
                         true if page.vertical => Rect { x: r.x + r.width - 1., width: 2., ..*r },
                         true => Rect { y: r.y + r.height - 1., height: 2., ..*r },
@@ -496,7 +513,7 @@ impl Readest {
         let noted = selected.filter(|_| r.writing.is_some() && r.chosen.is_none()).map(|s| {
             let style = self.settings.highlight_style.clone();
             let color = self.settings.highlight_styles.get(&style).cloned().unwrap_or_else(|| "yellow".into());
-            Shown { id: String::new(), style, color, note: String::new(), text: s.text.clone(), rects: s.rects.clone() }
+            Shown { global: false, copy: false, id: String::new(), style, color, note: String::new(), text: s.text.clone(), rects: s.rects.clone() }
         });
         Marks {
             selection: selected.filter(|_| noted.is_none()).map(|s| s.lit.clone()).unwrap_or_default(),
@@ -775,7 +792,7 @@ impl Readest {
                     .into_any_element(),
             )
         };
-        page.highlights.iter().filter(|h| !h.note.is_empty()).filter_map(|h| bubble(h, cx)).collect()
+        page.highlights.iter().filter(|h| !h.note.is_empty() && !h.copy).filter_map(|h| bubble(h, cx)).collect()
     }
 
     /// Highlights the selection, in a style and the color last used with it.
@@ -1021,7 +1038,8 @@ impl Readest {
             // For a new highlight, what was picked last.
             let style = shown.map_or(&self.settings.highlight_style, |h| &h.style).clone();
             let color = shown.map(|h| &h.color).or(self.settings.highlight_styles.get(&style)).cloned().unwrap_or_default();
-            self.render_options(&style, &color, back, line, vertical, cx)
+            let everywhere = shown.filter(|h| !r.fixed && !h.text.is_empty()).map(|h| (h.id.clone(), h.global));
+            self.render_options(&style, &color, everywhere, back, line, vertical, cx)
         });
         // Glass has none.
         let back = if crate::glass::glass(Kind::Menu, &t).is_some() { gpui::transparent_black() } else { back };
@@ -1050,7 +1068,8 @@ impl Readest {
     }
 
     /// The styles and colors under the popup of a highlight.
-    fn render_options(&self, style: &str, color: &str, back: Hsla, line: Hsla, vertical: bool, cx: &mut Context<Self>) -> Div {
+    #[allow(clippy::too_many_arguments)]
+    fn render_options(&self, style: &str, color: &str, everywhere: Option<(String, bool)>, back: Hsla, line: Hsla, vertical: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let styles = ["highlight", "underline", "squiggly"].map(|name| {
             let on = name == style;
@@ -1107,17 +1126,26 @@ impl Readest {
                 .on_click(cx.listener(move |this, _, _, cx| this.restyle(&style, &hex, cx)))
         });
         let own: Vec<_> = own.collect();
+        let everywhere = everywhere.map(|(id, on)| {
+            let says = "Apply to every occurrence in the book";
+            div().id(says).role(gpui::Role::Button).aria_label(says).tooltip(ui::tip(says, &t)).flex_none().size(px(ui::big(30.))).flex().items_center().justify_center().rounded_full().border_1().border_color(line)
+                .bg(if on && t.eink { t.text } else { back }).cursor_pointer()
+                .child(icon("MdLibraryAddCheck", ui::big(16.), if !on { t.faint(0.8) } else if t.eink { t.base100 } else { t.primary }))
+                .on_click(cx.listener(move |this, _, _, _| this.ask(Ask::Global(id.clone()))))
+        });
         if vertical {
             let strip = div().w(px(ui::big(30.))).py(px(ui::big(8.))).flex().flex_col().items_center().gap(px(ui::big(6.))).rounded_full().border_1().border_color(line).bg(back).id("colors").max_h(px(ui::big(178.))).overflow_y_scroll();
-            return div().occlude().h_full().flex().flex_col().items_center().justify_between().child(div().flex().flex_col().gap(px(ui::big(8.))).children(styles)).child(strip.children(colors).children(own));
+            return div().occlude().h_full().flex().flex_col().items_center().justify_between().child(div().flex().flex_col().gap(px(ui::big(8.))).children(styles)).children(everywhere).child(strip.children(colors).children(own));
         }
         div()
             .occlude()
             .flex()
             .items_center()
             .justify_between()
-            .child(div().flex().gap(px(ui::big(8.))).children(styles))
-            .child(div().h(px(ui::big(30.))).px(px(ui::big(8.))).flex().items_center().gap(px(ui::big(6.))).rounded_full().border_1().border_color(line).bg(back).id("colors").max_w(px(ui::big(178.))).overflow_x_scroll().children(colors).children(own))
+            .gap(px(ui::big(8.)))
+            .child(div().flex_none().flex().gap(px(ui::big(8.))).children(styles))
+            .children(everywhere)
+            .child(div().min_w_0().h(px(ui::big(30.))).px(px(ui::big(8.))).flex().items_center().gap(px(ui::big(6.))).rounded_full().border_1().border_color(line).bg(back).id("colors").max_w(px(ui::big(178.))).overflow_x_scroll().children(colors).children(own))
     }
 }
 

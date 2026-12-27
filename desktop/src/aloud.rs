@@ -180,9 +180,10 @@ fn glyph(name: &'static str, icon_size: f32, pad: f32, label: &'static str, t: &
     pressable(icon(name, icon_size, t.text), pad, label, t)
 }
 
-fn pressable(picture: impl IntoElement, pad: f32, label: &'static str, t: &Theme) -> Stateful<Div> {
+fn pressable(picture: impl IntoElement, pad: f32, label: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    let label = label.into();
     let over = t.text.opacity(0.08);
-    div().id(label).role(Role::Button).aria_label(label).tooltip(ui::tip(label, t)).flex_none().p(px(pad)).rounded_full().cursor_pointer()
+    div().id(label.clone()).role(Role::Button).aria_label(label.clone()).tooltip(ui::tip(label, t)).flex_none().p(px(pad)).rounded_full().cursor_pointer()
         .when(!t.eink, |el| el.hover(move |s| s.bg(over)).fades(t)).child(picture)
 }
 
@@ -283,7 +284,7 @@ impl Readest {
 
     /// With the words that are only said another way.
     pub fn as_said(&self, say: speech::Say) -> speech::Say {
-        self.reader.as_ref().map_or_else(|| say.clone(), |r| said_by(&r.rules, say.clone()))
+        said_by(self.reader.as_ref().map_or(&[], |r| &r.rules), self.settings.tts_skip_inline_annotations, say)
     }
 
     fn play_button(&self, disc: bool, across: f32, pad: f32, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -293,8 +294,19 @@ impl Readest {
         pressable(picture, pad, if plays { "Pause" } else { "Play" }, &self.theme).on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Toggle)))
     }
 
+    /// So many seconds the book's narrator goes on or back at once, if not by a paragraph.
+    fn skips(&self) -> Option<u32> {
+        self.settings.tts_narration_skip_seconds.filter(|&s| s > 0 && self.listens().is_some_and(|h| h.voice == NARRATOR))
+    }
+
     fn step_button(&self, name: &'static str, icon_size: f32, pad: f32, label: &'static str, on: bool, sentence: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let l = &self.reader.as_ref().expect("an open book").listening;
+        if let Some((heard, by)) = l.heard.as_ref().zip(self.skips()).filter(|_| !sentence) {
+            let to = (heard.at + if on { by as f32 } else { -(by as f32) }).clamp(0., heard.all);
+            let says = if on { format!("Forward {by} Seconds") } else { format!("Back {by} Seconds") };
+            let picture = div().size(px(icon_size)).flex().items_center().justify_center().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{}{by}", if on { "+" } else { "−" }));
+            return pressable(picture, pad, says, &self.theme).on_click(cx.listener(move |this, _, _, _| this.aloud(Aloud::Seek(to))));
+        }
         pressable(beat::step_picture(&l.beat, name, icon_size, self.theme.text, on, sentence), pad, label, &self.theme).on_click(cx.listener(move |this, _, _, cx| {
             this.aloud(Aloud::Step { on, sentence });
             cx.notify();
@@ -548,7 +560,13 @@ impl Readest {
         });
         let body = match view {
             View::Main => self.listen_main(&heard, window, cx).into_any_element(),
-            View::Speed => div().pt_2().pb_4().child(self.speeds(cx)).into_any_element(),
+            View::Speed => {
+                let by = self.settings.tts_narration_skip_seconds.map(|s| s.to_string()).unwrap_or_default();
+                let all: crate::settings::Options = [("", "—")].into_iter().chain(["5", "10", "15", "20", "30", "45", "60"].map(|s| (s, s))).map(|(v, s)| (v.into(), s.into())).collect();
+                let skip = (heard.voice == NARRATOR).then(|| div().mt_4().child(ui::card([self.choice("Skip Interval (Seconds)", &by, all, cx, |s, v| s.tts_narration_skip_seconds = v.parse().ok())], &t))
+                    .child(div().mt_1().px_4().text_xs().text_color(t.faint(0.65)).child("Leave blank to skip by paragraph.")));
+                div().pt_2().pb_4().child(self.speeds(cx)).children(skip).into_any_element()
+            }
             View::Voice => ui::scrolls(div().flex_1(), div().id("voices").pb_4().px(px(2.)).child(self.listen_voices(&heard, window, cx))).into_any_element(),
             View::Chapters => self.listen_chapters(&heard, window, cx).into_any_element(),
             View::Roles | View::Role | View::RoleVoice => {
@@ -765,7 +783,8 @@ impl Readest {
 }
 
 /// With the words that are only said another way.
-pub fn said_by(rules: &[readest_core::proofread::Rule], say: speech::Say) -> speech::Say {
+pub fn said_by(rules: &[readest_core::proofread::Rule], bare: bool, say: speech::Say) -> speech::Say {
+    let say: speech::Say = if bare { Arc::new(move |text, lang, voice| say(&speech::without_readings(text), lang, voice)) } else { say };
     let rules: Vec<_> = rules.iter().filter(|r| r.only_for_tts && r.enabled).cloned().collect();
     if rules.is_empty() { say } else { Arc::new(move |text, lang, voice| say(&readest_core::proofread::said(&rules, text), lang, voice)) }
 }

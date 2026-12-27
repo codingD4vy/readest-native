@@ -356,6 +356,26 @@ impl Ui {
 }
 
 #[test]
+fn a_highlight_can_be_wherever_its_text_is() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let mut note = library::Note::new("annotation", "epubcfi(/6/2!/4/2,/1:0,/1:1)".into(), "Alice".into());
+    note.style = Some("highlight".into());
+    let id = note.id.clone();
+    shelf.open_book(&hash).unwrap().config().booknotes.push(note);
+    let ui = open(&mut shelf, &hash, style());
+    ui.page();
+    let copies = |p: &Page<Arc<Image>>| p.highlights.iter().filter(|h| h.copy).map(|h| h.rects.len()).collect::<Vec<_>>();
+    assert!(copies(&ui.ask(Ask::Contents(4))).is_empty());
+    let all = copies(&ui.ask(Ask::Global(id.clone())));
+    assert!(!all.is_empty() && all.iter().all(|&n| n == 1), "{all:?}");
+    assert!(copies(&ui.ask(Ask::Global(id))).is_empty());
+    ui.close();
+}
+
+#[test]
 fn a_book_reopens_where_it_was_with_its_highlights() {
     let (dir, mut shelf) = library();
     let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();

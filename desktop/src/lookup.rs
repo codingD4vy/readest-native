@@ -42,7 +42,17 @@ struct Shown {
     height: f32,
     fold: f32,
     links: Vec<(Rect, String)>,
+    /// The recordings that go with it.
+    files: readest_core::sheet::Files,
     source: String,
+}
+
+impl Shown {
+    /// Its recordings, in their order.
+    fn sounds(&self) -> Option<(readest_core::sheet::Files, Vec<String>)> {
+        let names: Vec<_> = self.links.iter().filter_map(|l| l.1.strip_prefix("sound://")).map(|n| n.trim().to_owned()).collect();
+        (!names.is_empty()).then(|| (self.files.clone(), names))
+    }
 }
 
 enum Card {
@@ -65,8 +75,12 @@ pub struct Lookup {
     /// Where it was moved to, or made as large.
     place: Option<Rect>,
     is: Rc<Cell<Bounds<Pixels>>>,
+    /// What was selected stays so when this closes.
+    pub hands_back: bool,
     /// The word is being said.
     speaks: Option<player::Preview>,
+    /// The recording that came with an entry.
+    plays: Option<player::Preview>,
     /// The language that the vocabulary has the word in; and the sentence it is looked up in, where that isn't kept.
     filed: Option<(String, Option<Occurrence>)>,
     /// What the reader wants to be told of a word that is learned: for which one that is.
@@ -251,7 +265,7 @@ impl Readest {
             std::thread::spawn(move || {
                 let shown = |entry: dictionary::Entry| {
                     let sheet = entry.sheet(&look, &fonts::of(&readest_core::library::Settings::default()));
-                    Shown { height: sheet.height, fold: sheet.fold, links: sheet.links, parts: sheet.parts.into_iter().map(picture).collect(), source: entry.source }
+                    Shown { height: sheet.height, fold: sheet.fold, links: sheet.links, files: entry.files, parts: sheet.parts.into_iter().map(picture).collect(), source: entry.source }
                 };
                 let find = || -> Result<Option<Shown>, String> {
                     if id == CONTEXT {
@@ -278,13 +292,17 @@ impl Readest {
                 let _ = sender.unbounded_send((id, card));
             });
         }
+        // Of several only the first says it by itself.
+        let plays = all.auto_play_pronunciation.then(|| asked.iter().find(|id| own.iter().any(|d| d.id == **id && d.kind == "mdict")).cloned()).flatten();
         let task = cx.spawn(async move |this, cx| {
             while let Some((id, card)) = found.next().await {
                 let told = this.update(cx, |this, cx| {
                     if let Some(Over::Words(l)) = this.over_mut()
                         && let Some(c) = l.cards.iter_mut().find(|c| c.0 == id)
                     {
+                        let sounds = match &card { Card::Found(s) if plays.as_deref() == Some(&*id) => s.sounds(), _ => None };
                         c.1 = card;
+                        l.plays = sounds.map(|(files, names)| player::recorded(files, names, player::device(), |_| ()));
                     }
                     cx.notify();
                 });
@@ -294,7 +312,8 @@ impl Readest {
             }
         });
         let cards = asked.into_iter().map(|id| (id, Card::Loading)).collect();
-        let it = Some(Over::Words(Lookup { words, lang, at, asked_of: (only, passage), cards, toggled: HashMap::new(), scroll: ScrollHandle::new(), place, is: Rc::default(), speaks: None, filed, hint: None, _task: task }));
+        let hands_back = matches!(self.over(), Some(Over::Words(l)) if l.hands_back);
+        let it = Some(Over::Words(Lookup { words, lang, at, asked_of: (only, passage), cards, toggled: HashMap::new(), scroll: ScrollHandle::new(), place, is: Rc::default(), speaks: None, plays: None, hands_back, filed, hint: None, _task: task }));
         if again && let Some(v) = &mut self.vocabulary {
             v.over = it;
         } else if let Some(r) = &mut self.reader {
@@ -336,10 +355,17 @@ impl Readest {
         self.word_hint(window, cx);
     }
 
-    fn follow(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow(&mut self, link: &str, files: &readest_core::sheet::Files, window: &mut Window, cx: &mut Context<Self>) {
         let word = |w: &str| Some(percent_decode(w.split('#').next().unwrap_or_default()).replace('_', " "));
         if link.starts_with("http://") || link.starts_with("https://") {
             cx.open_url(link);
+        } else if let Some(name) = link.get(..8).filter(|l| l.eq_ignore_ascii_case("sound://")).map(|_| link[8..].trim().to_owned()) {
+            if name.to_lowercase().ends_with(".spx") {
+                return self.say("This audio can't play here — the dictionary uses an outdated format. Try one with Opus, MP3, or WAV audio.", true, cx);
+            }
+            if let Some(Over::Words(l)) = self.over_mut() {
+                l.plays = Some(player::recorded(files.clone(), vec![name], player::device(), |_| ()));
+            }
         } else if let Some(to) = link.strip_prefix("/wiki/").or(link.strip_prefix("entry://")).or(link.strip_prefix("bword://")) {
             self.next_word(word(to), window, cx);
         }
@@ -619,7 +645,7 @@ impl Readest {
         let high = if open { s.height } else { s.fold.min(160.) };
         let id = id.to_owned();
         let place: Rc<Cell<Bounds<Pixels>>> = Rc::default();
-        let (measured, links) = (place.clone(), s.links.clone());
+        let (measured, links, files) = (place.clone(), s.links.clone(), s.files.clone());
         let parts: Vec<_> = s.parts.iter().map(|p| {
             let (w, h) = (i32::from(p.size(0).width) as f32 / window.scale_factor(), i32::from(p.size(0).height) as f32 / window.scale_factor());
             img(p.clone()).w(px(w)).h(px(h)).flex_none()
@@ -633,7 +659,7 @@ impl Readest {
             .child(div().mt_2().pb_2().mr(px(-16.)).border_b_1().border_color(t.faint(0.1)).text_size(px(12.)).text_color(t.faint(0.6)).child(s.source.clone()))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if let Some(to) = on_link(&links, e.position() - place.get().origin).filter(|_| place.get().contains(&e.position())) {
-                    return this.follow(&to, window, cx);
+                    return this.follow(&to, &files, window, cx);
                 }
                 if let Some(Over::Words(l)) = this.over_mut() {
                     l.toggled.insert(id.clone(), !open);

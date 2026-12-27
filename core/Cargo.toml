@@ -43,7 +43,7 @@ fancy-regex = "0.14"
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4", "mp3", "pcm", "wav"] }
+symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
 parley = { version = "0.12", default-features = false, features = ["std"] }

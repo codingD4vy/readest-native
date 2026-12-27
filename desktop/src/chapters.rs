@@ -105,7 +105,7 @@ impl Readest {
             let _ = asks.send(Ask::Aloud(Aloud::Cast(Arc::new(Cast { characters: roles.characters, known }))));
         }
         let cloud = self.sync.cloud.clone();
-        let say = crate::aloud::said_by(&rules, Arc::new(move |text, lang, voice| cloud.say(text, lang, voice)));
+        let say = crate::aloud::said_by(&rules, self.settings.tts_skip_inline_annotations, Arc::new(move |text, lang, voice| cloud.say(text, lang, voice)));
         cx.spawn(async move |this, cx| {
             let Some(book) = told.next().await else { return };
             let _ = this.update(cx, |this, cx| {

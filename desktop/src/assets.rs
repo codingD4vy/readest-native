@@ -38,7 +38,7 @@ icons! {
     "MdHistory" "MdInfo" "MdInfoOutline" "MdKeyboardArrowLeft" "MdKeyboardArrowRight" "MdKeyboardDoubleArrowLeft"
     "MdKeyboardDoubleArrowRight" "MdLabelOff" "MdLabelOutline" "MdContentPaste" "MdRssFeed" "MdFolderOpen" "MdLanguage" "MdLibraryBooks" "MdLock" "MdLockOpen"
     "MdManageSearch" "MdMenu" "MdMenuBook" "MdNewLabel" "MdNightlightRound" "MdOpenInNew" "MdOutlineArrowOutward"
-    "MdOutlineAutoMode" "MdOutlineCancel" "MdOutlineCheck" "MdOutlineCloudDownload" "MdOutlineCloudUpload"
+    "MdLibraryAddCheck" "MdOutlineAutoMode" "MdOutlineCancel" "MdOutlineCheck" "MdOutlineCloudDownload" "MdOutlineCloudUpload"
     "MdOutlineDarkMode" "MdOutlineDelete" "MdOutlineDragIndicator" "MdOutlineDownloadForOffline" "MdDownloadForOffline" "MdGraphicEq" "MdOfflinePin" "MdOutlineFileDownload" "MdOutlineSchedule" "MdOutlineEdit" "MdOutlineHeadphones"
     "MdOutlineInfo" "MdOutlineLightMode" "MdOutlineMenu" "MdOutlinePause" "MdOutlinePushPin" "MdOutlineScreenRotation"
     "MdOutlineSearch" "MdOutlineSensors" "MdOutlineTextRotationNone" "MdDeleteSweep" "MdPause" "MdPauseCircleFilled" "MdPlayArrow"
@@ -116,7 +116,7 @@ looks! {
     "MdInfo" "info-fill" "information-circle", "MdInfoOutline" "info" "information-circle-outline", "MdKeyboardArrowLeft" "chevron_left" "chevron-back-outline",
     "MdKeyboardArrowRight" "chevron_right" "chevron-forward-outline", "MdKeyboardDoubleArrowLeft" "keyboard_double_arrow_left" "",
     "MdKeyboardDoubleArrowRight" "keyboard_double_arrow_right" "", "MdLabelOff" "label_off" "", "MdLabelOutline" "label" "pricetag-outline",
-    "MdLanguage" "language" "globe-outline", "MdLibraryBooks" "library_books" "library-outline", "MdLock" "lock-fill" "lock-closed",
+    "MdLanguage" "language" "globe-outline", "MdLibraryAddCheck" "library_add_check" "duplicate-outline", "MdLibraryBooks" "library_books" "library-outline", "MdLock" "lock-fill" "lock-closed",
     "MdLockOpen" "lock_open" "lock-open-outline", "MdManageSearch" "manage_search" "", "MdMenu" "menu" "menu-outline", "MdMenuBook" "menu_book" "book-outline",
     "MdNewLabel" "new_label" "", "MdNightlightRound" "bedtime" "moon-outline", "MdOfflinePin" "offline_pin-fill" "checkmark-circle",
     "MdOpenInNew" "open_in_new" "open-outline", "MdOutlineArrowOutward" "arrow_outward" "", "MdOutlineAutoMode" "motion_mode" "",

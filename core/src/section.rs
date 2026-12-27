@@ -830,6 +830,30 @@ impl Section {
         squeezed.filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n")
     }
 
+    /// Wherever a text is within one of the chapter's own, readings aside (Readest's findTextRanges).
+    pub fn every(&self, text: &str) -> Vec<(Place, Place)> {
+        let dom = Dom(&self.doc);
+        let nodes: Vec<NodeId> = self.texts(self.doc.root_element().id).into_iter().filter(|&n| self.doc.get_node(n).is_some_and(|n| n.inline_root_ancestor().is_some()) && !dom.up(n).any(|n| ["rt", "rp", "script", "style"].contains(&dom.tag(n)))).collect();
+        let all = |text: &str| -> Vec<(Place, Place)> {
+            let of = |&node: &NodeId| self.text(node).unwrap_or_default().match_indices(text).map(move |(i, m)| (Place { node, offset: i }, Place { node, offset: i + m.len() })).collect::<Vec<_>>();
+            if text.trim().is_empty() { Vec::new() } else { nodes.iter().flat_map(of).collect() }
+        };
+        let found = all(text);
+        if !found.is_empty() {
+            return found;
+        }
+        // What was selected may have the readings between its signs.
+        let (han, kana) = (|c: &char| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'), |c: &char| matches!(c, '\u{3041}'..='\u{30ff}'));
+        let letters: Vec<char> = text.chars().collect();
+        let (mut bare, mut i) = (String::new(), 0);
+        while i < letters.len() {
+            bare.push(letters[i]);
+            let read = letters[i + 1..].iter().take_while(|c| kana(c)).count();
+            i += if han(&letters[i]) && letters.get(i + 1 + read).is_some_and(|c| han(c)) { read + 1 } else { 1 };
+        }
+        if bare == text { Vec::new() } else { all(&bare) }
+    }
+
     /// Two places, the earlier first.
     pub fn in_order(&self, a: Place, b: Place) -> (Place, Place) {
         let texts = self.texts(self.doc.root_element().id);
@@ -876,8 +900,8 @@ impl Section {
             let from = if n == place.node { place.offset } else { 0 };
             self.doc.text_rects(n, from, self.text(n)?.len()).into_iter().find(|r| r.width > 0.0)
         });
-        // No text: an image.
-        let r = r.or_else(|| self.doc.get_client_bounding_rect(place.node))?;
+        // No text: an image. A text that is laid out nowhere has no box.
+        let r = r.or_else(|| self.text(place.node).is_none().then(|| self.doc.get_client_bounding_rect(place.node))?)?;
         Some((r.x as f32, r.y as f32))
     }
 

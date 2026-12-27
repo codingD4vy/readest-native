@@ -375,7 +375,11 @@ impl Reader {
 
     /// Closes what is open over the page.
     pub fn close_popups(&mut self) {
-        (self.chosen, self.reading, self.writing, self.over) = (None, false, None, None);
+        // The word that was looked up at once is there for the other tools.
+        if matches!(self.over.take(), Some(crate::lookup::Over::Words(l)) if l.hands_back) {
+            return;
+        }
+        (self.chosen, self.reading, self.writing) = (None, false, None);
         if self.selection.take().is_some() {
             self.ask(Ask::Deselect);
         }
@@ -905,7 +909,13 @@ impl Readest {
             }
             "search" => self.search_selection(window, cx),
             "tts" => self.speak(true, cx),
-            "dictionary" => self.look_up_selection(None, window, cx),
+            "dictionary" => {
+                let keeps = self.settings.keep_selection_after_lookup;
+                self.look_up_selection(None, window, cx);
+                if let Some(crate::lookup::Over::Words(l)) = self.reader.as_mut().and_then(|r| r.over.as_mut()) {
+                    l.hands_back = keeps;
+                }
+            }
             "translate" => self.translate_selection(cx),
             "share" => self.share_selection(),
             // Another device's, which this app can't do yet: the tools are there.

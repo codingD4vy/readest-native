@@ -164,6 +164,24 @@ pub fn voice_for(lang: &str, chosen: Option<&str>, online: bool) -> &'static str
     })
 }
 
+/// Without the readings that are in brackets after a word: of a Han sign in Han or kana, of a Hangul one in Han (Readest's
+/// stripInlineReadingAnnotations).
+pub fn without_readings(text: &str) -> String {
+    const HAN: &str = r"\p{Unified_Ideograph}\u{3005}\u{3006}\u{3007}\u{303b}\u{f900}-\u{faff}";
+    static INLINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let enclosed = |signs: &str| format!(r"(?:（[{signs}]+）|\([{signs}]+\)|《[{signs}]+》)");
+        let kana = r"ぁ-ゖ゛-ゟァ-ヿ";
+        regex::Regex::new(&format!(r"([{HAN}]){}|(\p{{Hangul}}){}", enclosed(&format!("{HAN}{kana}")), enclosed(HAN))).expect("a good pattern")
+    });
+    INLINE.replace_all(text, "$1$2").into_owned()
+}
+
+#[test]
+fn readings_in_brackets_are_left_out() {
+    assert_eq!(without_readings("漢字（かんじ）を読《よ》む（笑い）"), "漢字を読む（笑い）");
+    assert_eq!(without_readings("한자(漢字) 그리고 (漢字)"), "한자 그리고 (漢字)");
+}
+
 /// What a voice says of itself, in its language, for one who chooses.
 pub fn sample(lang: &str) -> &'static str {
     let of = |code: &str| include_str!("../data/samples.txt").lines().find_map(|l| l.split_once('\t').filter(|l| l.0 == code)).map(|l| l.1);

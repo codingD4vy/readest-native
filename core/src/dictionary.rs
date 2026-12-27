@@ -54,6 +54,7 @@ pub struct Dictionaries {
     pub context_max_output_tokens: Option<u64>,
     /// Every word that is looked up is kept, with its sentence.
     pub save_lookups_to_vocabulary: bool,
+    pub auto_play_pronunciation: bool,
 }
 
 impl Default for Dictionaries {
@@ -70,6 +71,7 @@ impl Default for Dictionaries {
             context_system_prompt: None,
             context_max_output_tokens: None,
             save_lookups_to_vocabulary: true,
+            auto_play_pronunciation: false,
         }
     }
 }

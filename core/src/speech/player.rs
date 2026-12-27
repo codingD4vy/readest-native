@@ -483,16 +483,29 @@ impl Drop for Preview {
 
 /// Has a voice say this. Tells when it is heard (`Ok(true)`) and when it is done; or why it can't be.
 pub fn preview(say: Say, open: Open, text: String, lang: String, voice: String, told: impl Fn(Result<bool, String>) + Send + 'static) -> Preview {
+    let get = move || {
+        let said = super::spoken::say(&say, &text, &lang, &voice).map_err(|e| match e {
+            Trouble::Skip => "Couldn't play this voice".to_owned(),
+            Trouble::Offline(e) | Trouble::Stop(e) => e,
+        })?;
+        let (samples, rate) = sound::decode(said.sound)?;
+        Ok((samples[sound::speech(&samples, rate)].to_vec(), rate))
+    };
+    once(get, open, told)
+}
+
+/// Plays the first of these recordings that is there and can be read.
+pub fn recorded(files: crate::sheet::Files, names: Vec<String>, open: Open, told: impl Fn(Result<bool, String>) + Send + 'static) -> Preview {
+    let get = move || names.iter().find_map(|n| sound::decode(files(n)?).ok()).ok_or_else(|| "This recording can't be played".to_owned());
+    once(get, open, told)
+}
+
+fn once(get: impl FnOnce() -> Result<(Vec<f32>, u32), String> + Send + 'static, open: Open, told: impl Fn(Result<bool, String>) + Send + 'static) -> Preview {
     let ends = Arc::new(AtomicBool::new(false));
     let end = ends.clone();
     thread::spawn(move || {
         let play = || -> Result<(), String> {
-            let said = super::spoken::say(&say, &text, &lang, &voice).map_err(|e| match e {
-                Trouble::Skip => "Couldn't play this voice".to_owned(),
-                Trouble::Offline(e) | Trouble::Stop(e) => e,
-            })?;
-            let (samples, rate) = sound::decode(said.sound)?;
-            let samples = samples[sound::speech(&samples, rate)].to_vec();
+            let (samples, rate) = get()?;
             // The device says how fast it wants them only once it is open.
             let shared = Arc::new((Mutex::new((Vec::<f32>::new(), 0)), AtomicBool::new(false)));
             let (heard, stop) = (shared.clone(), end.clone());

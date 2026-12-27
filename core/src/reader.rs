@@ -144,6 +144,8 @@ pub enum Ask {
     Highlight(String, String, String),
     /// Changes a highlight's style and color, or its note.
     Restyle(String, String, String),
+    /// To be wherever its text is in the book, or no more.
+    Global(String),
     /// A bookmark's words are what it is called.
     Annotate(String, String),
     Remove(Vec<String>),
@@ -392,12 +394,17 @@ pub struct Shown {
     pub color: String,
     pub note: String,
     pub text: String,
+    /// It is wherever its text is; and this is one of those places.
+    pub global: bool,
+    pub copy: bool,
     pub rects: Vec<Rect>,
 }
 
 impl Shown {
     fn of(note: &Note, rects: Vec<Rect>) -> Option<Self> {
         (!rects.is_empty()).then(|| Self {
+            global: note.is_global(),
+            copy: false,
             id: note.id.clone(),
             style: note.style.clone().unwrap_or_else(|| "highlight".into()),
             color: note.color.clone().unwrap_or_else(|| "yellow".into()),
@@ -526,6 +533,8 @@ struct Mark {
     id: String,
     part: Part,
     tiles: Range<usize>,
+    /// The same text at another place than the note's.
+    copy: bool,
 }
 
 /// A picture, where it has a background, and the paper under it.
@@ -1005,6 +1014,10 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::NoteBack => self.note_back(),
             Ask::GoToNote => self.go_to_note(),
             Ask::Highlight(style, color, note) => self.highlight(style, color, note),
+            Ask::Global(id) => self.change(&[id], |n| {
+                let on = n.is_global();
+                n.rest.insert("global".into(), (!on).into());
+            }),
             Ask::Restyle(id, style, color) => self.change(&[id], |n| (n.style, n.color) = (Some(style.clone()), Some(color.clone()))),
             Ask::Annotate(id, text) => self.change(&[id], |n| if n.kind == "bookmark" { n.text = Some(text.clone()) } else { n.note = text.clone() }),
             Ask::Remove(ids) => self.change(&ids, Note::delete),
@@ -2074,7 +2087,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn part_of(&self, id: &str) -> Option<Part> {
-        self.marks.values().flatten().find(|m| m.id == id).map(|m| m.part.clone())
+        self.marks.values().flatten().find(|m| m.id == id && !m.copy).map(|m| m.part.clone())
     }
 
     /// Pulls an end of what is selected, or of a highlight, along; the other stays where it is, over pages too.
@@ -2595,6 +2608,11 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// Finds the notes in a section, once.
     fn find_marks(&mut self, i: usize) -> Result<()> {
+        let marked = |section: &mut Section, id: String, a: Place, b: Place, copy: bool| {
+            let first = section.tile_of_place(a).unwrap_or(0);
+            let last = if a == b { first } else { section.tile_of_place(b).unwrap_or(first).max(first) };
+            Mark { id, part: Part::Epub(i, a, b), tiles: first..last + 1, copy }
+        };
         if self.marks.contains_key(&i) {
             return Ok(());
         }
@@ -2613,16 +2631,22 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let wanted = note.text.as_deref().unwrap_or_default();
                 let range = kept.filter(|r| text.text_of(r) == wanted)
                     .or_else(|| if note.kind == "bookmark" { Some(0..0) } else { text.find(wanted) });
-                range.map(|range| Mark { id: note.id, part: Part::Pdf(i, range), tiles: 0..1 })
+                range.map(|range| Mark { id: note.id, part: Part::Pdf(i, range), tiles: 0..1, copy: false })
             } else {
                 let section = self.section(i)?;
-                section.find(&note.cfi).map(|(a, b)| {
-                    let first = section.tile_of_place(a).unwrap_or(0);
-                    let last = if a == b { first } else { section.tile_of_place(b).unwrap_or(first).max(first) };
-                    Mark { id: note.id, part: Part::Epub(i, a, b), tiles: first..last + 1 }
-                })
+                section.find(&note.cfi).map(|(a, b)| marked(section, note.id, a, b, false))
             };
             marks.extend(mark);
+        }
+        let everywhere: Vec<(String, String)> = self.open.config().booknotes.iter().filter(|n| !is_pdf && n.is_shown() && n.is_global()).map(|n| (n.id.clone(), n.text.clone().unwrap_or_default())).collect();
+        for (id, text) in everywhere {
+            let own = marks.iter().find(|m| m.id == id).map(|m| m.part.clone());
+            let section = self.section(i)?;
+            for (a, b) in section.every(&text) {
+                if !matches!(own, Some(Part::Epub(_, from, to)) if (from, to) == (a, b)) {
+                    marks.push(marked(section, id.clone(), a, b, true));
+                }
+            }
         }
         self.marks.insert(i, marks);
         self.number_notes(i)
@@ -2711,18 +2735,22 @@ impl<'a, P: Clone> Reader<'a, P> {
         if here.is_empty() {
             return Ok(Vec::new());
         }
-        let mut parts: Vec<(String, Part)> = Vec::new();
-        for (i, _) in self.screen(self.at)? {
+        let mut parts: Vec<(String, Part, bool)> = Vec::new();
+        let screen = self.screen(self.at)?;
+        for (n, &(i, _)) in screen.iter().enumerate().filter(|(n, at)| !screen[..*n].iter().any(|b| b.0 == at.0)) {
             for mark in self.marks[&i].iter().filter(|m| here.contains(&m.id)) {
-                if !parts.iter().any(|p| p.0 == mark.id) {
-                    parts.push((mark.id.clone(), mark.part.clone()));
+                let seen = || screen[n..].iter().any(|at| at.0 == i && mark.tiles.contains(&at.1));
+                if if mark.copy { seen() } else { !parts.iter().any(|p| p.0 == mark.id && !p.2) } {
+                    parts.push((mark.id.clone(), mark.part.clone(), mark.copy));
                 }
             }
         }
+        // What is chosen by its id is the note's own place, where that is in sight.
+        parts.sort_by_key(|p| p.2);
         let mut out = Vec::new();
-        for (id, part) in parts {
+        for (id, part, copy) in parts {
             let rects = self.rects(&part)?;
-            out.extend(self.open.config().booknotes.iter().find(|n| n.id == id).and_then(|n| Shown::of(n, rects)));
+            out.extend(self.open.config().booknotes.iter().find(|n| n.id == id).and_then(|n| Shown::of(n, rects)).map(|s| Shown { copy, ..s }));
         }
         Ok(out)
     }
@@ -2949,7 +2977,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let ended = match self.ended.clone() {
             Some(part) => {
                 let primary = style::hex(self.style.link);
-                Some(Shown { id: String::new(), style: "underline".into(), color: primary, note: String::new(), text: String::new(), rects: self.rects(&part)? }).filter(|s| !s.rects.is_empty())
+                Some(Shown { global: false, copy: false, id: String::new(), style: "underline".into(), color: primary, note: String::new(), text: String::new(), rects: self.rects(&part)? }).filter(|s| !s.rects.is_empty())
             }
             None => None,
         };

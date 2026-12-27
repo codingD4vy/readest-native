@@ -107,13 +107,13 @@ impl Tab {
                 dialogue_highlight_weight reading_ruler_enabled reading_ruler_lines reading_ruler_opacity reading_ruler_color reading_ruler_style reading_ruler_line_color
                 reading_ruler_line_thickness),
             Tab::Behavior => back!(scrolled no_continuous_scroll scrolling_overlap hide_scrollbar disable_click fullscreen_click_area swap_click_area
-                disable_swipe disable_pull_down_to_bookmark disable_double_click show_pagination_buttons stable_page_numbers enable_annotation_quick_actions show_instant_draw_button copy_to_notebook copy_with_citation
+                disable_swipe disable_pull_down_to_bookmark disable_double_click show_pagination_buttons stable_page_numbers enable_annotation_quick_actions show_instant_draw_button copy_to_notebook keep_selection_after_lookup copy_with_citation
                 is_eink),
             Tab::Language => back!(translation_enabled translation_provider translation_target_lang show_translate_source tts_read_aloud_text translation_font
                 translation_font_style translation_font_size translation_color translation_opacity hide_embedded_translation
                 convert_chinese_variant replace_quotation_marks),
             Tab::Integrations => {}
-            Tab::Voice => back!(tts_player_style tts_media_metadata tts_hide_text_ahead tts_highlight_granularity tts_highlight_style tts_highlight_color),
+            Tab::Voice => back!(tts_player_style tts_media_metadata tts_skip_inline_annotations tts_hide_text_ahead tts_highlight_granularity tts_highlight_style tts_highlight_color),
             Tab::Custom => back!(user_stylesheet),
             // Those aren't of these settings.
             Tab::Mods => {}
@@ -168,7 +168,7 @@ impl Readest {
     }
 
     /// A setting that is one of several.
-    fn choice(&self, label: &'static str, now: &str, options: Options, cx: &mut Context<Self>, set: impl Fn(&mut Settings, String) + Clone + 'static) -> AnyElement {
+    pub fn choice(&self, label: &'static str, now: &str, options: Options, cx: &mut Context<Self>, set: impl Fn(&mut Settings, String) + Clone + 'static) -> AnyElement {
         self.choice_if(true, label, now, options, cx, set)
     }
 

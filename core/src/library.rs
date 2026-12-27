@@ -228,6 +228,11 @@ pub struct Note {
 }
 
 impl Note {
+    /// It is for its text wherever that is in the book.
+    pub fn is_global(&self) -> bool {
+        self.kind == "annotation" && self.style.is_some() && self.rest.get("global").is_some_and(|g| g == true)
+    }
+
     pub fn new(kind: &str, cfi: String, text: String) -> Self {
         let created_at = now();
         Self {
@@ -717,6 +722,7 @@ settings! {
     notebook_active_tab: String = "notes".into(),
     /// What is copied goes there too.
     copy_to_notebook: bool = false,
+    keep_selection_after_lookup: bool = false,
     // Library
     /// `grid`, `masonry` or `list`.
     library_view_mode: String = "grid".into(),
@@ -772,6 +778,10 @@ settings! {
     /// `full` or `minimal`.
     tts_player_style: String = "full".into(),
     tts_hide_text_ahead: bool = false,
+    /// Not said: readings in brackets after a word.
+    tts_skip_inline_annotations: bool = false,
+    /// So many seconds, in place of a paragraph, where the book is read by its narrator.
+    tts_narration_skip_seconds: Option<u32> = None,
     /// Empty for the reader's own language, or as `en`.
     translate_target_lang: String = "EN".into(),
     translate_source_lang: String = "AUTO".into(),
@@ -929,7 +939,7 @@ const VIEW: &[&str] = &[
     "highlightOpacity", "scrolled", "noContinuousScroll", "scrollingOverlap", "hideScrollbar", "disableClick", "disableSwipe", "disablePullDownToBookmark", "fullscreenClickArea",
     "swapClickArea", "disableDoubleClick", "showPaginationButtons", "stablePageNumbers", "enableAnnotationQuickActions", "annotationQuickAction",
     "showInstantDrawButton", "copyWithCitation", "screenOrientation", "volumeKeysToFlip", "animated", "pageTurnStyle", "isEink", "isColorEink", "userStylesheet", "ttsHighlightGranularity",
-    "ttsUseNarration", "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
+    "ttsUseNarration", "ttsPlayerStyle", "ttsMediaMetadata", "ttsHideTextAhead", "ttsSkipInlineAnnotations", "keepSelectionAfterLookup", "annotationToolbarItems", "translateSourceLang", "codeHighlighting", "codeLanguage", "dialogueHighlight", "dialogueHighlightCustomColor", "dialogueHighlightColor",
     "dialogueHighlightCustomTextColor", "dialogueHighlightTextColor", "dialogueHighlightItalic", "dialogueHighlightWeight", "readingRulerEnabled", "readingRulerLines", "readingRulerPosition",
     "readingRulerOpacity", "readingRulerColor", "readingRulerStyle", "readingRulerLineColor", "readingRulerLineThickness", "webtoonMode", "autoScrollSpeed", "sortedTOC", "showTOCThumbnails", "noteExportConfig",
     "translationProvider", "translationPromptId", "translationTargetLang", "showTranslateSource", "ttsReadAloudText", "translationFont", "translationFontStyle", "translationFontSize", "translationColor", "translationOpacity", "hideEmbeddedTranslation",

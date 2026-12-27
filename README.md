@@ -37,6 +37,7 @@ They are Readest's.
 | Header and footer | Enter, or click the middle of the page |
 | Sidebar, search, bookmark | S, Ctrl+F, Ctrl+B |
 | Highlight, underline, note, copy | Ctrl+H, Ctrl+U, Ctrl+N, Ctrl+C with text selected |
+| Mark a highlight's text wherever it is in the book | the button with the check mark, between a highlight's styles and colors |
 | Back and forward after a jump | Shift+H, Shift+L |
 | Read Aloud: start or stop, pause | T, Space |
 | Read Aloud: next or previous sentence, paragraph | Ctrl+] or Ctrl+[, with Shift for paragraphs |
@@ -62,7 +63,7 @@ Sign in from the menu at the top right: with a code in the browser (the way Read
 
 The voices are Readest's online ones, asked for through its own server, so they need a sign-in and a connection. The voices that the system has itself are there, too, and need neither: a phone's, those of Windows and of a Mac, and on Linux eSpeak's, if `espeak-ng` is installed. They also read when nothing is heard of the others. With Readest's paid features, voices of your own services can read, too: OpenAI's and what speaks like it (such as Kokoro on your own computer), ElevenLabs, Fish Audio and MiMo.
 
-A book that brings its own narrator (EPUB 3 Media Overlays) is read by that recording, with each part marked as it is heard; under Voice another can read it.
+A book that brings its own narrator (EPUB 3 Media Overlays) is read by that recording, with each part marked as it is heard; under Voice another can read it. The outer buttons can skip by seconds there: **Skip Interval**, under Speed.
 
 With Readest's paid features, **Offline Audio** in the player fetches chapters ahead, one after the other, so that they can be heard without a connection. It goes on after the book is closed, and the next time the app starts. For books that aren't open there is **Audio** among the buttons for selected books, and **Audio Downloads** in the library's menu lists what is still to come.
 
