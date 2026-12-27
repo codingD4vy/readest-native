@@ -74,6 +74,7 @@ mod themes;
 mod times;
 #[cfg(windows)]
 mod tray;
+mod trackers;
 mod turn;
 mod ui;
 mod upright;

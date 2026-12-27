@@ -53,6 +53,7 @@ pub struct Links {
     /// The notes wait to be sent.
     notes: Option<Task<()>>,
     vault: Option<Task<()>>,
+    pub tracked: crate::trackers::Tracked,
 }
 
 impl crate::reader::Reader {
@@ -265,6 +266,7 @@ impl Readest {
 
     /// The highlights are sent to where they are wanted, a little after they changed.
     pub fn notes_changed(&mut self, cx: &mut Context<Self>) {
+        self.track_book(crate::trackers::What::Notes, cx);
         if self.vault().is_some() && let Some(r) = &mut self.reader {
             r.links.vault = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(QUIET).await;
@@ -344,7 +346,8 @@ impl Readest {
     pub fn link_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = self.theme;
         let mut out = Vec::new();
-        if self.kosync().is_some() || self.settings.readwise.enabled || self.vault().is_some() {
+        let tracked = self.track_items(cx);
+        if self.kosync().is_some() || self.settings.readwise.enabled || self.vault().is_some() || !tracked.is_empty() {
             out.push(ui::rule(&t).into_any_element());
         }
         if self.kosync().is_some() {
@@ -364,10 +367,11 @@ impl Readest {
         if self.vault().is_some() {
             out.extend(self.folded("Obsidian Sync", cx, |cx| vec![self.pick("Push Notes ", "", cx, |this, _, cx| this.push_to_vault(true, cx)).into_any_element()]));
         }
+        out.extend(tracked);
         out
     }
 
-    fn folded(&self, name: &'static str, cx: &mut Context<Self>, items: impl FnOnce(&mut Context<Self>) -> Vec<AnyElement>) -> Vec<AnyElement> {
+    pub fn folded(&self, name: &'static str, cx: &mut Context<Self>, items: impl FnOnce(&mut Context<Self>) -> Vec<AnyElement>) -> Vec<AnyElement> {
         let mut out = vec![self.fold(name, name, "", 8., cx).into_any_element()];
         out.extend(self.unfolds(name, |el| el.children(items(cx).into_iter().map(|i| div().pl_1().child(i)))).map(IntoElement::into_any_element));
         out
@@ -375,6 +379,7 @@ impl Readest {
 
     /// Before the window goes: what waits is sent, for as long as that may take.
     pub fn push_last(&mut self, waits: bool) {
+        self.track_last();
         let Some(sent) = self.push_place() else { return };
         if waits {
             let _ = futures::executor::block_on(futures::future::select(sent, Box::pin(async {

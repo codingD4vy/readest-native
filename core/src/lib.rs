@@ -51,6 +51,7 @@ pub mod stats;
 pub mod style;
 pub mod sync;
 mod tint;
+pub mod trackers;
 pub mod translate;
 pub mod turn;
 pub mod vocabulary;

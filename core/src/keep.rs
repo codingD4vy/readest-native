@@ -2,7 +2,7 @@
 //! again, and the PIN before it. A backup is Readest's (its services/backupService.ts), and goes both ways.
 
 use crate::{
-    formats, ink::merge, kosync::Kosync, opds::Catalog, readwise::Readwise,
+    formats, ink::merge, kosync::Kosync, opds::Catalog, readwise::Readwise, trackers::Tracker,
     Result,
     cloud::safe_name,
     library::{Book, Config, Library, Note, Settings, Shared, VIEW_KEYS, about, load, lock, now, save_cover, store},
@@ -38,7 +38,7 @@ const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryT
 /// This device's: neither saved nor taken from a backup. Fonts and pictures have files, which a backup hasn't; and services have keys, which
 /// see to themselves.
 const DEVICE: &[&str] = &[
-    "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "keepOffline", "kosync", "readwise", "opdsCatalogs", "customTranslators", "translationPrompts", "customTtsServices",
+    "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "keepOffline", "kosync", "readwise", "hardcover", "neodb", "notion", "opdsCatalogs", "customTranslators", "translationPrompts", "customTtsServices",
     "webdav", "s3", "obsidian", "savedBookCoverForLockScreen", "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
 ];
 
@@ -64,6 +64,7 @@ fn outward(settings: &Settings, keys: bool) -> Value {
     read.insert("customThemes".into(), json!(settings.replicas.themes()));
     if keys {
         top.extend([("kosync".to_owned(), json!(settings.kosync)), ("readwise".to_owned(), json!(settings.readwise))]);
+        top.extend(Tracker::ALL.map(|t| (t.key().to_owned(), json!(t.of(settings)))));
         // Which device this is, and when it was there last, is its own.
         let own = |mut v: Value| {
             v.as_object_mut().into_iter().for_each(|o| ["deviceId", "lastSyncedAt"].iter().for_each(|k| drop(o.remove(*k))));
@@ -132,6 +133,11 @@ fn inward(current: &Settings, backup: &Value) -> Settings {
     }
     if let Some(theirs) = Some(&backup["readwise"]).filter(|k| has(k, "accessToken")).and_then(|k| Readwise::deserialize(k).ok()) {
         settings.readwise = theirs;
+    }
+    for t in Tracker::ALL {
+        if let Some(theirs) = Some(&backup[t.key()]).filter(|k| has(k, "accessToken")).and_then(|k| crate::trackers::Account::deserialize(k).ok()) {
+            *t.of_mut(&mut settings) = theirs;
+        }
     }
     if let Some(mut theirs) = Some(&backup["webdav"]).filter(|k| has(k, "password")).and_then(|k| crate::folder::WebDav::deserialize(k).ok()) {
         (theirs.ways.device_id, theirs.ways.last_synced_at) = (current.webdav.ways.device_id.clone(), 0);

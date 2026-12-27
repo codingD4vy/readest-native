@@ -15,6 +15,7 @@ pub use behavior::quick;
 pub use font::{FontList, face};
 pub use inbox::Mailbox;
 pub use integrations::Joining;
+pub use integrations::typed;
 pub use language::Naming;
 pub use services::{From as AisFrom, Serving};
 
@@ -53,6 +54,7 @@ pub enum Sub {
     Server(readest_core::folder::Kind),
     Readwise,
     Obsidian,
+    Tracker(readest_core::trackers::Tracker),
     Catalogs,
     Inbox,
     Nearby,
@@ -465,6 +467,7 @@ impl Readest {
             Tab::Integrations if let Some(Sub::Server(kind)) = self.sub => self.server_page(kind, cx),
             Tab::Integrations if self.sub == Some(Sub::Readwise) => self.readwise_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Obsidian) => self.obsidian_page(cx),
+            Tab::Integrations if let Some(Sub::Tracker(tracker)) = self.sub => self.tracker_page(tracker, cx),
             Tab::Integrations if self.sub == Some(Sub::Catalogs) => self.catalogs_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Nearby) => self.nearby_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Inbox) => self.mailbox_page(cx),

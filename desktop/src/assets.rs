@@ -53,7 +53,7 @@ icons! {
     "RiBook3Line" "RiBookOpenLine" "RiBookReadLine" "RiBookmark3Line" "RiBookmarkFill" "RiBookmarkLine"
     "RiCheckboxCircleFill" "RiCloseLine" "RiDashboardLine" "RiDatabase2Line" "RiDeleteBin7Line" "RiDeleteBinLine"
     "RiDiscordLine" "RiDownloadCloud2Line" "RiEditLine" "RiEraserLine" "RiErrorWarningFill" "RiFolderOpenLine"
-    "RiFontFamily" "RiFontSize" "RiListSettingsLine" "RiLoader2Line" "RiMarkPenLine" "RiMarkdownLine" "RiPencilLine"
+    "RiFontFamily" "RiFontSize" "RiListSettingsLine" "RiLoader2Line" "RiMarkPenLine" "RiBookMarkedLine" "RiBookShelfLine" "RiFileList3Line" "RiPlanetLine" "RiMarkdownLine" "RiPencilLine"
     "RiQuillPenLine" "RiRssLine" "RiSave3Line" "RiSendPlaneLine" "RiShareLine" "RiSparkling2Line" "RiTranslate2" "RiUploadCloud2Line"
     "RiVoiceAiFill" "RxLineHeight" "RxSlider" "SiDuckduckgo" "SiGoogle" "TbArrowAutofitHeight" "TbArrowAutofitWidth"
     "TbArrowBarToRight" "TbBoxMargin" "TbBrandBing" "TbCarouselHorizontal" "TbCarouselVertical" "TbColumns1"
@@ -152,6 +152,7 @@ looks! {
     "RiCloseLine" "close" "close-outline", "RiDashboardLine" "dashboard" "grid-outline", "RiDatabase2Line" "database" "server-outline",
     "RiDeleteBin7Line" "delete" "trash-outline", "RiDeleteBinLine" "delete" "trash-outline", "RiDownloadCloud2Line" "cloud_download" "cloud-download-outline",
     "RiEditLine" "edit_square" "create-outline", "RiEraserLine" "ink_eraser" "", "RiErrorWarningFill" "error-fill" "alert-circle",
+    "RiBookMarkedLine" "bookmark" "bookmark-outline", "RiBookShelfLine" "newsstand" "library-outline", "RiFileList3Line" "article" "document-text-outline", "RiPlanetLine" "public" "planet-outline",
     "RiFolderOpenLine" "folder_open" "folder-open-outline", "RiFontFamily" "match_case" "", "RiFontSize" "format_size" "text-outline",
     "RiListSettingsLine" "tune" "options-outline", "RiMarkPenLine" "ink_highlighter" "", "RiMarkdownLine" "markdown" "logo-markdown",
     "RiPencilLine" "edit" "pencil-outline", "RiQuillPenLine" "edit_note" "create-outline", "RiRssLine" "rss_feed" "logo-rss", "RiSave3Line" "save" "save-outline",

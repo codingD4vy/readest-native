@@ -56,6 +56,9 @@ pub enum Dialog {
     Stats,
     /// The words that were looked up.
     Vocabulary,
+    /// Which book this is on another site; and where it is read to there.
+    Link(Box<crate::trackers::Linking>),
+    Pulled(readest_core::trackers::Tracker, String, f64),
     /// So many highlights are to go.
     Clear(usize),
     ClearXRay,
@@ -284,6 +287,8 @@ impl Readest {
             Dialog::Keep(k) => self.render_keep(k, window, cx),
             Dialog::Naming => self.render_naming(cx)?,
             Dialog::Conflict => self.render_conflict(cx)?,
+            Dialog::Link(l) => self.render_link(l, cx),
+            Dialog::Pulled(tracker, says, part) => self.render_pull(*tracker, says, *part, cx),
             Dialog::Rules => self.render_rules(cx)?,
             &Dialog::FlashFrom(saved) => self.render_flash_from(saved, cx),
             Dialog::Stats => return Some(self.render_stats(window, cx)),

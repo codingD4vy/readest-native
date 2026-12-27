@@ -12,6 +12,7 @@ use readest_core::{
     folder::Kind,
     kosync::{self, Kosync},
     readwise::{self, Readwise},
+    trackers::{Account, Tracker},
     web,
 };
 
@@ -77,6 +78,9 @@ impl Readest {
             .child(ui::full_card([
                 self.service("RiBookOpenLine", "KOReader", status(s.kosync.enabled, &s.kosync.username), Sub::Kosync, cx),
                 self.service("RiBookReadLine", "Readwise", status(s.readwise.enabled, ""), Sub::Readwise, cx),
+                self.service("RiBook3Line", "Hardcover", status(Tracker::Hardcover.is_on(s), ""), Sub::Tracker(Tracker::Hardcover), cx),
+                self.service("RiBookMarkedLine", "NeoDB", status(Tracker::NeoDb.is_on(s), &s.neodb.username), Sub::Tracker(Tracker::NeoDb), cx),
+                self.service("RiFileList3Line", "Notion", status(Tracker::Notion.is_on(s), ""), Sub::Tracker(Tracker::Notion), cx),
                 self.service("RiMarkdownLine", "Obsidian", if s.obsidian.enabled && !s.obsidian.folder.is_empty() { "On" } else { "Off" }.to_owned(), Sub::Obsidian, cx),
             ], &t))
             .child(ui::heading("Content Sources", &t))
@@ -130,6 +134,10 @@ impl Readest {
             ],
             Sub::Readwise => vec![field("Paste your Readwise access token", String::new(), true, false), field(readwise::SERVER, self.settings.readwise.base_url.clone().unwrap_or_default(), false, false)],
             Sub::Server(kind) if kind.ways(&self.settings).enabled => Vec::new(),
+            Sub::Tracker(tracker) if !tracker.of(&self.settings).access_token.is_empty() => Vec::new(),
+            Sub::Tracker(Tracker::Hardcover) => vec![field("Paste your Hardcover access token", String::new(), true, false)],
+            Sub::Tracker(Tracker::NeoDb) => vec![field("neodb.social", self.settings.neodb.server.trim_start_matches("https://").to_owned(), false, false), field("Paste your NeoDB access token", String::new(), true, false)],
+            Sub::Tracker(Tracker::Notion) => vec![field("Paste your Notion integration token (secret_...)", String::new(), true, false), field("Paste the Notion database ID to sync into", String::new(), false, false)],
             Sub::Server(Kind::WebDav) => {
                 let w = &self.settings.webdav;
                 let root = if w.root_path.is_empty() { "/".to_owned() } else { w.root_path.clone() };
@@ -193,6 +201,21 @@ impl Readest {
                     Ok(true) => Ok(Box::new(move |s| s.readwise = r)),
                     Ok(false) => Err("Invalid Readwise access token".into()),
                     Err(_) => Err("Unable to connect to Readwise. Please check your network connection.".into()),
+                })
+            }
+            Some(Sub::Tracker(tracker)) => {
+                let old = tracker.of(&self.settings).clone();
+                let account = match tracker {
+                    Tracker::Hardcover => Account { access_token: a, ..old },
+                    Tracker::NeoDb => Account { server: a, access_token: b, ..old },
+                    Tracker::Notion => Account { access_token: a, database_id: b, ..old },
+                };
+                if account.access_token.is_empty() {
+                    return;
+                }
+                Box::new(move || {
+                    let account = tracker.connect(account)?;
+                    Ok(Box::new(move |s| *tracker.of_mut(s) = account))
                 })
             }
             Some(Sub::Server(kind)) => {

@@ -725,6 +725,7 @@ impl Readest {
                 self.shelf.stale = true;
                 self.sync.ask(Do::Changed);
                 self.place_moved();
+                self.track_book(crate::trackers::What::Progress, cx);
                 self.xray_moved(cx);
                 self.next_leaves();
             }

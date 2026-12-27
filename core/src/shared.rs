@@ -21,15 +21,15 @@ pub const PROMPTS: &str = "translation_prompt";
 pub const SPEECH: &str = "custom_tts";
 const RULES: &str = "globalViewSettings.proofreadRules";
 /// What the row of settings has besides themes, by Readest's names: its SETTINGS_WHITELIST, as far as this app has it.
-pub(crate) const SHARED: [&str; 18] = [
+pub(crate) const SHARED: [&str; 19] = [
     RULES, "globalViewSettings.userStylesheet", "globalReadSettings.customHighlightColors", "globalReadSettings.userHighlightColors",
     "globalReadSettings.defaultHighlightLabels", "globalReadSettings.customTtsHighlightColors",
     "dictionarySettings.providerOrder", "dictionarySettings.providerEnabled", "dictionarySettings.webSearches", "dictionarySettings.fontScale",
     "dictionarySettings.contextTranslatorId", "dictionarySettings.contextPromptId", "dictionarySettings.contextSystemPrompt", "dictionarySettings.contextMaxOutputTokens", "dictionarySettings.saveLookupsToVocabulary",
-    "kosync.serverUrl", "kosync.allowSelfSignedCert", "readwise.baseUrl",
+    "kosync.serverUrl", "kosync.allowSelfSignedCert", "readwise.baseUrl", "notion.databaseId",
 ];
 /// These are encrypted with the reader's passphrase, and only go if that is asked for.
-pub(crate) const SECRET: [&str; 4] = ["kosync.username", "kosync.userkey", "kosync.customHeaders", "readwise.accessToken"];
+pub(crate) const SECRET: [&str; 6] = ["kosync.username", "kosync.userkey", "kosync.customHeaders", "readwise.accessToken", "hardcover.accessToken", "notion.accessToken"];
 
 /// Things that have a row each.
 struct Kind {
