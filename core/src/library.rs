@@ -423,6 +423,9 @@ impl Open {
     }
 
     pub fn save(&self) -> Result<()> {
+        if self.path.as_os_str().is_empty() {
+            return Ok(());
+        }
         let _one_at_a_time = self.saving.lock();
         let config = self.config().clone();
         store(&self.path, &config)
@@ -1525,6 +1528,13 @@ impl Library {
         let open = Open { hash: hash.into(), path, config: Arc::new(Mutex::new(config)), saving: Arc::default() };
         self.open.insert(hash.into(), open.clone());
         Ok(open)
+    }
+
+    /// The same to look into the book with only: nothing is kept of what is done there.
+    pub fn peek_book(&self, hash: &str) -> Open {
+        let known = self.open.get(hash).map(|o| o.config().clone());
+        let config = known.or_else(|| load(&self.book_dir(hash).join("config.json")).ok().flatten()).unwrap_or_default();
+        Open { hash: hash.into(), path: PathBuf::new(), config: Arc::new(Mutex::new(config)), saving: Arc::default() }
     }
 
     /// What was searched for before in a book, or for all of them: the last first.

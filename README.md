@@ -64,7 +64,7 @@ The voices are Readest's online ones, asked for through its own server, so they 
 
 A book that brings its own narrator (EPUB 3 Media Overlays) is read by that recording, with each part marked as it is heard; under Voice another can read it.
 
-With Readest's paid features, **Offline Audio** in the player fetches chapters ahead, one after the other while the book is open, so that they can be heard without a connection. What is still to come goes on the next time.
+With Readest's paid features, **Offline Audio** in the player fetches chapters ahead, one after the other, so that they can be heard without a connection. It goes on after the book is closed, and the next time the app starts. For books that aren't open there is **Audio** among the buttons for selected books, and **Audio Downloads** in the library's menu lists what is still to come.
 
 **Multi-role Narration**, under Voice in the player, gives a book's characters voices of their own. A quote is read by whoever is named next to it, in any language, going by punctuation and names alone; above each sentence in the player the name says who that is, and picks someone else. With an AI service of your own (one of Readest's paid features) *Find Speakers* asks it about the quotes that have no name next to them, and adds the people it finds. It sends that service the text around those quotes.
 

@@ -199,7 +199,7 @@ pub enum Under {
 
 pub enum Tell<P> {
     /// `printed`: it says itself where the pages of the printed book are.
-    Opened { contents: Vec<TocItem>, sheets: Option<Sheets>, printed: bool, languages: Vec<String>, narrated: bool },
+    Opened { contents: Vec<TocItem>, sheets: Option<Sheets>, printed: bool, languages: Vec<String>, narrated: bool, sections: usize },
     /// A page as a small picture.
     Thumb(usize, P),
     /// The page number of each contents entry, and how far through the book chapters start.
@@ -673,9 +673,9 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let mut contents = book.toc.clone();
                 let way = &style.settings.convert_chinese_variant;
                 contents.iter_mut().filter(|_| way != "none").for_each(|t| t.label = crate::chinese::convert(&t.label, way));
-                Tell::Opened { contents, sheets: None, printed: !book.pages.is_empty(), languages: book.metadata.languages.clone(), narrated: book.has_narrator() }
+                Tell::Opened { contents, sheets: None, printed: !book.pages.is_empty(), languages: book.metadata.languages.clone(), narrated: book.has_narrator(), sections: book.spine.len() }
             }
-            Doc::Pdf { pdf, .. } => Tell::Opened { contents: pdf.toc.clone(), sheets: Some(Sheets::of(pdf)), printed: true, languages: Vec::new(), narrated: false },
+            Doc::Pdf { pdf, .. } => Tell::Opened { contents: pdf.toc.clone(), sheets: Some(Sheets::of(pdf)), printed: true, languages: Vec::new(), narrated: false, sections: pdf.pages() },
         }
     }
 

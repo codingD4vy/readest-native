@@ -537,7 +537,7 @@ impl Readest {
         }
         let Some(r) = &mut self.reader else { return };
         match tell {
-            Tell::Opened { contents, sheets, printed, languages, narrated } => {
+            Tell::Opened { contents, sheets, printed, languages, narrated, .. } => {
                 r.narrated = narrated;
                 r.side.sort(self.settings.sorted_t_o_c, &contents, &[]);
                 (r.contents, r.fixed, r.sheets, r.printed, r.languages) = (Arc::new(contents), sheets.is_some(), sheets, printed, languages);

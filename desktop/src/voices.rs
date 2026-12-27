@@ -43,7 +43,7 @@ pub fn key(v: &Voice) -> String {
     format!("{}:{}", if v.served { "custom-tts" } else if v.is_phones() { "native-tts" } else { ONLINE.0 }, v.id)
 }
 
-fn engine(v: &Voice) -> (&'static str, &'static str) {
+pub fn engine(v: &Voice) -> (&'static str, &'static str) {
     v.own.map_or(ONLINE, |o| *o.0)
 }
 

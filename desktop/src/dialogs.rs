@@ -72,6 +72,9 @@ pub enum Dialog {
     Comic(crate::folders::Pictures),
     /// Who some books are to be sent to.
     Nearby,
+    /// The chapters of some books that are to be heard without a connection.
+    Audio,
+    AudioDownloads,
     /// Which books of this series stay on this device.
     Offline(String),
     Novel(Box<crate::novel::Fetching>),
@@ -301,6 +304,8 @@ impl Readest {
             Dialog::Paste(p) => self.render_paste(p, cx),
             Dialog::Comic(p) => self.render_comic(p, cx),
             Dialog::Nearby => self.render_nearby(cx),
+            Dialog::Audio => self.render_audio(window, cx),
+            Dialog::AudioDownloads => self.render_audio_downloads(window, cx),
             Dialog::Offline(series) => self.render_offline(series, cx),
             Dialog::Novel(f) => self.render_novel(f, cx),
             Dialog::Feed(f) => self.render_add_feed(f, cx),

@@ -92,6 +92,15 @@ impl Shared {
     }
 }
 
+/// The books that have chapters still to come.
+pub fn waiting(root: &Path) -> Vec<String> {
+    let of = |dir: fs::DirEntry| {
+        let known: Known = serde_json::from_slice(&fs::read(dir.path().join("chapters.json")).ok()?).ok()?;
+        (!known.waits.is_empty()).then(|| dir.file_name().to_string_lossy().into_owned())
+    };
+    fs::read_dir(kept::stays(root, "")).into_iter().flatten().flatten().filter_map(of).collect()
+}
+
 impl Downloads {
     /// `say` asks the voices' service, `root` is where `kept` has the sound, and `tell` is called whenever something changed.
     pub fn new(say: Say, root: &Path, book: &str, lang: String, voices: BTreeMap<String, String>, lines: Lines, tell: impl Fn() + Send + Sync + 'static) -> Self {

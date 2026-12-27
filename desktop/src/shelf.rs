@@ -861,6 +861,7 @@ impl Readest {
         let t = self.theme;
         let (mode, mode_icon) = self.theme_mode();
         let moving = self.transfers.iter().filter(|t| t.done < 1. && t.failed.is_none()).count();
+        let audio = self.audio_queue();
         let (last, windows) = (self.settings.open_last_books, self.settings.open_book_in_new_window);
         let import = self.settings.auto_import_books_on_open;
         ui::menu(&t)
@@ -884,6 +885,8 @@ impl Readest {
             .child(self.pick("Cloud File Transfers", "MdCloudSync", cx, |this, _, _| this.dialog = Some(Dialog::Transfers(0))).when(moving > 0, |el| {
                 el.child(div().text_xs().text_color(t.quiet).child(moving.to_string()))
             }))
+            .when(audio > 0, |el| el.child(self.pick("Audio Downloads", "TbMusicDown", cx, |this, _, _| this.dialog = Some(Dialog::AudioDownloads))
+                .child(div().text_xs().text_color(t.quiet).child(audio.to_string()))))
             .child(self.keeps("Auto Import on File Open", ui::check(import), cx, move |this, _, _| this.set(|s| s.auto_import_books_on_open = !import)))
             .child(self.keeps("Open Last Book on Start", ui::check(last), cx, move |this, _, _| this.set(|s| s.open_last_books = !last)))
             .child(rule(&t))
@@ -1709,6 +1712,10 @@ impl Readest {
                     picked.into_iter().for_each(|h| this.sync.ask(Do::Download(h)));
                     this.pick_mode(false);
                 }))
+                .when(!self.can_be_read_aloud(&picked).is_empty(), |el| {
+                    let audio = act("TbMusicDown", "Audio", true, cx, |this, picked, window, cx| this.audio_books(picked, window, cx));
+                    el.child(audio.when(!self.sync.cloud.is_premium(), |el| el.child(div().h_5().px_2().flex().items_center().rounded_full().bg(t.base100).child("Premium"))))
+                })
                 .when(crate::phone(), |el| el.child(act("IoShareSocialOutline", "Send", one, cx, |this, picked, _, cx| this.send_book(&picked[0], cx))))
                 .when(self.settings.localsend_enabled, |el| el.child(act("MdWifiTethering", "Nearby", any, cx, |this, picked, _, cx| this.drop_books(picked, cx))))
                 .child(act("MdDelete", "Delete", any, cx, |this, picked, _, _| this.dialog = Some(Dialog::Delete(picked, crate::dialogs::Way::All))))

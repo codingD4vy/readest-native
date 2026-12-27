@@ -283,8 +283,7 @@ impl Readest {
 
     /// With the words that are only said another way.
     pub fn as_said(&self, say: speech::Say) -> speech::Say {
-        let rules: Vec<_> = self.reader.iter().flat_map(|r| &r.rules).filter(|r| r.only_for_tts && r.enabled).cloned().collect();
-        if rules.is_empty() { say } else { Arc::new(move |text, lang, voice| say(&readest_core::proofread::said(&rules, text), lang, voice)) }
+        self.reader.as_ref().map_or_else(|| say.clone(), |r| said_by(&r.rules, say.clone()))
     }
 
     fn play_button(&self, disc: bool, across: f32, pad: f32, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -411,7 +410,9 @@ impl Readest {
     }
 
     pub fn stop_playing(&mut self) {
+        let left = self.as_playing(|this| this.still_fetches());
         let Some(mut r) = self.playing.take() else { return };
+        self.audio.next.extend(left.then(|| r.book.hash.clone()));
         r.ask(Ask::Aloud(Aloud::Stop));
         r.end();
         self.sync.ask(readest_core::sync::Do::Closed(r.book.hash.clone()));
@@ -761,6 +762,12 @@ impl Readest {
         }))
         .pt_1()
     }
+}
+
+/// With the words that are only said another way.
+pub fn said_by(rules: &[readest_core::proofread::Rule], say: speech::Say) -> speech::Say {
+    let rules: Vec<_> = rules.iter().filter(|r| r.only_for_tts && r.enabled).cloned().collect();
+    if rules.is_empty() { say } else { Arc::new(move |text, lang, voice| say(&readest_core::proofread::said(&rules, text), lang, voice)) }
 }
 
 /// The speed at a part of the ruler, on one of its marks.

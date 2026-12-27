@@ -57,7 +57,7 @@ icons! {
     "RiQuillPenLine" "RiRssLine" "RiSave3Line" "RiSendPlaneLine" "RiShareLine" "RiSparkling2Line" "RiTranslate2" "RiUploadCloud2Line"
     "RiVoiceAiFill" "RxLineHeight" "RxSlider" "SiDuckduckgo" "SiGoogle" "TbArrowAutofitHeight" "TbArrowAutofitWidth"
     "TbArrowBarToRight" "TbBoxMargin" "TbBrandBing" "TbCarouselHorizontal" "TbCarouselVertical" "TbColumns1"
-    "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbSunMoon" "TbTextDirectionRtl" "TreeItem" "Triangle" "VscLibrary"
+    "TbColumns2" "TbLayoutSidebar" "TbLayoutSidebarFilled" "TbMusicDown" "TbSunMoon" "TbTextDirectionRtl" "TreeItem" "Triangle" "VscLibrary"
     "VscSymbolColor" "WinClose" "WinMax" "WinMin" "WinRestore"
 }
 
@@ -160,7 +160,7 @@ looks! {
     "RxSlider" "linear_scale" "options-outline", "TbArrowAutofitHeight" "fit_page_height" "", "TbArrowAutofitWidth" "fit_page_width" "",
     "TbArrowBarToRight" "keyboard_tab" "", "TbBoxMargin" "padding" "", "TbCarouselHorizontal" "view_carousel" "", "TbCarouselVertical" "view_day" "",
     "TbColumns1" "article" "", "TbColumns2" "two_pager" "", "TbLayoutSidebar" "left_panel_open" "", "TbLayoutSidebarFilled" "left_panel_close" "",
-    "TbSunMoon" "routine" "contrast-outline", "TbTextDirectionRtl" "format_textdirection_r_to_l" "", "VscLibrary" "newsstand" "library-outline",
+    "TbMusicDown" "music_note" "musical-notes-outline", "TbSunMoon" "routine" "contrast-outline", "TbTextDirectionRtl" "format_textdirection_r_to_l" "", "VscLibrary" "newsstand" "library-outline",
     "VscSymbolColor" "palette" "color-palette-outline",
 }
 
