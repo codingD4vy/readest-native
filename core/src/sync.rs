@@ -215,6 +215,16 @@ impl Shares {
                 }
                 let step = |what: &str, n: usize, of: usize| (self.tell)(News::Folder(kind, format!("{what} {n} / {of}")));
                 let done = here.all(&ways, asked && ways.full_sync, &step);
+                if asked && ways.sync_fonts && done.is_ok() {
+                    match here.fonts(&ways) {
+                        Ok(there) => {
+                            lock(&self.library).set(|s| kind.ways_mut(s).fonts = there);
+                            (self.tell)(News::Shelf);
+                        }
+                        // Books don't wait for them.
+                        Err(e) => eprintln!("{}: {e}", kind.name()),
+                    }
+                }
                 let result = match done {
                     Ok(done) => {
                         if done.synced > 0 {
@@ -1193,7 +1203,7 @@ impl Transfers {
         let moved = if up {
             self.cloud.upload_files(of, &files, &|_, _| {}).map(|list| lock(&self.library).files_went(of, list))
         } else {
-            self.cloud.download_files(of, &files, &|_, _| {}).map(|()| {
+            self.cloud.download_files(of, &files, &|_, _| {}).or_else(|e| if self.font_from_folder(of) { Ok(()) } else { Err(e) }).map(|()| {
                 if of.starts_with(crate::shared::FONT) {
                     files.iter().for_each(|f| drop(crate::fonts::add(&f.path)));
                 }
@@ -1206,6 +1216,17 @@ impl Transfers {
             Ok(()) => (self.tell)(News::File(of.to_owned())),
             Err(e) => (self.tell)(News::Failed(format!("{name}: {e}"))),
         }
+    }
+
+    /// What Readest's cloud hasn't got may be on the reader's own server.
+    fn font_from_folder(&self, of: &str) -> bool {
+        let settings = lock(&self.library).settings().clone();
+        let Some(font) = of.strip_prefix("font/").and_then(|id| settings.custom_fonts.iter().find(|f| f.content_id == id)) else { return false };
+        self.cloud.is_premium() && folder::Kind::ALL.into_iter().filter(|k| k.ways(&settings).enabled).any(|kind| {
+            let (place, known) = (kind.place(&settings), folder::Known::default());
+            let got = folder::Folder { place: &*place, library: &self.library, known: &known, reading: &|_| None }.font(font);
+            got.inspect_err(|e| eprintln!("{}: {e}", kind.name())).unwrap_or(false)
+        })
     }
 
     fn transfer(&self, hash: &str, up: bool) {

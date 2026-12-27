@@ -417,7 +417,7 @@ impl Library {
         let row = self.settings().replicas.rows.get(content);
         let dir = self.dir().join(kind.folder?).join(text(item, "bundleDir"));
         let hash = |name: &str| row.and_then(|r| r.manifest_jsonb.as_ref()?["files"].as_array()?.iter().find(|f| text(f, "filename") == name)?["partialMd5"].as_str().map(str::to_owned));
-        let names = if item["unavailable"] == true { listed(row?)? } else { names(kind, item) };
+        let names = if item["unavailable"] == true { row.and_then(listed).or_else(|| (kind.name == FONT).then(|| names(kind, item)))? } else { names(kind, item) };
         Some((text(item, "name").to_owned(), names.into_iter().map(|name| Moving { path: dir.join(&name), hash: hash(&name), name }).collect()))
     }
 

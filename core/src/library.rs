@@ -1290,7 +1290,7 @@ impl Library {
         let to = self.dir.join("Fonts").join(&bundle);
         let byte_size = fs::create_dir_all(&to).and_then(|()| fs::copy(path, to.join(&file))).map_err(|e| format!("Can't keep {file}: {e}"))?;
         let content_id = shared::content_id(path, &mut [file.clone()]).map_err(|e| e.to_string())?;
-        let font = CustomFont { id: group_id(&name), name, path: format!("{bundle}/{file}"), family, bundle_dir: bundle, byte_size, content_id, ..Default::default() };
+        let font = CustomFont { id: group_id(&name), name, path: format!("{bundle}/{file}"), family, bundle_dir: bundle, byte_size, content_id, rest: [("downloadedAt".to_owned(), now().into())].into_iter().collect(), ..Default::default() };
         // The same file again takes the place of the one there was, also where that is still in the cloud: then it is called as there.
         let listed = self.settings.custom_fonts.iter().find(|f| f.content_id == font.content_id).cloned();
         let font = match listed {

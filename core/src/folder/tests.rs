@@ -171,3 +171,32 @@ fn two_devices_share_a_folder() {
 }
 
 type Dav = WebDav;
+
+#[test]
+fn fonts_go_along() {
+    let (address, files) = server();
+    lock(&files).insert("/my books/".into(), Vec::new());
+    let (mut one, mut two) = (Device::new("one", &address), Device::new("two", &address));
+    let sync = |d: &mut Device| d.ways.fonts = d.folder().fonts(&d.ways).unwrap();
+    let count = |d: &Device| lock(&d.library).settings().custom_fonts.len();
+    let font = lock(&one.library).add_font(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/Bitter.ttf"))).unwrap();
+    sync(&mut one);
+    // The other lists it, and gets its file when it is asked for.
+    sync(&mut two);
+    let there = lock(&two.library).settings().custom_fonts[0].clone();
+    assert!(there.unavailable && there.family == font.family && there.content_id == font.content_id);
+    assert!(two.folder().font(&there).unwrap() && lock(&two.library).dir().join("Fonts").join(&there.path).metadata().unwrap().len() == font.byte_size);
+    // Deleted there, it is gone everywhere.
+    lock(&two.library).remove_fonts(|_| true);
+    sync(&mut two);
+    assert!(!lock(&files).keys().any(|k| k.contains("/fonts/B") || k.ends_with("Bitter.ttf")));
+    sync(&mut one);
+    sync(&mut two);
+    assert_eq!((count(&one), count(&two)), (0, 0));
+    // Added again, it is back.
+    thread::sleep(std::time::Duration::from_millis(5));
+    lock(&one.library).add_font(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/Bitter.ttf"))).unwrap();
+    sync(&mut one);
+    sync(&mut two);
+    assert_eq!(count(&two), 1);
+}

@@ -127,6 +127,7 @@ impl Readest {
         let wrong = self.servers.wrong[k].clone().filter(|_| busy.is_none()).unwrap_or_default();
         let rows = [
             self.toggle_noted(true, "Upload Book Files", "Uploads book files to your other devices", ways.sync_books, cx, move |s, on| kind.ways_mut(s).sync_books = on),
+            self.toggle_noted(true, "Sync Fonts", "Custom fonts you imported, downloaded on this device when picked", ways.sync_fonts, cx, move |s, on| kind.ways_mut(s).sync_fonts = on),
             self.toggle_noted(true, "Full Sync", "Re-check every book instead of only changed ones", ways.full_sync, cx, move |s, on| kind.ways_mut(s).full_sync = on),
             self.choice("Sync Strategy", &ways.strategy, options([("silent", "Send and receive"), ("send", "Send only"), ("receive", "Receive only")]), cx, move |s, v| kind.ways_mut(s).strategy = v),
             if wrong.is_empty() { ui::row(when, now) } else { ui::noted(when, wrong, now, &t) },

@@ -6,9 +6,11 @@
 //! Readest/books/HASH/config.json        a book's place and notes
 //! Readest/books/HASH/cover.png
 //! Readest/books/HASH/TITLE.epub
+//! Readest/fonts.json                    the reader's own fonts, whose files are in Readest/fonts
 //! ```
 
 mod dav;
+mod fonts;
 mod s3;
 
 use crate::{
@@ -106,11 +108,14 @@ pub struct Ways {
     pub strategy: String,
     pub device_id: String,
     pub last_synced_at: u64,
+    pub sync_fonts: bool,
+    /// The fonts there were there the last time, and since when.
+    pub fonts: BTreeMap<String, u64>,
 }
 
 impl Default for Ways {
     fn default() -> Self {
-        Self { enabled: false, sync_books: false, full_sync: false, strategy: "silent".into(), device_id: String::new(), last_synced_at: 0 }
+        Self { enabled: false, sync_books: false, full_sync: false, strategy: "silent".into(), device_id: String::new(), last_synced_at: 0, sync_fonts: true, fonts: BTreeMap::new() }
     }
 }
 
