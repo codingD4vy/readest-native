@@ -39,7 +39,7 @@ const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryT
 /// see to themselves.
 const DEVICE: &[&str] = &[
     "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "keepOffline", "kosync", "readwise", "opdsCatalogs", "customTranslators", "translationPrompts", "customTtsServices",
-    "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
+    "webdav", "s3", "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
 ];
 
 fn fields(settings: &Settings) -> Map<String, Value> {
@@ -64,6 +64,12 @@ fn outward(settings: &Settings, keys: bool) -> Value {
     read.insert("customThemes".into(), json!(settings.replicas.themes()));
     if keys {
         top.extend([("kosync".to_owned(), json!(settings.kosync)), ("readwise".to_owned(), json!(settings.readwise))]);
+        // Which device this is, and when it was there last, is its own.
+        let own = |mut v: Value| {
+            v.as_object_mut().into_iter().for_each(|o| ["deviceId", "lastSyncedAt"].iter().for_each(|k| drop(o.remove(*k))));
+            v
+        };
+        top.extend([("webdav".to_owned(), own(json!(settings.webdav))), ("s3".to_owned(), own(json!(settings.s3)))]);
     }
     let catalogs = settings.opds_catalogs.iter().map(|c| {
         let mut c = c.clone();
@@ -126,6 +132,14 @@ fn inward(current: &Settings, backup: &Value) -> Settings {
     }
     if let Some(theirs) = Some(&backup["readwise"]).filter(|k| has(k, "accessToken")).and_then(|k| Readwise::deserialize(k).ok()) {
         settings.readwise = theirs;
+    }
+    if let Some(mut theirs) = Some(&backup["webdav"]).filter(|k| has(k, "password")).and_then(|k| crate::folder::WebDav::deserialize(k).ok()) {
+        (theirs.ways.device_id, theirs.ways.last_synced_at) = (current.webdav.ways.device_id.clone(), 0);
+        settings.webdav = theirs;
+    }
+    if let Some(mut theirs) = Some(&backup["s3"]).filter(|k| has(k, "secretAccessKey")).and_then(|k| crate::folder::S3::deserialize(k).ok()) {
+        (theirs.ways.device_id, theirs.ways.last_synced_at) = (current.s3.ways.device_id.clone(), 0);
+        settings.s3 = theirs;
     }
     for theirs in backup["opdsCatalogs"].as_array().into_iter().flatten().filter_map(|c| Catalog::deserialize(c).ok()).filter(|c| !c.url.is_empty()) {
         match settings.opds_catalogs.iter_mut().find(|c| c.url == theirs.url) {
@@ -627,6 +641,7 @@ mod tests {
     fn keys_are_in_a_backup_only_where_asked() {
         let mut mine = super::Settings::default();
         (mine.kosync.userkey, mine.readwise.access_token) = ("k-secret".into(), "r-secret".into());
+        (mine.webdav.password, mine.s3.secret_access_key) = ("w-secret".into(), "s-secret".into());
         let catalog = serde_json::json!({ "id": "c", "name": "C", "url": "https://c.example/opds", "username": "u-secret", "password": "p-secret", "customHeaders": { "X": "h-secret" }, "accessToken": "a-secret" });
         mine.opds_catalogs = vec![serde_json::from_value(catalog).unwrap()];
         let without = super::outward(&mine, false);
@@ -634,6 +649,7 @@ mod tests {
         let with = super::outward(&mine, true);
         let back = super::inward(&super::Settings::default(), &with);
         assert_eq!((&*back.kosync.userkey, &*back.readwise.access_token, back.opds_catalogs[0].password.as_deref()), ("k-secret", "r-secret", Some("p-secret")));
+        assert_eq!((&*back.webdav.password, &*back.s3.secret_access_key), ("w-secret", "s-secret"));
         // Services as Readest writes them come in, too, and go out under its names.
         let theirs = serde_json::json!({ "customTranslators": [{ "id": "t", "type": "deepl", "name": "D", "apiKey": "t-secret", "temperature": null }], "customTTSServices": [{ "id": "v", "name": "V", "baseUrl": "u", "model": "m", "voices": null }] });
         let some = super::inward(&mine, &theirs);

@@ -7,8 +7,10 @@ mod inbox;
 mod integrations;
 mod language;
 mod layout;
+mod servers;
 mod services;
 mod voice;
+pub use servers::Servers;
 pub use behavior::quick;
 pub use font::{FontList, face};
 pub use inbox::Mailbox;
@@ -48,6 +50,7 @@ pub enum Sub {
     Shortcuts,
     Toolbar,
     Kosync,
+    Server(readest_core::folder::Kind),
     Readwise,
     Catalogs,
     Inbox,
@@ -458,6 +461,7 @@ impl Readest {
             Tab::Language if let Some(Sub::Dictionaries(editing)) = self.sub => self.dictionaries_page(editing, cx),
             Tab::Language => self.language_tab(cx),
             Tab::Integrations if self.sub == Some(Sub::Kosync) => self.kosync_page(cx),
+            Tab::Integrations if let Some(Sub::Server(kind)) = self.sub => self.server_page(kind, cx),
             Tab::Integrations if self.sub == Some(Sub::Readwise) => self.readwise_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Catalogs) => self.catalogs_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Nearby) => self.nearby_page(cx),
@@ -475,6 +479,7 @@ impl Readest {
             Some(Sub::Ais(_)) => 6,
             Some(Sub::Serving) => 7,
             Some(Sub::Lens) => 8,
+            Some(Sub::Server(kind)) => 9 + kind as usize,
             _ => 0,
         };
         let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + deep * 10 } else { 0 });

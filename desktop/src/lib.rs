@@ -283,6 +283,7 @@ pub struct Readest {
     casting: roles::Casting,
     audio: chapters::Audio,
     lens: lens::Lens,
+    servers: settings::Servers,
     /// What came by itself for a series that is kept on this device.
     kept: HashSet<String>,
     /// The reader's own instructions for the AI that explains words.
@@ -373,7 +374,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, mailbox: None, drops: Default::default(), casting: Default::default(), audio: chapters::Audio::begin(book.is_none(), cx), lens: Default::default(), kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
+            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, mailbox: None, drops: Default::default(), casting: Default::default(), audio: chapters::Audio::begin(book.is_none(), cx), lens: Default::default(), servers: Default::default(), kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
             learning: None,
             alone: book.is_some(),
             changed: false,
@@ -521,6 +522,8 @@ impl Readest {
             News::TooManyDevices(devices) => self.told_devices(devices, cx),
             News::SignInFailed(e) => self.told_sign_in_failed(e),
             News::Syncing(on) => self.syncing = on,
+            News::Folder(kind, step) => self.told_server(kind, Ok(step), cx),
+            News::FolderDone(kind, done) => self.told_server(kind, Err(done), cx),
             News::Stats => self.stats_changed(cx),
             // The next look at them shows it.
             News::Words => {}

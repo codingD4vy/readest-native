@@ -3,7 +3,7 @@
 //! doesn't have yet is marked so on disk, so that being offline, or closing the app, loses nothing.
 
 use crate::{
-    Result,
+    Result, folder,
     cloud::{Account, Cloud, Code, Devices, Error, Of},
     ink::merge,
     library::{self, Book, Shared, lock, now},
@@ -12,7 +12,7 @@ use crate::{
     shared::Keys,
 };
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, Ordering}, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -44,6 +44,8 @@ pub enum Do {
     Closed(String),
     /// The place or notes in the open book changed, or a row on the shelf.
     Changed,
+    /// All books with this server of the reader's own.
+    Folder(folder::Kind),
     Upload(String),
     Download(String),
     /// A book of the cloud has another cover.
@@ -83,6 +85,9 @@ pub enum News {
     Transfer { hash: String, done: Option<f32> },
     Downloaded(String),
     Failed(String),
+    /// The reader's own server: what is done there just now, and then how many books went or came, or what went wrong.
+    Folder(folder::Kind, String),
+    FolderDone(folder::Kind, std::result::Result<usize, String>),
     /// There are other statistics of what was read.
     Stats,
     /// Words of the vocabulary changed.
@@ -105,6 +110,91 @@ type File = (String, bool);
 type Move = Arc<dyn Fn(File) + Send + std::marker::Sync>;
 /// A book's hash, and when its cover was changed.
 type Cover = (String, Option<u64>);
+
+/// What the thread that sees to the reader's own servers is asked.
+enum Share {
+    /// Of this kind, asked for by the reader; or all that are on.
+    All(Option<folder::Kind>),
+    /// The place and notes of a book that is read.
+    Book(String),
+}
+
+type Readers = Arc<Mutex<HashMap<String, mpsc::Sender<Ask>>>>;
+
+/// The books in folders of the reader's own servers, on a thread of its own: a first time can take long.
+struct Shares {
+    library: Shared,
+    cloud: Arc<Cloud>,
+    tell: Tell,
+    readers: Readers,
+    known: HashMap<folder::Kind, (folder::WebDav, folder::S3, folder::Known)>,
+}
+
+impl Shares {
+    fn run(&mut self, asks: mpsc::Receiver<Share>) {
+        while let Ok(first) = asks.recv() {
+            // What was asked for several times meanwhile is done once.
+            let (mut kinds, mut all, mut books) = (HashSet::new(), false, HashSet::new());
+            for ask in [first].into_iter().chain(asks.try_iter()) {
+                match ask {
+                    Share::All(Some(kind)) => _ = kinds.insert(kind),
+                    Share::All(None) => all = true,
+                    Share::Book(hash) => _ = books.insert(hash),
+                }
+            }
+            if !self.cloud.is_premium() {
+                continue;
+            }
+            for kind in folder::Kind::ALL {
+                let settings = lock(&self.library).settings().clone();
+                if !kind.ways(&settings).enabled {
+                    continue;
+                }
+                let (place, asked) = (kind.place(&settings), kinds.contains(&kind));
+                let as_it_was = (settings.webdav.clone(), settings.s3.clone());
+                let as_known = |k: &(folder::WebDav, folder::S3, folder::Known)| (&k.0.server_url, &k.0.root_path, &k.1.endpoint, &k.1.bucket) == (&as_it_was.0.server_url, &as_it_was.0.root_path, &as_it_was.1.endpoint, &as_it_was.1.bucket);
+                if !self.known.get(&kind).is_some_and(as_known) {
+                    self.known.insert(kind, (as_it_was.0.clone(), as_it_was.1.clone(), folder::Known::default()));
+                }
+                let readers = self.readers.clone();
+                let reading = move |hash: &str| lock(&readers).get(hash).cloned();
+                let here = folder::Folder { place: &*place, library: &self.library, known: &self.known[&kind].2, reading: &reading };
+                if lock(&self.library).settings().clone().webdav.ways.device_id.is_empty() {
+                    lock(&self.library).set(|s| folder::Kind::ALL.iter().for_each(|k| k.ways_mut(s).device_id = uuid::Uuid::new_v4().to_string()));
+                }
+                let ways = kind.ways(lock(&self.library).settings()).clone();
+                for hash in &books {
+                    match here.book(hash, &ways) {
+                        Ok(true) => (self.tell)(News::Shelf),
+                        Ok(false) => {}
+                        Err(e) => eprintln!("{}: {e}", kind.name()),
+                    }
+                }
+                if !all && !asked {
+                    continue;
+                }
+                let step = |what: &str, n: usize, of: usize| (self.tell)(News::Folder(kind, format!("{what} {n} / {of}")));
+                let done = here.all(&ways, asked && ways.full_sync, &step);
+                let result = match done {
+                    Ok(done) => {
+                        if done.synced > 0 {
+                            (self.tell)(News::Shelf);
+                        }
+                        match done.trouble() {
+                            Some(why) => Err(why),
+                            None => {
+                                lock(&self.library).set(|s| kind.ways_mut(s).last_synced_at = now());
+                                Ok(done.synced)
+                            }
+                        }
+                    }
+                    Err(e) => Err(e.to_string()),
+                };
+                (self.tell)(News::FolderDone(kind, result));
+            }
+        }
+    }
+}
 
 pub struct Sync {
     asks: mpsc::Sender<Do>,
@@ -146,6 +236,10 @@ impl Sync {
             let files = files.clone();
             Arc::new(move |file: File| files.add(file))
         };
+        let (shares, share_asks) = mpsc::channel();
+        let readers = Readers::default();
+        let mut sharer = Shares { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), readers: readers.clone(), known: HashMap::new() };
+        thread::Builder::new().name("folders".into()).spawn(move || sharer.run(share_asks)).map_err(|e| e.to_string())?;
         let transfers = Arc::new(Transfers { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), asks: asks.clone(), files: files.clone() });
         // Two books at a time, as in Readest.
         for _ in 0..2 {
@@ -158,7 +252,7 @@ impl Sync {
         let getter = Covers { library: library.clone(), cloud: cloud.clone(), tell: tell.clone(), asked: covered.clone(), queue: queue.clone() };
         thread::spawn(move || getter.run(cover_asks));
         let mut worker = Worker {
-            library, cloud: cloud.clone(), tell, asks: asks.clone(), open: Vec::new(),
+            library, cloud: cloud.clone(), tell, asks: asks.clone(), open: Vec::new(), shares, readers,
             waiting: Arc::default(), pending: Arc::default(), changed: None, push_at: None,
             look_at: Instant::now(), failures: 0, refused: HashSet::new(), covers, covered,
             moves: moves.clone(), moved: HashSet::new(), keys: cloud.keys(), asked_keys: false,
@@ -248,6 +342,8 @@ struct Worker {
     tell: Tell,
     asks: mpsc::Sender<Do>,
     open: Vec<OpenBook>,
+    shares: mpsc::Sender<Share>,
+    readers: Readers,
     /// Set to stop waiting for a code.
     waiting: Arc<AtomicBool>,
     /// A sign-in that waits for a device to be signed out.
@@ -293,6 +389,10 @@ impl Worker {
                 Ok(ask) => self.answer(ask),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if self.push_at.is_some_and(|at| at <= Instant::now()) {
+                        let open: Vec<_> = self.open.iter().map(|o| Share::Book(o.hash.clone())).collect();
+                        for share in if open.is_empty() { vec![Share::All(None)] } else { open } {
+                            let _ = self.shares.send(share);
+                        }
                         let pushed = self.push();
                         self.settle(pushed, false);
                     }
@@ -363,17 +463,23 @@ impl Worker {
             }
             Do::Opened(hash, asks) => {
                 self.open.retain(|o| o.hash != hash);
+                lock(&self.readers).insert(hash.clone(), asks.clone());
+                let _ = self.shares.send(Share::Book(hash.clone()));
                 self.open.push(OpenBook { hash: hash.clone(), asks, since: 0, asked: None });
                 let synced = self.open_book(&hash);
                 self.settle(synced, false);
             }
+            Do::Folder(kind) => _ = self.shares.send(Share::All(Some(kind))),
             Do::Book(hash) => {
+                let _ = self.shares.send(Share::Book(hash.clone()));
                 self.open.iter_mut().filter(|o| o.hash == hash).for_each(|o| o.asked = None);
                 let synced = self.open_book(&hash);
                 self.settle(synced, false);
             }
             Do::Closed(hash) => {
                 self.open.retain(|o| o.hash != hash);
+                lock(&self.readers).remove(&hash);
+                let _ = self.shares.send(Share::All(None));
                 let pushed = self.push();
                 lock(&self.library).close_books();
                 self.settle(pushed, false);
@@ -493,6 +599,7 @@ impl Worker {
         if self.cloud.account().is_none() {
             return;
         }
+        let _ = self.shares.send(Share::All(None));
         (self.tell)(News::Syncing(true));
         let synced = self.library(asked);
         (self.tell)(News::Syncing(false));
@@ -1080,7 +1187,21 @@ impl Transfers {
             }
         };
         tell(Some(0.0));
-        let moved = if up { self.cloud.upload_book(&book, &dir, &progress) } else { self.cloud.download_book(&book, &dir, &progress) };
+        let mut moved = if up { self.cloud.upload_book(&book, &dir, &progress) } else { self.cloud.download_book(&book, &dir, &progress) };
+        // What Readest's cloud hasn't got, or has no room for, may be on the reader's own server.
+        if moved.is_err() && self.cloud.is_premium() {
+            let settings = lock(&self.library).settings().clone();
+            for kind in folder::Kind::ALL.into_iter().filter(|k| k.ways(&settings).enabled) {
+                let (place, known) = (kind.place(&settings), folder::Known::default());
+                let there = folder::Folder { place: &*place, library: &self.library, known: &known, reading: &|_| None };
+                let done = if up { there.send(&book).map(|sent| sent.is_some()) } else { there.get(&book, &progress) };
+                match done {
+                    Ok(true) => { moved = Ok(()); break }
+                    Ok(false) => {}
+                    Err(e) => eprintln!("{}: {e}", kind.name()),
+                }
+            }
+        }
         if moved.is_ok() {
             lock(&self.library).update(hash, |b| {
                 if up {

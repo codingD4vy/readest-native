@@ -59,6 +59,10 @@ Sign in from the menu at the top right: with a code in the browser (the way Read
 
 `core/tests/sync.rs` syncs two devices through a Readest server, which `READEST_SERVER` names: a `server.json` with the addresses of one that is self-hosted. In the library's folder, that file points the app to it too.
 
+## A server of your own
+
+Settings, Integrations, **Cloud Sync** keeps the library, the places and the notes on a WebDAV server or in a bucket that speaks S3 (Cloudflare R2, AWS, MinIO, Backblaze), too, and the books' files if you want that. It is the folder that Readest itself writes (`Readest/library.json` and `Readest/books/`), so both apps can share it. As in Readest it is one of the paid features. The addresses and passwords stay on this device, and are in a backup only if you ask for that. Not there: Readest's custom fonts in that folder, and Google Drive, OneDrive, Dropbox and iCloud.
+
 ## Read Aloud
 
 The voices are Readest's online ones, asked for through its own server, so they need a sign-in and a connection. The voices that the system has itself are there, too, and need neither: a phone's, those of Windows and of a Mac, and on Linux eSpeak's, if `espeak-ng` is installed. They also read when nothing is heard of the others. With Readest's paid features, voices of your own services can read, too: OpenAI's and what speaks like it (such as Kokoro on your own computer), ElevenLabs, Fish Audio and MiMo.
@@ -135,9 +139,9 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## Not there yet
 
-- Word Lens
+- X-Ray, audiobooks, the AI's chat about a book, and Anki's own app
 - Web novels whose pages only a script fills, or that need a sign-in
-- Syncing with WebDAV, S3, Hardcover, NeoDB, Obsidian, BookOrbit, Grimmory and Audiobookshelf
+- Syncing with Google Drive, OneDrive, Dropbox, iCloud, Hardcover, NeoDB, Notion, AniList, Pagebound, Obsidian, BookOrbit, Grimmory and Audiobookshelf
 - In a vertical book a chapter that is meant to go across goes down like the others.
 
 ## For developers

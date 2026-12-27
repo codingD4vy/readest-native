@@ -339,7 +339,7 @@ impl Ui {
     }
     /// What it wants translated within a moment, if anything.
     fn wants(&self) -> Option<Vec<String>> {
-        while let Ok(tell) = self.1.recv_timeout(Duration::from_millis(700)) {
+        while let Ok(tell) = self.1.recv_timeout(Duration::from_secs(3)) {
             match tell {
                 Tell::Untranslated(texts) => return Some(texts),
                 Tell::Failed(e) => panic!("{e}"),

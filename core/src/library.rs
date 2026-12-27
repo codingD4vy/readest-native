@@ -62,6 +62,9 @@ pub struct Book {
     #[serde(deserialize_with = "or_default")]
     pub updated_at: u64,
     pub deleted_at: Option<u64>,
+    /// The same, where the book's file is to go from the reader's own server, too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_sync_deletion_requested_at: Option<u64>,
     pub uploaded_at: Option<u64>,
     /// These are this device's, and not sent: whether the file is here,
     pub downloaded_at: Option<u64>,
@@ -174,6 +177,7 @@ impl Book {
         book.group_name = group.group_name.clone();
         book.group_updated_at = group.group_updated_at;
 
+        book.file_sync_deletion_requested_at = here.file_sync_deletion_requested_at.or(cloud.file_sync_deletion_requested_at).filter(|_| book.deleted_at.is_some());
         let other = if cloud_wins { &here } else { &cloud };
         book.metadata = book.metadata.or(other.metadata.clone());
         book.meta_hash = book.meta_hash.or(other.meta_hash.clone());
@@ -183,6 +187,16 @@ impl Book {
         // Something of this device's won: the cloud hasn't got it yet.
         book.synced = if book.stamps() == cloud.stamps() { book.changed_at() } else { 0 };
         book
+    }
+
+    /// This one with what is newer in another, which isn't the cloud's.
+    pub fn with(&self, other: &Book) -> Book {
+        Book { synced: self.synced, uploaded_at: self.uploaded_at.or(other.uploaded_at), ..self.merged(other.clone()) }
+    }
+
+    /// Whether something of another row of the same book is newer than here.
+    pub fn lacks(&self, other: &Book) -> bool {
+        other.stamps().iter().zip(self.stamps()).any(|(a, b)| *a > b)
     }
 
     /// As the cloud takes it.
@@ -861,6 +875,8 @@ settings! {
     flashing: crate::flash::Flashing = Default::default(),
     kosync: crate::kosync::Kosync = Default::default(),
     readwise: crate::readwise::Readwise = Default::default(),
+    webdav: crate::folder::WebDav = Default::default(),
+    s3: crate::folder::S3 = Default::default(),
     opds_catalogs: Vec<crate::opds::Catalog> = Vec::new(),
     custom_translators: Vec<crate::services::Service> = Vec::new(),
     translation_prompts: Vec<crate::services::Prompt> = Vec::new(),
@@ -1354,6 +1370,23 @@ impl Library {
         }
     }
 
+    /// Only where this is so: nothing is written otherwise.
+    pub fn update_if(&mut self, hash: &str, is: impl Fn(&Book) -> bool, change: impl FnOnce(&mut Book)) {
+        if self.book(hash).is_some_and(is) {
+            self.update(hash, change);
+        }
+    }
+
+    /// A row from the reader's own server: a new book, or what is newer of one that is here.
+    pub fn take_in(&mut self, theirs: Book) {
+        match self.row(&theirs.hash) {
+            Some(own) if own.deleted_at.is_some() && theirs.deleted_at.is_none() => *own = Book { synced: 0, downloaded_at: None, unsynced: true, ..theirs },
+            Some(own) => *own = own.with(&theirs),
+            None => self.books.push(Book { synced: 0, downloaded_at: None, unsynced: true, ..theirs }.into()),
+        }
+        self.save_books();
+    }
+
     /// The cloud has these now, as they are here.
     pub fn sent(&mut self, books: &[Book]) {
         let sent: HashMap<&str, u64> = books.iter().map(|b| (&*b.hash, b.changed_at())).collect();
@@ -1612,6 +1645,7 @@ impl Library {
         let _ = fs::remove_file(self.book_dir(hash).join("cover.png"));
         self.update(hash, |b| {
             b.deleted_at = Some(now());
+            b.file_sync_deletion_requested_at = b.deleted_at;
             b.touch();
         });
         Ok(())

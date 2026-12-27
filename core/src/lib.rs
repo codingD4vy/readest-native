@@ -20,6 +20,7 @@ pub mod ink;
 pub mod keep;
 pub mod kosync;
 pub mod languages;
+pub mod folder;
 pub mod lens;
 pub mod library;
 pub mod links;

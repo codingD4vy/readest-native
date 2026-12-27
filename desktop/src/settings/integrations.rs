@@ -9,6 +9,7 @@ use crate::{
 };
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Role, SharedString, Subscription, div, prelude::*, px};
 use readest_core::{
+    folder::Kind,
     kosync::{self, Kosync},
     readwise::{self, Readwise},
     web,
@@ -25,24 +26,31 @@ pub struct Joining {
 }
 
 impl Joining {
+    pub fn fields(&self) -> &[Entity<Field>] {
+        &self.fields
+    }
+
     /// Tells its pages apart: each begins at its top.
     pub fn long(&self) -> usize {
         self.fields.len()
     }
 }
 
-fn typed(form: &Joining, i: usize, cx: &gpui::App) -> String {
+pub fn typed(form: &Joining, i: usize, cx: &gpui::App) -> String {
     form.fields.get(i).map(|f| f.read(cx).text().trim().to_owned()).unwrap_or_default()
 }
 
 impl Readest {
-    fn service(&self, picture: &'static str, title: &'static str, status: String, to: Sub, cx: &mut Context<Self>) -> AnyElement {
+    pub fn service(&self, picture: &'static str, title: &'static str, status: String, to: Sub, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         div().id(title).group(title).role(Role::Button).aria_label(title).w_full().px_4().py_3().flex().items_center().gap_3().cursor_pointer()
             .child(div().size_9().flex_none().rounded_full().flex().items_center().justify_center().bg(t.base200).group_hover(title, move |s| s.bg(t.base300.opacity(0.7))).child(icon(picture, 20., t.faint(0.7))))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).child(div().truncate().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.85))).text_color(t.faint(0.65)).child(status)))
             .child(icon("MdChevronRight", 20., t.faint(0.5)))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if matches!(to, Sub::Server(_)) && !this.may_have_server(window, cx) {
+                    return cx.notify();
+                }
                 this.join(to, cx);
                 cx.notify();
             }))
@@ -63,6 +71,8 @@ impl Readest {
             )
             .child(ui::heading("Local Network", &t))
             .child(ui::full_card([self.service("RiWifiLine", "Nearby BookDrop", self.nearby_status(), Sub::Nearby, cx)], &t))
+            .child(ui::heading("Cloud Sync", &t))
+            .child(ui::full_card(self.server_rows(cx), &t))
             .child(ui::heading("Reading Sync", &t))
             .child(ui::full_card([
                 self.service("RiBookOpenLine", "KOReader", status(s.kosync.enabled, &s.kosync.username), Sub::Kosync, cx),
@@ -118,6 +128,17 @@ impl Readest {
                 field(headers, web::typed(&k.custom_headers), false, true),
             ],
             Sub::Readwise => vec![field("Paste your Readwise access token", String::new(), true, false), field(readwise::SERVER, self.settings.readwise.base_url.clone().unwrap_or_default(), false, false)],
+            Sub::Server(kind) if kind.ways(&self.settings).enabled => Vec::new(),
+            Sub::Server(Kind::WebDav) => {
+                let w = &self.settings.webdav;
+                let root = if w.root_path.is_empty() { "/".to_owned() } else { w.root_path.clone() };
+                vec![field("https://dav.example.com", w.server_url.clone(), false, false), field("Your Username", w.username.clone(), false, false), field("Your Password", w.password.clone(), true, false), field("/", root, false, false)]
+            }
+            Sub::Server(Kind::S3) => {
+                let s = &self.settings.s3;
+                let region = if s.region.is_empty() { "auto".to_owned() } else { s.region.clone() };
+                vec![field("https://<account-id>.r2.cloudflarestorage.com", s.endpoint.clone(), false, false), field("readest", s.bucket.clone(), false, false), field("auto", region, false, false), field("Your Access Key ID", s.access_key_id.clone(), false, false), field("Your Secret Access Key", s.secret_access_key.clone(), true, false)]
+            }
             _ => Vec::new(),
         };
         let connected = to == Sub::Kosync && !k.userkey.is_empty();
@@ -173,8 +194,24 @@ impl Readest {
                     Err(_) => Err("Unable to connect to Readwise. Please check your network connection.".into()),
                 })
             }
+            Some(Sub::Server(kind)) => {
+                let Some(s) = self.joining.as_ref().and_then(|form| self.typed_server(kind, form, cx)) else { return };
+                let asks = self.sync.asks();
+                Box::new(move || {
+                    let new = super::servers::connect(kind, s)?;
+                    Ok(Box::new(move |s: &mut readest_core::library::Settings| {
+                        (s.webdav, s.s3) = (new.webdav, new.s3);
+                        // Once these are kept.
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                            let _ = asks.send(readest_core::sync::Do::Folder(kind));
+                        });
+                    }))
+                })
+            }
             _ => return,
         };
+        let Some(form) = self.joining.as_mut() else { return };
         (form.busy, form.error) = (true, None);
         let (to, done) = (self.sub, apart(work));
         cx.spawn(async move |this, cx| {
@@ -214,11 +251,11 @@ impl Readest {
             }))
     }
 
-    fn wrong(&self) -> Option<Div> {
+    pub fn wrong(&self) -> Option<Div> {
         self.joining.as_ref()?.error.clone().map(|e| div().px_4().text_sm().text_color(self.theme.error()).child(e))
     }
 
-    fn connects(&self, ready: bool, cx: &mut Context<Self>) -> Div {
+    pub fn connects(&self, ready: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let busy = self.joining.as_ref().is_some_and(|f| f.busy);
         div().flex().justify_end().child({
@@ -231,7 +268,7 @@ impl Readest {
         }.h_10().px_5().on_click(cx.listener(|this, _, _, cx| this.connect(cx))))
     }
 
-    fn disconnects(&self, cx: &mut Context<Self>, does: fn(&mut Self)) -> Div {
+    pub fn disconnects(&self, cx: &mut Context<Self>, does: impl Fn(&mut Self) + 'static) -> Div {
         let red = self.theme.error();
         div().flex().justify_end().child(
             div().id("disconnect").role(Role::Button).aria_label("Disconnect").h_10().px_4().flex().items_center().rounded_lg().capsule().text_sm().font_weight(FontWeight::MEDIUM).text_color(red).cursor_pointer().hover(move |s| s.bg(red.opacity(0.1))).fades_in(self.theme, 150.).child("Disconnect")
