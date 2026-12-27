@@ -84,7 +84,7 @@ pub struct Reader {
     pub contents: Arc<Vec<TocItem>>,
     pub numbers: Arc<Vec<u64>>,
     /// Where chapters start, 0 to 1 through the book.
-    ticks: Arc<Vec<f64>>,
+    pub ticks: Arc<Vec<f64>>,
     /// A PDF: pages of a fixed size.
     pub fixed: bool,
     pub sheets: Option<reader::Sheets>,
@@ -180,6 +180,7 @@ pub struct Reader {
     /// A note from the margin, opened.
     pub unfolded: Option<Box<readest_core::reader::Unfolded<Arc<RenderImage>>>>,
     pub negatives: crate::page::Negatives,
+    pub strips: crate::upright::Strips,
     pub ruler: crate::ruler::Ruler,
     pub links: crate::integrations::Links,
     pub notebook: crate::notebook::Notebook,
@@ -285,7 +286,7 @@ impl Reader {
         Ok(Self {
             book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), notes: Arc::default(), place: String::new(), page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
-            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
+            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), ruler: Default::default(), links: Default::default(), notebook: Default::default(), solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -325,6 +326,11 @@ impl Reader {
         // Unlike a wheel it doesn't move a strip that goes sideways by going up or down.
         let down = self.page.as_ref().is_none_or(|p| !p.sideways || p.beyond.1 > 1.);
         self.ask(Ask::Scroll(from.0 - to.0, if down { from.1 - to.1 } else { 0. }));
+    }
+
+    /// How far down the page a point is where its lines go across.
+    pub fn down(&self, at: (f32, f32)) -> f32 {
+        if self.vertical() { self.style.width - at.0 } else { at.1 }
     }
 
     /// The next page is to the left.
@@ -428,16 +434,20 @@ impl Readest {
         if let Some(r) = &self.reader {
             settings.proofread_rules = r.rules.clone();
         }
+        let vertical = self.reader.as_ref().is_some_and(|r| r.vertical());
         // The book's thread is told the language itself, and only to translate what can be.
         let to = self.translates_to();
         settings.translation_enabled &= to.is_some();
         settings.translation_target_lang = to.unwrap_or_default();
-        if self.has_cover() {
+        if self.in_corner() {
             // Nor is any text under the cover in the corner.
             settings.margin_bottom_px = settings.margin_bottom_px.max(crate::player::KEEPS_CLEAR);
-        } else if settings.tts_player_style == "minimal" && self.listens().is_some() {
+            // Those of a vertical page's top and bottom count one and a half times.
+            settings.compact_margin_bottom_px = settings.compact_margin_bottom_px.max(if vertical { crate::player::KEEPS_CLEAR / 1.5 } else { 0. });
+        } else if settings.tts_player_style == "minimal" && self.listens().is_some() && !self.has_cover() {
             // That card stays, so the text keeps clear of it.
             settings.margin_bottom_px = if settings.show_footer { settings.margin_bottom_px.max(16.) } else { 16. } + 56.;
+            settings.compact_margin_bottom_px += if vertical { 56. } else { 0. };
         }
         // The interface may be larger or smaller; the text of a book stays as the reader set it.
         let larger = crate::mods::mods().interface_size;
@@ -455,6 +465,9 @@ impl Readest {
             dark: t.dark,
             // What is of the library is not the page's to be laid out anew for.
             settings,
+            // The book itself says so, or its Writing Mode.
+            vertical: false,
+            beside: false,
         }
     }
 
@@ -807,8 +820,8 @@ impl Readest {
             "onGoUp" | "onGoPrev" => self.turn(-1),
             "onGoPrevSection" => r.ask(Ask::Section(-1)),
             "onGoNextSection" => r.ask(Ask::Section(1)),
-            "onGoHalfPageDown" if strip => r.ask(Ask::Scroll(0., r.style.height / 2.)),
-            "onGoHalfPageUp" if strip => r.ask(Ask::Scroll(0., -r.style.height / 2.)),
+            "onGoHalfPageDown" if strip => r.ask(Ask::Scroll(0., r.lying().1 / 2.)),
+            "onGoHalfPageUp" if strip => r.ask(Ask::Scroll(0., -r.lying().1 / 2.)),
             "onGoBookStart" => r.ask(Ask::Fraction(0.)),
             "onGoBookEnd" => r.ask(Ask::Fraction(1.)),
             "onGoBack" | "onGoForward" => {
@@ -1052,7 +1065,7 @@ impl Readest {
         }
         let at = r.at(e.position);
         // The ruler goes with a finger that begins on it.
-        if touch && on_note.is_none() && (r.swipe.is_some() || e.touch_phase == TouchPhase::Started && y != 0. && self.settings.reading_ruler_enabled && r.ruler.has(at.1)) {
+        if touch && on_note.is_none() && (r.swipe.is_some() || e.touch_phase == TouchPhase::Started && y != 0. && self.settings.reading_ruler_enabled && r.ruler.has(r.down(at))) {
             return self.swiped(e, (x, y), at, window, cx);
         }
         // At the edge it sets the screen's light.
@@ -1072,7 +1085,8 @@ impl Readest {
         }
         if on_note == Some(true) || scrolled {
             if e.delta.precise() {
-                r.ask(if on_note.is_some() { Ask::ScrollNote(-y) } else { Ask::Scroll(-x, -y) });
+                // A note in a vertical book goes on to the left.
+                r.ask(if on_note.is_some() { Ask::ScrollNote(if r.vertical() && x.abs() > y.abs() { x } else { -y }) } else { Ask::Scroll(-x, -y) });
             } else {
                 r.glide.push(-y);
                 r.across.push(-x);
@@ -1399,6 +1413,12 @@ impl Readest {
     pub fn render_around(&self, page: &Shot, hints: bool) -> Vec<AnyElement> {
         let (t, s) = (self.theme, &self.settings);
         let r = self.reader.as_ref().expect("an open book");
+        if page.vertical {
+            let hint = r.hint.as_ref().filter(|_| hints).map(|(hint, _)| {
+                div().absolute().top_1().right_2().text_size(px(12.)).child(div().px_2().rounded_md().bg(t.page).child(hint.clone())).into_any_element()
+            });
+            return self.render_strips(page).into_iter().chain(hint).collect();
+        }
         let Said { title, left, clock, battery, place } = self.said(page);
         let size = if s.header_footer_font_size > 0. { s.header_footer_font_size } else { 12. };
         let color = self.around_color();
@@ -1487,7 +1507,7 @@ impl Readest {
             // The part of a pixel left over counts for the next.
             auto.last += Duration::from_secs_f32(step / speed);
             let sideways = r.page.as_ref().is_some_and(|p| p.sideways);
-            r.ask(if sideways { Ask::Scroll(step.min(120.), 0.) } else { Ask::Scroll(0., step.min(120.)) });
+            r.ask(if sideways { Ask::Scroll(step.min(120.) * if r.rtl() { -1. } else { 1. }, 0.) } else { Ask::Scroll(0., step.min(120.)) });
         }
         window.request_animation_frame();
     }

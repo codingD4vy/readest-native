@@ -87,7 +87,7 @@ impl Readest {
     pub fn ruler_on_page(&mut self) {
         let s = &self.settings;
         let Some(r) = self.reader.as_mut() else { return };
-        let (Some(page), size) = (r.page.clone(), (r.style.width, r.style.height)) else { return };
+        let (Some(page), size) = (r.page.clone(), r.lying()) else { return };
         if !s.reading_ruler_enabled {
             r.ruler = Ruler::default();
             return;
@@ -125,7 +125,7 @@ impl Readest {
     pub fn move_ruler(&mut self, on: bool) -> bool {
         let s = &self.settings;
         let Some(r) = self.reader.as_mut().filter(|_| s.reading_ruler_enabled) else { return false };
-        let (Some(page), size) = (r.page.clone(), (r.style.width, r.style.height)) else { return false };
+        let (Some(page), size) = (r.page.clone(), r.lying()) else { return false };
         if r.fixed || page.columns.is_empty() {
             let is = r.ruler.is;
             let y = (is.y + if on { is.height } else { -is.height }).clamp(0., (size.1 - is.height).max(0.));
@@ -153,7 +153,7 @@ impl Readest {
 
     pub fn drag_ruler(&mut self, from: (f32, f32), to: f32) {
         let Some(r) = &mut self.reader else { return };
-        let y = (from.1 + to - from.0).clamp(0., (r.style.height - r.ruler.is.height).max(0.));
+        let y = (from.1 + to - from.0).clamp(0., (r.lying().1 - r.ruler.is.height).max(0.));
         r.ruler.from = None;
         r.ruler.is.y = y;
         let room = room(&self.settings, r.fixed);
@@ -163,7 +163,7 @@ impl Readest {
     /// Let go of: that is where it is the next time.
     pub fn ruler_dragged(&mut self) {
         let Some(r) = &self.reader else { return };
-        let at = (r.ruler.is.y + r.ruler.is.height / 2.) / r.style.height.max(1.) * 100.;
+        let at = (r.ruler.is.y + r.ruler.is.height / 2.) / r.lying().1.max(1.) * 100.;
         self.set(|s| s.reading_ruler_position = at.clamp(0., 100.));
     }
 
@@ -174,7 +174,8 @@ impl Readest {
         if !s.reading_ruler_enabled || s.reading_ruler_style == "line" || s.reading_ruler_color == "transparent" || t.eink && !s.is_color_eink {
             return None;
         }
-        Some((r.ruler.now().0, theme::hsla(tinted(t.paper, &s.reading_ruler_color, s.reading_ruler_opacity))))
+        let is = r.ruler.now().0;
+        Some((if r.vertical() { is.upright(r.style.width) } else { is }, theme::hsla(tinted(t.paper, &s.reading_ruler_color, s.reading_ruler_opacity))))
     }
 
     pub fn render_ruler(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -184,14 +185,21 @@ impl Readest {
         if moves {
             window.request_animation_frame();
         }
-        let (width, height) = (r.style.width, r.style.height);
+        // It is worked out where a line goes across, and stands upright in a vertical book.
+        let ((width, height), vertical) = (r.lying(), r.vertical());
+        let place = move |x: f32, y: f32, w: f32, h: f32| {
+            let r = Rect { x, y, width: w.max(0.), height: h.max(0.) };
+            let r = if vertical { r.upright(height) } else { r };
+            div().absolute().left(px(r.x)).top(px(r.y)).w(px(r.width)).h(px(r.height))
+        };
         let app = cx.entity();
         let handle = |id: &'static str| {
             let app = app.clone();
-            div().id(id).absolute().left_0().right_0().h_4().cursor(CursorStyle::ResizeUpDown).occlude().child(crate::ui::finger()).on_mouse_down(MouseButton::Left, move |e, _, cx| {
+            let edge = if vertical { div().top_0().bottom_0().w_4().cursor(CursorStyle::ResizeLeftRight) } else { div().left_0().right_0().h_4().cursor(CursorStyle::ResizeUpDown) };
+            edge.id(id).absolute().occlude().child(crate::ui::finger()).on_mouse_down(MouseButton::Left, move |e, _, cx| {
                 cx.stop_propagation();
                 app.update(cx, |app, cx| {
-                    app.pull = Some(Pull::Ruler(f32::from(e.position.y), is.y));
+                    app.pull = Some(Pull::Ruler(if vertical { -f32::from(e.position.x) } else { f32::from(e.position.y) }, is.y));
                     cx.notify();
                 });
             })
@@ -201,10 +209,11 @@ impl Readest {
             let thick = s.reading_ruler_line_thickness;
             let y = (is.y + is.height - room(s, r.fixed)).clamp(0., height - thick);
             let color = if t.eink && !s.is_color_eink { t.text } else { theme::hsla(theme::read(&s.reading_ruler_line_color).unwrap_or(0x808080)).opacity(if t.eink { 1. } else { s.reading_ruler_opacity }) };
-            return Some(all.child(div().absolute().left(px(is.x)).top(px(y)).w(px(is.width)).h(px(thick)).bg(color).child(handle("ruler").top(px(-8.)))).into_any_element());
+            let handle = handle("ruler");
+            return Some(all.child(place(is.x, y, is.width, thick).bg(color).child(if vertical { handle.left(px(-8.)) } else { handle.top(px(-8.)) })).into_any_element());
         }
         let dim = t.page.opacity(s.reading_ruler_opacity.min(0.9));
-        let shade = |x: f32, y: f32, w: f32, h: f32| div().absolute().left(px(x)).top(px(y)).w(px(w.max(0.))).h(px(h.max(0.))).bg(dim);
+        let shade = |x: f32, y: f32, w: f32, h: f32| place(x, y, w, h).bg(dim);
         // In columns those beside it are dimmed, too.
         let alone = r.page.as_ref().is_none_or(|p| p.columns.len() < 2);
         let (left, right) = if alone { (0., width) } else { (is.x, is.x + is.width) };
@@ -216,8 +225,10 @@ impl Readest {
                 .child(shade(0., is.y, left, is.height))
                 .child(shade(right, is.y, width - right, is.height))
                 .child(
-                    div().absolute().left(px(is.x)).top(px(is.y)).w(px(is.width)).h(px(is.height)).rounded(px(16.)).when_some(edge, |el, c| el.border_1().border_color(c))
-                        .child(handle("ruler-top").top(px(-8.))).child(handle("ruler-bottom").bottom(px(-8.))),
+                    place(is.x, is.y, is.width, is.height).rounded(px(16.)).when_some(edge, |el, c| el.border_1().border_color(c)).map(|el| match vertical {
+                        true => el.child(handle("ruler-top").right(px(-8.))).child(handle("ruler-bottom").left(px(-8.))),
+                        false => el.child(handle("ruler-top").top(px(-8.))).child(handle("ruler-bottom").bottom(px(-8.))),
+                    }),
                 )
                 .into_any_element(),
         )

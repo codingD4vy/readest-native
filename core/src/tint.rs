@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn drawings_change_their_colors() {
-        let style = PageStyle { width: 1.0, height: 1.0, scale: 1.0, paper: [34; 3], ink: [224; 3], link: [0; 3], dark: true, settings: Default::default() };
+        let style = PageStyle { width: 1.0, height: 1.0, scale: 1.0, paper: [34; 3], ink: [224; 3], link: [0; 3], dark: true, settings: Default::default(), vertical: false, beside: false };
         let out = Tint::Invert.svg(r##"<svg viewBox="0 0 1 1"><path d="M0"/><rect style="fill: #fff; stroke:#FF0000"/><use href="#abc"/></svg>"##, &style);
         assert_eq!(out, r##"<svg fill="#ffffff" viewBox="0 0 1 1"><path d="M0"/><rect style="fill: #000000; stroke:#00ffff"/><use href="#abc"/></svg>"##);
         let out = Tint::Ink([224; 3]).svg(r##"<svg fill="black"><rect fill="white"/></svg>"##, &style);

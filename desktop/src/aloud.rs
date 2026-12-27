@@ -722,11 +722,12 @@ fn speed(at: f32) -> f32 {
 }
 
 /// Marks what is heard on the page.
-pub fn paint_spoken(style: &str, color: gpui::Hsla, opacity: f32, r: Bounds<Pixels>, window: &mut Window) {
+pub fn paint_spoken(style: &str, color: gpui::Hsla, opacity: f32, r: Bounds<Pixels>, vertical: bool, window: &mut Window) {
     match style {
+        "strikethrough" if vertical => window.paint_quad(fill(Bounds::new(point(r.center().x - px(1.), r.top()), size(px(2.), r.size.height)), color)),
         "strikethrough" => window.paint_quad(fill(Bounds::new(point(r.left(), r.center().y - px(1.)), size(r.size.width, px(2.))), color)),
         "outline" => window.paint_quad(fill(r, color.opacity(0.)).corner_radii(px(3.)).border_widths(px(3.)).border_color(color)),
-        _ => crate::page::mark(style, color, opacity, r, window),
+        _ => crate::page::mark(style, color, opacity, r, vertical, window),
     }
 }
 

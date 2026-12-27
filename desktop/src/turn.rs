@@ -148,7 +148,7 @@ impl Readest {
                 if r.selection.is_some() || r.chosen.is_some() || r.over.is_some() || !upright && disabled {
                     return;
                 }
-                let mut swipe = Swipe { from: at, since: Instant::now(), upright, ruler: upright && self.settings.reading_ruler_enabled && r.ruler.has(at.1), far: 0., before: x + y, aside: f32::from(window.free_scroll().x), lately: VecDeque::new(), caught: None, light };
+                let mut swipe = Swipe { from: at, since: Instant::now(), upright, ruler: upright && self.settings.reading_ruler_enabled && r.ruler.has(r.down(at)), far: 0., before: x + y, aside: f32::from(window.free_scroll().x), lately: VecDeque::new(), caught: None, light };
                 swipe.went(x + y);
                 if !upright {
                     r.hide_bars();
@@ -532,7 +532,13 @@ impl Readest {
             });
         }
         crate::page::flat(self, shot, scale, scale / window.scale_factor(), &mut sheet);
-        if let Some(around) = self.around_as_html(shot) {
+        if shot.vertical {
+            for (image, [x, y, ..]) in self.strips(shot) {
+                let own = image.size(0);
+                let own = (i32::from(own.width) as usize, i32::from(own.height) as usize);
+                sheet.lay((own.0, own.1, image.as_bytes(0).unwrap_or_default()), (x * scale, y * scale), scale / window.scale_factor(), 1.);
+            }
+        } else if let Some(around) = self.around_as_html(shot) {
             let image = crate::reader::picture(section::label(&around, s.width, s.height, scale));
             let own = image.size(0);
             sheet.lay((i32::from(own.width) as usize, i32::from(own.height) as usize, image.as_bytes(0).unwrap_or_default()), (0., 0.), 1., 1.);
@@ -565,7 +571,7 @@ impl Readest {
                 "<div class=z>"
             };
             if let Some(left) = left {
-                let _ = write!(html, "{zone}{}</div>", text(&left));
+                let _ = write!(html, "{zone}{}</div>", text(&crate::words::said(&left)));
             }
             let status: Vec<_> = clock.into_iter().chain(battery.map(|b| b.to_string()).filter(|_| s.show_battery_percentage)).collect();
             let _ = write!(html, "<div>{}</div>{}<div style='text-align:right'>{}</div></div></div>", status.join(" "), zone, text(&place.unwrap_or_default()));

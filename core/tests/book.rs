@@ -23,7 +23,7 @@ const ALICE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/sample-alic
 const PAPER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/sample-paper.pdf");
 
 fn style() -> PageStyle {
-    PageStyle { width: 600.0, height: 800.0, scale: 1.0, paper: [255; 3], ink: [23; 3], link: [0, 0, 255], dark: false, settings: Settings::default() }
+    PageStyle { width: 600.0, height: 800.0, scale: 1.0, paper: [255; 3], ink: [23; 3], link: [0, 0, 255], dark: false, settings: Settings::default(), vertical: false, beside: false }
 }
 
 fn alice() -> (Arc<Book>, impl Fn(usize) -> Section) {
@@ -892,6 +892,51 @@ fn lines_are_made_up_as_browsers_do() {
     assert_eq!((down(b, c) - line).round(), line.round(), "a line has its height with only an empty box on it");
     assert_eq!((down(c, d) - line).round(), (2.0 * line).round(), "and so has one after text");
     assert_eq!((at("f").0 - at("e").0).round(), 25.0, "a span keeps its room, without a border that isn't drawn");
+}
+
+#[test]
+fn a_vertical_book_stands_upright() {
+    let text = "<p>One two</p><p>Three</p><p style=\"margin-right: 30px\"><img src=\"p.png\" alt=\"\" width=\"80\" height=\"40\" style=\"object-fit: fill\"/></p>";
+    let css = "body { -epub-writing-mode: vertical-rl } p { margin: 0; line-height: 40px }";
+    let mut style = style();
+    (style.settings.use_book_layout, style.settings.line_height) = (true, 1.0);
+    let (ui, dir) = opened(made(&[text, text, text], css).to_str().unwrap(), style.clone());
+    let page = ui.page();
+    let tile = &page.tiles[0];
+    assert!(page.vertical && page.rtl && page.size == (600.0, 800.0) && (tile.image.width, tile.image.height) == (600, 800));
+    // The first line is at the right, and goes down: its words are under each other.
+    let word = |x: f32, y: f32| {
+        ui.0.send(Ask::SelectWord(x, y)).unwrap();
+        ui.until(|t| if let Tell::Selection(s) = t { Some(s.map(|s| (s.text, s.rects[0]))) } else { None })
+    };
+    let (one, at) = word(564.0, 30.0).unwrap();
+    assert!(one == "One" && at.height > at.width && at.x > 540.0 && (at.y - 24.0).abs() < 1.0, "{one} {at:?}");
+    let (two, below) = word(564.0, at.y + at.height + 12.0).unwrap();
+    assert!(two == "two" && below.x == at.x && below.y > at.y + at.height, "{two} {below:?}");
+    let (three, beside) = word(524.0, 30.0).unwrap();
+    assert!(three == "Three" && (at.x - beside.x - 40.0).abs() < 1.0, "{three} {beside:?}");
+    // A picture stands as it is in the book, 30 px to the left of the line before it.
+    let black = |x: usize, y: usize| tile.image.pixels[(y * 600 + x) * 4..][..4] == [0, 0, 0, 255];
+    let all: Vec<(usize, usize)> = (0..800).flat_map(|y| (0..600).map(move |x| (x, y))).filter(|&(x, y)| x < 500 && black(x, y)).collect();
+    let (left, right) = (all.iter().map(|p| p.0).min().unwrap(), all.iter().map(|p| p.0).max().unwrap());
+    let (top, bottom) = (all.iter().map(|p| p.1).min().unwrap(), all.iter().map(|p| p.1).max().unwrap());
+    assert_eq!((right - left + 1, bottom - top + 1, top), (80, 40, 24));
+    assert!((455..=475).contains(&right), "{left} {right}");
+    // The next page is the next chapter; and in a strip the lines go on to the left.
+    assert!(ui.ask(Ask::Turn(1)).progress > page.progress);
+    style.settings.scrolled = true;
+    let strip = ui.ask(Ask::Style(Box::new(style.clone())));
+    let back = ui.ask(Ask::Scroll(50.0, 0.0));
+    let (from, to) = (strip.scrolls.unwrap().0, back.scrolls.unwrap().0);
+    assert!(strip.sideways && strip.rtl && from > 10.0 && (from - to - from.min(50.0)).abs() < 1.0, "{from} {to}");
+    let first = |p: &Page<Arc<Image>>| p.tiles.iter().map(|t| t.rect.x + t.rect.width).fold(f32::MIN, f32::max);
+    assert!(first(&back) < first(&strip) || back.tiles.len() > strip.tiles.len());
+    // The reader can have it as any other.
+    style.settings.writing_mode = "horizontal-tb".into();
+    let page = ui.ask(Ask::Style(Box::new(style)));
+    assert!(!page.vertical && !page.rtl && page.size == (600.0, 800.0));
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

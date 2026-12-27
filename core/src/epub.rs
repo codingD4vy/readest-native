@@ -175,6 +175,11 @@ struct ManifestItem {
 }
 
 impl Book {
+    /// The first of its languages, or "".
+    pub fn language(&self) -> &str {
+        self.metadata.languages.first().map_or("", |l| l)
+    }
+
     /// Its places call its chapters by these numbers.
     pub fn numbered(mut self, slots: Vec<usize>) -> Self {
         self.spine.iter_mut().zip(&slots).for_each(|(item, slot)| item.cfi = format!("/6/{}", (slot + 1) * 2));

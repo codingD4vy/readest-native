@@ -34,12 +34,15 @@ impl Readest {
         fn least(line: f32) -> f32 {
             ((line - f32::from(crate::device::around().cutout.top)) / 4.).round().max(0.) * 4.
         }
-        let top = if s.show_header {
+        // A vertical book has its header and footer at its sides.
+        let vertical = reader.is_some_and(|r| r.vertical());
+        let (over, under) = (s.show_header && !vertical, s.show_footer && !vertical);
+        let top = if over {
             self.number("Top Margin (px)", s.margin_top_px, 4., (least(16.) - f32::from(crate::device::around().cutout.top), 144.), cx, |s, v| s.margin_top_px = v)
         } else {
             self.number("Top Margin (px)", s.compact_margin_top_px, 4., (0., 144.), cx, |s, v| s.compact_margin_top_px = v)
         };
-        let bottom = if s.show_footer {
+        let bottom = if under {
             self.number("Bottom Margin (px)", s.margin_bottom_px, 4., (16., 144.), cx, |s, v| s.margin_bottom_px = v)
         } else {
             self.number("Bottom Margin (px)", s.compact_margin_bottom_px, 4., (0., 144.), cx, |s, v| s.compact_margin_bottom_px = v)
@@ -47,13 +50,21 @@ impl Readest {
         let page = [
             top,
             bottom,
-            self.number("Left Margin (px)", s.compact_margin_left_px, 4., (0., 144.), cx, |s, v| s.compact_margin_left_px = v),
-            self.number("Right Margin (px)", s.compact_margin_right_px, 4., (0., 144.), cx, |s, v| s.compact_margin_right_px = v),
+            if vertical && s.show_footer {
+                self.number("Left Margin (px)", s.margin_left_px, 4., (0., 144.), cx, |s, v| s.margin_left_px = v)
+            } else {
+                self.number("Left Margin (px)", s.compact_margin_left_px, 4., (0., 144.), cx, |s, v| s.compact_margin_left_px = v)
+            },
+            if vertical && s.show_header {
+                self.number("Right Margin (px)", s.margin_right_px, 4., (0., 144.), cx, |s, v| s.margin_right_px = v)
+            } else {
+                self.number("Right Margin (px)", s.compact_margin_right_px, 4., (0., 144.), cx, |s, v| s.compact_margin_right_px = v)
+            },
             self.number("Additional Margin (%)", s.gap_percent, 1., (0., 30.), cx, |s, v| s.gap_percent = v),
-            self.number("Column Gap (px)", s.column_gap_px, 4., (0., 200.), cx, |s, v| s.column_gap_px = v),
+            self.number_if(!vertical, "Column Gap (px)", s.column_gap_px, 4., (0., 200.), cx, |s, v| s.column_gap_px = v),
             self.number("Maximum Number of Columns", s.max_column_count as f32, 1., (1., 4.), cx, |s, v| s.max_column_count = v as usize),
-            self.number("Maximum Column Width", s.max_inline_size, 50., (200., 9999.), cx, |s, v| s.max_inline_size = v),
-            self.number("Maximum Column Height", s.max_block_size, 50., (400., 9999.), cx, |s, v| s.max_block_size = v),
+            self.number(if vertical { "Maximum Column Height" } else { "Maximum Column Width" }, s.max_inline_size, 50., (200., 9999.), cx, |s, v| s.max_inline_size = v),
+            self.number(if vertical { "Maximum Column Width" } else { "Maximum Column Height" }, s.max_block_size, 50., (400., 9999.), cx, |s, v| s.max_block_size = v),
         ];
         let foot = s.show_footer;
         let styles = options([("fraction", "Page Number"), ("percentage", "Percentage"), ("reference", "Reference Pages")]);
@@ -96,6 +107,17 @@ impl Readest {
         div()
             .child(div().px_4().child(self.toggle("Override Book Layout", s.override_layout, cx, |s, on| s.override_layout = on)))
             .children(self.writing_mode(cx))
+            .when(vertical, |el| el.child(heading("Border Frame", t)).child(card([
+                self.toggle("Double Border", s.double_border, cx, |s, on| s.double_border = on),
+                row("Border Color", div().flex().gap_4().children([("red", 0xef4444, 1.), ("black", 0, 0.5)].map(|(name, color, part)| {
+                    let (on, color) = (s.border_color == name, theme::hsla(color));
+                    let el = div().id(name).role(gpui::Role::RadioButton).aria_label(name).size_8().rounded_full().cursor_pointer().bg(if on { color } else { color.opacity(0.5) }).when(on && part < 1., |el| el.bg(color));
+                    el.hover(move |s| s.bg(color)).on_click(cx.listener(move |this, _, _, cx| {
+                        this.set(|s| s.border_color = name.into());
+                        cx.notify();
+                    }))
+                }))),
+            ], t)))
             .child(heading("Paragraph", t))
             .child(card(paragraph, t))
             .child(heading("Page", t))
@@ -130,8 +152,7 @@ impl Readest {
         if r.fixed || !MAY.contains(&&*first) {
             return None;
         }
-        // ponytail: without "Vertical Direction", which the layout engine has no way to do.
-        let modes = [("MdOutlineAutoMode", "Default", "auto"), ("MdOutlineTextRotationNone", "Horizontal Direction", "horizontal-tb"), ("TbTextDirectionRtl", "RTL Direction", "horizontal-rl")];
+        let modes = [("MdOutlineAutoMode", "Default", "auto"), ("MdOutlineTextRotationNone", "Horizontal Direction", "horizontal-tb"), ("MdTextRotateVertical", "Vertical Direction", "vertical-rl"), ("TbTextDirectionRtl", "RTL Direction", "horizontal-rl")];
         let now = self.settings.writing_mode.clone();
         Some(div().px_4().py_2().flex().items_center().justify_between().child("Writing Mode").child(div().flex().gap_4().children(modes.map(|(name, label, mode)| {
             ui::button(name, 20., label, t).rounded_full().when(now == mode, |el| el.bg(t.base300)).on_click(cx.listener(move |this, _, _, cx| {

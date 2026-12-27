@@ -90,6 +90,28 @@ pub fn unconverted(text: &str, way: &str) -> String {
     convert(text, match way { "s2t" => "t2s", "t2s" => "s2t", "s2tw" => "tw2s", "s2hk" => "hk2s", "s2twp" => "tw2sp", "tw2s" => "s2tw", "hk2s" => "s2hk", "tw2sp" => "s2twp", _ => "none" })
 }
 
+/// The quotation marks of a vertical page for those of other pages. Corner brackets have another form there by themselves.
+fn quotes(language: &str) -> [(char, char); 4] {
+    let hant = ["zh-hant", "zh-tw", "zh_tw"].iter().any(|l| language.eq_ignore_ascii_case(l));
+    if hant { [('“', '﹁'), ('”', '﹂'), ('‘', '﹃'), ('’', '﹄')] } else { [('“', '﹃'), ('”', '﹄'), ('‘', '﹁'), ('’', '﹂')] }
+}
+
+pub fn stand_quotes(doc: &mut HtmlDocument, language: &str) {
+    let marks = quotes(language);
+    let stand = |t: &str| t.chars().map(|c| marks.iter().find(|m| m.0 == c).map_or(c, |m| m.1)).collect::<String>();
+    let all = Dom(doc).texts(doc.root_element().id);
+    let changed: Vec<(NodeId, String)> = all.into_iter().filter(|(_, t)| t.contains(['“', '”', '‘', '’'])).map(|(n, t)| (n, stand(t))).collect();
+    let mut change = doc.mutate();
+    for (n, text) in changed {
+        change.set_node_text(n, &text);
+    }
+}
+
+pub fn quotes_back(text: &str, language: &str) -> String {
+    let marks = quotes(language);
+    text.chars().map(|c| marks.iter().find(|m| m.1 == c).map_or(c, |m| m.0)).collect()
+}
+
 /// A chapter's texts, before anything else is done to them.
 pub fn apply(doc: &mut HtmlDocument, s: &Settings) {
     let way = s.convert_chinese_variant.as_str();

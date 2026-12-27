@@ -490,6 +490,9 @@ impl Readest {
         let own = (!s.auto_screen_brightness && s.screen_brightness >= 0.).then_some(s.screen_brightness / 100.);
         let light = self.reader.as_ref().and_then(|r| r.light.now.or(own));
         want("light", light.unwrap_or(-1.).to_string());
+        if !self.has_cover() {
+            want("edge", "");
+        }
     }
 
     /// Listens to the phone, from the first window on.

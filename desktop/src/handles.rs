@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, Bounds, Context, Corners, CursorStyle, DispatchPhase, Hsla, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TouchPhase, Window,
     canvas, div, fill, point, prelude::*, px, size,
 };
-use readest_core::{phone, reader::Ask, style::Geometry};
+use readest_core::{phone, reader::Ask};
 use std::time::{Duration, Instant};
 
 /// How long a corner is held for the page to turn, in ms.
@@ -36,8 +36,7 @@ pub struct Corner {
 /// The corner of the text a point is in, or has gone out at: whether that is where it goes on.
 fn corner(r: &Reader, (x, y): (f32, f32)) -> Option<bool> {
     let (w, h) = (r.style.width, r.style.height);
-    let g = Geometry::new(&r.style);
-    let area = if r.fixed { [0., 0., w, h] } else { [g.beside.0, g.text_top, w - g.beside.0 - g.beside.1, g.text_height] };
+    let area = r.text_area();
     let [_, _, width, height] = area;
     if r.style.settings.scrolled || width <= 0. || height <= 0. || x < 0. || y < 0. || x > w || y > h {
         return None;
@@ -156,10 +155,13 @@ impl Readest {
         };
         let color = if t.eink { t.text } else { color };
         let (Some(first), Some(last)) = (rects.first(), rects.last()) else { return out };
-        let ends = [(false, (first.x, first.y)), (true, (last.x + last.width, last.y + last.height))];
+        let ends = match r.vertical() {
+            true => [(false, (first.x + first.width, first.y)), (true, (last.x, last.y + last.height))],
+            false => [(false, (first.x, first.y)), (true, (last.x + last.width, last.y + last.height))],
+        };
         if let Some(s) = stretch {
             out.push(self.text_handle(s.end, s.at, color, true, cx));
-            if phone() && !t.eink {
+            if phone() && !t.eink && !r.vertical() {
                 out.extend(self.render_loupe(s.at, color));
             }
         } else {
@@ -172,19 +174,29 @@ impl Readest {
     fn text_handle(&self, end: bool, at: (f32, f32), color: Hsla, held: bool, cx: &mut Context<Self>) -> AnyElement {
         let [wide, ball, stem] = [24., 16., 12.].map(ui::big);
         let high = wide + stem;
-        let top = if end { at.1 - wide / 2. - stem / 8. } else { at.1 - wide };
+        // In a vertical book it lies beside the text: on its right where it starts, on its left where it ends.
+        let vertical = self.reader.as_ref().is_some_and(|r| r.vertical());
+        let (left, top) = match (vertical, end) {
+            (true, true) => (at.0 - high / 2., at.1 - wide / 2.),
+            (true, false) => (at.0 + stem / 4. - high / 2., at.1 - wide / 2.),
+            (false, true) => (at.0 - wide / 2., at.1 - wide / 2. - stem / 8.),
+            (false, false) => (at.0 - wide / 2., at.1 - wide),
+        };
         let shape = canvas(|_, _, _| (), move |b, _, window, _| {
-            let part = |x: f32, y: f32, w: f32, h: f32| Bounds::new(b.origin + point(px(x), px(if end { y } else { high - y - h })), size(px(w), px(h)));
+            let part = |x: f32, y: f32, w: f32, h: f32| match vertical {
+                true => Bounds::new(b.origin + point(px(if end { high - y - h } else { y }), px(x)), size(px(h), px(w))),
+                false => Bounds::new(b.origin + point(px(x), px(if end { y } else { high - y - h })), size(px(w), px(h))),
+            };
             window.paint_quad(fill(part(wide / 2. - 1., 0., 2., stem), color).corner_radii(px(1.)));
             window.paint_quad(fill(part((wide - ball) / 2., stem, ball, ball), color).corner_radii(px(ball / 2.)));
         });
         div()
             .id(if end { "handle-end" } else { "handle-start" })
             .absolute()
-            .left(px(at.0 - wide / 2.))
+            .left(px(left))
             .top(px(top))
-            .w(px(wide))
-            .h(px(high))
+            .w(px(if vertical { high } else { wide }))
+            .h(px(if vertical { wide } else { high }))
             .child(shape.size_full())
             .when(!held, |el| {
                 el.occlude()
@@ -263,14 +275,13 @@ impl Readest {
                 cx.notify();
             }
         }
-        let g = Geometry::new(&r.style);
-        let (w, h) = (r.style.width, r.style.height);
-        let [left, top, wide, high] = if r.fixed { [0., 0., w, h] } else { [g.beside.0, g.text_top, w - g.beside.0 - g.beside.1, g.text_height] };
+        let ([left, top, wide, high], rtl) = (r.text_area(), r.rtl());
         let color = t.text.opacity(if t.eink { 1. } else if turned { 0.75 } else { 0.35 });
-        // On is to the right and down.
+        // On is down, and to the right or, from right to left, to the left.
         let bar = |x: f32, y: f32, w: f32, h: f32| div().absolute().left(px(left + x)).top(px(top + y)).w(px(w)).h(px(h)).rounded_full().bg(color).into_any_element();
         let (long, tall) = (wide * filled, high * filled);
-        if on { vec![bar(wide - 3., high - tall, 3., tall), bar(wide - long, high - 3., long, 3.)] } else { vec![bar(0., 0., 3., tall), bar(0., 0., long, 3.)] }
+        let (side, from) = if on != rtl { (wide - 3., wide - long) } else { (0., 0.) };
+        if on { vec![bar(side, high - tall, 3., tall), bar(from, high - 3., long, 3.)] } else { vec![bar(side, 0., 3., tall), bar(from, 0., long, 3.)] }
     }
 }
 
@@ -280,7 +291,7 @@ impl Reader {
         let words = s.rests.is_some();
         // Within the line, not at its edge.
         let inside = if words { 0. } else if s.end { -2. } else { 2. };
-        self.ask(Ask::Stretch { id: s.id.clone(), end: s.end, to: (s.at.0, s.at.1 + inside), words, done });
+        self.ask(Ask::Stretch { id: s.id.clone(), end: s.end, to: if self.vertical() { (s.at.0 - inside, s.at.1) } else { (s.at.0, s.at.1 + inside) }, words, done });
     }
 
     /// Where the pointer is with what is selected.

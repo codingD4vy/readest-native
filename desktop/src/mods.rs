@@ -60,6 +60,7 @@ pub struct Mods {
     /// While a book is read aloud its cover stands for the headphones in the bar, with how far it is around it; pulled aside
     /// it skips. And the player has a button that ends it.
     pub cover_button: bool,
+    pub cover_place: Place,
     pub cover_ring: bool,
     pub cover_swipes: bool,
     pub player_end: bool,
@@ -75,6 +76,17 @@ pub enum Contents {
 }
 
 const CONTENTS: [(Contents, &str); 3] = [(Contents::Readest, "Readest"), (Contents::Chrome, "Chrome"), (Contents::Firefox, "Firefox")];
+
+/// Where the cover is while the bars aren't seen.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    Corner,
+    Left,
+    Right,
+}
+
+const PLACES: [(Place, &str); 3] = [(Place::Corner, "Bottom Right"), (Place::Left, "Middle Left"), (Place::Right, "Middle Right")];
 
 /// Where the colors come from.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -184,7 +196,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_ring: true, cover_swipes: true, player_end: false }
+        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false }
     }
 }
 
@@ -417,8 +429,11 @@ impl Readest {
             ], t)),
             Sub::Aloud => {
                 let clean = self.mod_switch("Clean Read Aloud", "Whole sentences, from page to page", m.clean_aloud, cx, |m, on| m.clean_aloud = on);
-                let mut player = vec![self.mod_switch("Cover as the Player", "The book’s cover, in the page’s corner and in the bottom bar, instead of the card. Tap it for the player; hold it, then tap the button or swipe up, to stop", m.cover_button, cx, |m, on| m.cover_button = on)];
+                let mut player = vec![self.mod_switch("Cover as the Player", "The book’s cover, over the page and in the bottom bar, instead of the card. Tap it for the player; hold it, then tap the button or swipe up, to stop", m.cover_button, cx, |m, on| m.cover_button = on)];
                 if m.cover_button {
+                    player.push(ui::row("Place of the Cover", self.value(true, "Place of the Cover", named(&PLACES, m.cover_place), PLACES.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                        this.change_mods(|m| m.cover_place = PLACES.iter().find(|s| s.1 == name).map_or(Place::Corner, |s| s.0), cx);
+                    })));
                     player.push(self.mod_switch("Progress Ring", "How far the chapter is, around the cover", m.cover_ring, cx, |m, on| m.cover_ring = on));
                     player.push(self.mod_switch("Swipe to Skip", "Left or right by a sentence; hold it there for a paragraph", m.cover_swipes, cx, |m, on| m.cover_swipes = on));
                 }

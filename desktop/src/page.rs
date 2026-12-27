@@ -25,9 +25,22 @@ const HIGH: f32 = 44.;
 const EDITOR: f32 = 180.;
 
 /// A highlight as it is on the page.
-pub fn mark(style: &str, color: Hsla, opacity: f32, r: Bounds<Pixels>, window: &mut Window) {
+pub fn mark(style: &str, color: Hsla, opacity: f32, r: Bounds<Pixels>, vertical: bool, window: &mut Window) {
     let bottom = r.origin.y + r.size.height;
     match style {
+        // Beside a line that goes down, on its right.
+        "underline" if vertical => window.paint_quad(fill(Bounds::new(point(r.right() - px(1.), r.origin.y), size(px(2.), r.size.height)), color)),
+        "squiggly" if vertical => {
+            let (step, out) = (px(3.), px(3.));
+            let mut line = PathBuilder::stroke(px(1.6));
+            line.move_to(point(r.right() - px(1.), r.origin.y));
+            for i in 1..=(r.size.height / step) as usize {
+                line.line_to(point(r.right() - px(1.) + if i % 2 == 1 { out } else { px(0.) }, r.origin.y + step * i as f32));
+            }
+            if let Ok(line) = line.build() {
+                window.paint_path(line, color);
+            }
+        }
         "underline" => window.paint_quad(fill(Bounds::new(point(r.origin.x, bottom - px(1.)), size(r.size.width, px(2.))), color)),
         "squiggly" => {
             let (step, up) = (px(3.), px(3.));
@@ -129,6 +142,26 @@ pub fn arrow(above: bool, color: Hsla) -> Div {
     div().absolute().w(px(14.)).h(px(7.)).child(triangle.size_full())
 }
 
+/// One that points to a side.
+pub fn arrow_aside(right: bool, color: Hsla) -> Div {
+    let triangle = canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let (tip, base) = if right { (1., 0.) } else { (0., 1.) };
+            let at = |x: f32, y: f32| b.origin + point(b.size.width * x, b.size.height * y);
+            let mut path = PathBuilder::fill();
+            path.move_to(at(base, 0.));
+            path.line_to(at(tip, 0.5));
+            path.line_to(at(base, 1.));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    );
+    div().absolute().w(px(7.)).h(px(14.)).child(triangle.size_full())
+}
+
 pub struct Tool {
     pub id: &'static str,
     pub label: &'static str,
@@ -183,6 +216,7 @@ struct Marks {
     reached: Vec<Rect>,
     spoken: (Vec<Rect>, String, Hsla),
     ahead: Vec<(Rect, bool)>,
+    vertical: bool,
     opacity: f32,
     t: Theme,
     negatives: Negatives,
@@ -237,14 +271,14 @@ impl Marks {
         let here = |r: &&Rect| within_it(r) && tile.covers(r) == over;
         for h in self.highlights.iter().filter(|h| !self.is_negative(h)) {
             for r in h.rects.iter().filter(here) {
-                mark(&h.style, if self.t.negative { self.t.text } else { theme::highlight(&h.color) }, self.opacity, quad(r, origin), window);
+                mark(&h.style, if self.t.negative { self.t.text } else { theme::highlight(&h.color) }, self.opacity, quad(r, origin), self.vertical, window);
             }
         }
         for r in self.reached.iter().filter(here) {
             window.paint_quad(fill(quad(r, origin), theme::hsla(0x808080).opacity(self.opacity)));
         }
         for r in self.spoken.0.iter().filter(here) {
-            crate::aloud::paint_spoken(&self.spoken.1, self.spoken.2, self.opacity, quad(r, origin), window);
+            crate::aloud::paint_spoken(&self.spoken.1, self.spoken.2, self.opacity, quad(r, origin), self.vertical, window);
         }
         for r in self.selection.iter().filter(here).filter(|_| !self.t.eink) {
             match self.lit {
@@ -261,8 +295,12 @@ impl Marks {
             let color = behind(tile, r).filter(|_| !picture);
             let color = color.unwrap_or_else(|| tile.paper.map_or(self.t.paper, |[r, g, b]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)));
             // Letters reach over their boxes, a hyphen beyond them.
-            let (below, beside) = if *picture { (1., 1.) } else { ((r.height * 0.3).min(8.), (r.height * 0.5).min(12.)) };
-            let grown = Rect { x: r.x - 1., y: r.y - 1., width: r.width + 1. + beside, height: r.height + 1. + below };
+            let line = if self.vertical { r.width } else { r.height };
+            let (below, beside) = if *picture { (1., 1.) } else { ((line * 0.3).min(8.), (line * 0.5).min(12.)) };
+            let grown = match self.vertical {
+                true => Rect { x: r.x - below, y: r.y - 1., width: r.width + 1. + below, height: r.height + 1. + beside },
+                false => Rect { x: r.x - 1., y: r.y - 1., width: r.width + 1. + beside, height: r.height + 1. + below },
+            };
             window.paint_quad(fill(quad(&grown, origin), theme::hsla(color)));
         }
         // On ink a tint is a grey smear: what is marked shows as the page's negative there.
@@ -337,6 +375,12 @@ pub fn whole(tile: &Tile<Arc<RenderImage>>, origin: Point<Pixels>, window: &Wind
     Bounds::new(quad(&tile.rect, origin).origin, size(own(pixels.width), own(pixels.height)))
 }
 
+/// From where to where a tile's paper is seen: the outer ones have all of the room beside the pages.
+fn out_to_edges(tiles: &[Tile<Arc<RenderImage>>], tile: &Tile<Arc<RenderImage>>, width: f32) -> (f32, f32) {
+    let r = &tile.rect;
+    (if tiles.iter().any(|t| t.rect.x < r.x) { r.x } else { 0. }, if tiles.iter().any(|t| t.rect.x > r.x) { r.x + r.width } else { width })
+}
+
 /// Which lines of a tile's picture are in the window.
 pub fn seen(page: &Shot, tile: &Tile<Arc<RenderImage>>) -> std::ops::Range<f32> {
     let (own, rect) = (tile.image.size(0).map(|v| i32::from(v) as f32), &tile.rect);
@@ -363,12 +407,10 @@ pub fn flat(app: &Readest, page: &Shot, scale: f32, by: f32, sheet: &mut Sheet) 
         let c = gpui::Rgba::from(c);
         ([c.b, c.g, c.r].map(|v| (v * 255.).round() as u8), c.a)
     };
-    let last = page.tiles.len().saturating_sub(1);
     let (width, height) = (sheet.width as f32 / scale, sheet.height as f32 / scale);
-    for (i, tile) in page.tiles.iter().enumerate() {
+    for tile in &page.tiles {
         if let Some([r, g, b]) = tile.paper {
-            let left = if i == 0 { 0. } else { tile.rect.x };
-            let right = if i == last { width } else { tile.rect.x + tile.rect.width };
+            let (left, right) = out_to_edges(&page.tiles, tile, width);
             let beside = if app.reader.as_ref().is_some_and(|r| r.fixed) { tile.rect } else { Rect { x: left, y: 0., width: right - left, height } };
             sheet.fill(place(&beside), [b, g, r], 1.);
         }
@@ -377,7 +419,11 @@ pub fn flat(app: &Readest, page: &Shot, scale: f32, by: f32, sheet: &mut Sheet) 
                 for r in h.rects.iter().filter(|r| tile.rect.contains(r.x + r.width / 2., r.y + r.height / 2.) && tile.covers(r) == over) {
                     let (c, _) = color(theme::highlight(&h.color));
                     let line = ["underline", "squiggly"].contains(&&*h.style);
-                    let r = if line { Rect { y: r.y + r.height - 1., height: 2., ..*r } } else { *r };
+                    let r = match line {
+                        true if page.vertical => Rect { x: r.x + r.width - 1., width: 2., ..*r },
+                        true => Rect { y: r.y + r.height - 1., height: 2., ..*r },
+                        false => *r,
+                    };
                     sheet.fill(place(&r), c, if line { 1. } else { marks.opacity });
                 }
             }
@@ -461,6 +507,7 @@ impl Readest {
             reached: page.filter(|_| r.reached.is_some()).map(|p| p.reached.clone()).unwrap_or_default(),
             spoken: (r.listening.beat.marked(&r.listening.spoken), self.settings.tts_highlight_style.clone(), crate::aloud::color_of(&self.settings.tts_highlight_color)),
             ahead: r.listening.ahead.clone(),
+            vertical: page.is_some_and(|p| p.vertical),
             opacity: self.settings.highlight_opacity,
             t,
             negatives: r.negatives.clone(),
@@ -511,7 +558,11 @@ impl Readest {
             let origin = bounds.origin;
             // A strip goes under the line above it, and the one below if that has its own room.
             let top = px(page.strip.unwrap_or(0.));
-            let seen = Bounds::new(origin + point(px(0.), top), size(bounds.size.width, bounds.size.height - top - if page.strip.is_some() { below } else { px(0.) }));
+            let seen = match page.strip_seen {
+                // One that goes to the left, between those at the sides.
+                Some((from, room)) if page.vertical => Bounds::new(origin + point(bounds.size.width - px(from + room), px(0.)), size(px(room), bounds.size.height)),
+                _ => Bounds::new(origin + point(px(0.), top), size(bounds.size.width, bounds.size.height - top - if page.strip.is_some() { below } else { px(0.) })),
+            };
             // As it was, with all that is marked on it, but as large as it is to be.
             let (mut tiles, mut ink) = (page.tiles.clone(), page.ink.clone());
             if let Some(pinch) = &pinch {
@@ -533,11 +584,9 @@ impl Readest {
                     }
                     fresh.set(false);
                 }
-                let last = tiles.len().saturating_sub(1);
-                for (i, tile) in tiles.iter().enumerate() {
+                for tile in &tiles {
                     if let Some(paper) = tile.paper {
-                        let left = if i == 0 { 0. } else { tile.rect.x };
-                        let right = if i == last { f32::from(bounds.size.width) } else { tile.rect.x + tile.rect.width };
+                        let (left, right) = out_to_edges(&tiles, tile, bounds.size.width.into());
                         let [r, g, b] = paper.map(u32::from);
                         let beside = match page.strip {
                             Some(_) => tile.rect,
@@ -616,7 +665,7 @@ impl Readest {
         let r = self.reader.as_ref()?;
         let note = r.note()?.clone();
         let (f, tip, above) = (note.frame, note.tip, note.above);
-        let area = r.area.clone();
+        let (area, vertical) = (r.area.clone(), r.vertical());
         let marks = Marks {
             highlights: note.highlights.clone(),
             selection: r.selection.as_ref().filter(|s| s.in_note).map(|s| s.lit.clone()).unwrap_or_default(),
@@ -626,13 +675,14 @@ impl Readest {
             reached: Vec::new(),
             spoken: Default::default(),
             ahead: Vec::new(),
+            vertical,
             opacity: self.settings.highlight_opacity,
             t,
             negatives: r.negatives.clone(),
         };
         let act = |name: &'static str, label: &'static str| ui::button(name, 18., label, &t).rounded_full().bg(t.base200.opacity(0.8)).occlude().absolute();
         let back = act("MdArrowBack", "Back").left_2().top_2();
-        let there = act("MdOutlineArrowOutward", "Jump to Location").right_2().bottom_2();
+        let there = act("MdOutlineArrowOutward", "Jump to Location").bottom_2().map(|el| if vertical { el.left_2() } else { el.right_2() });
         let (fore, thumb) = (popup_color(&t), t.faint(0.3));
         let text = canvas(|_, _, _| (), move |bounds, _, window, _| {
             within(bounds, window, |window| {
@@ -644,7 +694,15 @@ impl Readest {
                     marks.paint(tile, true, origin, window);
                 }
                 let (room, all) = (f32::from(bounds.size.height), note.length);
-                if all > room + 1. {
+                if vertical {
+                    let room = f32::from(bounds.size.width);
+                    if all > room + 1. {
+                        let long = (room * room / all).max(24.);
+                        let on = (room - long) * note.past / (all - room);
+                        let bar = Bounds::new(bounds.bottom_right() - point(px(on + long), px(6.)), size(px(long), px(4.)));
+                        window.paint_quad(fill(bar, thumb).corner_radii(px(2.)));
+                    }
+                } else if all > room + 1. {
                     let long = (room * room / all).max(24.);
                     let down = (room - long) * note.past / (all - room);
                     let bar = Bounds::new(bounds.origin + point(bounds.size.width - px(6.), px(down)), size(px(4.), px(long)));
@@ -652,8 +710,14 @@ impl Readest {
                 }
             });
         });
-        let point_at = tip.0.clamp(f.x + 12., (f.x + f.width - 12.).max(f.x + 12.)) - f.x - 7.;
-        let arrow = arrow(above, fore).left(px(point_at));
+        let point_at = |tip: f32, from: f32, room: f32| px(tip.clamp(from + 12., (from + room - 12.).max(from + 12.)) - from - 7.);
+        // What is above the link where a line goes across is on its right where that goes down.
+        let arrow = match (vertical, above) {
+            (true, true) => arrow_aside(false, fore).top(point_at(tip.1, f.y, f.height)).left(px(-6.)),
+            (true, false) => arrow_aside(true, fore).top(point_at(tip.1, f.y, f.height)).right(px(-6.)),
+            (false, true) => arrow(true, fore).left(point_at(tip.0, f.x, f.width)).bottom(px(-6.)),
+            (false, false) => arrow(false, fore).left(point_at(tip.0, f.x, f.width)).top(px(-6.)),
+        };
         Some(
             div()
                 .absolute()
@@ -673,7 +737,7 @@ impl Readest {
                         .glassy(Kind::Menu, &t)
                         .child(text.size_full()),
                 )
-                .child(if above { arrow.bottom(px(-6.)) } else { arrow.top(px(-6.)) })
+                .child(arrow)
                 .when(r.note().is_some_and(|n| n.can_go_back), |el| {
                     el.child(back.on_click(cx.listener(|this, _, _, _| this.ask(Ask::NoteBack))))
                 })
@@ -889,7 +953,9 @@ impl Readest {
         let columns = grid(tools.len()).1;
         // Larger in windows as wide as a tablet or less.
         let aside = ui::big(10.);
-        let most = ui::big(WIDE).min(width - 2. * aside);
+        // In a vertical book it stands beside the text, and its tools under each other.
+        let vertical = r.vertical();
+        let most = ui::big(WIDE).min(if vertical { height } else { width } - 2. * aside);
         let wide = if small { (ui::big(44.) * columns as f32 + if rows > 1 { 0. } else { ui::big(12.) * lines }).max(ui::big(236.)).min(most) } else { most };
         let high = ui::big(HIGH) * rows as f32;
         let left = (middle - wide / 2.).clamp(aside, (width - wide - aside).max(aside));
@@ -897,9 +963,10 @@ impl Readest {
         let line = t.faint(0.2);
         let reading = shown.filter(|h| r.reading && !h.note.is_empty());
         let inside = if let Some(field) = &r.writing {
-            self.writes(card(back, line, &t).h(px(ui::big(EDITOR))), field, cx)
+            self.writes(card(back, line, &t).map(|el| if vertical { el.w(px(ui::big(EDITOR))).h_full() } else { el.h(px(ui::big(EDITOR))) }), field, cx)
         } else if let Some(h) = reading {
             card(back, line, &t)
+                .when(vertical, |el| el.w(px(ui::big(EDITOR))).h_full())
                 .p_4()
                 .child(ui::scrolls(div(), div().id("note").max_h(px(220.)).child(crate::ui::said(h.note.clone()))))
                 .child(
@@ -915,7 +982,8 @@ impl Readest {
             let mut buttons = Vec::new();
             for (tool, starts) in &tools {
                 if *starts && rows == 1 {
-                    buttons.push(div().flex_none().h_5().w(px(1.)).bg(t.faint(0.25)).into_any_element());
+                    let line = div().flex_none().bg(t.faint(0.25));
+                    buttons.push(if vertical { line.w_5().h(px(1.)) } else { line.h_5().w(px(1.)) }.into_any_element());
                 }
                 let id = tool.id;
                 let button = if marked && id == "highlight" {
@@ -932,7 +1000,13 @@ impl Readest {
                 };
                 buttons.push(button.into_any_element());
             }
-            if rows == 1 {
+            if vertical && rows == 1 {
+                card(back, line, &t).w(px(ui::big(HIGH))).h_full().py_2().flex().flex_col().items_center().justify_between().children(buttons)
+            } else if vertical {
+                let cell = ((wide - 18.) / columns as f32).floor();
+                let cells = buttons.into_iter().map(|b| div().h(px(cell)).w(px((high - 18.) / rows as f32)).flex().items_center().justify_center().child(b));
+                card(back, line, &t).w(px(high)).h_full().p_2().flex().flex_col().flex_wrap().children(cells)
+            } else if rows == 1 {
                 card(back, line, &t).h(px(ui::big(HIGH))).px_2().flex().items_center().justify_between().children(buttons)
             } else {
                 let cell = ((wide - 18.) / columns as f32).floor();
@@ -947,10 +1021,24 @@ impl Readest {
             // For a new highlight, what was picked last.
             let style = shown.map_or(&self.settings.highlight_style, |h| &h.style).clone();
             let color = shown.map(|h| &h.color).or(self.settings.highlight_styles.get(&style)).cloned().unwrap_or_default();
-            self.render_options(&style, &color, back, line, cx)
+            self.render_options(&style, &color, back, line, vertical, cx)
         });
         // Glass has none.
         let back = if crate::glass::glass(Kind::Menu, &t).is_some() { gpui::transparent_black() } else { back };
+        if vertical {
+            // By the start of what is selected, on the side with more room.
+            let (before, after) = (first.x - 6., first.x + first.width + 6.);
+            let on_left = first.x > width - first.x - first.width;
+            let middle = (first.y + first.height / 2.).clamp(16., (height - 16.).max(16.));
+            let top = (middle - wide / 2.).clamp(aside, (height - wide - aside).max(aside));
+            let triangle = arrow_aside(on_left, back).top(px(middle - top - 7.));
+            let popup = div().absolute().top(px(top)).h(px(wide)).flex().gap(px(ui::big(7.) + 1.));
+            return Some(ui::moves("popup", ui::How::Side(middle - top, on_left), crate::motion::MENU, if on_left {
+                popup.right(px(width - before + 6.)).children(options).child(inside).child(triangle.right(px(-6.)))
+            } else {
+                popup.left(px(after + 6.)).child(inside).children(options).child(triangle.left(px(-6.)))
+            }));
+        }
         let triangle = arrow(up, back).left(px(middle - left - 7.));
         let grows = |popup| ui::moves("popup", ui::How::Tip(middle - left, up), crate::motion::MENU, popup);
         let popup = div().absolute().left(px(left)).w(px(wide)).flex().flex_col().gap(px(ui::big(7.) + 1.));
@@ -962,7 +1050,7 @@ impl Readest {
     }
 
     /// The styles and colors under the popup of a highlight.
-    fn render_options(&self, style: &str, color: &str, back: Hsla, line: Hsla, cx: &mut Context<Self>) -> Div {
+    fn render_options(&self, style: &str, color: &str, back: Hsla, line: Hsla, vertical: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let styles = ["highlight", "underline", "squiggly"].map(|name| {
             let on = name == style;
@@ -989,7 +1077,7 @@ impl Readest {
                 .child(if name == "highlight" {
                     letter.rounded(px(2.)).bg(shade).text_color(theme::hsla(0x1f2937))
                 } else {
-                    let under = canvas(|_, _, _| (), move |b, _, window, _| mark(name, shade, 1., b, window));
+                    let under = canvas(|_, _, _| (), move |b, _, window, _| mark(name, shade, 1., b, false, window));
                     letter.relative().child(under.absolute().top_0().h_full().left(px(ui::big(8.) - 5.5)).w(px(11.)))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.restyle(name, &own, cx)))
@@ -1019,6 +1107,10 @@ impl Readest {
                 .on_click(cx.listener(move |this, _, _, cx| this.restyle(&style, &hex, cx)))
         });
         let own: Vec<_> = own.collect();
+        if vertical {
+            let strip = div().w(px(ui::big(30.))).py(px(ui::big(8.))).flex().flex_col().items_center().gap(px(ui::big(6.))).rounded_full().border_1().border_color(line).bg(back).id("colors").max_h(px(ui::big(178.))).overflow_y_scroll();
+            return div().occlude().h_full().flex().flex_col().items_center().justify_between().child(div().flex().flex_col().gap(px(ui::big(8.))).children(styles)).child(strip.children(colors).children(own));
+        }
         div()
             .occlude()
             .flex()

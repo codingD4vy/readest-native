@@ -385,6 +385,10 @@ public class ReadestActivity extends GpuiInputActivity {
         startActivity(Intent.createChooser(what.setAction(Intent.ACTION_SEND), null));
     }
 
+    private static int px(String dp, float dense) {
+        return Math.round(Float.parseFloat(dp) * dense);
+    }
+
     private void keep(boolean awake) {
         if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -464,6 +468,14 @@ public class ReadestActivity extends GpuiInputActivity {
                     ((Vibrator) it.getSystemService(VIBRATOR_SERVICE)).vibrate(VibrationEffect.createWaveform(new long[] {0, light ? 50 : 43}, new int[] {0, light ? 30 : 50}, -1));
                     break;
                 }
+                // Where a finger that comes in from the screen's edge isn't the system's, in dp; or nowhere.
+                case "edge": it.runOnUiThread(() -> {
+                    if (android.os.Build.VERSION.SDK_INT < 29) return;
+                    float dense = it.getResources().getDisplayMetrics().density;
+                    String[] at = value.split(" ");
+                    it.getWindow().getDecorView().setSystemGestureExclusionRects(at.length < 4 ? java.util.Collections.emptyList()
+                        : java.util.Collections.singletonList(new android.graphics.Rect(px(at[0], dense), px(at[1], dense), px(at[2], dense), px(at[3], dense))));
+                }); break;
                 // And as a web page does when a finger rests on text.
                 case "held": it.runOnUiThread(() -> it.getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)); break;
             }

@@ -18,7 +18,7 @@ fn main() {
     let settings = serde_json::from_value(settings).unwrap();
     let scale = value("scale").map_or(1.0, |s| s.parse().unwrap());
     let (paper, ink) = if dark { ([0x22; 3], [0xe0; 3]) } else { ([255; 3], [0x17; 3]) };
-    let style = PageStyle { width, height, scale, paper, ink, link: [0, 0x66, 0xcc], dark, settings };
+    let style = PageStyle { width, height, scale, paper, ink, link: [0, 0x66, 0xcc], dark, settings, vertical: false, beside: false };
 
     let again = style.clone();
     let t = Instant::now();

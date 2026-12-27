@@ -41,6 +41,7 @@ mod spread;
 mod thumbs;
 mod timed;
 mod translated;
+mod upright;
 pub use alone::{Alone, Flash, Flashes, From as FlashFrom};
 pub use aloud::{Aloud, Heard, Timer, Voicing};
 pub use ink::{NARROWEST, Picked, Unfolded, Width};
@@ -322,6 +323,8 @@ pub struct Page<P> {
     pub spread: bool,
     /// The next page is to the left.
     pub rtl: bool,
+    /// Its lines go down, the next to the left of the last.
+    pub vertical: bool,
 }
 
 #[derive(Clone)]
@@ -601,6 +604,8 @@ struct Reader<'a, P> {
     pulled: Option<Instant>,
     /// The small pictures that are wanted, and where they are kept.
     thumbs: (PathBuf, VecDeque<usize>),
+    /// The book itself has its lines go down.
+    vertical: bool,
     picture: &'a dyn Fn(Image) -> P,
     tell: &'a dyn Fn(Tell<P>),
 }
@@ -608,19 +613,46 @@ struct Reader<'a, P> {
 impl<'a, P: Clone> Reader<'a, P> {
     fn new(doc: Doc<'a>, painting: painting::Painting<P>, open: Open, style: PageStyle, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
         tell(Self::opened(&doc, &style));
+        let vertical = matches!(&doc, Doc::Epub(book) if crate::timed!(Section::vertical(book, &style, &fonts::of(&style.settings)), "looks which way the lines go"));
+        let style = Self::laid(&doc, vertical, style);
         let look = Self::look(&doc, &style);
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
             doc, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
             run: None, moving: false, went: false, aside: None, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), beside: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
-            parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), picture, tell,
+            parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), vertical, picture, tell,
         };
         let location = reader.open.config().location.clone();
         let shown = location.map_or(Ok(()), |l| reader.go_to_cfi(&l)).and_then(|()| reader.show());
         shown?;
         reader.tell_notes();
         Ok(reader)
+    }
+
+    /// A vertical book's page lies on its side.
+    fn laid(doc: &Doc, vertical: bool, style: PageStyle) -> PageStyle {
+        let Doc::Epub(book) = doc else { return style };
+        let vertical = match style.settings.writing_mode.as_str() {
+            "auto" => vertical,
+            mode => mode.starts_with("vertical"),
+        };
+        if !vertical {
+            return style;
+        }
+        let s = &style.settings;
+        // As in a printed one, in a window that is wider than high; but not where the book has its pages go the other way.
+        let beside = !s.scrolled && style.width > style.height && s.max_column_count > 1 && book.rtl != Some(false);
+        PageStyle { vertical: true, beside, width: style.height, height: style.width, ..style }
+    }
+
+    fn say(&self, tell: Tell<P>) {
+        (self.tell)(if self.style.vertical { tell.upright(self.style.height) } else { tell });
+    }
+
+    /// The x on the screen of a point of the page.
+    fn across(&self, x: f32, y: f32) -> f32 {
+        if self.style.vertical { self.style.height - y } else { x }
     }
 
     fn opened(doc: &Doc, style: &PageStyle) -> Tell<P> {
@@ -640,29 +672,29 @@ impl<'a, P: Clone> Reader<'a, P> {
         loop {
             if let Err(e) = self.hear() {
                 self.aloud = None;
-                (self.tell)(Tell::Failed(e));
-                (self.tell)(Tell::Aloud(None));
+                self.say(Tell::Failed(e));
+                self.say(Tell::Aloud(None));
             }
             queue.extend(asks.try_iter());
             if !self.moving {
                 kept = Instant::now();
             } else if kept.elapsed() > AT_LEAST {
                 if let Err(e) = self.keep_place() {
-                    (self.tell)(Tell::Failed(e));
+                    self.say(Tell::Failed(e));
                 }
                 self.moving = true;
                 kept = Instant::now();
             }
             if queue.is_empty() && matches!(self.collect(false), Ok(true)) && self.painting.missing && let Err(e) = self.pass() {
-                (self.tell)(Tell::Failed(e));
+                self.say(Tell::Failed(e));
             }
             if let Err(e) = self.renew_chapters() {
-                (self.tell)(Tell::Failed(e));
+                self.say(Tell::Failed(e));
             }
             let Some(ask) = queue.pop_front() else {
                 // Nothing to do: save, then get ready what is next, one thing at a time; then wait.
                 if let Err(e) = self.want_translations() {
-                    (self.tell)(Tell::Failed(e));
+                    self.say(Tell::Failed(e));
                 }
                 let changes = Some(shaped.saturating_duration_since(Instant::now())).filter(|left| !left.is_zero());
                 if !crate::timed!(self.save(), "saves") && (changes.is_some() || !crate::timed!(self.paint_ahead(), "looks ahead") && !self.order_thumb() && !crate::timed!(self.number_contents(), "numbers the contents")) {
@@ -676,7 +708,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                         Err(mpsc::RecvTimeoutError::Timeout) if !self.moving || last.elapsed() < SETTLED => self.read_no_more(),
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             if let Err(e) = self.keep_place() {
-                                (self.tell)(Tell::Failed(e));
+                                self.say(Tell::Failed(e));
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -699,8 +731,9 @@ impl<'a, P: Clone> Reader<'a, P> {
                     (Ask::Style(_), Ask::Style(_)) | (Ask::Pull(..), Ask::Pull(..)) | (Ask::ScrollTo(_), Ask::ScrollTo(_)) | (Ask::Stretch { done: false, .. }, Ask::Stretch { .. }) | (Ask::Fraction(_), Ask::Fraction(_)) | (Ask::Point(..), Ask::Point(..))
                 )
             });
+            let ask = if self.style.vertical { ask.laid_down(self.style.height) } else { ask };
             if !superseded && let Err(e) = crate::timed!(self.answer(ask), "answers") {
-                (self.tell)(Tell::Failed(e));
+                self.say(Tell::Failed(e));
             }
         }
         if self.moving {
@@ -800,7 +833,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                         place.and_then(|p| self.section(section).ok()?.pointer(&layout, p)).unwrap_or_else(|| format!("/body/DocFragment[{}]/body", section + 1))
                     }
                 };
-                (self.tell)(Tell::KoWhere(progress, self.number()? as f64 / all as f64));
+                let through = self.number()? as f64 / all as f64;
+                self.say(Tell::KoWhere(progress, through));
                 Ok(())
             }
             Ask::KoRemote(remote) => {
@@ -816,7 +850,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                     let last = config.sync.turned_at.filter(|_| remote.device_id.as_ref().is_none_or(|id| *id != self.style.settings.kosync.device_id)).unwrap_or(config.updated_at);
                     (remote.timestamp.is_none_or(|t| t * 1000 > last), config.location.is_none())
                 };
-                (self.tell)(Tell::KoRemote { remote: Box::new(remote), found, there, own, all, newer, fresh });
+                self.say(Tell::KoRemote { remote: Box::new(remote), found, there, own, all, newer, fresh });
                 Ok(())
             }
             Ask::KoGo(remote) => {
@@ -990,13 +1024,13 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.open.config().go(&theirs);
                 self.unsaved = true;
                 self.selected = None;
-                (self.tell)(Tell::Synced);
+                self.say(Tell::Synced);
                 self.show()
             }
             Ask::SyncedFraction(fraction) => {
                 self.remember();
                 self.go_to_fraction(fraction)?;
-                (self.tell)(Tell::Synced);
+                self.say(Tell::Synced);
                 self.moved()
             }
             Ask::NotesChanged => {
@@ -1016,7 +1050,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let g = Geometry::new(style);
                 let sheet = style::sheet(style, &g);
                 // What its pictures are drawn with is in no sheet.
-                let colors = (style.paper, style.ink, s.invert_img_color_in_dark, s.override_color, s.transparent_image_background, s.remove_blank_lines, &s.ignore_publisher_fonts);
+                let colors = (style.vertical, style.paper, style.ink, s.invert_img_color_in_dark, s.override_color, s.transparent_image_background, s.remove_blank_lines, &s.ignore_publisher_fonts);
                 let rules: Vec<_> = s.proofread_rules.iter().filter(|r| r.enabled && !r.only_for_tts).collect();
                 let beside = (s.translation_enabled.then_some(&s.translation_target_lang), &s.convert_chinese_variant, s.replace_quotation_marks);
                 (format!("{g:?} {beside:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size), String::new())
@@ -1032,10 +1066,13 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn restyle(&mut self, style: PageStyle) -> Result<()> {
+        // What is made anew may be one that lies already.
+        let style = if style.vertical { PageStyle { vertical: false, beside: false, width: style.height, height: style.width, ..style } } else { style };
+        let style = Self::laid(&self.doc, self.vertical, style);
         let look = Self::look(&self.doc, &style);
         self.numbered &= self.style.settings.stable_page_numbers == style.settings.stable_page_numbers;
         if self.style.settings.convert_chinese_variant != style.settings.convert_chinese_variant {
-            (self.tell)(Self::opened(&self.doc, &style));
+            self.say(Self::opened(&self.doc, &style));
         }
         self.style = style;
         if self.look == look {
@@ -1219,6 +1256,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     /// Whether the pages go from right to left: as the reader set it, or else as the book says, or its text.
     fn rtl(&self) -> bool {
         match self.style.settings.writing_mode.as_str() {
+            _ if self.style.vertical => return true,
             "horizontal-tb" => return false,
             mode if mode.contains("rl") => return true,
             _ => {}
@@ -1262,6 +1300,10 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn window(&self) -> (f32, f32) {
         if self.sideways() {
             return (0.0, self.style.width);
+        }
+        if self.style.vertical {
+            let g = Geometry::new(&self.style);
+            return (g.top, g.high);
         }
         let s = &self.style.settings;
         let top = if matches!(self.doc, Doc::Pdf { .. }) { 0.0 } else { Geometry::band(s) };
@@ -1524,7 +1566,7 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// How much of a strip is seen before the place gone to.
     fn above(&self) -> f32 {
-        self.style.settings.margin_top_px + 3.0
+        3.0 + if self.style.vertical { Geometry::sides(&self.style.settings).0 } else { self.style.settings.margin_top_px }
     }
 
     /// How far a turn scrolls: a window, less the line that is cut off where it ends.
@@ -1575,7 +1617,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             }
             if self.style.settings.animated && !self.style.settings.is_eink {
                 (self.at, self.over) = before;
-                (self.tell)(Tell::Glide(far * by as f32));
+                self.say(Tell::Glide(far * by as f32));
                 return Ok(());
             }
             return self.moved();
@@ -1608,7 +1650,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             }
             None => None,
         };
-        (self.tell)(Tell::Peek(by, page));
+        self.say(Tell::Peek(by, page));
         Ok(())
     }
 
@@ -1838,7 +1880,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.tell_place(progress)?;
         if std::mem::take(&mut self.went) {
             let (section, part) = self.progress()?;
-            (self.tell)(Tell::Went(section, part));
+            self.say(Tell::Went(section, part));
         }
         if aside { Ok(()) } else { self.read_here() }
     }
@@ -1857,7 +1899,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             let shown = *self.screen(self.at)?.last().unwrap();
             self.after(shown, 1)?.is_none()
         };
-        (self.tell)(Tell::Moved(at, of, place, last));
+        self.say(Tell::Moved(at, of, place, last));
         Ok(())
     }
 
@@ -1885,9 +1927,12 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
         if matches!(self.doc, Doc::Epub(_)) {
             let g = Geometry::new(&self.style);
-            let rect = |k: usize| Rect { x: g.left + g.tile * k as f32, y: 0.0, width: g.tile, height: self.style.height };
+            let rect = |k: usize| {
+                let (across, down) = if g.stacked { (0.0, k as f32) } else { (k as f32, 0.0) };
+                Rect { x: g.left + g.tile * across, y: g.top + g.high * down, width: g.tile, height: g.high }
+            };
             // From right to left the first is the last.
-            let rtl = self.rtl();
+            let rtl = self.rtl() && !self.style.vertical;
             return (0..screen.len()).map(|k| (rect(if rtl { g.columns.max(1) - 1 - k } else { k }), 1.0)).collect();
         }
         let s = &self.style;
@@ -1976,7 +2021,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn tile_at(&mut self, x: f32, y: f32) -> Result<Option<(At, f32, f32)>> {
         let screen = self.screen(self.at)?;
         let places = self.places(&screen);
-        let near = |r: &Rect| (r.x - x).max(x - r.x - r.width).max(0.0) + if self.flows() { (r.y - y).max(y - r.y - r.height).max(0.0) } else { 0.0 };
+        let near = |r: &Rect| (r.x - x).max(x - r.x - r.width).max(0.0) + if self.flows() || self.style.vertical { (r.y - y).max(y - r.y - r.height).max(0.0) } else { 0.0 };
         let seen: Vec<Rect> = screen.iter().zip(&places).map(|(at, p)| self.cropped(*at, p)).collect();
         let nearest = (0..screen.len()).min_by(|&a, &b| near(&seen[a]).total_cmp(&near(&seen[b])));
         Ok(nearest.map(|k| {
@@ -1992,7 +2037,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             std::cmp::Ordering::Equal => (at, x, y),
             std::cmp::Ordering::Less => ((chapter, 0), 0.0, 0.0),
             std::cmp::Ordering::Greater => {
-                let (x, y) = if matches!(self.doc, Doc::Epub(_)) { (Geometry::new(&self.style).tile, self.style.height) } else { (f32::MAX / 4.0, f32::MAX / 4.0) };
+                let (x, y) = if matches!(self.doc, Doc::Epub(_)) { let g = Geometry::new(&self.style); (g.tile, g.high) } else { (f32::MAX / 4.0, f32::MAX / 4.0) };
                 ((chapter, self.tiles(chapter)? - 1), x, y)
             }
         }))
@@ -2284,7 +2329,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn select(&mut self, part: Option<Part>) -> Result<()> {
         self.selected = part;
         let Some(part) = self.selected.clone() else {
-            (self.tell)(Tell::Selection(None));
+            self.say(Tell::Selection(None));
             return Ok(());
         };
         let text = self.text_of(&part)?;
@@ -2301,10 +2346,19 @@ impl<'a, P: Clone> Reader<'a, P> {
                 ((self.text(first.0).before(first.1.start), self.text(last.0).after(last.1.end)), String::new(), String::new())
             }
         };
+        let text = if self.style.vertical { self.lying_quotes(text) } else { text };
         let sentence = if sentence.is_empty() { crate::vocabulary::sentence(&around.0, &text, &around.1) } else { sentence };
         let selection = Selection { text, sentence, rects: self.rects(&part)?, lit: self.lit(&part)?, shapes: self.shapes(&part)?, in_note: matches!(part, Part::Note(..)), around, cfi };
-        (self.tell)(Tell::Selection(Some(selection)));
+        self.say(Tell::Selection(Some(selection)));
         Ok(())
+    }
+
+    /// The book's own quotation marks, for those a vertical page has.
+    fn lying_quotes(&self, text: String) -> String {
+        match &self.doc {
+            Doc::Epub(book) if self.style.settings.replace_quotation_marks => crate::chinese::quotes_back(&text, book.language()),
+            _ => text,
+        }
     }
 
     /// The book's notebook is one note, by this name.
@@ -2362,9 +2416,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             self.open.config().booknotes.push(highlight);
         }
         let Some(id) = id else { return Ok(()) };
-        (self.tell)(Tell::Selection(None));
+        self.say(Tell::Selection(None));
         self.noted()?;
-        (self.tell)(Tell::Highlight(id));
+        self.say(Tell::Highlight(id));
         Ok(())
     }
 
@@ -2433,7 +2487,7 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     fn tell_notes(&self) {
         let config = self.open.config();
-        (self.tell)(Tell::Notes(config.booknotes.iter().filter(|n| n.is_shown()).cloned().collect()));
+        self.say(Tell::Notes(config.booknotes.iter().filter(|n| n.is_shown()).cloned().collect()));
     }
 
     fn bookmark(&mut self) -> Result<()> {
@@ -2613,7 +2667,7 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     fn tap(&mut self, x: f32, y: f32) -> Result<()> {
         if let Some(hit) = self.shown.iter().rev().find(|h| h.rects.iter().any(|r| r.contains(x, y))) {
-            (self.tell)(Tell::Highlight(hit.id.clone()));
+            self.say(Tell::Highlight(hit.id.clone()));
             return Ok(());
         }
         let Some(((i, tile), across, down)) = self.tile_at(x, y)? else { return Ok(()) };
@@ -2624,14 +2678,14 @@ impl<'a, P: Clone> Reader<'a, P> {
         match pdf_link {
             Some(Link::Book(page, _)) => return self.jump(page.parse().unwrap_or(0), None),
             Some(Link::Web(url)) => {
-                (self.tell)(Tell::Web(url));
+                self.say(Tell::Web(url));
                 return Ok(());
             }
             None => {}
         }
         let Doc::Epub(book) = &self.doc else {
             if !self.tapped_ink(x, y)? {
-                (self.tell)(Tell::Blank(x));
+                self.say(Tell::Blank(self.across(x, y)));
             }
             return Ok(());
         };
@@ -2642,7 +2696,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let is_note = link.is_some_and(|l| section.reference(l).is_note()) || section.written_at(tile, across, down).is_some();
         if opens && !is_note && let Some((node, table)) = section.medium_at(tile, across, down).filter(|m| !m.1 || link.is_none()) {
             if section.pages_of(node) >= 0.5 {
-                (self.tell)(Tell::Full(x, y));
+                self.say(Tell::Full(x, y));
                 return Ok(());
             }
             return if table { self.show_table(&book, i, node) } else { self.show_picture(&book, i, node) };
@@ -2653,7 +2707,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let by = self.on_page((i, tile), by)?;
                 self.open_note(vec![Noted::Text(text)], by)?;
             } else if !self.tapped_ink(x, y)? {
-                (self.tell)(Tell::Blank(x));
+                self.say(Tell::Blank(self.across(x, y)));
             }
             return Ok(());
         };
@@ -2672,7 +2726,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.follow(to, fragment.as_deref())
             }
             Some(Link::Web(url)) => {
-                (self.tell)(Tell::Web(url));
+                self.say(Tell::Web(url));
                 Ok(())
             }
             None => Ok(()),
@@ -2711,7 +2765,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             Under::Nothing
         };
         if std::mem::replace(&mut self.under, under) != under {
-            (self.tell)(Tell::Under(under));
+            self.say(Tell::Under(under));
         }
         Ok(())
     }
@@ -2783,7 +2837,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         if self.wide.on {
             self.spread(&mut page)?;
         }
-        (self.tell)(Tell::Page(Box::new(page)));
+        self.say(Tell::Page(Box::new(page)));
         Ok(())
     }
 
@@ -2853,7 +2907,8 @@ impl<'a, P: Clone> Reader<'a, P> {
             sideways: self.sideways(),
             turned: std::mem::take(&mut self.turned),
             rtl: self.rtl(),
-            spread: !self.flows() && if self.fixed() { screen.len() > 1 } else { Geometry::new(&self.style).columns == 2 },
+            vertical: false,
+            spread: !self.flows() && if self.fixed() { screen.len() > 1 } else { let g = Geometry::new(&self.style); g.columns == 2 && g.stacked == self.style.vertical },
         })
     }
 
@@ -2949,7 +3004,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             return false;
         }
         if let Err(e) = self.open.save() {
-            (self.tell)(Tell::Failed(e));
+            self.say(Tell::Failed(e));
         }
         true
     }

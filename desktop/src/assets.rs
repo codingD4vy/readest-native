@@ -44,7 +44,7 @@ icons! {
     "MdOutlineSearch" "MdOutlineSensors" "MdOutlineTextRotationNone" "MdDeleteSweep" "MdPause" "MdPauseCircleFilled" "MdPlayArrow"
     "MdPlayCircleFilled" "MdPodcasts" "MdPushPin" "MdQrCode2" "MdRefresh" "MdRemove" "MdRestartAlt" "MdSearch"
     "MdSettings" "MdSkipNext" "MdSkipPrevious" "MdSort" "MdStop" "MdSync" "MdSyncProblem" "MdTaskAlt" "MdTextDecrease"
-    "MdTextIncrease" "MdVolumeUp" "MdWarning" "MdZoomIn" "MdZoomOut" "MenuArrow" "PiBookmarkSimple" "PiBooks"
+    "MdTextIncrease" "MdTextRotateVertical" "MdVolumeUp" "MdWarning" "MdZoomIn" "MdZoomOut" "MenuArrow" "PiBookmarkSimple" "PiBooks"
     "PiCardsThree" "PiCaretDown" "PiChartBar" "PiDotsThreeCircle" "PiDotsThreeVerticalBold" "PiExport" "PiFileCsv"
     "PiGear" "PiHighlighter" "PiHighlighterFill" "PiMagnifyingGlass" "PiMoon" "PiNotePencil" "PiPencilSimpleLine"
     "PiPlus" "PiRobot" "PiScribbleLoop" "PiSelectionAll" "PiSelectionAllFill" "PiSparkle" "PiSpeakerHigh" "PiSpinner"
@@ -140,7 +140,7 @@ looks! {
     "MdSettings" "settings" "settings-outline", "MdSkipNext" "skip_next-fill" "play-skip-forward",
     "MdSkipPrevious" "skip_previous-fill" "play-skip-back", "MdSort" "sort" "swap-vertical-outline", "MdStop" "stop-fill" "stop",
     "MdSync" "sync" "sync-outline", "MdSyncProblem" "sync_problem" "", "MdTaskAlt" "task_alt" "checkmark-circle-outline",
-    "MdTextDecrease" "text_decrease" "", "MdTextIncrease" "text_increase" "", "MdVolumeUp" "volume_up" "volume-high-outline",
+    "MdTextDecrease" "text_decrease" "", "MdTextIncrease" "text_increase" "", "MdTextRotateVertical" "text_rotate_vertical" "", "MdVolumeUp" "volume_up" "volume-high-outline",
     "MdWarning" "warning-fill" "warning", "MdZoomIn" "zoom_in" "", "MdZoomOut" "zoom_out" "", "PiBookmarkSimple" "bookmark" "bookmark-outline",
     "PiBooks" "library_books" "library-outline", "PiCardsThree" "style" "albums-outline", "PiCaretDown" "keyboard_arrow_down" "chevron-down-outline",
     "PiChartBar" "bar_chart" "stats-chart-outline", "PiDotsThreeCircle" "more_horiz" "ellipsis-horizontal-circle-outline",

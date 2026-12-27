@@ -247,7 +247,7 @@ impl<P: Clone> Reader<'_, P> {
             }
             Done::Thumb(page, picture) => {
                 painting.thumbs = false;
-                (self.tell)(Tell::Thumb(page, picture));
+                self.say(Tell::Thumb(page, picture));
             }
             Done::Contents(parts) => {
                 painting.finding = false;

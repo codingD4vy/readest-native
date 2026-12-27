@@ -84,8 +84,73 @@ fn blank_lines(doc: &HtmlDocument) -> Vec<NodeId> {
     found("p, div").into_iter().filter(|&n| empty(n)).chain(found("br").into_iter().filter(|&n| spare(n))).collect()
 }
 
+/// How wide a text is, in letters of its size: those of the East are as wide as high, others about half that.
+fn letters(text: &str) -> f32 {
+    text.trim().chars().map(|c| if c as u32 >= 0x1100 { 1.0 } else { 0.5 }).sum()
+}
+
+/// Readings go over what they are for, as browsers have them. The page engine knows no ruby: each reading is a box that takes
+/// no room in its line, and is moved back over the letters before it.
+fn over_letters(doc: &mut HtmlDocument) {
+    /// What is longer could be cut at the end of a line.
+    const MOST: f32 = 12.0;
+    let dom = Dom(doc);
+    let mut changes: Vec<(NodeId, &str, String)> = Vec::new();
+    for ruby in doc.query_selector_all("ruby").unwrap_or_default().to_vec() {
+        // What has no reading yet, and the readings that follow it: one for each part, or one for all.
+        let (mut bases, mut readings): (Vec<f32>, Vec<NodeId>) = (Vec::new(), Vec::new());
+        let mut all = Vec::new();
+        for &n in dom.nodes(ruby) {
+            let within: Vec<NodeId> = if dom.tag(n) == "rtc" { dom.children(n).collect() } else { vec![n] };
+            for n in within {
+                match dom.tag(n) {
+                    "rt" => readings.push(n),
+                    "rp" => {}
+                    tag => {
+                        let wide = letters(&dom.text(n));
+                        if wide == 0.0 {
+                            continue;
+                        }
+                        if !readings.is_empty() {
+                            all.push((std::mem::take(&mut bases), std::mem::take(&mut readings)));
+                        }
+                        // Only `rb` has parts beside each other.
+                        match bases.last_mut().filter(|_| tag != "rb") {
+                            Some(last) => *last += wide,
+                            None => bases.push(wide),
+                        }
+                    }
+                }
+            }
+        }
+        all.push((bases, readings));
+        if all.iter().map(|(b, _)| b.iter().sum::<f32>()).sum::<f32>() > MOST {
+            continue;
+        }
+        for (mut bases, readings) in all.into_iter().filter(|a| !a.0.is_empty()) {
+            if readings.len() == 1 {
+                bases = vec![bases.iter().sum()];
+            }
+            for (i, &rt) in readings.iter().enumerate().take(bases.len()) {
+                // In letters of the reading, which are half as large.
+                let (back, base, own) = (2.0 * bases[i..].iter().sum::<f32>(), 2.0 * bases[i], letters(&dom.text(rt)));
+                let wide = own.max(base);
+                let beyond = (wide - base) / 2.0;
+                let style = dom.attr(rt, "style").unwrap_or_default().trim_end_matches(';');
+                changes.push((rt, "style", format!("{style};width:{wide}em;margin:0 {}em 0 {}em", back - base - beyond, -back - beyond)));
+                changes.push((rt, "data-over", String::new()));
+            }
+        }
+        changes.push((ruby, "data-over", String::new()));
+    }
+    for (n, name, value) in changes {
+        set(doc, n, name, &value);
+    }
+}
+
 /// Changes a chapter whose sheets are loaded. `width` and `height` are the text's on a page.
 pub fn prepare(doc: &mut HtmlDocument, style: &PageStyle, width: f32, height: f32) {
+    over_letters(doc);
     let all = |doc: &HtmlDocument, what: &str| doc.query_selector_all(what).unwrap_or_default().to_vec();
     let (pictures, aligns) = (all(doc, "img, svg"), !style.settings.use_book_layout);
     if style.settings.remove_blank_lines {
@@ -157,4 +222,14 @@ pub fn prepare(doc: &mut HtmlDocument, style: &PageStyle, width: f32, height: f3
     for (n, name, value) in changes {
         set(doc, n, name, &value);
     }
+}
+
+#[test]
+fn readings_are_over_their_letters() {
+    let mut doc = HtmlDocument::from_html("<ruby>東京<rp>(</rp><rt id=a>とうきょう</rt><rp>)</rp></ruby><ruby><rb>漢</rb><rb>字</rb><rt id=b>かん</rt><rt id=c>じ</rt></ruby>", Default::default());
+    over_letters(&mut doc);
+    let style = |id: &str| { let n = doc.query_selector(id).unwrap().unwrap(); Dom(&doc).attr(n, "style").unwrap().to_owned() };
+    // Five over the room of four, so half a letter beyond it on each side; and none of them takes any room.
+    assert_eq!(style("#a"), ";width:5em;margin:0 -0.5em 0 -4.5em");
+    assert_eq!((style("#b"), style("#c")), (";width:2em;margin:0 2em 0 -4em".to_owned(), ";width:2em;margin:0 0em 0 -2em".to_owned()));
 }

@@ -20,6 +20,11 @@ pub struct PageStyle {
     pub link: [u8; 3],
     pub dark: bool,
     pub settings: Settings,
+    /// The book's lines go down, the next to the left of the last. Its pages are laid out lying on their side, and turned as they
+    /// are painted: there a line goes across, and what is to the right on the screen is above. So width and height are swapped here.
+    pub vertical: bool,
+    /// Two of those pages are beside each other, the right one first.
+    pub beside: bool,
 }
 
 /// Where the columns are. Each has a tile of the page, as high as the page, with its text in it.
@@ -39,10 +44,19 @@ pub struct Geometry {
     pub text_height: f32,
     /// Room beside the lines above and below the text, on the left and the right.
     pub beside: (f32, f32),
+    /// Where tiles start, and how high they are; and whether they are one below the other.
+    pub top: f32,
+    pub high: f32,
+    pub stacked: bool,
+    /// Room after a chapter's last line, in a vertical book's strip.
+    pub foot: f32,
 }
 
 impl Geometry {
     pub fn new(style: &PageStyle) -> Self {
+        if style.vertical {
+            return Self::lying(style);
+        }
         let s = &style.settings;
         // Without the line above or below the page, that margin is small.
         let top = if s.show_header { s.margin_top_px.max(16.0) } else { s.compact_margin_top_px };
@@ -58,7 +72,7 @@ impl Geometry {
             let text_left = (width - all) / 2.0 + left / 2.0 + gap / 2.0 + (room - text_width) / 2.0;
             let text_height = (style.height - Self::band(s) - s.margin_top_px.max(0.0) - s.margin_bottom_px).max(50.0);
             let beside = ((width - all) / 2.0 + left / 2.0 + gap / 2.0, (width - all) / 2.0 + right / 2.0 + gap / 2.0);
-            return Self { scrolled: true, note: false, columns: 1, left: 0.0, tile: width, text_left, text_width, text_top: 0.0, text_height, beside };
+            return Self { scrolled: true, note: false, columns: 1, left: 0.0, tile: width, text_left, text_width, text_top: 0.0, text_height, beside, top: 0.0, high: style.height, stacked: false, foot: 0.0 };
         }
         let wide = (width / s.max_inline_size.max(100.0)).ceil().max(1.0) as usize;
         // On a computer there are two only once each gets two thirds of the most: a window goes through every width.
@@ -98,6 +112,57 @@ impl Geometry {
             text_top,
             text_height,
             beside: (first + side(left), style.width - first - tile * (n - 1.0) - side(left) - text_width),
+            top: 0.0,
+            high: style.height,
+            stacked: false,
+            foot: 0.0,
+        }
+    }
+
+    /// The room at the right and at the left of a vertical book's page, with the chapter's title and with where the reader is.
+    pub fn sides(s: &Settings) -> (f32, f32) {
+        let frame = |shows: bool| if s.double_border && shows { 32.0 } else { 0.0 };
+        let right = if s.show_header { (s.margin_right_px + frame(true)).max(16.0) } else { s.compact_margin_right_px };
+        let left = if s.show_footer { s.margin_left_px + frame(true) } else { s.compact_margin_left_px };
+        (right, if s.footer_band() { left.max(16.0) } else { left })
+    }
+
+    /// A vertical book's page, lying on its side. Its columns are one under the other on the screen, or its pages beside each
+    /// other.
+    fn lying(style: &PageStyle) -> Self {
+        let s = &style.settings;
+        let (long, wide) = (style.width, style.height);
+        let ((right, left), gap) = (Self::sides(s), (s.gap_percent / 100.0).clamp(0.0, 0.9) * wide);
+        let (before, after) = (s.compact_margin_top_px * 1.5, s.compact_margin_bottom_px * 1.5);
+        let one = !crate::phone() && long > s.max_inline_size && long < s.max_inline_size * 4.0 / 3.0;
+        let (columns, pages) = match () {
+            () if s.scrolled => (1, 1.0),
+            () if style.beside => (2, 2.0),
+            () if one => (1, 1.0),
+            () => (((long.floor() / s.max_inline_size.max(100.0)).ceil().max(1.0) as usize).min(s.max_column_count.max(1) + 1), 1.0),
+        };
+        let outer = |margin: f32| if style.beside { 0.0 } else { (columns as f32 - 1.0) * (margin / 4.0 + gap / 4.0) };
+        let text = (wide - right - left - outer(right) - outer(left)).min(s.max_block_size.max(100.0) * pages - gap).max(50.0);
+        let room = right + text + left;
+        // On whole device pixels, or the letters of two tiles would be drawn differently.
+        let snap = |v: f32| (v * style.scale).round() / style.scale;
+        let from = snap(outer(right) + ((wide - room - outer(right) - outer(left)) / 2.0).max(0.0));
+        let tile = snap(if style.beside || s.scrolled { long } else { long / columns as f32 });
+        let line = (tile - before - after).max(50.0);
+        let g = Self {
+            scrolled: s.scrolled, note: false, columns, left: 0.0, tile, text_left: before, text_width: line, text_top: right, text_height: text,
+            beside: (before, after), top: from, high: snap(room / pages), stacked: style.beside, foot: left,
+        };
+        match () {
+            () if s.scrolled => {
+                let text_width = line.min(s.max_inline_size.max(100.0));
+                // The strip goes under neither the title nor the footer.
+                let (above, below) = (if s.show_header { right } else { 0.0 }, if s.show_footer { left } else { 0.0 });
+                Self { text_width, text_left: before + (line - text_width) / 2.0, text_top: right - above, foot: left - below, top: snap(from + above), high: snap(room - above - below), ..g }
+            }
+            () if style.beside => Self { text_height: (g.high - right - left).max(50.0), ..g },
+            // A tile is as high as the page, as those of other books are.
+            () => Self { top: 0.0, high: wide, text_top: from + right, ..g },
         }
     }
 }
@@ -122,7 +187,7 @@ impl Settings {
 impl Geometry {
     /// A strip for a note, all of it text.
     pub fn note(width: f32, height: f32) -> Self {
-        Self { scrolled: true, note: true, columns: 1, left: 0.0, tile: width, text_left: 0.0, text_width: width, text_top: 0.0, text_height: height, beside: (0.0, 0.0) }
+        Self { scrolled: true, note: true, columns: 1, left: 0.0, tile: width, text_left: 0.0, text_width: width, text_top: 0.0, text_height: height, beside: (0.0, 0.0), top: 0.0, high: height, stacked: false, foot: 0.0 }
     }
 
     /// How high the line above a strip is, which the strip goes under.
@@ -180,14 +245,14 @@ const BROWSER: &str = "
 /// The rules nothing in a book may change: what makes it pages.
 pub fn frame(g: &Geometry) -> String {
     let (width, height, gap) = (g.text_width, g.text_height, g.tile - g.text_width);
-    let (left, top) = (g.text_left, g.text_top);
+    let (left, top, foot) = (g.text_left, g.text_top, g.foot);
     if g.scrolled {
         let around = if g.note { "1em" } else { "0" };
         return BROWSER.to_owned() + &format!(
             "html {{ margin: 0 !important; border: 0 !important; box-sizing: content-box !important;
                 width: {width}px !important; min-width: 0 !important; max-width: none !important;
                 height: auto !important; min-height: 0 !important; max-height: none !important;
-                padding: 0 0 0 {left}px !important; position: static !important; }}
+                padding: {top}px 0 {foot}px {left}px !important; position: static !important; }}
             body {{ width: auto !important; min-width: 0 !important; max-width: none !important; height: auto !important;
                 max-height: none !important; margin: 0 !important; padding: {around} !important; position: static !important; }}"
         );
@@ -247,6 +312,9 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
         .duokan-footnote-content, .duokan-footnote-item {{ display: {hidden}; }}
         .duokan-footnote img:not([class]) {{ width: 0.8em; height: 0.8em; }}
         [data-blank] {{ display: none !important; }}
+        ruby[data-over] {{ white-space: nowrap; }}
+        rt[data-over] {{ display: inline-block; font-size: 50% !important; line-height: 1 !important; white-space: nowrap; text-align: center; text-indent: 0;
+            letter-spacing: 0; padding-top: 0.2em; vertical-align: 1.9em; }}
         img[data-in-line] {{ height: 1em; }} img[data-in-line=\"baseline\"] {{ vertical-align: baseline; }}
         p[data-picture-first] {{ text-indent: initial !important; }}
         :has(> [data-alone]), :has([data-alone]) {{ margin-block-start: 0 !important; }}
@@ -273,7 +341,7 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
         );
     }
     if !s.use_book_layout {
-        css += &paragraphs(s);
+        css += &paragraphs(s, style.vertical);
     }
     if style.dark {
         css += "a:any-link { color: lightblue; }
@@ -293,7 +361,13 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
     }
     css += &crate::bilingual::sheet(s);
     css += &crate::marked::sheet(style, &link);
-    css += &s.user_stylesheet;
+    if style.vertical {
+        // Quotation marks and the like have other forms there.
+        css += "html { font-feature-settings: \"vert\"; }\n";
+        css += &turned(&s.user_stylesheet);
+    } else {
+        css += &s.user_stylesheet;
+    }
     if g.note {
         css += "\n.duokan-footnote-content, .duokan-footnote-item { display: block !important; }
             a:any-link { text-decoration: none; padding: unset; margin: unset; }
@@ -308,9 +382,16 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
 /// What a `div` may have in it and still be a paragraph: Readest's `INLINE_FORMATTING_TAGS`. A picture isn't one of them.
 const INLINE: &str = "a, b, em, i, strong, u, span, font, sup, sub, small, mark";
 
+/// And in a vertical book.
+const INLINE_THERE: &str = "a, b, em, i, strong, u, span, font, sup, sub, small, mark, code, s, ruby, rb, rt, rtc, rp, br, :where(img[class*=\"gaiji\"], img[data-in-line])";
+
 /// The Paragraph part of the Layout settings.
-fn paragraphs(s: &Settings) -> String {
+fn paragraphs(s: &Settings, vertical: bool) -> String {
     let must = if s.override_layout { "!important" } else { "" };
+    // A book set in vertical lines places them by their indents and by the room before and after them: the reader's settings
+    // leave those alone, unless it is the reader who has it vertical.
+    let own = s.override_layout && vertical && s.writing_mode == "auto";
+    let (inline, most) = (if own { INLINE_THERE } else { INLINE }, if own { "" } else { must });
     let align = if s.full_justification { "justify" } else { "start" };
     let hyphens = if s.hyphenation { "auto" } else { "manual" };
     let (margin, line, words, letters, indent) = (s.paragraph_margin, s.line_height, s.word_spacing, s.letter_spacing, s.text_indent);
@@ -322,29 +403,33 @@ fn paragraphs(s: &Settings) -> String {
         [align=\"center\"] {{ text-align: center; }} [align=\"justify\"] {{ text-align: justify; }}
         body {{ line-height: unset; }}
         :is(hgroup, header) p {{ text-align: unset; hyphens: unset; }}
-        p, blockquote, dd, div:not(:has(*:not({INLINE}))) {{
-            line-height: {line} {must}; word-spacing: {words}px {must}; letter-spacing: {letters}px {must}; text-indent: {indent}em {must}; hyphens: {hyphens} {must}; }}
+        p, blockquote, dd, div:not(:has(*:not({inline}))) {{
+            line-height: {line} {must}; word-spacing: {words}px {must}; letter-spacing: {letters}px {must}; text-indent: {indent}em {most}; hyphens: {hyphens} {must}; }}
         li {{ line-height: {line} {must}; hyphens: {hyphens} {must}; }}
         blockquote[align=\"center\"], div[align=\"center\"], p[align=\"center\"], dd[align=\"center\"], li p, ol p, ul p, td p {{
             text-indent: initial !important; }}
         [data-aligned=\"center\"] {{ text-indent: initial !important; }}
-        p {{ margin: {margin}em 0 {must}; }} p > font:only-child {{ display: flow-root; }}
+        p {{ margin: {margin}em 0 {must}; }} {freely} p > font:only-child {{ display: flow-root; }}
         :lang(zh), :lang(ja), :lang(ko) {{ widows: 1; orphans: 1; }}
         div.left *, p.left * {{ text-align: left; }} div.right *, p.right * {{ text-align: right; }}
         div.center *, p.center * {{ text-align: center; }} div.justify *, p.justify * {{ text-align: justify; }}
         .nonindent, .noindent {{ text-indent: unset !important; }}
-        "
+        ",
+        freely = if own { format!("p {{ margin: 0; margin-top: {margin}em !important; margin-bottom: {margin}em !important; }}") } else { String::new() },
     );
     if s.override_layout {
         css += &format!(
             "[data-aligned=\"center\"] {{ text-align: center !important; }} [data-aligned=\"right\"] {{ text-align: right !important; }}
-            [data-aligned=\"{from}\"] {{ text-align: {to} !important; }}
-            blockquote:not(:has(*:not({INLINE}))) {{ margin: {margin}em 0 !important; }}
-            div {{ margin-top: {margin}em !important; margin-bottom: {margin}em !important; }}
+            {aligned} blockquote:not(:has(*:not({inline}))) {{ margin-top: {margin}em !important; margin-bottom: {margin}em !important; margin-left: 0 {most}; margin-right: 0 {most}; }}
+            div{of} {{ margin-top: {margin}em !important; margin-bottom: {margin}em !important; }}
             ul, ol {{ padding-inline-start: min(1.5em, 40px); }} li {{ margin-inline-end: unset !important; }}
             ",
-            from = if s.full_justification { "left" } else { "justify" },
-            to = if s.full_justification { "justify" } else { "initial" },
+            aligned = match (s.full_justification, own) {
+                (true, true) => "",
+                (true, false) => "[data-aligned=\"left\"] { text-align: justify !important; }",
+                (false, _) => "[data-aligned=\"justify\"] { text-align: initial !important; }",
+            },
+            of = if own { format!(":where(:not(:has(*:not({inline}))))") } else { String::new() },
         );
     }
     css
@@ -366,6 +451,14 @@ pattern!(BREAK, r"(?i)(^|[;{\s])(?:-webkit-|-epub-)?(?:page-|column-)?break-(bef
 pattern!(MEDIA, r"(?i)@media[^{]*");
 pattern!(FEATURE, r"(?i)\(\s*(?:(min|max)-(width|height)\s*:\s*(\d*\.?\d+)(?:px)?|orientation\s*:\s*(landscape|portrait))\s*\)");
 pattern!(OF_WINDOW, r"(?i)([\s:,(*/+-])(\d*\.?\d+)(vw|vh)\b");
+// What a book says about a side of the page, for one that lies on its side.
+pattern!(SIDE, r"(?i)(^|[;{\s])(margin|padding|border)-(top|right|bottom|left)(?:-(left|right)(-radius))?\b");
+pattern!(OFFSET, r"(?i)(^|[;{\s])(top|right|bottom|left)(\s*:)");
+pattern!(MEASURE, r"(?i)(^|[;{\s])(min-|max-)?(width|height)(\s*:)");
+pattern!(ALL_SIDES, r"(?i)(^|[;{\s])((?:margin|padding|inset|border-width|border-style|border-color|border-radius)\s*:\s*)([^;{}!/]+)");
+pattern!(WRITING_MODE, r"(?i)(^|[;{\s])(?:-webkit-|-epub-|-ms-)?writing-mode\s*:\s*([a-z-]+)");
+pattern!(COMBINE, r"(?i)(^|[;{\s])(?:-webkit-|-epub-|-ms-)?text-combine(?:-upright|-horizontal)?\s*:\s*([a-z]+)[^;{}!]*");
+pattern!(SHEET, r#"(?i)(?:@import\s+(?:url\(\s*)?["']?|<link\b[^>]*?\shref\s*=\s*["'])([^"')\s>]+)"#);
 pattern!(STYLE_ELEMENT, r"(?is)(<style\b[^>]*>)(.*?)(</style\s*>)");
 pattern!(STYLE_ATTRIBUTE, r#"(?i)(\sstyle\s*=\s*)("[^"]*"|'[^']*')"#);
 
@@ -406,13 +499,88 @@ fn brightness(c: [u8; 3]) -> f32 {
     0.299 * f32::from(c[0]) + 0.587 * f32::from(c[1]) + 0.114 * f32::from(c[2])
 }
 
+/// Rules for a page as they are for the same one lying on its side: what was at its top is on the left.
+fn turned(css: &str) -> String {
+    let side = |s: &str| match s.to_lowercase().as_str() {
+        "top" => "left",
+        "right" => "top",
+        "bottom" => "right",
+        _ => "bottom",
+    };
+    let css = SIDE.replace_all(css, |c: &Captures| {
+        // A corner is between two sides, and is called by the upper or lower one first.
+        let to = match c.get(4) {
+            Some(beside) => match (c[3].to_lowercase().as_str(), beside.as_str().to_lowercase().as_str()) {
+                ("top", "left") => "bottom-left",
+                ("top", _) => "top-left",
+                (_, "right") => "top-right",
+                _ => "bottom-right",
+            },
+            None => side(&c[3]),
+        };
+        format!("{}{}-{to}{}", &c[1], &c[2], c.get(5).map_or("", |r| r.as_str()))
+    });
+    let css = OFFSET.replace_all(&css, |c: &Captures| format!("{}{}{}", &c[1], side(&c[2]), &c[3]));
+    let css = MEASURE.replace_all(&css, |c: &Captures| {
+        let to = if c[3].eq_ignore_ascii_case("width") { "height" } else { "width" };
+        format!("{}{}{to}{}", &c[1], c.get(2).map_or("", |m| m.as_str()), &c[4])
+    });
+    ALL_SIDES.replace_all(&css, |c: &Captures| {
+        let (mut parts, mut inside) = (vec![String::new()], 0);
+        for l in c[3].trim().chars() {
+            inside += i32::from(l == '(') - i32::from(l == ')');
+            if l.is_whitespace() && inside == 0 { parts.push(String::new()) } else { parts.last_mut().expect("the first").push(l) }
+        }
+        parts.retain(|p| !p.is_empty());
+        let all = match &parts[..] {
+            [v, h] => format!("{h} {v}"),
+            [t, h, b] => format!("{h} {b} {h} {t}"),
+            [t, r, b, l] => format!("{r} {b} {l} {t}"),
+            _ => return c[0].to_owned(),
+        };
+        format!("{}{}{all}", &c[1], &c[2])
+    }).into_owned()
+}
+
+/// Whether a chapter, or a sheet it asks for, says anything about vertical lines. Most books don't.
+pub fn says_vertical(source: &str, path: &str, read: &dyn Fn(&str) -> Option<String>) -> bool {
+    let (mut left, mut seen) = (vec![(path.to_owned(), source.to_owned())], Vec::new());
+    while let Some((path, text)) = left.pop() {
+        if WRITING_MODE.captures_iter(&text).any(|c| goes_down(&c[2])) {
+            return true;
+        }
+        for c in SHEET.captures_iter(&text) {
+            let (to, _) = crate::epub::resolve(&path, &c[1]);
+            if !seen.contains(&to) && let Some(text) = read(&to) {
+                left.push((to.clone(), text));
+            }
+            seen.push(to);
+        }
+    }
+    false
+}
+
+fn goes_down(mode: &str) -> bool {
+    ["vertical-rl", "tb-rl", "tb"].iter().any(|m| mode.eq_ignore_ascii_case(m))
+}
+
 /// Changes a book's own rules (a sheet's, or an element's) so that the reader's settings apply:
 /// sizes are relative to theirs, plain font names mean the fonts they chose, and black is the
 /// theme's ink. On a dark page light boxes go, and colors too dark to read are lightened.
 pub fn adapt(css: &str, style: &PageStyle, width: f32) -> String {
     let s = &style.settings;
     let least = s.minimum_font_size;
-    let css = FONT_SIZE.replace_all(css, |c: &Captures| {
+    let (wide, high) = if style.vertical { (style.height, style.width) } else { (style.width, style.height) };
+    // The page engine knows no `writing-mode`. It inherits as a cursor does, and that has a kind for this.
+    let css = WRITING_MODE.replace_all(css, |c: &Captures| format!("{}cursor: {}text", &c[1], if goes_down(&c[2]) { "vertical-" } else { "" }));
+    let css = if style.vertical {
+        // Letters side by side in a vertical line: see `combined` in the page engine.
+        let css = COMBINE.replace_all(&css, |c: &Captures| format!("{}text-rendering: {}", &c[1], if c[2].eq_ignore_ascii_case("none") { "auto" } else { "geometricPrecision" }));
+        turned(&css).into()
+    } else {
+        css
+    };
+    let css = FONT_SIZE.replace_all(&css, |c: &Captures| {
         let size = c[2].to_lowercase();
         let number = |unit: &str| size.strip_suffix(unit).and_then(|n| n.parse::<f32>().ok());
         let rem = match size.as_str() {
@@ -445,9 +613,9 @@ pub fn adapt(css: &str, style: &PageStyle, width: f32) -> String {
     let css = MEDIA.replace_all(&css, |c: &Captures| {
         FEATURE.replace_all(&c[0], |f: &Captures| {
             let holds = match (f.get(4), f.get(3).and_then(|n| n.as_str().parse::<f32>().ok())) {
-                (Some(way), _) => way.as_str().eq_ignore_ascii_case("landscape") == (style.width > style.height),
+                (Some(way), _) => way.as_str().eq_ignore_ascii_case("landscape") == (wide > high),
                 (_, Some(bound)) => {
-                    let room = if f[2].eq_ignore_ascii_case("width") { style.width } else { style.height };
+                    let room = if f[2].eq_ignore_ascii_case("width") { wide } else { high };
                     if f[1].eq_ignore_ascii_case("min") { room >= bound } else { room <= bound }
                 }
                 _ => return f[0].to_owned(),
@@ -456,7 +624,7 @@ pub fn adapt(css: &str, style: &PageStyle, width: f32) -> String {
         }).into_owned()
     });
     let css = OF_WINDOW.replace_all(&css, |c: &Captures| {
-        let room = if c[3].eq_ignore_ascii_case("vw") { style.width } else { style.height };
+        let room = if c[3].eq_ignore_ascii_case("vw") { wide } else { high };
         format!("{}{}px", &c[1], c[2].parse::<f32>().unwrap_or(0.0) * room / 100.0)
     });
     // Pages are columns: a break of either is one. Which side it is for doesn't matter there.
@@ -551,7 +719,7 @@ pub mod tests {
     pub fn style(width: f32, dark: bool) -> PageStyle {
         PageStyle {
             width, height: 820.0, scale: 1.0, paper: [255; 3], ink: if dark { [224; 3] } else { [23; 3] }, link: [0, 0, 238], dark,
-            settings: Settings::default(),
+            settings: Settings::default(), vertical: false, beside: false,
         }
     }
 
@@ -569,6 +737,20 @@ pub mod tests {
     }
 
     #[test]
+    fn vertical_pages_are_where_readest_has_them() {
+        // By foliate-js's `columnize`: 1.5 times the margins above and below, those at the sides as they are, and columns under
+        // each other; and by `#columnizeAcross`, two pages beside each other.
+        let mut upright = PageStyle { vertical: true, width: 1180.0, height: 820.0, ..style(0.0, false) };
+        let g = Geometry::new(&upright);
+        assert_eq!((g.columns, g.tile, g.text_left, g.text_width, g.high), (2, 590.0, 24.0, 542.0, 820.0));
+        // Each side has a quarter of its margin and of the gap (5% of 820) besides.
+        assert_eq!((g.text_top, g.text_height), (30.0, 759.5), "{g:?}");
+        upright = PageStyle { width: 820.0, height: 1180.0, beside: true, ..upright };
+        let g = Geometry::new(&upright);
+        assert_eq!((g.columns, g.tile, g.high, g.text_top, g.text_height, g.text_width), (2, 820.0, 590.0, 16.0, 558.0, 772.0));
+    }
+
+    #[test]
     fn books_rules_follow_the_readers() {
         let css = adapt(
             "p{font-size:12pt;font-family:'My Serif',serif;color:#000}body{font-family: serif;}h1{font-size:LARGE;background:#fff url(x)}",
@@ -579,6 +761,9 @@ pub mod tests {
         assert_eq!(band, "p{margin:0 -2em;background:red; margin-left: 0 !important; margin-right: 0 !important; }q{margin-left:-1em}");
         let dark = adapt("p{color:#003300;background-color:white;width:900px}q{color:#0000ff80}", &style(700.0, true), 500.0);
         assert_eq!(dark, "p{color: #c3f6c3;background-color: transparent;width: 100%}q{color:#0000ff80}");
+        let vertical = PageStyle { vertical: true, ..style(700.0, false) };
+        let css = adapt("div{margin:1em 2em 3em 4em;border-top:1px solid;border-top-right-radius:2px;min-width:5em;writing-mode:vertical-rl;top:0}q{padding:1px calc(1px + 2px);height:50vw;-webkit-text-combine:horizontal}", &vertical, 500.0);
+        assert_eq!(css, "div{margin:2em 3em 4em 1em;border-left:1px solid;border-top-left-radius:2px;min-height:5em;cursor: vertical-text;left:0}q{padding:calc(1px + 2px) 1px;width:410px;text-rendering: geometricPrecision}");
         let page = dress("<html><head><style>p{color:black}</style></head><body><p style=\"color: black\">x</p></body></html>", "S", &style(700.0, false), 500.0);
         assert!(page.contains("p{color: #171717}</style><style") && page.contains("S\n/*]]>*/</style></head>") && page.contains("style=\"color: #171717\""), "{page}");
     }

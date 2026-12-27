@@ -34,6 +34,16 @@ pub struct Image {
     pub pixels: Vec<u8>,
 }
 
+impl Image {
+    /// Turned a quarter to the right.
+    pub fn upright(self) -> Self {
+        let (width, height) = (self.width as usize, self.height as usize);
+        let from = self.pixels.as_chunks::<4>().0;
+        let pixels = (0..width).flat_map(|x| (0..height).rev().flat_map(move |y| from[y * width + x])).collect();
+        Self { width: self.height, height: self.width, opaque: self.opaque, pixels }
+    }
+}
+
 /// Changes every pixel. Most of a page is its paper, so eight like the last one are done at once.
 pub fn each(pixels: &mut [u8], change: impl Fn([u8; 4]) -> [u8; 4]) {
     let (mut was, mut is) = ([[0; 4]; 8], [change([0; 4]); 8]);
@@ -65,6 +75,11 @@ pub struct Rect {
 impl Rect {
     pub fn contains(&self, x: f32, y: f32) -> bool {
         self.x <= x && x <= self.x + self.width && self.y <= y && y <= self.y + self.height
+    }
+
+    /// Where that is on the screen, of a page that is `high` as it lies on its side.
+    pub fn upright(self, high: f32) -> Self {
+        Self { x: high - self.y - self.height, y: self.x, width: self.height, height: self.width }
     }
 
     /// Made `scale` times as large, then moved.
@@ -120,6 +135,7 @@ impl NetProvider for Files {
             // In the page itself, so nothing is asked for.
             let data = data_url::DataUrl::process(&url).ok().and_then(|d| Some(d.decode_to_vec().ok()?.0));
             return match data {
+                Some(data) if self.style.vertical => handler.bytes(url, laid_down(data).into()),
                 Some(data) => handler.bytes(url, data.into()),
                 None => handler.error(url, "damaged".into()),
             };
@@ -134,9 +150,11 @@ impl NetProvider for Files {
                     Some(tint) => tint.svg(&source, &self.style).into_bytes(),
                     None => svg,
                 };
+                let bytes = if self.style.vertical { laid_down(bytes) } else { bytes };
                 handler.bytes(url, bytes.into());
             }
             Ok(bytes) => {
+                let bytes = if self.style.vertical { laid_down(bytes) } else { bytes };
                 if let Some(asked) = &mut *self.asked.lock().unwrap() {
                     asked.push((url, bytes, handler));
                 } else {
@@ -145,6 +163,68 @@ impl NetProvider for Files {
             }
             Err(e) => handler.error(url, e),
         }
+    }
+}
+
+/// A picture turned a quarter to the left, as it is on a page that lies on its side. Anything else stays as it is.
+fn laid_down(file: Vec<u8>) -> Vec<u8> {
+    if file.trim_ascii_start().starts_with(b"<") {
+        static SIZE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"(?i)\s(viewBox|width|height)\s*=\s*["']([^"']*)["']"#).expect("a pattern"));
+        let source = epub::decode(&file);
+        let Some(svg) = source.find("<svg").map(|at| &source[at..]) else { return file };
+        let head = &svg[..svg.find('>').unwrap_or(svg.len())];
+        let says = |name: &str| SIZE.captures_iter(head).find(|c| c[1].eq_ignore_ascii_case(name)).map(|c| c[2].to_owned());
+        let number = |name: &str| says(name).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
+        let of = says("viewBox").and_then(|v| size_of(&v));
+        let (Some(width), Some(height)) = (number("width").or(of.map(|b| b[2])), number("height").or(of.map(|b| b[3]))) else { return file };
+        return format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{height}\" height=\"{width}\" viewBox=\"0 0 {height} {width}\"><g transform=\"translate(0 {width}) rotate(-90)\">{svg}</g></svg>").into_bytes();
+    }
+    if image::guess_format(&file).is_err() {
+        return file;
+    }
+    let Ok(picture) = image::load_from_memory(&file) else { return file };
+    let mut out = std::io::Cursor::new(Vec::new());
+    // It is read again right away.
+    let png = image::codecs::png::PngEncoder::new_with_quality(&mut out, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Sub);
+    if picture.rotate270().write_with_encoder(png).is_ok() { out.into_inner() } else { file }
+}
+
+/// The four numbers of a `viewBox`.
+fn size_of(view: &str) -> Option<[f32; 4]> {
+    let all: Vec<f32> = view.split([' ', ',']).filter(|p| !p.is_empty()).map_while(|p| p.parse().ok()).collect();
+    all.try_into().ok()
+}
+
+/// The same for what a chapter has itself: its drawings are turned, and what it says about widths is about heights.
+fn lay_down(doc: &mut HtmlDocument) {
+    use blitz_dom::{LocalName, Namespace, QualName};
+    let dom = Dom(doc);
+    let all = dom.inside(doc.root_element().id);
+    let of_drawings = |n: NodeId| dom.up(n).skip(1).any(|n| dom.tag(n) == "svg");
+    let sized: Vec<(NodeId, Option<String>, Option<String>)> = all.iter().map(|&n| (n, dom.attr(n, "width").map(str::to_owned), dom.attr(n, "height").map(str::to_owned)))
+        .filter(|(n, width, height)| (width.is_some() || height.is_some()) && !of_drawings(*n)).collect();
+    let drawings: Vec<(NodeId, [f32; 4])> = all.iter().filter(|&&n| dom.tag(n) == "svg" && !of_drawings(n)).filter_map(|&n| {
+        let number = |name: &str| dom.attr(n, name)?.trim().trim_end_matches("px").parse::<f32>().ok();
+        let view = dom.0.get_node(n)?.attrs()?.iter().find(|a| (*a.name.local).eq_ignore_ascii_case("viewbox")).and_then(|a| size_of(&a.value));
+        Some((n, view.or_else(|| Some([0.0, 0.0, number("width")?, number("height")?]))?))
+    }).collect();
+    let name = |name: &str| QualName::new(None, Namespace::default(), LocalName::from(name));
+    for (n, width, height) in sized {
+        for (to, value) in [("width", height), ("height", width)] {
+            match value {
+                Some(value) => doc.mutate().set_attribute(n, name(to), &value),
+                None => doc.mutate().clear_attribute(n, name(to)),
+            }
+        }
+    }
+    for (n, [x, y, width, height]) in drawings {
+        let mut edit = doc.mutate();
+        let turned = edit.create_element(name("g"), Vec::new());
+        edit.set_attribute(turned, name("transform"), &format!("translate(0 {width}) rotate(-90) translate({} {})", -x, -y));
+        edit.reparent_children(n, turned);
+        edit.append_children(n, &[turned]);
+        edit.clear_attribute(n, name("viewbox"));
+        edit.set_attribute(n, name("viewBox"), &format!("0 0 {height} {width}"));
     }
 }
 
@@ -241,6 +321,7 @@ pub struct Section {
     width: f32,
     height: f32,
     scale: f32,
+    vertical: bool,
     /// How long the strip is, when it is one.
     strip: Option<f32>,
     /// Where the fragments asked for are.
@@ -290,6 +371,15 @@ pub fn label(html: &str, width: f32, height: f32, scale: f32) -> Image {
 
 /// The same with these fonts.
 pub fn drawn_with(html: &str, width: f32, height: f32, scale: f32, fonts: FontContext) -> Image {
+    piece(html, width, height, scale, fonts, false)
+}
+
+/// One whose lines go down: `long` px from its top to its bottom, and so `wide`.
+pub fn label_down(html: &str, long: f32, wide: f32, scale: f32) -> Image {
+    piece(html, long, wide, scale, crate::fonts::of(&crate::library::Settings::default()), true)
+}
+
+fn piece(html: &str, width: f32, height: f32, scale: f32, fonts: FontContext, vertical: bool) -> Image {
     let size = |v: f32| (v * scale).round() as u32;
     let (width, height) = (size(width), size(height));
     let config = DocumentConfig {
@@ -299,10 +389,11 @@ pub fn drawn_with(html: &str, width: f32, height: f32, scale: f32, fonts: FontCo
         ..DocumentConfig::default()
     };
     let mut doc = HtmlDocument::from_html(html, config);
+    doc.vertical = vertical;
     doc.resolve(0.0);
-    let mut pixels = Vec::new();
-    VelloCpuImageRenderer::new(width, height).render_to_vec(|scene| blitz_paint::paint_scene(scene, &mut doc, f64::from(scale), width, height, 0, 0), &mut pixels);
-    Image { width, height, opaque: false, pixels }
+    let mut drawn = Drawn { scene: Scene::new(), width, height, vertical };
+    blitz_paint::paint_scene(&mut drawn.scene, &mut doc, f64::from(scale), width, height, 0, 0);
+    Image { opaque: false, ..drawn.paint() }
 }
 
 /// A tile, still to be painted.
@@ -310,13 +401,29 @@ pub struct Drawn {
     scene: Scene,
     width: u32,
     height: u32,
+    /// It lies on its side, and is to stand up.
+    vertical: bool,
 }
 
 impl Drawn {
     pub fn paint(self) -> Image {
         let mut pixels = Vec::new();
-        VelloCpuImageRenderer::new(self.width, self.height).render_to_vec(|scene| scene.append_scene(self.scene, kurbo::Affine::IDENTITY), &mut pixels);
-        Image { width: self.width, height: self.height, opaque: pixels.get(3) == Some(&255), pixels }
+        let ((width, height), way) = match self.vertical {
+            true => ((self.height, self.width), kurbo::Affine::new([0.0, 1.0, -1.0, 0.0, self.height.into(), 0.0])),
+            false => ((self.width, self.height), kurbo::Affine::IDENTITY),
+        };
+        VelloCpuImageRenderer::new(width, height).render_to_vec(|scene| scene.append_scene(self.scene, way), &mut pixels);
+        Image { width, height, opaque: pixels.get(3) == Some(&255), pixels }
+    }
+}
+
+/// Stylesheets ask for more of them (@import), fonts and images as they load.
+fn settle(doc: &mut HtmlDocument) {
+    for _ in 0..8 {
+        doc.resolve(0.0);
+        if !doc.has_pending_critical_resources() && !doc.has_changes() {
+            break;
+        }
     }
 }
 
@@ -351,6 +458,26 @@ impl Section {
         Ok(Some(section))
     }
 
+    /// Whether the lines of most of a book go down, by some of its chapters.
+    pub fn vertical(book: &Arc<Book>, style: &PageStyle, fonts: &FontContext) -> bool {
+        let count = book.spine.len();
+        let mut some = vec![count / 4, count / 2, count * 3 / 4];
+        some.dedup();
+        let goes_down = |i: usize| {
+            let item = book.spine.get(i)?;
+            let source = epub::decode(&book.read(&item.path).ok()?);
+            if !style::says_vertical(&source, &item.path, &|path| Some(epub::decode(&book.read(path).ok()?))) {
+                return None;
+            }
+            let mut doc = Self::read(book, i, &source, style, fonts, &Geometry::new(style));
+            settle(&mut doc);
+            let body = doc.query_selector("body").ok()??;
+            // As foliate-js looks: at the body, or else the first thing in it.
+            [Some(body), Dom(&doc).children(body).next()].into_iter().flatten().any(|n| doc.resolved_style_value(n, "cursor") == "vertical-text").then_some(())
+        };
+        some.iter().filter(|&&i| goes_down(i).is_some()).count() * 2 > some.len()
+    }
+
     fn read(book: &Arc<Book>, index: usize, source: &str, style: &PageStyle, fonts: &FontContext, g: &Geometry) -> HtmlDocument {
         let item = &book.spine[index];
         let source = style::dress(source, &style::sheet(style, g), style, g.text_width);
@@ -359,7 +486,7 @@ impl Section {
         let config = DocumentConfig {
             viewport: Some(Viewport::new(
                 size(g.tile),
-                size(style.height),
+                size(g.high),
                 style.scale,
                 if style.dark { ColorScheme::Dark } else { ColorScheme::Light },
             )),
@@ -378,7 +505,14 @@ impl Section {
         files.unpack();
         doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(&style::frame(g)));
         embed_pictures(&mut doc, book);
+        if style.vertical {
+            doc.vertical = true;
+            lay_down(&mut doc);
+        }
         crate::chinese::apply(&mut doc, &style.settings);
+        if style.vertical && style.settings.replace_quotation_marks {
+            crate::chinese::stand_quotes(&mut doc, book.language());
+        }
         crate::proofread::apply(&mut doc, &style.settings.proofread_rules, |cfi| book.section_of(cfi) == Some(index));
         crate::bilingual::insert(&mut doc, &style.settings);
         crate::marked::mark(&mut doc, style);
@@ -387,20 +521,14 @@ impl Section {
     }
 
     fn laid_out(mut doc: HtmlDocument, book: &Book, index: usize, style: &PageStyle, g: &Geometry) -> Self {
-        // Stylesheets ask for more of them (@import), fonts and images as they load.
-        for _ in 0..8 {
-            doc.resolve(0.0);
-            if !doc.has_pending_critical_resources() && !doc.has_changes() {
-                break;
-            }
-        }
+        settle(&mut doc);
         tint_pictures(&mut doc, style);
         shrink_pictures(&mut doc, style.scale);
         // Tiles and strips end on whole device pixels, or the letters of the next would be drawn differently.
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
-        let height = strip.map_or(style.height, |length| length.min((style.height * style.scale).round() / style.scale));
+        let height = strip.map_or(g.high, |length| length.min((g.high * style.scale).round() / style.scale));
         let base_cfi = book.spine[index].cfi.clone();
-        Self { index, doc, width: g.tile, height, scale: style.scale, strip, fragments: HashMap::new(), links: None, base_cfi, sources: None }
+        Self { index, doc, width: g.tile, height, scale: style.scale, vertical: style.vertical, strip, fragments: HashMap::new(), links: None, base_cfi, sources: None }
     }
 
     /// How many tiles the chapter takes.
@@ -469,7 +597,9 @@ impl Section {
     pub fn drawn(&mut self, tile: usize) -> Drawn {
         self.scroll_to(tile);
         let size = |v: f32| (v * self.scale).round() as u32;
-        let mut drawn = Drawn { scene: Scene::new(), width: size(self.width), height: size(self.height) };
+        // The last of a strip is shorter. Stood up it begins at the right, where nothing may be left over.
+        let high = if self.vertical && self.strip.is_some() { self.tile_height(tile) } else { self.height };
+        let mut drawn = Drawn { scene: Scene::new(), width: size(self.width), height: size(high), vertical: self.vertical };
         blitz_paint::paint_scene(&mut drawn.scene, &mut self.doc, f64::from(self.scale), drawn.width, drawn.height, 0, 0);
         drawn
     }

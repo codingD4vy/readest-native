@@ -85,7 +85,7 @@ impl Tab {
                 ignore_publisher_fonts default_c_j_k_font),
             Tab::Layout => back!(use_book_layout override_layout paragraph_margin line_height word_spacing letter_spacing text_indent
                 full_justification hyphenation remove_blank_lines margin_top_px margin_bottom_px margin_left_px margin_right_px compact_margin_top_px
-                compact_margin_bottom_px compact_margin_left_px compact_margin_right_px gap_percent column_gap_px max_column_count max_inline_size
+                compact_margin_bottom_px compact_margin_left_px compact_margin_right_px double_border border_color gap_percent column_gap_px max_column_count max_inline_size
                 max_block_size show_header show_footer show_remaining_time show_remaining_pages show_progress_info progress_style reference_page_count
                 show_sticky_progress_bar solid_scrolled_footer show_current_time use24_hour_clock show_current_battery_status show_battery_percentage
                 header_footer_font_size header_footer_text_color header_footer_background header_footer_bg_opacity),

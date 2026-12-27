@@ -91,7 +91,7 @@ impl Device {
             let book = library.book(hash).unwrap().clone();
             (library.book_path(&book), library.open_book(hash).unwrap())
         };
-        let style = PageStyle { width: 600.0, height: 800.0, scale: 1.0, paper: [255; 3], ink: [0; 3], link: [0, 0, 255], dark: false, settings: Default::default() };
+        let style = PageStyle { width: 600.0, height: 800.0, scale: 1.0, paper: [255; 3], ink: [0; 3], link: [0, 0, 255], dark: false, settings: Default::default(), vertical: false, beside: false };
         let asks = reader::open(path, open, style, Arc::new, move |t| drop(tell.send(t)));
         self.sync.ask(Do::Opened(hash.into(), asks.clone()));
         Reading { hash: hash.into(), asks, told, library: self.library.clone(), changed: self.sync.sender() }

@@ -181,7 +181,7 @@ impl<P: Clone> Reader<'_, P> {
                 break;
             }
         }
-        (self.tell)(Tell::Sample { voice, text, lang: lang.unwrap_or_default() });
+        self.say(Tell::Sample { voice, text, lang: lang.unwrap_or_default() });
         Ok(())
     }
 
@@ -371,10 +371,10 @@ impl<P: Clone> Reader<'_, P> {
     fn end_reading(&mut self) -> Result<()> {
         self.listened(None)?;
         self.aloud = None;
-        (self.tell)(Tell::Aloud(None));
+        self.say(Tell::Aloud(None));
         self.heard_to = None;
         if self.spoken.take().is_some() {
-            (self.tell)(Tell::Spoken(Vec::new(), Vec::new()));
+            self.say(Tell::Spoken(Vec::new(), Vec::new()));
         }
         Ok(())
     }
@@ -391,7 +391,7 @@ impl<P: Clone> Reader<'_, P> {
         };
         r.began |= now.at > 0.0;
         if let Some(e) = now.trouble.as_ref().filter(|_| !std::mem::replace(&mut r.told, true)) {
-            (self.tell)(Tell::Failed(e.clone()));
+            self.say(Tell::Failed(e.clone()));
             if !r.began {
                 return self.end_reading();
             }
@@ -445,7 +445,7 @@ impl<P: Clone> Reader<'_, P> {
                 self.go_after_voice()?;
             } else {
                 let ahead = self.ahead()?;
-                (self.tell)(Tell::Spoken(rects, ahead));
+                self.say(Tell::Spoken(rects, ahead));
             }
             r.place = (self.at, self.over);
         }
@@ -474,7 +474,7 @@ impl<P: Clone> Reader<'_, P> {
                 repeat: r.repeat.map_or(0, |(_, to)| 1 + to.is_some() as u8), away: !r.follows, lines: sheet.1, line: index,
                 opens: index == 0 || r.lines[now.line - 1].block != r.lines[now.line].block,
             };
-            (self.tell)(Tell::Aloud(Some(Box::new(heard.clone()))));
+            self.say(Tell::Aloud(Some(Box::new(heard.clone()))));
             r.heard = Some(heard);
         }
         self.aloud = Some(r);

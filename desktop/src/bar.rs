@@ -40,13 +40,20 @@ impl Readest {
     /// Whether a book's bar takes some of its room: beside it, or below it where it goes sideways.
     pub fn has_bar(&self) -> Option<bool> {
         let (s, r) = (&self.settings, self.reader.as_ref()?);
-        (s.scrolled && !s.hide_scrollbar && !phone() && r.drawing.is_none()).then_some(r.fixed && s.scrolled_direction == "horizontal")
+        (s.scrolled && !s.hide_scrollbar && !phone() && r.drawing.is_none()).then_some(r.fixed && s.scrolled_direction == "horizontal" || r.vertical())
     }
 
     pub fn render_bar(&self, page: &Shot, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (r, across) = (self.reader.as_ref()?, self.has_bar()?);
-        let (top, room) = if across { (0., r.style.width) } else { page.strip_seen? };
+        let (top, room) = match page.strip_seen? {
+            // From the left, where the strip goes that way from the right.
+            (from, room) if page.vertical => (r.style.width - from - room, room),
+            seen => if across { (0., r.style.width) } else { seen },
+        };
         let grip = Grip::new(page.scrolls?, room)?;
+        // From right to left it starts at the right.
+        let back = across && r.rtl();
+        let grip = if back { Grip { at: room - grip.at - grip.long, ..grip } } else { grip };
         let color = self.theme.text.opacity(0.35);
         let held = r.grip.is_some();
         let this = cx.entity().downgrade();
@@ -98,12 +105,13 @@ impl Readest {
         });
         // ponytail: an arrow or the way beside the grip goes on by one step a press; Chromium repeats it while held.
         let bar = div().id("scrollbar").absolute().occlude().cursor(CursorStyle::Arrow).child(shape.size_full()).on_mouse_down(MouseButton::Left, press);
-        Some(if across { bar.left_0().bottom_0().w(px(room)).h(px(WIDE)) } else { bar.right_0().top(px(top)).w(px(WIDE)).h(px(room)) }.into_any_element())
+        Some(if across { bar.left(px(top)).bottom_0().w(px(room)).h(px(WIDE)) } else { bar.right_0().top(px(top)).w(px(WIDE)).h(px(room)) }.into_any_element())
     }
 
     fn pull_bar(&mut self, at: f32, grip: Grip, held: bool, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
         match r.grip.filter(|_| held) {
+            Some(from) if r.rtl() && r.page.as_ref().is_some_and(|p| p.sideways) => r.ask(Ask::ScrollTo(grip.of - grip.place(at - from))),
             Some(from) => r.ask(Ask::ScrollTo(grip.place(at - from))),
             None => r.grip = None,
         }

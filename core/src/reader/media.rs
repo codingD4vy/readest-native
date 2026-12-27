@@ -64,7 +64,7 @@ impl<P: Clone> Reader<'_, P> {
                 let Some((node, false)) = section.medium_at(tile, across, down) else { return Ok(()) };
                 let Some(path) = section.picture_path(node) else { return Ok(()) };
                 let file = book.read(&path)?;
-                (self.tell)(Tell::PictureFile { kind: kind(&file), file: Arc::new(file), at: (x, y) });
+                self.say(Tell::PictureFile { kind: kind(&file), file: Arc::new(file), at: (x, y) });
                 Ok(())
             }
             Look::At(x, y) => {
@@ -109,7 +109,7 @@ impl<P: Clone> Reader<'_, P> {
         self.looked_at = Some((i, node));
         let size = drawn.unwrap_or((image.width, image.height));
         let at = all.iter().position(|n| *n == node).unwrap_or(0);
-        (self.tell)(Tell::Picture(Box::new(Picture { picture: (self.picture)(image), size, file: Arc::new(file), kind, caption, at, of: all.len() })));
+        self.say(Tell::Picture(Box::new(Picture { picture: (self.picture)(image), size, file: Arc::new(file), kind, caption, at, of: all.len() })));
         Ok(())
     }
 
@@ -128,7 +128,7 @@ impl<P: Clone> Reader<'_, P> {
         // Twice as fine as the screen, for it can be brought nearer.
         let it = sheet::sheet_of(&path, &html, width, self.style.scale * 2.0, dark, &fonts, files);
         let size = (it.fit, it.height);
-        (self.tell)(Tell::Table(Table { parts: it.parts.into_iter().map(self.picture).collect(), size }));
+        self.say(Tell::Table(Table { parts: it.parts.into_iter().map(self.picture).collect(), size }));
         Ok(())
     }
 }

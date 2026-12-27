@@ -1,0 +1,308 @@
+diff -ruN blitz/packages/blitz-dom/src/document.rs blitz/packages/blitz-dom/src/document.rs
+--- blitz/packages/blitz-dom/src/document.rs
++++ blitz/packages/blitz-dom/src/document.rs
+@@ -309,6 +309,8 @@
+     /// How deeply this document is nested within other documents
+     /// (0 for a root document). Used to limit `<iframe>` nesting depth.
+     pub(crate) hyphenate: Option<crate::config::Hyphenate>,
++    /// It lies on its side to be turned: letters that stand upright in vertical lines are drawn so.
++    pub vertical: bool,
+     pub(crate) subdocument_depth: usize,
+ 
+     // Events
+@@ -577,6 +579,7 @@
+             style_threading: config.style_threading,
+             incremental_layout: config.incremental.unwrap_or(true),
+             hyphenate: config.hyphenate,
++            vertical: false,
+             subdocument_depth: config.subdocument_depth,
+             devtool_settings: DevtoolSettings::default(),
+             url: base_url,
+diff -ruN blitz/packages/blitz-dom/src/layout/list.rs blitz/packages/blitz-dom/src/layout/list.rs
+--- blitz/packages/blitz-dom/src/layout/list.rs
++++ blitz/packages/blitz-dom/src/layout/list.rs
+@@ -109,7 +109,13 @@
+                     let mut buf = [0u8; 4];
+                     builder.push_text(char.encode_utf8(&mut buf));
+                 }
+-                Marker::String(str) => builder.push_text(str),
++                Marker::String(str) => {
++                    // From right to left its full stop is on the left.
++                    if styles.clone_direction() == style::computed_values::direction::T::Rtl {
++                        builder.push_text("\u{200f}");
++                    }
++                    builder.push_text(str)
++                }
+             };
+ 
+             let mut layout = builder.build().0;
+diff -ruN blitz/packages/blitz-paint/src/render.rs blitz/packages/blitz-paint/src/render.rs
+--- blitz/packages/blitz-paint/src/render.rs
++++ blitz/packages/blitz-paint/src/render.rs
+@@ -375,6 +375,7 @@
+                     TextPaintOptions {
+                         scale: self.scale,
+                         brush_override: Some(Color::BLACK),
++                        lying: false,
+                     },
+                     node.id,
+                     &mut self.draw_text_context.borrow_mut(),
+@@ -1163,6 +1164,7 @@
+                 TextPaintOptions {
+                     scale: self.scale,
+                     brush_override: None,
++                    lying: false,
+                 },
+                 self.node.id,
+                 &mut draw_text_context,
+@@ -1183,6 +1185,7 @@
+                     TextPaintOptions {
+                         scale: self.scale,
+                         brush_override: Some(color.as_srgb_color()),
++                        lying: false,
+                     },
+                     self.node.id,
+                     &mut draw_text_context,
+@@ -1280,6 +1283,7 @@
+                     TextPaintOptions {
+                         scale: self.scale,
+                         brush_override: Some(color),
++                        lying: false,
+                     },
+                     self.node.id,
+                     &mut draw_text_context,
+@@ -1297,6 +1301,7 @@
+                 TextPaintOptions {
+                     scale: self.scale,
+                     brush_override: None,
++                    lying: false,
+                 },
+                 self.node.id,
+                 &mut draw_text_context,
+@@ -1332,6 +1337,7 @@
+         {
+             // Bullets are shapes, as large as the text is high, where Chromium draws them.
+             let first = self.first_line();
++            let rtl = self.style.clone_direction() == style::computed_values::direction::T::Rtl;
+             if let (Marker::Char(bullet @ ('•' | '◦' | '▪')), Some((line, down))) = (marker, &first) {
+                 let m = line.metrics();
+                 let ascent = (m.baseline - m.content_block_min_coord).round();
+@@ -1339,7 +1345,11 @@
+                 let size = ((third + 1.0) / 2.0).floor().max(1.0);
+                 let item = self.node.final_layout();
+                 let edge = f64::from(item.padding.left + item.border.left - content_box_subpixel_offset.x);
+-                let left = (pos.x - edge) * self.scale - f64::from(third) - 7.0 * self.scale;
++                let mut left = (pos.x - edge) * self.scale - f64::from(third) - 7.0 * self.scale;
++                if rtl {
++                    // The same from the other side.
++                    left = (pos.x - edge + f64::from(item.size.width)) * self.scale + f64::from(third) + 7.0 * self.scale - f64::from(size);
++                }
+                 let top = (pos.y + f64::from(content_box_subpixel_offset.y + down)) * self.scale
+                     + f64::from(m.content_block_min_coord + (3.0 * (ascent - third) / 2.0).floor());
+                 let (left, top, size) = (left.round(), top.round(), f64::from(size));
+@@ -1364,10 +1374,13 @@
+             // Outside markers are placed outside the list item's border box
+             // (`pos` is the origin of its content box)
+             let item_layout = self.node.final_layout();
+-            let x_offset = -(layout.full_width() / layout.scale()
++            let mut x_offset = -(layout.full_width() / layout.scale()
+                 + x_padding
+                 + item_layout.padding.left
+                 + item_layout.border.left);
++            if rtl {
++                x_offset = item_layout.size.width - item_layout.padding.left - item_layout.border.left + x_padding;
++            }
+ 
+             // Align the marker with the baseline of the first line of text in the list item
+             let y_offset = if let Some((first_text_line, down)) = &first {
+@@ -1396,6 +1409,7 @@
+                 TextPaintOptions {
+                     scale: self.scale,
+                     brush_override: None,
++                    lying: true,
+                 },
+                 self.node.id,
+                 &mut draw_text_context,
+diff -ruN blitz/packages/blitz-paint/src/text.rs blitz/packages/blitz-paint/src/text.rs
+--- blitz/packages/blitz-paint/src/text.rs
++++ blitz/packages/blitz-paint/src/text.rs
+@@ -2,12 +2,13 @@
+ use blitz_dom::CopyStyleGetters;
+ use blitz_dom::{BaseDocument, NodeId, node::TextBrush, util::ToColorColor};
+ use kurbo::{Affine, BezPath, Cap, Circle, Rect, Stroke};
+-use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Selection};
++use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Run, Selection};
++use skrifa::MetadataProvider as _;
+ use peniko::Fill;
+ use std::collections::HashMap;
+ use style::properties::generated::longhands::text_decoration_style::computed_value::T as TextDecorationStyle;
+ use style::values::computed::{
+-    Length, LengthPercentage, TextDecorationLength, TextDecorationLine, TextUnderlinePosition,
++    Length, LengthPercentage, TextDecorationLength, TextDecorationLine, TextRendering, TextUnderlinePosition,
+ };
+ use style::values::generics::text::{GenericTextDecorationInset, GenericTextDecorationLength};
+ 
+@@ -154,6 +155,9 @@
+     /// The product of `opacity` over the inline elements from the inline root (excluded: its
+     /// own opacity is a layer) down to this node, which fades its text and decorations.
+     alpha: f32,
++    /// Its letters stand beside each other in a vertical line: `text-combine-upright`, which Stylo lacks,
++    /// comes as a `text-rendering` nothing else asks for.
++    combined: bool,
+ }
+ 
+ /// Resolve the cached style values for a single node into a [`DecorationStackEntry`].
+@@ -164,6 +168,7 @@
+             fill_color: Color::BLACK,
+             decoration: None,
+             alpha: 1.0,
++            combined: false,
+         };
+     };
+ 
+@@ -212,6 +217,7 @@
+         fill_color,
+         decoration,
+         alpha: styles.get_effects().opacity,
++        combined: itext.text_rendering == TextRendering::Geometricprecision,
+     }
+ }
+ 
+@@ -406,6 +412,8 @@
+ pub(crate) struct TextPaintOptions {
+     pub scale: f64,
+     pub brush_override: Option<Color>,
++    /// It isn't the element's own text, but the number before it: that lies on its side in a vertical line.
++    pub lying: bool,
+ }
+ 
+ /// Paint the decorations accumulated for one line, one line per decorating box.
+@@ -421,6 +429,7 @@
+     let TextPaintOptions {
+         scale,
+         brush_override,
++        ..
+     } = options;
+     // Draw innermost boxes first so ancestors' decorations paint on top, matching the
+     // per-run drawing order this replaced (`stack.iter().rev()`).
+@@ -584,6 +593,35 @@
+     }
+ }
+ 
++/// How a letter is in a vertical line, by Unicode's Vertical_Orientation (UAX #50): upright, on its side, or upright only
++/// where the font has another form of it for that.
++fn stands(c: char) -> Option<bool> {
++    match c as u32 {
++        0x3008..=0x3011 | 0x3014..=0x301F | 0x3030 | 0x30A0 | 0x30FC | 0xFF08..=0xFF09 | 0xFF1A..=0xFF1B
++        | 0xFF3B | 0xFF3D | 0xFF3F | 0xFF5B..=0xFF60 | 0xFFE3 | 0x2010..=0x2015 | 0x2018..=0x201F | 0x2025..=0x2026 => None,
++        0xA7 | 0xA9 | 0xAE | 0xB1 | 0xBC..=0xBE | 0xD7 | 0xF7 | 0x1100..=0x11FF | 0x2016 | 0x2020..=0x2021
++        | 0x203B..=0x203C | 0x2042 | 0x2047..=0x2049 | 0x2051 | 0x2100..=0x2113 | 0x2116..=0x2117 | 0x211E..=0x2129
++        | 0x2135..=0x2189 | 0x221E | 0x2234..=0x2235 | 0x2460..=0x24FF | 0x25A0..=0x2767 | 0x2776..=0x2793
++        | 0x2B12..=0x2B2F | 0x2B50..=0x2B59 | 0x2E80..=0xA4CF | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xE000..=0xFAFF
++        | 0xFE10..=0xFE1F | 0xFE30..=0xFE48 | 0xFE50..=0xFE62 | 0xFE67..=0xFE6F | 0xFF01..=0xFF5E | 0xFFE0..=0xFFE7
++        | 0x1F000..=0x1FAFF | 0x20000..=0x3FFFF => Some(true),
++        _ => Some(false),
++    }
++}
++
++/// Which glyphs of a run on a line stand upright.
++fn standing(run: &Run<'_, TextBrush>, text: &str) -> Vec<bool> {
++    let font = skrifa::FontRef::from_index(run.font().data.as_ref(), run.font().index).ok();
++    let own = |c: char| font.as_ref().and_then(|f| f.charmap().map(c)).map(|g| g.to_u32());
++    let mut out = Vec::new();
++    for cluster in run.visual_clusters() {
++        let c = text.get(cluster.text_range()).and_then(|t| t.chars().next()).unwrap_or(' ');
++        let stands = stands(c);
++        out.extend(cluster.glyphs().map(|g| stands.unwrap_or_else(|| own(c) != Some(g.id as u32))));
++    }
++    out
++}
++
+ pub(crate) fn stroke_text<'a>(
+     scene: &mut impl PaintScene,
+     lines: impl Iterator<Item = Line<'a, TextBrush>>,
+@@ -596,6 +634,7 @@
+     let TextPaintOptions {
+         scale,
+         brush_override,
++        lying,
+     } = options;
+     let DrawTextContext {
+         stack,
+@@ -626,6 +665,8 @@
+             .and_then(|n| n.element_data()?.inline_layout_data.as_ref())
+             .and_then(|l| l.text.get(..line.text_range().end))
+             .is_some_and(|t| t.ends_with('\u{ad}'));
++        // Of the run on this line: where its text begins, which of its glyphs stand upright, and how many are drawn.
++        let mut upright: (usize, Vec<bool>, usize) = (usize::MAX, Vec::new(), 0);
+         let mut items = line.items().peekable();
+ 
+         while let Some(item) = items.next() {
+@@ -686,8 +727,50 @@
+                 };
+ 
+                 let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
++                let sideways = transform;
++                let (mut transform, mut up) = (transform, Vec::new());
++                if doc.vertical && !lying {
++                    // The middle of a letter's box, from the baseline up.
++                    let (middle, turned) = (font_size * 0.38, Affine::rotate(-std::f64::consts::FRAC_PI_2));
++                    let start = run.text_range().start;
++                    if upright.0 != start {
++                        let text = doc.get_node(inline_root_id).and_then(|n| n.element_data()?.inline_layout_data.as_ref()).map_or("", |l| &*l.text);
++                        upright = (start, standing(run, text), 0);
++                    }
++                    let count = glyph_run.glyphs().count();
++                    up = upright.1.iter().skip(upright.2).take(count).copied().collect();
++                    upright.2 += count;
++                    if stack.last().is_some_and(|e| e.combined) {
++                        // All together, no wider than the line.
++                        up.clear();
++                        let wide = glyph_run.advance();
++                        let at = kurbo::Vec2::new((glyph_run.offset() + wide / 2.0).into(), (glyph_run.baseline() - middle).into());
++                        transform *= Affine::translate(at) * turned * Affine::scale(f64::from(font_size / wide.max(font_size))) * Affine::translate(-at);
++                    } else if up.contains(&true) && font_size > 0.0 {
++                        // Each around its own middle.
++                        let glyphs: Vec<_> = glyph_run.positioned_glyphs().zip(&up).filter(|(_, up)| **up).map(|(g, _)| anyrender::Glyph {
++                            id: g.id as _,
++                            x: g.x + g.advance / 2.0 + middle,
++                            y: g.y + g.advance / 2.0 - middle,
++                        }).collect();
++                        scene.draw_glyphs(
++                            font,
++                            font_size,
++                            !FONT_EMBOLDEN_ENABLED,
++                            normalized_coords,
++                            embolden,
++                            Fill::NonZero,
++                            &anyrender::Paint::from(fill_color),
++                            1.0,
++                            transform,
++                            Some(turned * glyph_xform.unwrap_or_default()),
++                            glyphs.into_iter(),
++                        );
++                    }
++                }
++                let lying = |i: usize| !up.get(i).copied().unwrap_or(false);
+                 // Zero-size text is invisible, but hinting can give its glyphs ink.
+-                if font_size > 0.0 {
++                if font_size > 0.0 && (up.is_empty() || up.contains(&false)) {
+                     scene.draw_glyphs(
+                         font,
+                         font_size,
+@@ -699,13 +782,14 @@
+                         1.0, // alpha
+                         transform,
+                         glyph_xform,
+-                        glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
++                        glyph_run.positioned_glyphs().enumerate().filter(|(i, _)| lying(*i)).map(|(_, glyph)| anyrender::Glyph {
+                             id: glyph.id as _,
+                             x: glyph.x,
+                             y: glyph.y,
+                         }),
+                     );
+                     if cut && items.peek().is_none() {
++                        let transform = sideways;
+                         let id = skrifa::FontRef::from_index(font.data.as_ref(), font.index)
+                             .ok()
+                             .and_then(|f| blitz_dom::hyphen_glyph(&f));

@@ -64,6 +64,7 @@ mod themes;
 mod times;
 mod turn;
 mod ui;
+mod upright;
 mod viewer;
 #[cfg(feature = "profiler")]
 mod sweep;
@@ -1130,7 +1131,8 @@ impl Readest {
                         return cx.notify();
                     }
                     if let Pull::Ruler(from, top) = pull {
-                        this.drag_ruler((from, top), f32::from(e.position.y));
+                        let vertical = this.reader.as_ref().is_some_and(|r| r.vertical());
+                        this.drag_ruler((from, top), if vertical { -f32::from(e.position.x) } else { f32::from(e.position.y) });
                         return cx.notify();
                     }
                     if let Pull::Popup { grip, from } = pull {

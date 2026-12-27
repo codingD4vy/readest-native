@@ -685,6 +685,10 @@ settings! {
     keep_cover_spread: bool = true,
     /// "auto", "horizontal-tb", "horizontal-rl" or "vertical-rl".
     writing_mode: String = "auto".into(),
+    /// Around the text of a vertical book.
+    double_border: bool = false,
+    /// "red" or "black".
+    border_color: String = "red".into(),
     split_wide_pages: bool = false,
     always_on_top: bool = false,
     /// For screens of electronic ink: no shades, shadows or washes; and, unless in color, highlights

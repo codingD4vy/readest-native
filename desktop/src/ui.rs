@@ -980,7 +980,9 @@ fn goes_on(phase: TouchPhase, position: Point<Pixels>, window: &mut Window, cx: 
     // What the system takes the finger away from isn't dropped anywhere.
     let position = if phase == TouchPhase::Cancelled && cx.has_active_drag() { point(px(-1.), px(-1.)) } else { position };
     if phase != TouchPhase::Ended {
-        as_mouse(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() }), window, cx);
+        // Nor is what it pressed: it is as if the mouse had been let go of elsewhere.
+        let presses = phase != TouchPhase::Cancelled || cx.has_active_drag();
+        as_mouse(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: presses.then_some(button), ..Default::default() }), window, cx);
     }
     if phase != TouchPhase::Moved {
         as_mouse(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }), window, cx);
@@ -1591,6 +1593,8 @@ pub enum How {
     Turns,
     /// Out of a tip this far along its lower edge, or its upper one.
     Tip(f32, bool),
+    /// The same of its right edge, or its left one.
+    Side(f32, bool),
 }
 
 impl How {
@@ -1603,6 +1607,7 @@ impl How {
                 gpui::Motion { scale: 1. - if motion::expressive() { 0.2 } else { 0.1 } * off, around, opacity: (2. * there).min(1.), ..all }
             }
             Self::Tip(x, low) => Self::Grows.seen(there, goes, b, Some(point(b.left() + px(x), if low { b.bottom() } else { b.top() }))),
+            Self::Side(y, right) => Self::Grows.seen(there, goes, b, Some(point(if right { b.right() } else { b.left() }, b.top() + px(y)))),
             Self::Goes if !goes => all,
             Self::Fades | Self::Goes => gpui::Motion { opacity: there, ..all },
             Self::Rises(y) => gpui::Motion { by: point(px(0.), b.size.height * (y * off)), scale: 1. - 0.06 * off, around: b.center(), opacity: (1.5 * there).min(1.), ..all },
@@ -1667,7 +1672,7 @@ impl Element for Moves {
     fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
         let Some(id) = id else { return };
         let (how, lasts, of) = (self.how, self.lasts, (window.window_handle().window_id(), id.clone()));
-        let life = motion::life(&of, at, lasts, matches!(how, How::Grows | How::Rises(_) | How::Tip(..)));
+        let life = motion::life(&of, at, lasts, matches!(how, How::Grows | How::Rises(_) | How::Tip(..) | How::Side(..)));
         let comes = life.clone();
         let moving = Rc::new(move || {
             let (there, _, moves) = comes.there.get().now();

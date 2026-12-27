@@ -1,8 +1,9 @@
 #!/bin/sh
 # Fetches Blitz, Stylo and Taffy at the versions Readest Lite pins and applies its patches (columns
 # on the root, text rects, layout fixes), copied from apps/readest-lite/patches. Run it once
-# before the first build: vendor/ is not committed. The last two patches are this project's:
-# hyphenation as Chrome does it, text widths rounded up, and superscripts as high as in Chrome.
+# before the first build: vendor/ is not committed. blitz-text, parley and blitz-vertical are this
+# project's: hyphenation as Chrome does it, text widths rounded up, superscripts as high as in Chrome, and letters that stand
+# upright on a page that lies on its side.
 set -e
 cd "$(dirname "$0")"; P=$PWD/patches; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 # On Windows Git may change line endings, and then no patch fits.
@@ -39,4 +40,4 @@ tar xzf "$T/cosmic.crate" -C "$T"; mkdir vendor/cosmic-text; for f in src Cargo.
 curl -sSfL https://static.crates.io/crates/gpui_renderer_wgpu/gpui_renderer_wgpu-0.3.0.crate -o "$T/wgpu.crate"
 echo "4e18c61ed6fc8c58788a14d847138a601f80e35298c7a51c03e5063624ab1a60  $T/wgpu.crate" | sha256sum -c --quiet -
 tar xzf "$T/wgpu.crate" -C "$T"; mkdir vendor/gpui_renderer_wgpu; for f in src Cargo.toml LICENSE-APACHE; do cp -R "$T/gpui_renderer_wgpu-0.3.0/$f" vendor/gpui_renderer_wgpu/; done
-for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu blitz-vertical}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

@@ -42,6 +42,11 @@ fn say(text: &str) -> Option<SharedString> {
     })
 }
 
+/// A text for what GPUI doesn't draw.
+pub fn said(text: &str) -> String {
+    say(text).map_or_else(|| text.to_owned(), |said| said.to_string())
+}
+
 /// A label as it is drawn.
 pub fn label(text: &'static str) -> &'static str {
     WORDS.get().and_then(|w| w.plain(text)).unwrap_or(text)

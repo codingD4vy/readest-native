@@ -638,14 +638,14 @@ impl<P: Clone> Reader<'_, P> {
         });
         Ok(hit.map(|(id, off)| self.folded(&id).map(|n| (n.strokes.clone(), moved(&n.room, off), n.frame.left)).and_then(|(strokes, mark, left)| {
             let (image, size) = ink::preview(&strokes, None, f32::MAX, self.style.scale)?;
-            Some(Unfolded { picture: (self.picture)(image), size, mark, left })
+            Some(Unfolded { picture: (self.picture)(if self.style.vertical { image.upright() } else { image }), size, mark, left })
         })))
     }
 
     /// Opens a note that is folded, or takes up the pen.
     pub(super) fn tapped_ink(&mut self, x: f32, y: f32) -> Result<bool> {
         let Some(hit) = self.tap_ink(x, y)? else { return Ok(false) };
-        (self.tell)(Tell::Ink(hit.map(Box::new)));
+        self.say(Tell::Ink(hit.map(Box::new)));
         Ok(true)
     }
 
@@ -691,7 +691,7 @@ impl<P: Clone> Reader<'_, P> {
                     let part = patch.parts.entry((column, row)).or_insert_with(|| {
                         painted += 1;
                         let area = Rect { x: left + column as f32 * size, y: top + row as f32 * size, width: size, height: size };
-                        ink::paint(&patch.traces, page.into(), area, scale).map(|(image, rect)| ((self.picture)(image), rect))
+                        ink::paint(&patch.traces, page.into(), area, scale).map(|(image, rect)| ((self.picture)(if self.style.vertical { image.upright() } else { image }), rect))
                     });
                     out.extend(part.clone());
                 }
