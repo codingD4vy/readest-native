@@ -23,6 +23,7 @@ pub mod languages;
 pub mod library;
 pub mod links;
 pub mod marked;
+pub mod nearby;
 pub mod novel;
 pub mod opds;
 pub mod passing;

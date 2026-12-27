@@ -37,6 +37,7 @@ mod glass;
 mod material;
 mod mods;
 mod motion;
+mod nearby;
 mod notebook;
 mod notes;
 mod novel;
@@ -272,6 +273,7 @@ pub struct Readest {
     pub joining: Option<settings::Joining>,
     pub serving: Option<settings::Serving>,
     mailbox: Option<settings::Mailbox>,
+    drops: nearby::Drops,
     /// What came by itself for a series that is kept on this device.
     kept: HashSet<String>,
     /// The reader's own instructions for the AI that explains words.
@@ -331,6 +333,8 @@ impl Readest {
                 this.sync.ask(this.reader.as_ref().map_or(Do::Library, |r| Do::Book(r.book.hash.clone())));
                 this.drain_inbox(cx);
             }
+            this.run_nearby(cx);
+            this.shows_nearby(active);
             this.links_active(active, cx);
             // The focus may only go from one part of a window to another.
             if !active && this.reader.is_some() {
@@ -360,7 +364,7 @@ impl Readest {
             refreshing: None,
             voices: voices::Shelf::new(cx),
             dictionaries: Default::default(),
-            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, mailbox: None, kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
+            naming: None, passphrase: None, font_wanted: None, locks: Default::default(), joining: None, serving: None, mailbox: None, drops: Default::default(), kept: HashSet::new(), prompt, browser: None, form: None, ruling: None,
             learning: None,
             alone: book.is_some(),
             changed: false,
@@ -1121,6 +1125,7 @@ impl Readest {
                 cx.notify();
             })).into_any_element());
         }
+        overs.extend(self.render_drops(cx));
         overs.extend(self.render_toast(window, cx).map(IntoElement::into_any_element));
         // Over all, so that nothing else hears of the pointer.
         if let Some(pull) = self.pull {

@@ -539,12 +539,17 @@ impl Readest {
                         "back" => {
                             WANTED.lock().unwrap().clear();
                             want("fast", if MOVES.get().2 { "1" } else { "0" });
+                            this.run_nearby(cx);
+                            this.shows_nearby(true);
                             this.reader.iter_mut().for_each(|r| r.light = Light::default());
                             // What came from other devices since it was closed.
                             static FIRST: std::sync::Once = std::sync::Once::new();
                             FIRST.call_once(|| this.tell_widgets());
                         }
-                        "away" => this.tell_widgets(),
+                        "away" => {
+                            this.shows_nearby(false);
+                            this.tell_widgets();
+                        }
                         _ => {}
                     }
                     cx.notify();

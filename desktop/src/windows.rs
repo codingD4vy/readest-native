@@ -99,7 +99,7 @@ pub fn each(cx: &mut App, mut does: impl FnMut(&mut Readest, &mut Window, &mut C
     }
 }
 
-fn all(cx: &App) -> Vec<WindowHandle<Readest>> {
+pub fn all(cx: &App) -> Vec<WindowHandle<Readest>> {
     cx.windows().iter().filter_map(|w| w.downcast::<Readest>()).collect()
 }
 

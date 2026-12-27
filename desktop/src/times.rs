@@ -150,6 +150,11 @@ impl Readest {
             }
             "rules" => self.show_rules(cx),
             "shortcuts" => self.dialog = Some(Dialog::Shortcuts),
+            "drop" => {
+                let all = lock(&self.library).books().map(|b| b.hash.clone()).take(2).collect();
+                self.drop_books(all, cx);
+            }
+            "accept" => self.answer_drop(true, cx),
             "number" => self.ask(readest_core::reader::Ask::Number(more.parse().unwrap_or(1))),
             // The first table that is wider than the page, so far to the side.
             "slide" => if let Some(w) = self.reader.as_ref().and_then(|r| r.page.as_ref()?.wide.first()) {
@@ -170,7 +175,7 @@ impl Readest {
                 self.open_settings(cx);
                 self.tab = TABS.iter().find(|t| t.2 == more).map_or(self.tab, |t| t.0);
                 self.dialog = Some(Dialog::Settings(self.tab));
-                self.sub = [("fonts", Sub::Fonts(false)), ("voices", Sub::Voices), ("dictionaries", Sub::Dictionaries(crate::lookup::Editing::No)), ("shortcuts", Sub::Shortcuts), ("toolbar", Sub::Toolbar), ("kosync", Sub::Kosync), ("readwise", Sub::Readwise), ("catalogs", Sub::Catalogs), ("inbox", Sub::Inbox), ("ais", Sub::Ais(crate::settings::AisFrom::Integrations)), ("translators", Sub::Translators), ("speakers", Sub::Speakers)].into_iter().find(|s| s.0 == more).map(|s| s.1);
+                self.sub = [("fonts", Sub::Fonts(false)), ("voices", Sub::Voices), ("dictionaries", Sub::Dictionaries(crate::lookup::Editing::No)), ("shortcuts", Sub::Shortcuts), ("toolbar", Sub::Toolbar), ("kosync", Sub::Kosync), ("readwise", Sub::Readwise), ("catalogs", Sub::Catalogs), ("inbox", Sub::Inbox), ("nearby", Sub::Nearby), ("ais", Sub::Ais(crate::settings::AisFrom::Integrations)), ("translators", Sub::Translators), ("speakers", Sub::Speakers)].into_iter().find(|s| s.0 == more).map(|s| s.1);
                 self.tab = match self.sub {
                     None => self.tab,
                     Some(Sub::Voices | Sub::Speakers) => SettingsTab::Voice,
@@ -180,7 +185,7 @@ impl Readest {
                     Some(_) => SettingsTab::Integrations,
                 };
                 self.dialog = Some(Dialog::Settings(self.tab));
-                if let Some(to @ (Sub::Kosync | Sub::Readwise | Sub::Inbox)) = self.sub {
+                if let Some(to @ (Sub::Kosync | Sub::Readwise | Sub::Inbox | Sub::Nearby)) = self.sub {
                     self.join(to, cx);
                 }
             }

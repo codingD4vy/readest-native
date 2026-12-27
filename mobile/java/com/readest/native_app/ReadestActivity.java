@@ -58,6 +58,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 public class ReadestActivity extends GpuiInputActivity {
     private static ReadestActivity now;
     private static volatile boolean takesVolumeKeys;
+    private android.net.wifi.WifiManager.MulticastLock hears;
     private int tookKey;
 
     static native void tell(String what, String value);
@@ -473,6 +474,16 @@ public class ReadestActivity extends GpuiInputActivity {
                 case "senses": return ((SensorManager) it.getSystemService(SENSOR_SERVICE)).getDefaultSensor(Sensor.TYPE_LIGHT) == null ? "0" : "1";
                 case "sense": it.runOnUiThread(() -> it.sense(value.equals("1"))); break;
                 case "locale": return java.util.Locale.getDefault().toString();
+                case "name": { String name = Settings.Global.getString(it.getContentResolver(), "device_name"); return name == null ? Build.MODEL : name; }
+                // Without this the phone doesn't hear what is told to all devices of a network.
+                case "multicast": {
+                    if (it.hears == null) {
+                        it.hears = ((android.net.wifi.WifiManager) it.getApplicationContext().getSystemService(WIFI_SERVICE)).createMulticastLock("nearby");
+                        it.hears.setReferenceCounted(false);
+                    }
+                    if (value.equals("1")) it.hears.acquire(); else it.hears.release();
+                    break;
+                }
                 case "voices": return Voices.all(it);
                 case "say": {
                     String[] parts = value.split("\n", 2);

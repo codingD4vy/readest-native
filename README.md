@@ -92,6 +92,8 @@ On Android, a page that is shared with the app from a browser becomes a book wit
 
 Books mailed to your own Readest address, or sent by its browser extension, are taken in by one of your devices; which of them do so, the address and who may write to it are in Settings, Integrations, **Send to Readest**. The address is one of Readest's paid features.
 
+Books go straight to other devices in your network, too, and come from them, once you say yes to it: **Nearby BookDrop**, which Readest and [LocalSend](https://localsend.org) understand. Choose *Send to Nearby Device* in a book's menu, or *Nearby* with several selected. As in Readest it is on by default, so others in the network see this device by its name while the app is in front; turn that off, or choose the name, in Settings, Integrations.
+
 ## Languages
 
 The app speaks 34 languages, as Readest does and in its words: the system's, or the one chosen in Settings, Language. What only this app has, as its mods, is in English. `core/data/languages/make.py` takes the words from Readest's sources. Arabic, Hebrew and Persian are written from right to left, but the screens aren't mirrored for them.

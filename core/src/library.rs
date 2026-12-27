@@ -861,6 +861,9 @@ settings! {
     /// Whether this device takes in what was sent to the reader's address, and how it is called there.
     send_drain_enabled: bool = true,
     send_device_id: String = Default::default(),
+    /// Nearby BookDrop: whether other devices in the network see this one, and by which name.
+    localsend_enabled: bool = true,
+    localsend_alias: String = Default::default(),
     /// On a phone: its reader's finger or face will do instead.
     biometric_unlock_enabled: bool = false,
     open_last_books: bool = false,

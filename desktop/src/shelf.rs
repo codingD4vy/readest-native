@@ -1638,6 +1638,9 @@ impl Readest {
                     let label = if book.downloaded_at.is_some() { "Upload Book" } else { "Download Book" };
                     el.child(self.pick(label, "", cx, move |this, window, cx| this.transfer(&moved, window, cx)).py(px(6.)))
                 })
+                .when(self.settings.localsend_enabled && (book.downloaded_at.is_some() || book.file_path.is_some()), |el| {
+                    el.child(line("Send to Nearby Device", cx, Box::new(|this, hash, _, cx| this.drop_books(vec![hash.into()], cx))))
+                })
                 .child(rule(&t))
                 .child(line("Delete", cx, Box::new(|this, hash, _, _| this.dialog = Some(Dialog::Delete(vec![hash.into()], crate::dialogs::Way::All))))),
         )
@@ -1707,6 +1710,7 @@ impl Readest {
                     this.pick_mode(false);
                 }))
                 .when(crate::phone(), |el| el.child(act("IoShareSocialOutline", "Send", one, cx, |this, picked, _, cx| this.send_book(&picked[0], cx))))
+                .when(self.settings.localsend_enabled, |el| el.child(act("MdWifiTethering", "Nearby", any, cx, |this, picked, _, cx| this.drop_books(picked, cx))))
                 .child(act("MdDelete", "Delete", any, cx, |this, picked, _, _| this.dialog = Some(Dialog::Delete(picked, crate::dialogs::Way::All))))
                 .child(act("MdOutlineCancel", "Cancel", true, cx, |this, _, _, _| this.pick_mode(false))),
         )

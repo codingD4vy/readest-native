@@ -51,6 +51,7 @@ pub enum Sub {
     Readwise,
     Catalogs,
     Inbox,
+    Nearby,
     /// The AI services, the translators and prompts, the voices of the reader's own services, and one of these being set up.
     Ais(AisFrom),
     Translators,
@@ -457,6 +458,7 @@ impl Readest {
             Tab::Integrations if self.sub == Some(Sub::Kosync) => self.kosync_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Readwise) => self.readwise_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Catalogs) => self.catalogs_page(cx),
+            Tab::Integrations if self.sub == Some(Sub::Nearby) => self.nearby_page(cx),
             Tab::Integrations if self.sub == Some(Sub::Inbox) => self.mailbox_page(cx),
             Tab::Integrations => self.integrations_tab(cx),
             Tab::Voice => self.voice_tab(cx),
