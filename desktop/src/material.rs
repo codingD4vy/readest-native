@@ -25,8 +25,9 @@ pub struct Material {
     pub high: Hsla,
 }
 
-/// The color it all comes from, whether it is dark, how lively and in how much contrast it is, and what that makes.
-type Made = ((u32, bool, Style, u32), [Hsla; 16]);
+/// The color it all comes from, or a theme's three; whether it is dark, how lively and in how much contrast it is, and what
+/// that makes.
+type Made = (([u32; 3], bool, Style, u32), [Hsla; 16]);
 
 thread_local! {
     /// What is known of pictures: none for one that says nothing.
@@ -83,10 +84,20 @@ fn color_of(picture: &Path) -> Option<u32> {
     Some(u32::from_be_bytes([0, c.red, c.green, c.blue]))
 }
 
+fn hct(color: u32) -> Hct {
+    let [_, r, g, b] = color.to_be_bytes();
+    Hct::new(Rgb::new(r, g, b))
+}
+
+/// Which of a theme's page, text and accent says what it is like: the first that isn't gray. An accent is often of another
+/// color than all the rest, and Material goes by the hue only.
+fn telling(colors: [u32; 3]) -> u32 {
+    colors.into_iter().find(|c| hct(*c).get_chroma() >= 5.).unwrap_or(colors[2])
+}
+
 fn make(seed: u32, dark: bool, style: Style, contrast: f32, spec: SpecVersion) -> [Hsla; 16] {
-    let [_, r, g, b] = seed.to_be_bytes();
     let variant = match style { Style::Tonal => Variant::TonalSpot, Style::Vibrant => Variant::Vibrant, Style::Expressive => Variant::Expressive, Style::Neutral => Variant::Neutral };
-    let s = DynamicScheme::from_spec(Hct::new(Rgb::new(r, g, b)), variant, dark, Some(contrast.into()), Platform::Phone, spec);
+    let s = DynamicScheme::from_spec(hct(seed), variant, dark, Some(contrast.into()), Platform::Phone, spec);
     [
         // The page's, panels', and controls' shades, text and quieter text, and what is pressed.
         s.surface(), s.surface_container(), s.surface_container_highest(), s.on_surface(), s.on_surface_variant(), s.primary(),
@@ -101,12 +112,12 @@ impl Theme {
         if !mods().material || self.eink {
             return self;
         }
-        let seed = SEED.get().unwrap_or(self.link);
+        let from = SEED.get().map_or([self.paper, self.ink, self.link], |c| [c; 3]);
         let (style, contrast) = (mods().material_style, eyes().0);
-        let of = (seed, self.dark, style, contrast.to_bits());
+        let of = (from, self.dark, style, contrast.to_bits());
         let all = match MADE.get() {
             Some((was, all)) if was == of => all,
-            _ => make(seed, self.dark, style, contrast, SpecVersion::Spec2025),
+            _ => make(telling(from), self.dark, style, contrast, SpecVersion::Spec2025),
         };
         MADE.set(Some((of, all)));
         let [base100, base200, base300, text, quiet, primary, on_primary, picked, on_picked, menu, bar, card, outline, strong, on_strong, high] = all;
@@ -342,6 +353,30 @@ fn colors_are_those_of_materials_own_library() {
     };
     for (got, want) in [(light[5], [0x65, 0x55, 0x8f]), (light[7], [0xe8, 0xde, 0xf8]), (light[0], [0xfe, 0xf7, 0xff]), (light[3], [0x1d, 0x1b, 0x20])] {
         assert!(of(got).iter().zip(want).all(|(a, b)| (a - b).abs() <= 1), "{:?} {want:?}", of(got));
+    }
+}
+
+#[test]
+fn a_theme_says_what_it_is_like() {
+    let of = |name: &str, dark: bool| {
+        let (light, night) = crate::theme::colors(name, &[]);
+        let (ink, paper, link) = if dark { night } else { light };
+        (telling([paper, ink, link]), (ink, paper, link))
+    };
+    // By its page; by its text on a page that is gray or white; and by its accent if there is no other color.
+    for (name, dark) in [("sepia", false), ("sepia", true), ("grass", false), ("cherry", true), ("sky", true), ("solarized", true), ("nord", false)] {
+        let (said, (_, paper, _)) = of(name, dark);
+        assert_eq!(said, paper, "{name}");
+    }
+    for (name, dark) in [("gruvbox", true), ("sunset", false)] {
+        let (said, (ink, ..)) = of(name, dark);
+        assert_eq!(said, ink, "{name}");
+    }
+    for name in ["default", "gray", "contrast"] {
+        for dark in [false, true] {
+            let (said, (.., link)) = of(name, dark);
+            assert_eq!(said, link, "{name}");
+        }
     }
 }
 
