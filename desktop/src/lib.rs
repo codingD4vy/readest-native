@@ -41,6 +41,7 @@ mod novel;
 mod page;
 mod palette;
 mod parallel;
+mod player;
 mod passing;
 mod proofread;
 mod quote;
@@ -118,6 +119,8 @@ pub enum Menu {
     Quick,
     /// On a picture in the book.
     OnPicture,
+    /// The button that ends Read Aloud, over the cover in the bar.
+    Ends,
     OnBook(String, Point<Pixels>),
     OnGroup(Vec<String>, Point<Pixels>),
 }

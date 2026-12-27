@@ -102,6 +102,17 @@ impl Readest {
                     self.open_book(&hash, window, cx);
                 }
             }
+            // The player as if this part of a chapter were read, and which sentence; nothing is heard of it.
+            #[cfg(feature = "profiler")]
+            "heard" => if let Some(r) = &mut self.reader {
+                use readest_core::reader::{Heard, Timer};
+                let mut said = more.split(' ').map(|n| n.parse::<f32>().unwrap_or(0.)).chain(std::iter::repeat(0.));
+                let (part, playing, line) = (said.next().unwrap_or(0.), said.next() == Some(1.), said.next().unwrap_or(0.) as usize);
+                let lines = r.listening.heard.as_ref().map(|h| h.lines.clone()).unwrap_or_else(|| (0..40).map(|i| format!("This is sentence {i} of a chapter.")).collect::<Vec<_>>().into());
+                let marked = |x: f32, y: usize, width: f32| readest_core::section::Rect { x, y: 47. + 28. * y as f32, width, height: 24. };
+                r.listening.speaks(vec![marked(120., line * 2, 230.), marked(20., line * 2 + 1, 80. + 30. * (line % 5) as f32)], true, false);
+                r.listening.hears(Some(Box::new(Heard { playing, waits: false, at: part * 300., all: 300., ready: (part * 300. + 40.).min(300.), lang: "en".into(), voice: "", timer: Timer::Off, seconds_left: None, repeat: 0, away: false, lines, line, opens: true })));
+            },
             // Another book beside it.
             "beside" => self.read_beside(more, window, cx),
             "library" => self.leave_book(true, window, cx),

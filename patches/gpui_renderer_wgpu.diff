@@ -737,7 +737,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
      }
 diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_renderer.rs
 --- gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 14:54:40.343654205 -0800
-+++ gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 20:19:29.882578421 -0800
++++ gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 22:46:00.755249663 -0800
 @@ -67,7 +67,8 @@
      depth_scale: f32,
      quad_count: u32,
@@ -1326,7 +1326,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                  queries.pass_ending(&mut pass);
              }
          }
-@@ -1572,9 +1844,246 @@
+@@ -1572,9 +1844,248 @@
          self.resources()
              .queue
              .submit(std::iter::once(encoder.finish()));
@@ -1364,6 +1364,8 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +    /// What is painted between one glass and the next.
 +    #[allow(clippy::too_many_arguments)]
 +    fn draw_part(&self, scene: &Scene, instance_bindings: &InstanceBindings, batches: &[PrimitiveBatch], (mut quad_cursor, mut path_tile_cursor): (u32, usize), depth_scale: f32, viewport: [f32; 2], pass: &mut wgpu::RenderPass<'_>) -> Result<()> {
++        // Whatever was drawn before this left its own depth.
++        pass.set_viewport(0.0, 0.0, viewport[0], viewport[1], 0.0, 1.0);
 +        // Only the quads of this part: the last ones of all come first in this pipeline.
 +        let quads: u32 = batches.iter().map(|b| if let PrimitiveBatch::Quads(range) = b { range.len() as u32 } else { 0 }).sum();
 +        let all = scene.quads.len() as u32;

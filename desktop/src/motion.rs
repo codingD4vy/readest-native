@@ -217,6 +217,18 @@ impl Spring {
         (at, moves)
     }
 
+    /// A push of about so far, which it comes back from.
+    pub fn push(&mut self, far: f32, lasts: f32) {
+        let was = self.speed_now();
+        self.send(self.to, lasts);
+        // Without a bounce, `far` is where it turns.
+        self.speed = was + far * self.stiff * std::f32::consts::E;
+    }
+
+    fn speed_now(&self) -> f32 {
+        self.now().1
+    }
+
     /// To there as `send` has it.
     pub fn run(&mut self, to: f32, lasts: f32) -> (f32, bool) {
         if self.to != to {

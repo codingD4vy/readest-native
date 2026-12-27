@@ -459,7 +459,7 @@ impl Readest {
             lit: self.under_selected(),
             found: page.map(|p| p.found.clone()).unwrap_or_default(),
             reached: page.filter(|_| r.reached.is_some()).map(|p| p.reached.clone()).unwrap_or_default(),
-            spoken: (r.listening.spoken.clone(), self.settings.tts_highlight_style.clone(), crate::aloud::color_of(&self.settings.tts_highlight_color)),
+            spoken: (r.listening.beat.marked(&r.listening.spoken), self.settings.tts_highlight_style.clone(), crate::aloud::color_of(&self.settings.tts_highlight_color)),
             ahead: r.listening.ahead.clone(),
             opacity: self.settings.highlight_opacity,
             t,

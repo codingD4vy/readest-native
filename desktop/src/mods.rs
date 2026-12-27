@@ -57,6 +57,12 @@ pub struct Mods {
     pub aloud_marks: bool,
     pub aloud_brackets: bool,
     pub aloud_notes: bool,
+    /// While a book is read aloud its cover stands for the headphones in the bar, with how far it is around it; pulled aside
+    /// it skips. And the player has a button that ends it.
+    pub cover_button: bool,
+    pub cover_ring: bool,
+    pub cover_swipes: bool,
+    pub player_end: bool,
 }
 
 /// Whose list of contents it is like.
@@ -178,7 +184,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true }
+        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_ring: true, cover_swipes: true, player_end: false }
     }
 }
 
@@ -411,7 +417,13 @@ impl Readest {
             ], t)),
             Sub::Aloud => {
                 let clean = self.mod_switch("Clean Read Aloud", "Whole sentences, from page to page", m.clean_aloud, cx, |m, on| m.clean_aloud = on);
-                let page = page("Read Aloud", cx).child(ui::card([clean], t)).child(says("It counts from the next time you start it."));
+                let mut player = vec![self.mod_switch("Cover as the Player", "The book’s cover, in the page’s corner and in the bottom bar, instead of the card. Tap it for the player; hold it, then tap the button or swipe up, to stop", m.cover_button, cx, |m, on| m.cover_button = on)];
+                if m.cover_button {
+                    player.push(self.mod_switch("Progress Ring", "How far the chapter is, around the cover", m.cover_ring, cx, |m, on| m.cover_ring = on));
+                    player.push(self.mod_switch("Swipe to Skip", "Left or right by a sentence; hold it there for a paragraph", m.cover_swipes, cx, |m, on| m.cover_swipes = on));
+                }
+                player.push(self.mod_switch("Stop Button in the Player", "", m.player_end, cx, |m, on| m.player_end = on));
+                let page = page("Read Aloud", cx).child(ui::card(player, t)).child(ui::heading("Text", t)).child(ui::card([clean], t)).child(says("It counts from the next time you start it."));
                 if !m.clean_aloud {
                     return page;
                 }

@@ -432,7 +432,10 @@ impl Readest {
         let to = self.translates_to();
         settings.translation_enabled &= to.is_some();
         settings.translation_target_lang = to.unwrap_or_default();
-        if settings.tts_player_style == "minimal" && self.listens().is_some() {
+        if self.has_cover() {
+            // Nor is any text under the cover in the corner.
+            settings.margin_bottom_px = settings.margin_bottom_px.max(crate::player::KEEPS_CLEAR);
+        } else if settings.tts_player_style == "minimal" && self.listens().is_some() {
             // That card stays, so the text keeps clear of it.
             settings.margin_bottom_px = if settings.show_footer { settings.margin_bottom_px.max(16.) } else { 16. } + 56.;
         }
@@ -596,7 +599,9 @@ impl Readest {
                 r.unfolded = r.unfolded.take().filter(|_| page.number == r.page.as_ref().map_or(0, |p| p.number));
                 let kept = |id: &gpui::ImageId| page.tiles.iter().chain(page.note.iter().flat_map(|n| &n.tiles)).any(|t| t.image.id == *id);
                 r.negatives.borrow_mut().retain(|id, _| kept(id));
-                (r.listening.spoken, r.listening.ahead) = (page.spoken.clone(), page.ahead.clone());
+                let strip = r.style.settings.scrolled;
+                r.listening.speaks(page.spoken.clone(), strip || here == Some((page.contents, page.number)), strip);
+                r.listening.ahead = page.ahead.clone();
                 // It moves with the page.
                 if let (Some(s), Some((rects, lit, shapes))) = (&mut r.selection, page.selected.clone()) {
                     (s.rects, s.lit, s.shapes) = (rects, lit, shapes);
@@ -619,7 +624,10 @@ impl Readest {
                 }
                 r.selection = selection;
             }
-            Tell::Spoken(rects, ahead) => (r.listening.spoken, r.listening.ahead) = (rects, ahead),
+            Tell::Spoken(rects, ahead) => {
+                r.listening.speaks(rects, true, false);
+                r.listening.ahead = ahead;
+            }
             Tell::Aloud(heard) => {
                 let over = heard.is_none();
                 r.listening.hears(heard);
@@ -1152,8 +1160,13 @@ impl Readest {
         self.scroll_by_itself(window, cx);
         let r = self.reader.as_ref().expect("an open book");
         let menu = matches!(self.menu, Some(Menu::Page));
+        // While the cover is held they stay as they are.
+        let stays = (self.menu == Some(Menu::Ends) || r.listening.beat.is_held()).then(|| r.shown.is_on());
+        if r.listening.beat.moves() && !t.eink {
+            window.request_animation_frame();
+        }
         let drawing = r.drawing.is_some();
-        let bars = !drawing && (r.near || r.bars || menu || r.slide.is_some() || r.number.is_some());
+        let bars = !drawing && stays.unwrap_or(r.near || r.bars || menu || r.slide.is_some() || r.number.is_some());
         let selecting = r.selects();
         let (shown, fades) = self.reader.as_mut().expect("an open book").shown.show(bars);
         if fades && !t.eink {
@@ -1378,7 +1391,7 @@ impl Readest {
         let (above, below) = (if outer.top { round(top, upper) } else { 0. }, if outer.bottom { round(inset.bottom, lower) } else { 0. });
         [
             (top - inset.top, upper, from.max(above - inset.left), to.max(above - inset.right)),
-            (0., lower, from.max(below - inset.left), to.max(below - inset.right)),
+            (0., lower, from.max(below - inset.left), to.max(below - inset.right).max(self.beside_cover())),
         ]
     }
 
@@ -1969,7 +1982,10 @@ impl Readest {
             .child(act("RiArrowGoForwardLine", "Go Forward", forward, || Ask::Forward, cx))
             .child(div().mx_2().flex_none().text_sm().line_height(px(20.)).child(self.page_number(false, cx)))
             .child(self.render_slider(cx))
-            .child(ui::mute_button("FaHeadphones", 20., "Speak".into(), &Theme { text: if r.listening.heard.is_some() { t.blue() } else { t.text }, ..t }).tooltip(ui::tip("Speak", &t)).on_click(cx.listener(|this, _, _, cx| this.speak(false, cx))))
+            .child(match self.cover_slot(34., cx) {
+                Some(slot) => slot,
+                None => ui::mute_button("FaHeadphones", 20., "Speak".into(), &Theme { text: if r.listening.heard.is_some() { t.blue() } else { t.text }, ..t }).tooltip(ui::tip("Speak", &t)).on_click(cx.listener(|this, _, _, cx| this.speak(false, cx))).into_any_element(),
+            })
             .when(turns, |el| el.child(near("RiArrowRightSLine", !rtl, cx)).child(far("RiArrowRightDoubleLine", !rtl, cx)))
     }
 

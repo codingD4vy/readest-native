@@ -1130,6 +1130,21 @@ pub enum Bar {
     Unseen,
 }
 
+/// How far from its place's ends a scroll bar begins and ends: 2, or more where it would leave the round corner of the box
+/// that all of this is in, which cuts it off only at its straight edges.
+fn clear_of_corners(at: Bounds<Pixels>, window: &Window) -> (f32, f32) {
+    let (clip, all) = (window.content_mask().bounds, window.viewport_size());
+    if clip.right() - at.right() > px(6.) || clip.size.width > all.width - px(4.) || clip.size.height > all.height - px(4.) {
+        return (2., 2.);
+    }
+    let m = crate::mods::mods();
+    let round: f32 = if m.material { 28. } else if m.liquid_glass { 34. } else { 16. };
+    let inside = 2. + f32::from(clip.right() - at.right());
+    let clear = round - (round * round - (round - inside).max(0.).powi(2)).sqrt();
+    let from = |off: Pixels| (clear - f32::from(off)).max(2.);
+    (from(at.top() - clip.top()), from(clip.bottom() - at.bottom()))
+}
+
 /// Readest's scroll bar over its parent, which is filled by what scrolls: it shows for a while after
 /// each move, and can be dragged. It makes the mouse wheel glide, too, as it does in a browser.
 pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, kind: Bar) -> impl IntoElement {
@@ -1152,11 +1167,13 @@ pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, kind: Bar) -> impl I
             if most < 1. || shows < 1. {
                 return;
             }
-            // As the `os-theme-dark` of its scroll bars has it, which Readest uses with every theme.
-            let track = f32::from(bounds.size.height) - 4.;
+            // As the `os-theme-dark` of its scroll bars has it, which Readest uses with every theme. In a box it ends before the
+            // round corners.
+            let (head, foot) = clear_of_corners(bounds, window);
+            let track = f32::from(bounds.size.height) - head - foot;
             let length = (track * shows / (shows + most)).max(33.).min(track);
             let bar = Bounds::new(point(bounds.right() - px(10.), bounds.top()), size(px(10.), bounds.size.height));
-            let handle = Bounds::new(bar.origin + point(px(2.), px(2. + at.clamp(0., most) / most * (track - length))), size(px(6.), px(length)));
+            let handle = Bounds::new(bar.origin + point(px(2.), px(head + at.clamp(0., most) / most * (track - length))), size(px(6.), px(length)));
             let mouse = window.mouse_position();
             let over = hitbox.is_hovered(window) && bar.contains(&mouse);
             let ((shown, fades), held, wait) = rolling.update(cx, |r, _| {
@@ -1240,7 +1257,7 @@ pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, kind: Bar) -> impl I
                     return;
                 }
                 if let Some(from) = drag.read(cx).held {
-                    let top = f32::from(e.position.y - bar.origin.y) - 2. - from;
+                    let top = f32::from(e.position.y - bar.origin.y) - head - from;
                     scroll.go((top / (track - length).max(1.) * most).clamp(0., most));
                     window.refresh();
                     cx.stop_propagation();

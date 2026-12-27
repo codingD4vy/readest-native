@@ -25,7 +25,7 @@ pub enum Tray {
 }
 
 /// How high it is as glass, where it floats.
-const CAPSULE: f32 = 58.;
+pub const CAPSULE: f32 = 58.;
 /// The bar: its buttons, and a line above.
 pub const BAR: f32 = 65.;
 
@@ -113,13 +113,16 @@ impl Readest {
             .child(tray(button("PiSun", 20., "Color", open == Some(Tray::Color)), Tray::Color, cx))
             .child(tray(button("RxSlider", 20., "Reading Progress", open == Some(Tray::Progress)), Tray::Progress, cx))
             .child(tray(button("RiFontFamily", 18., "Font & Layout", open == Some(Tray::Font)), Tray::Font, cx))
-            .child(button("MdOutlineHeadphones", 20., "Speak", heard).on_click(cx.listener(move |this, _, _, cx| {
-                this.tray = None;
-                if let Some(r) = this.reader.as_mut().filter(|_| heard) {
-                    r.bars = false;
-                }
-                this.speak(false, cx);
-            })));
+            .child(match self.cover_slot(38., cx) {
+                Some(slot) => div().h(px(32.)).flex().items_center().child(slot).into_any_element(),
+                None => button("MdOutlineHeadphones", 20., "Speak", heard).on_click(cx.listener(move |this, _, _, cx| {
+                    this.tray = None;
+                    if let Some(r) = this.reader.as_mut().filter(|_| heard) {
+                        r.bars = false;
+                    }
+                    this.speak(false, cx);
+                })).into_any_element(),
+            });
         div().id("footer").absolute().left_0().right_0().bottom(-self.inset.bottom - px((1. - shown) * gone)).h(px(BAR + below)).children(panels).child(bar).into_any_element()
     }
 

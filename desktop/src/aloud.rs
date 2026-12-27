@@ -5,6 +5,7 @@ use crate::{
     Readest,
     dialogs::Dialog,
     motion::{Fade, Roll},
+    player::{self as beat, Beat},
     theme::{self, Theme},
     ui::{self, Fades, Raised, Scroll, icon},
 };
@@ -63,8 +64,7 @@ pub struct Listening {
     over: bool,
     since: Instant,
     card: Fade,
-    /// How far the picture on its button is on the way from the one that plays to the one that pauses.
-    plays: Fade,
+    pub beat: Beat,
     waits: Option<Instant>,
     /// The first is heard of it.
     pub begins: bool,
@@ -74,13 +74,13 @@ impl Listening {
     pub fn new() -> Self {
         Self {
             heard: None, spoken: Vec::new(), ahead: Vec::new(), shows: Default::default(), sheet: ListState::new(0, ListAlignment::Top, px(200.)).measure_all(), line: usize::MAX, glide: Roll::default(), put: 0., looks: None, held: None,
-            over: false, since: Instant::now(), card: Fade::new(300.), plays: Fade::new(300.), waits: None, begins: false,
+            over: false, since: Instant::now(), card: Fade::new(300.), beat: Beat::default(), waits: None, begins: false,
         }
     }
 
     pub fn hears(&mut self, heard: Option<Box<Heard>>) {
         self.begins = self.heard.is_none();
-        self.plays.show(heard.as_ref().is_some_and(|h| h.playing));
+        self.beat.hears(self.heard.as_deref(), heard.as_deref());
         if let Some(h) = &heard {
             if self.heard.as_ref().is_none_or(|old| !Arc::ptr_eq(&old.lines, &h.lines)) {
                 // With room above the first and below the last.
@@ -95,6 +95,12 @@ impl Listening {
             (self.waits, self.held) = (None, None);
         }
         self.heard = heard;
+    }
+
+    /// This is marked now: on the same page (`goes`) or not; and in a strip (`strip`) that may only have moved.
+    pub fn speaks(&mut self, rects: Vec<Rect>, goes: bool, strip: bool) {
+        self.beat.marks(&self.spoken, &rects, goes, strip);
+        self.spoken = rects;
     }
 
     /// Keeps the sentence that is read in the middle of the list, unless the reader looks elsewhere
@@ -174,40 +180,9 @@ fn pressable(picture: impl IntoElement, pad: f32, label: &'static str, t: &Theme
         .when(!t.eink, |el| el.hover(move |s| s.bg(over)).fades(t)).child(picture)
 }
 
-/// What pauses and what plays: alone, and on a disc.
-const PLAIN: [&str; 2] = ["MdOutlinePause", "MdPlayArrow"];
-const ON_DISC: [&str; 2] = ["MdPauseCircleFilled", "MdPlayCircleFilled"];
-
-/// One of two pictures. With Animations Redux the bars of the one become the halves of the other.
-fn play_picture(names: [&'static str; 2], listening: &Listening, across: f32, color: Hsla) -> AnyElement {
-    let (plays, disc) = (listening.heard.as_ref().is_some_and(|h| h.playing), names == ON_DISC);
-    let (part, moves) = listening.plays.now();
-    if !moves || crate::motion::redux().is_none() {
-        return icon(names[usize::from(!plays)], across, color).into_any_element();
-    }
-    canvas(|_, _, _| (), move |b, _, window, _| {
-        window.request_animation_frame();
-        let part = part.clamp(0., 1.);
-        // Halfway it is a little smaller.
-        let scale = across / 24. * (1. - 0.6 * part * (1. - part));
-        let at = |x: f32, y: f32| b.center() + point(px((x - 12.) * scale), px((y - 12.) * scale));
-        // In those pictures' own units: each bar from where to where, and how high they begin; the triangle's left side and tip, and its top.
-        let (bars, high, (left, tip, top)) = if disc { ([(9., 11.), (13., 15.)], 8., (10., 16., 7.5)) } else { ([(6., 10.), (14., 18.)], 5., (8., 19., 5.)) };
-        let middle = ((left + tip) / 2., (top + 12.) / 2.);
-        let mut path = gpui::PathBuilder::fill();
-        if disc {
-            let edge: Vec<_> = (0..64).map(|i| (i as f32 / 64. * std::f32::consts::TAU).sin_cos()).map(|(y, x)| at(12. + 10. * x, 12. + 10. * y)).collect();
-            path.add_polygon(&edge, true);
-        }
-        for ((from, to), half) in bars.into_iter().zip([((left, top), middle), (middle, (tip, 12.))]) {
-            let on = |bar: f32, half: f32| half + (bar - half) * part;
-            let (x, y, to, low) = (on(from, half.0.0), on(high, half.0.1), on(to, half.1.0), on(high, half.1.1));
-            path.add_polygon(&[at(x, y), at(to, low), at(to, 24. - low), at(x, 24. - y)], true);
-        }
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
-    }).size(px(across)).flex_none().into_any_element()
+/// How the player comes: out of the button that starts it, as what is of glass does, or up from below.
+fn comes() -> ui::How {
+    if crate::mods::mods().liquid_glass && !crate::mods::mods().material { ui::How::Grows } else { ui::How::Rises(1.) }
 }
 
 /// Turns around a button while it waits for the voice.
@@ -236,6 +211,9 @@ fn ring(across: f32, t: &Theme) -> impl IntoElement {
 
 impl Readest {
     pub fn aloud(&mut self, ask: Aloud) {
+        if let (Aloud::Step { on, sentence }, Some(r)) = (&ask, &mut self.reader) {
+            r.listening.beat.steps(*on, *sentence);
+        }
         self.ask(Ask::Aloud(ask));
     }
 
@@ -290,18 +268,26 @@ impl Readest {
         cx.notify();
     }
 
-    fn play_button(&self, names: [&'static str; 2], icon_size: f32, pad: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn play_button(&self, disc: bool, across: f32, pad: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let listening = &self.reader.as_ref().expect("an open book").listening;
-        let label = if listening.heard.as_ref().is_some_and(|h| h.playing) { "Pause" } else { "Play" };
-        pressable(play_picture(names, listening, icon_size, self.theme.text), pad, label, &self.theme).on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Toggle)))
+        let plays = listening.heard.as_ref().is_some_and(|h| h.playing);
+        let picture = if disc { beat::on_disc(&listening.beat, plays, across, &self.theme) } else { beat::picture(&listening.beat, plays, across, self.theme.text) };
+        pressable(picture, pad, if plays { "Pause" } else { "Play" }, &self.theme).on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Toggle)))
     }
 
     fn step_button(&self, name: &'static str, icon_size: f32, pad: f32, label: &'static str, on: bool, sentence: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        glyph(name, icon_size, pad, label, &self.theme).on_click(cx.listener(move |this, _, _, _| this.aloud(Aloud::Step { on, sentence })))
+        let l = &self.reader.as_ref().expect("an open book").listening;
+        pressable(beat::step_picture(&l.beat, name, icon_size, self.theme.text, on, sentence), pad, label, &self.theme).on_click(cx.listener(move |this, _, _, cx| {
+            this.aloud(Aloud::Step { on, sentence });
+            cx.notify();
+        }))
     }
 
     /// The card, where `bars` says how much of the reader's bars shows.
     pub fn render_card(&mut self, bars: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.has_cover() {
+            return self.render_cover_player(bars, cx);
+        }
         let t = self.theme;
         let minimal = self.settings.tts_player_style == "minimal";
         let open = matches!(self.dialog, Some(Dialog::Listen(_)));
@@ -322,7 +308,9 @@ impl Readest {
         }
         let s = &self.settings;
         let rest = if s.show_footer { s.margin_bottom_px.max(16.) } else { 16. };
-        let bottom = rest + (60. + f32::from(self.over_page().bottom) - rest) * bars;
+        // Bars that float are higher.
+        let over = match crate::glass::afloat(&t) { true if self.phone => 78., true => 68., false => 60. };
+        let bottom = rest + (over + f32::from(self.over_page().bottom) - rest) * bars;
         let r = self.reader.as_ref()?;
         let page = r.page.clone();
         let label = page.map(|p| r.chapter(p.contents)).unwrap_or_default();
@@ -334,14 +322,14 @@ impl Readest {
             cx.notify();
         });
         // What is cut off is cut off straight, also at round corners: so each line is the lowest slice of a shape like the card's.
-        let line = |seconds: f32, color: gpui::Hsla| {
-            let part = (seconds / heard.all.max(0.1)).clamp(0.001, 1.);
+        let line = |part: f32, color: Hsla| {
+            let part = part.clamp(0.001, 1.);
             div().absolute().left_0().bottom_0().h(px(3.)).w(relative(part)).overflow_hidden()
                 .child(div().absolute().left_0().bottom_0().h(px(CARD)).w(relative(1. / part)).rounded(px(ROUND)).bg(color))
         };
-        let track = div().absolute().left_0().right_0().bottom_0().h(px(3.)).child(line(heard.all, t.text.opacity(0.15)))
-            .when(!t.eink, |el| el.child(line(heard.ready, t.text.opacity(0.35))))
-            .child(line(heard.at, if t.eink { t.text } else { t.primary }));
+        let track = div().absolute().left_0().right_0().bottom_0().h(px(3.)).child(line(1., t.text.opacity(0.15)))
+            .when(!t.eink, |el| el.child(line(heard.ready / heard.all.max(0.1), t.text.opacity(0.35))))
+            .child(line(r.listening.beat.place(), if t.eink { t.text } else { t.primary }));
         let row = div().h(px(CARD)).flex().items_center().text_color(t.text);
         let row = if minimal {
             let speed = div().id("speed").role(Role::Button).aria_label("Playback settings").w(px(56.)).flex().justify_center().text_sm().font_weight(FontWeight::SEMIBOLD)
@@ -349,7 +337,7 @@ impl Readest {
             let time = div().id("time").role(Role::Button).aria_label("Open Read Aloud player").min_w(px(56.)).flex().flex_col().items_center().cursor_pointer()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(format!("-{}", clock(left, false))))
                 .children(timer.map(|s| div().text_xs().text_color(t.faint(0.6)).child(s)));
-            let play = self.play_button(PLAIN, 26., 4., cx).relative().when(waiting, |el| el.child(ring(34., &t)));
+            let play = self.play_button(false, 26., 4., cx).relative().when(waiting, |el| el.child(ring(34., &t)));
             let to = |this: &mut Self, cx: &mut Context<Self>| {
                 this.dialog = Some(Dialog::Listen(View::Main));
                 cx.notify();
@@ -365,7 +353,7 @@ impl Readest {
         } else {
             let time = format!("{} · -{}", clock(heard.at, hours), clock(left, hours));
             let under = [label.to_string(), time].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-            let play = self.play_button(ON_DISC, 40., 2., cx).relative().when(waiting, |el| el.child(ring(38., &t)));
+            let play = self.play_button(true, 100. / 3., 16. / 3., cx).relative().when(waiting, |el| el.child(ring(38., &t)));
             let title = div().id("expand").role(Role::Button).aria_label("Open Read Aloud player").flex_1().min_w_0().flex().items_center().gap_2().cursor_pointer()
                 .child(self.small_cover(40., 40., 8.))
                 .child(div().min_w_0().flex().flex_col()
@@ -390,7 +378,7 @@ impl Readest {
                 }
                 cx.notify();
             }));
-        Some(div().absolute().left_0().right_0().bottom(px(bottom)).px_4().flex().justify_center().opacity(shows).child(ui::moves("listening moves", ui::How::Rises(1.), crate::motion::DIALOG, card)).into_any_element())
+        Some(div().absolute().left_0().right_0().bottom(px(bottom)).px_4().flex().justify_center().opacity(shows).child(ui::moves("listening moves", comes(), crate::motion::DIALOG, card)).into_any_element())
     }
 
     /// Does something with the book that is read aloud unseen as if it were open; with the open one if there is none.
@@ -430,7 +418,7 @@ impl Readest {
             .child(cover)
             .child(div().flex_1().min_w_0().truncate().text_sm().child(crate::ui::said(r.book.title.clone())))
             .children(heard.seconds_left.map(|s| div().flex_none().text_xs().text_color(t.text.opacity(0.7)).child(clock(s as f32, false))))
-            .child(pressable(play_picture(ON_DISC, &r.listening, 30., t.text), 4., label, &t).on_click(cx.listener(|this, _, _, cx| {
+            .child(pressable(beat::on_disc(&r.listening.beat, heard.playing, 25., &t), 6.5, label, &t).on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.as_playing(|this| this.aloud(Aloud::Toggle));
             })))
@@ -441,7 +429,7 @@ impl Readest {
             })))
             .on_click(cx.listener(move |this, _, window, cx| this.open_book(&hash, window, cx)));
         let below = 16. + f32::from(self.inset.bottom) / 4. + if self.search_is_low() { 52. } else { 0. };
-        Some(ui::rises("playing", div().absolute().left_0().right_0().bottom(px(below)).flex().justify_center().child(ui::moves("playing moves", ui::How::Rises(1.), crate::motion::DIALOG, pill)), below, &t))
+        Some(ui::rises("playing", div().absolute().left_0().right_0().bottom(px(below)).flex().justify_center().child(ui::moves("playing moves", comes(), crate::motion::DIALOG, pill)), below, &t))
     }
 
     fn small_cover(&self, width: f32, height: f32, radius: f32) -> AnyElement {
@@ -613,7 +601,7 @@ impl Readest {
             .when(!t.eink, |el| el.child(mist(0.).top_0()).child(mist(180.).bottom_0())).children(from_here);
 
         let hours = heard.all >= 3600.;
-        let at = if let Some(Held::Place(p)) = l.held { p * heard.all } else { heard.at };
+        let at = if let Some(Held::Place(p)) = l.held { p * heard.all } else { l.beat.place() * heard.all };
         let part = |seconds: f32| relative((seconds / heard.all.max(0.1)).clamp(0., 1.));
         let time = |s: String| div().min_w(px(40.)).text_center().text_xs().child(s);
         let scrubber = div().w_full().flex().items_center().gap_2().py_1()
@@ -643,8 +631,9 @@ impl Readest {
             .child(div().flex().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(color(heard.repeat > 0)).child("A-").child(div().when(heard.repeat == 1, |el| el.opacity(0.4)).child("B")))
             .on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Repeat)));
         let label = if heard.playing { "Pause" } else { "Play" };
-        let play = div().id("play").role(Role::Button).aria_label(label).relative().mx_2().size(px(56.)).flex().items_center().justify_center().rounded_full()
-            .bg(t.text).cursor_pointer().when(!t.eink, |el| el.hover(|s| s.opacity(0.9)).fades(t)).child(play_picture(PLAIN, l, 32., t.solid))
+        let (back, ink, round) = beat::disc(&l.beat, heard.playing, &t).unwrap_or((t.text, t.solid, 0.5));
+        let play = div().id("play").role(Role::Button).aria_label(label).relative().mx_2().size(px(56.)).flex().items_center().justify_center().rounded(px(56. * round))
+            .bg(back).cursor_pointer().when(!t.eink, |el| el.hover(|s| s.opacity(0.9)).fades(t)).child(beat::picture(&l.beat, heard.playing, 32., ink))
             .when(waiting, |el| el.child(ring(50., &Theme { text: t.base100, ..t })))
             .on_click(cx.listener(|this, _, _, _| this.aloud(Aloud::Toggle)));
         let fixed = r.fixed;
@@ -688,6 +677,7 @@ impl Readest {
             .child(scrubber)
             .child(transport)
             .child(tiles)
+            .children(self.end_button(cx))
     }
 
     fn speeds(&self, cx: &mut Context<Self>) -> Div {
