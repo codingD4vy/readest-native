@@ -15,7 +15,7 @@ use gpui::{AnyElement, Context, Div, Entity, FontWeight, ObjectFit, RenderImage,
 use readest_core::{
     library::{Note, Shared, lock, now},
     reader::Ask,
-    trackers::{Account, Done, Fail, Found, Job, Tracker},
+    trackers::{anilist, Account, Done, Fail, Found, Job, Tracker},
     web,
 };
 use serde_json::Value;
@@ -57,21 +57,22 @@ impl Errand {
         Self { library: library.clone(), account, book: r.book.clone(), contents: r.contents.clone() }
     }
 
-    fn run<T>(&self, tracker: Tracker, does: impl FnOnce(&Job) -> Result<T, Fail>) -> Result<(Option<Value>, T), Fail> {
+    fn run<T>(&self, tracker: Tracker, by_hand: bool, does: impl FnOnce(&Job) -> Result<T, Fail>) -> Result<(Option<Value>, T), Fail> {
         let _one = ONE.lock();
-        let (notes, link, dir) = {
+        let (notes, link, dir, finished) = {
             let mut library = lock(&self.library);
             let open = library.open_book(&self.book.hash)?;
             let config = open.config();
-            let found = (config.booknotes.clone(), tracker.link(&self.account, config.rest.get(tracker.key())));
+            let found = (config.booknotes.clone(), tracker.link(&self.account, config.rest.get(tracker.key()), &self.book));
             drop(config);
-            (found.0, found.1, library.book_dir(&self.book.hash))
+            let finished = anilist::chapter_of(&self.book).filter(|_| tracker == Tracker::AniList).map_or(0., |c| anilist::finished(&c.0, library.rows()));
+            (found.0, found.1, library.book_dir(&self.book.hash), finished)
         };
         let chapter = |n: &Note| {
             let section = readest_core::cfi::section(&n.cfi)?;
             self.contents.iter().rev().find(|c| c.section <= section).map(|c| c.label.clone())
         };
-        let job = Job { account: &self.account, book: &self.book, notes: &notes, progress: self.book.progress, link: link.clone(), dir: &dir, chapter: &chapter };
+        let job = Job { account: &self.account, book: &self.book, notes: &notes, progress: self.book.progress, link: link.clone(), dir: &dir, by_hand, finished, chapter: &chapter };
         let done = does(&job)?;
         Ok((link, done))
     }
@@ -79,8 +80,11 @@ impl Errand {
     /// Remembers which book it is there, unless the reader chose another meanwhile.
     fn keep(&self, tracker: Tracker, was: Option<Value>, link: Option<Value>) {
         let Some(link) = link.filter(|l| was.as_ref() != Some(l)) else { return };
+        if tracker == Tracker::AniList {
+            return link_series(&self.library, &self.book, Some(link), was);
+        }
         let Ok(open) = lock(&self.library).open_book(&self.book.hash) else { return };
-        let is = tracker.link(&self.account, open.config().rest.get(tracker.key()));
+        let is = tracker.link(&self.account, open.config().rest.get(tracker.key()), &self.book);
         if is == was || is.is_some_and(|i| i["uuid"] == link["uuid"] && i["bookId"] == link["bookId"]) {
             open.config().rest.insert(tracker.key().into(), link);
             let _ = open.save();
@@ -88,16 +92,26 @@ impl Errand {
     }
 }
 
+/// AniList knows series, whose links are in the settings. `was`: only if it is still that one.
+fn link_series(library: &Shared, book: &readest_core::library::Book, link: Option<Value>, was: Option<Value>) {
+    let Some((series, _)) = anilist::chapter_of(book) else { return };
+    lock(library).set(|s| {
+        let all = s.anilist.rest.entry("series").or_insert_with(|| serde_json::json!({}));
+        let Some(all) = all.as_object_mut().filter(|a| was.is_none() || a.get(&series).is_some_and(|l| Some(&l["mediaId"]) == was.as_ref().map(|w| &w["mediaId"]))) else { return };
+        match link { Some(link) => drop(all.insert(series, link)), None => drop(all.remove(&series)) }
+    });
+}
+
 impl Readest {
     /// The place or the notes are others: they are sent once that is quiet, where the reader wants it.
     pub fn track_book(&mut self, what: What, cx: &mut Context<Self>) {
         for tracker in Tracker::ALL {
             let auto = tracker == Tracker::Notion || tracker.of(&self.settings).auto_sync;
-            if !auto || !tracker.is_on(&self.settings) || tracker == Tracker::Notion && what == What::Progress {
+            if !auto || !tracker.is_on(&self.settings) || tracker == Tracker::Notion && what == What::Progress || what == What::Notes && !tracker.has_notes() {
                 continue;
             }
             // NeoDB's servers are run by volunteers.
-            let quiet = Duration::from_secs(match (tracker, what) { (Tracker::Notion, _) => 5, (Tracker::NeoDb, What::Progress) => 60, _ => 10 });
+            let quiet = Duration::from_secs(match (tracker, what) { (Tracker::Notion, _) => 5, (Tracker::NeoDb | Tracker::Pagebound, What::Progress) => 60, _ => 10 });
             let waits = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(quiet).await;
                 let _ = this.update(cx, |this, cx| this.send_tracked(tracker, what, false, cx));
@@ -114,7 +128,7 @@ impl Readest {
         for ((tracker, what), _) in r.links.tracked.drain().collect::<Vec<_>>() {
             let errand = Errand::of(&self.library, tracker.of(&self.settings).clone(), r);
             std::thread::spawn(move || {
-                if let Ok((was, done)) = errand.run(tracker, |job| match what { What::Progress => tracker.progress(job), What::Notes => tracker.notes(job) }) {
+                if let Ok((was, done)) = errand.run(tracker, false, |job| match what { What::Progress => tracker.progress(job), What::Notes => tracker.notes(job) }) {
                     errand.keep(tracker, was, done.link);
                 }
             });
@@ -126,7 +140,7 @@ impl Readest {
         r.links.tracked.remove(&(tracker, what));
         let errand = Errand::of(&self.library, tracker.of(&self.settings).clone(), r);
         let sent = apart(move || -> Result<Done, Fail> {
-            let (was, mut done) = errand.run(tracker, |job| match what { What::Progress => tracker.progress(job), What::Notes => tracker.notes(job) })?;
+            let (was, mut done) = errand.run(tracker, says, |job| match what { What::Progress => tracker.progress(job), What::Notes => tracker.notes(job) })?;
             errand.keep(tracker, was, done.link.take());
             done.failed.take().map_or(Ok(done), Err)
         });
@@ -134,9 +148,13 @@ impl Readest {
             let sent = sent.await.unwrap_or_else(|_| Err(Fail::Other("stopped".into())));
             let _ = this.update(cx, |this, cx| match sent {
                 Ok(done) => {
+                    // Another thread wrote there, too.
+                    this.reset();
                     this.set(|s| tracker.of_mut(s).last_synced_at = now());
                     if says {
                         this.say(done.says, false, cx);
+                    } else if tracker == Tracker::AniList && !done.says.is_empty() {
+                        this.hint(done.says, cx);
                     }
                 }
                 Err(e) if says => this.say(match (&e, what) {
@@ -144,6 +162,7 @@ impl Readest {
                     (_, What::Progress) => format!("{} progress sync failed: {e}", tracker.name()),
                     (_, What::Notes) => format!("{} notes sync failed: {e}", tracker.name()),
                 }, true, cx),
+                Err(Fail::Unmatched(_)) if tracker == Tracker::AniList => {}
                 Err(e) => eprintln!("{}: {e}", tracker.name()),
             });
         }).detach();
@@ -155,7 +174,7 @@ impl Readest {
         let errand = Errand::of(&self.library, tracker.of(&self.settings).clone(), r);
         let hash = r.book.hash.clone();
         let found = apart(move || {
-            let (was, (link, there)) = errand.run(tracker, |job| tracker.pull(job))?;
+            let (was, (link, there)) = errand.run(tracker, true, |job| tracker.pull(job))?;
             errand.keep(tracker, was, Some(link));
             Ok(there)
         });
@@ -196,7 +215,10 @@ impl Readest {
     pub fn track_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         for tracker in Tracker::ALL.into_iter().filter(|t| t.is_on(&self.settings)) {
-            let (name, fold) = match tracker { Tracker::Hardcover => ("Hardcover Sync", ["Push Progress", "Pull Progress", "Push Notes", "Link Book"]), Tracker::NeoDb => ("NeoDB Sync", ["Push Progress", "", "Push Notes", "Link Book"]), Tracker::Notion => ("Notion Sync", ["", "", "Push Notes", ""]) };
+            let (name, fold) = match tracker { Tracker::Hardcover => ("Hardcover Sync", ["Push Progress", "Pull Progress", "Push Notes", "Link Book"]), Tracker::NeoDb => ("NeoDB Sync", ["Push Progress", "", "Push Notes", "Link Book"]), Tracker::Notion => ("Notion Sync", ["", "", "Push Notes", ""]), Tracker::Pagebound => ("Pagebound Sync", ["Push Progress", "", "", "Link Book"]), Tracker::AniList => ("AniList Sync", ["Push Progress", "", "", "Link Series"]) };
+            if tracker == Tracker::AniList && self.reader.as_ref().is_none_or(|r| anilist::chapter_of(&r.book).is_none()) {
+                continue;
+            }
             let linked = self.linked_to(tracker).and_then(|l| l["title"].as_str().map(str::to_owned)).unwrap_or_default();
             out.extend(self.folded(name, cx, |cx| fold.into_iter().filter(|f| !f.is_empty()).map(|label| {
                 let line = self.pick(label, "", cx, move |this, _, cx| match label {
@@ -205,7 +227,7 @@ impl Readest {
                     "Push Notes" => this.send_tracked(tracker, What::Notes, true, cx),
                     _ => this.link_book(tracker, cx),
                 }).id(SharedString::from(format!("{name} {label}")));
-                if label != "Link Book" || linked.is_empty() { return line.into_any_element() }
+                if !label.starts_with("Link") || linked.is_empty() { return line.into_any_element() }
                 div().child(line).child(div().px_3().pb_1().max_w(px(220.)).truncate().text_xs().text_color(self.theme.faint(0.6)).child(linked.clone())).into_any_element()
             }).collect()));
         }
@@ -215,7 +237,7 @@ impl Readest {
     fn linked_to(&self, tracker: Tracker) -> Option<Value> {
         let open = lock(&self.library).open_book(&self.reader.as_ref()?.book.hash).ok()?;
         let config = open.config();
-        tracker.link(tracker.of(&self.settings), config.rest.get(tracker.key()))
+        tracker.link(tracker.of(&self.settings), config.rest.get(tracker.key()), &self.reader.as_ref()?.book)
     }
 
     fn link_book(&mut self, tracker: Tracker, cx: &mut Context<Self>) {
@@ -225,7 +247,8 @@ impl Readest {
         // An ISBN finds this very edition.
         let isbn = r.book.metadata.as_ref().and_then(|m| m["isbn"].as_str()).filter(|i| tracker == Tracker::NeoDb && !i.is_empty());
         let words = isbn.map_or_else(|| format!("{title} {}", r.book.author).trim().to_owned(), str::to_owned);
-        let hint = if tracker == Tracker::NeoDb { "Search NeoDB, or paste a link" } else { "Search Hardcover" };
+        let words = if tracker == Tracker::AniList { anilist::chapter_of(&r.book).map_or(words, |c| c.0) } else { words };
+        let hint = match tracker { Tracker::NeoDb => "Search NeoDB, or paste a link", Tracker::Pagebound => "Search Pagebound", Tracker::AniList => "Search AniList", _ => "Search Hardcover" };
         let field = cx.new(|cx| {
             let mut field = Field::new(hint, cx);
             field.set(words, cx);
@@ -292,6 +315,14 @@ impl Readest {
             (library.open_book(&l.hash), library.book_dir(&l.hash))
         };
         let Ok(open) = open else { return };
+        if l.tracker == Tracker::AniList {
+            let book = lock(&self.library).book(&l.hash).cloned();
+            if let Some(book) = book {
+                link_series(&self.library, &book, link, None);
+                self.reset();
+            }
+            return self.say(says, false, cx);
+        }
         let same = |a: &Value, b: &Value| a["bookId"] == b["bookId"] && a["uuid"] == b["uuid"];
         if !l.linked.as_ref().zip(link.as_ref()).is_some_and(|(a, b)| same(a, b)) {
             l.tracker.forget(&dir);
@@ -315,7 +346,7 @@ impl Readest {
         let ready = !l.busy && !l.field.read(cx).text().trim().is_empty();
         let search = if l.busy { ui::busy_plate("Search", false, t.base200, t.text, &t).cursor_default() } else if ready { ui::plate("Search", t.text, t.base100, &t) } else { ui::plate("Search", t.faint(0.1), t.faint(0.2), &t).cursor_default() };
         let rows = l.found.iter().flatten().enumerate().map(|(i, f)| {
-            let same = |a: &Value| a["bookId"] == f.link["bookId"] && a["uuid"] == f.link["uuid"];
+            let same = |a: &Value| a["bookId"] == f.link["bookId"] && a["uuid"] == f.link["uuid"] && a["mediaId"] == f.link["mediaId"];
             let link = f.link.clone();
             let cover = f.cover.as_ref().and_then(|c| l.covers.get(c));
             div().id(("found", i)).role(Role::Button).aria_label(SharedString::from(f.title.clone())).w_full().px_4().py_3().flex().items_center().gap_3().cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6)))
@@ -330,7 +361,11 @@ impl Readest {
         }).collect::<Vec<_>>();
         let none = l.found.as_ref().is_some_and(Vec::is_empty) && !l.busy;
         let body = div().px_6().pt_2().pb_6().flex().flex_col().gap_4()
-            .child(div().text_sm().text_color(t.faint(0.7)).child(format!("Pick the {name} book that matches “{}”. Reading progress and notes will sync to it.", l.title)))
+            .child(div().text_sm().text_color(t.faint(0.7)).child(match l.tracker {
+                Tracker::AniList => "Pick the manga that this series is on AniList. Its chapters are counted there as you finish them.".to_owned(),
+                Tracker::Pagebound => format!("Pick the {name} book that matches “{}”. Reading progress will sync to it.", l.title),
+                _ => format!("Pick the {name} book that matches “{}”. Reading progress and notes will sync to it.", l.title),
+            }))
             .children(l.linked.as_ref().map(|k| {
                 div().min_h(px(56.)).px_4().py_3().flex().items_center().gap_3().rounded_lg().border_1().border_color(t.base200)
                     .child(div().flex_1().min_w_0().child(div().text_xs().text_color(t.faint(0.65)).child("Currently linked")).child(div().truncate().font_weight(FontWeight::MEDIUM).child(ui::said(k["title"].as_str().unwrap_or_default().to_owned()))))
@@ -340,7 +375,7 @@ impl Readest {
             .children(l.error.clone().map(|e| div().text_sm().text_color(t.error()).child(e)))
             .when(none, |el| el.child(div().py_6().text_center().text_color(t.faint(0.65)).child("No matching books found. Try a different title or author.")))
             .when(!rows.is_empty(), |el| el.child(ui::scrolls(div().max_h(px(400.)), div().id("links").flex().flex_col().rounded_lg().border_1().border_color(t.base200).children(rows))));
-        let title = if l.tracker == Tracker::NeoDb { "Link NeoDB Book" } else { "Link Hardcover Book" };
+        let title = match l.tracker { Tracker::NeoDb => "Link NeoDB Book", Tracker::Pagebound => "Link Pagebound Book", Tracker::AniList => "Link AniList Series", _ => "Link Hardcover Book" };
         self.panel(title, 620., body, cx)
     }
 
@@ -363,12 +398,20 @@ impl Readest {
                     let server = if server.starts_with("http") { server } else { format!("https://{server}") };
                     (self.about("Connect your NeoDB account to sync reading progress and notes. Get your access token at").child(link(format!("{}/developer", server.trim_end_matches('/')))), vec![self.labeled("Server URL", &form.fields()[0], false, cx), token(1, cx)], !of(1).is_empty())
                 }
+                Tracker::Pagebound => (self.about("Sign in with your Pagebound email and password to sync reading progress. If you use Apple or Google sign-in, set a password in Pagebound first."), vec![self.labeled("Email address", &form.fields()[0], false, cx), self.labeled("Password", &form.fields()[1], false, cx)], !of(0).is_empty() && !of(1).is_empty()),
+                Tracker::AniList => {
+                    let page = if of(0).is_empty() { "https://anilist.co/settings/developer".to_owned() } else { anilist::token_page(&of(0)) };
+                    let about = self.about("Connect your AniList account to update your manga list as you finish chapters. Create a client in AniList's developer settings with this redirect URL, type its ID here, and the link leads to your access token.")
+                        .child(div().text_sm().child(anilist::PIN)).child(link(page));
+                    (about, vec![self.labeled("Client ID", &form.fields()[0], false, cx), token(1, cx)], !of(1).is_empty())
+                }
                 Tracker::Notion => (self.about("Connect a Notion database to sync highlights and notes. Create an integration and share a database with it at").child(link("https://www.notion.so/my-integrations".into())), vec![token(0, cx), self.labeled("Database ID", &form.fields()[1], false, cx)], !of(0).is_empty() && !of(1).is_empty()),
             };
             return page.child(about).child(div().flex().flex_col().gap_4().children(fields).children(self.wrong()).child(self.connects(ready, cx)));
         }
         let about = match tracker {
             Tracker::NeoDb => format!("Connected to {} as {}. Last synced {last}.", a.server.trim_start_matches("https://"), a.username),
+            Tracker::AniList => format!("Connected to {name} as {}. Last synced {last}. To track a series, open one of its chapters and choose AniList Sync, then Link Series, in the book menu.", a.username),
             _ => format!("Connected to {name}. Last synced {last}."),
         };
         let mut rows = vec![self.toggle_noted(true, "Sync Enabled", "", a.enabled, cx, move |s, on| tracker.of_mut(s).enabled = on)];

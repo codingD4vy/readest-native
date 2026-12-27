@@ -316,8 +316,15 @@ fn by_comment(info: &Value) -> Found {
     }
 }
 
-/// The series, volume and number in a comic's file name, as `Berserk v02 c012a (2004)`.
-pub fn series_in(name: &str) -> Option<Value> {
+type Number = Option<(usize, String)>;
+
+/// A name says that it is a whole volume, not one chapter of it.
+pub fn is_volume(name: &str) -> bool {
+    matches!(numbers(name), (_, Some(_), None))
+}
+
+/// The name without what surrounds it, the volume in it and the chapter.
+fn numbers(name: &str) -> (String, Number, Number) {
     static RULES: LazyLock<[Regex; 6]> = LazyLock::new(|| {
         [
             r"^(?:\s*\[[^\]]*\])+", r"(?:[\s_]*(?:\([^)]*\)|\[[^\]]*\]))+$",
@@ -334,6 +341,12 @@ pub fn series_in(name: &str) -> Option<Value> {
     let of = |re: &Regex, kind: Option<&str>| re.captures_iter(&stem).find(|c| kind.is_none_or(|k| &c[2] == k)).map(|c| (c.get(0).map_or(0, |m| m.start()), c[1].to_owned()));
     let volume = of(volume, None).or_else(|| of(japanese, Some("巻")));
     let chapter = of(chapter, None).or_else(|| of(japanese, Some("話"))).or_else(|| of(plain, None));
+    (stem, volume, chapter)
+}
+
+/// The series, volume and number in a comic's file name, as `Berserk v02 c012a (2004)`.
+pub fn series_in(name: &str) -> Option<Value> {
+    let (stem, volume, chapter) = numbers(name);
     let number = chapter.or(volume.clone())?;
     let end = number.0.min(volume.as_ref().map_or(usize::MAX, |v| v.0));
     let name = stem[..end].trim_end_matches(|c: char| c.is_whitespace() || "_,:.-".contains(c)).trim();

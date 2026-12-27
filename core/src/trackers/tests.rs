@@ -75,7 +75,7 @@ fn neodb_gets_a_book_and_its_notes() {
     let book = Book { hash: "h".into(), title: "The Book".into(), author: "Ann B Cee".into(), ..Book::default() };
     let dir = dir();
     let job = |notes: &[Note], link: Option<Value>, notes_too: bool| {
-        let job = Job { account: &account, book: &book, notes, progress: Some((25., 200.)), link, dir: &dir, chapter: &|_| None };
+        let job = Job { account: &account, book: &book, notes, progress: Some((25., 200.)), link, dir: &dir, by_hand: false, finished: 0.0, chapter: &|_| None };
         if notes_too { Tracker::NeoDb.notes(&job).unwrap() } else { Tracker::NeoDb.progress(&job).unwrap() }
     };
     let link = job(&[], None, false).link.unwrap();
@@ -126,7 +126,7 @@ fn notion_has_a_page_for_a_book() {
     });
     let account = Account { server, access_token: "t".into(), database_id: "d".into(), ..Account::default() };
     let book = Book { hash: "h".into(), title: "The Book".into(), ..Book::default() };
-    let sync = |dir: &Path, notes: &[Note]| Tracker::Notion.notes(&Job { account: &account, book: &book, notes, progress: None, link: None, dir, chapter: &|_| Some("One".into()) }).unwrap().says;
+    let sync = |dir: &Path, notes: &[Note]| Tracker::Notion.notes(&Job { account: &account, book: &book, notes, progress: None, link: None, dir, by_hand: false, finished: 0.0, chapter: &|_| Some("One".into()) }).unwrap().says;
     let (here, there) = (dir(), dir());
     let (none, some) = ("No new Notion note changes to sync.", "Notes synced to Notion");
     let mut notes = vec![note("a", "First"), note("b", "Second")];
@@ -139,4 +139,63 @@ fn notion_has_a_page_for_a_book() {
     assert_eq!((sync(&there, &notes), page.lock().unwrap().len()), (some.into(), 6));
     std::fs::remove_dir_all(here).unwrap();
     std::fs::remove_dir_all(there).unwrap();
+}
+
+#[test]
+fn anilist_hears_of_the_last_finished_chapter() {
+    let set: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let has = set.clone();
+    let (server, _) = site(move |_, _, body| {
+        let q = body["query"].as_str().unwrap();
+        (200, json!({ "data": if q.starts_with("mutation") {
+            has.lock().unwrap().push(body["variables"].clone());
+            json!({ "SaveMediaListEntry": { "progress": body["variables"]["chapter"] } })
+        } else if q.contains("Media(id") { json!({ "Media": { "chapters": 12, "mediaListEntry": { "progress": 3, "status": "CURRENT" } } }) } else { json!({ "Viewer": { "name": "me" } }) } }))
+    });
+    let mut account = Tracker::AniList.connect(Account { server, access_token: " t ".into(), rest: json!({ "series": { "Hills": { "mediaId": 7, "title": "The Hills", "progress": 9 } } }).as_object().unwrap().clone(), ..Account::default() }).unwrap();
+    assert_eq!((&*account.username, &*account.access_token, account.auto_sync), ("me", "t", true));
+    let comic = |name: &str, n: f64, status: &str| Book { format: "CBZ".into(), original_filename: Some(name.into()), reading_status: Some(status.into()), metadata: Some(json!({ "series": "Hills", "seriesIndex": n })), ..Book::default() };
+    let books: Vec<Arc<Book>> = [comic("Hills c011.cbz", 11., "finished"), comic("Hills c012.5.cbz", 12.5, "finished"), comic("Hills c020.cbz", 20., "reading"), comic("Hills v30.cbz", 30., "finished")].map(Arc::new).into();
+    let finished = anilist::finished("Hills", &books);
+    assert_eq!(finished, 12.);
+    let dir = dir();
+    let link = Tracker::AniList.link(&account, None, &books[0]);
+    let done = Tracker::AniList.progress(&Job { account: &account, book: &books[0], notes: &[], progress: None, link, dir: &dir, by_hand: false, finished, chapter: &|_| None }).unwrap();
+    assert_eq!(set.lock().unwrap()[0], json!({ "mediaId": 7, "chapter": 12, "status": "COMPLETED" }));
+    // Once it is there it isn't asked again.
+    account.rest["series"]["Hills"] = done.link.clone().unwrap();
+    let again = Tracker::AniList.progress(&Job { account: &account, book: &books[0], notes: &[], progress: None, link: done.link, dir: &dir, by_hand: false, finished, chapter: &|_| None }).unwrap();
+    assert!(again.says.is_empty() && set.lock().unwrap().len() == 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn pagebound_gets_a_page() {
+    let state: Arc<Mutex<(bool, Vec<Value>)>> = Arc::default();
+    let has = state.clone();
+    let (server, said) = site(move |method, path, body| {
+        let mut has = has.lock().unwrap();
+        match (method, path.split('?').next().unwrap()) {
+            (_, "/sign-in") if body["password"] == "p" => (200, json!({ "idToken": "i", "refreshToken": "r" })),
+            (_, "/sign-in") => (400, json!({ "error": { "message": "INVALID_PASSWORD" } })),
+            (_, "/auth/firebase_auth") => (200, json!({ "token": "t" })),
+            (_, "/auth/get_authed_user") => (200, json!({})),
+            (_, "/search") => (200, json!({ "hits": [{ "document": { "id": "4", "uuid": "o", "title": "The Book", "author_name": "Other" } }, { "document": { "id": "5", "uuid": "u", "title": "The Book", "author_name": "Ann B." } }] })),
+            ("GET", "/books/u") => (200, json!({ "book": { "id": 5, "uuid": "u", "title": "The Book", "page_count": 200 }, "user_book": if has.0 { json!({ "id": 9, "uuid": "ub", "status": "current", "current_reading_instance": { "id": 3 } }) } else { Value::Null } })),
+            ("POST", "/user_books") => { has.0 = true; (200, json!({})) }
+            ("POST", "/reading_updates") => { has.1.push(body); (200, json!({})) }
+            _ => (404, json!({})),
+        }
+    });
+    let account = |password: &str| Tracker::Pagebound.connect(Account { server: server.clone(), username: "me".into(), access_token: password.into(), ..Account::default() });
+    assert_eq!(account("x").unwrap_err(), "INVALID_PASSWORD");
+    let account = account("p").unwrap();
+    assert_eq!(account.access_token, "r");
+    let (dir, book) = (dir(), Book { title: "The Book (Special Edition)".into(), author: "Ann B.".into(), ..Book::default() });
+    let done = Tracker::Pagebound.progress(&Job { account: &account, book: &book, notes: &[], progress: Some((25., 100.)), link: None, dir: &dir, by_hand: true, finished: 0., chapter: &|_| None }).unwrap();
+    assert_eq!(done.link.unwrap()["bookId"], 5);
+    let sent = &state.lock().unwrap().1[0];
+    assert_eq!((&sent["reading_update"]["total_pages_read"], &sent["reading_update"]["reading_instance_id"], &sent["no_broadcast"]), (&json!(50.), &json!(3), &json!(false)));
+    assert!(said.lock().unwrap().iter().any(|s| s == "POST /user_books"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

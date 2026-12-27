@@ -38,7 +38,7 @@ const OURS: &[&str] = &["themeMode", "themeColor", "libraryThemeMode", "libraryT
 /// This device's: neither saved nor taken from a backup. Fonts and pictures have files, which a backup hasn't; and services have keys, which
 /// see to themselves.
 const DEVICE: &[&str] = &[
-    "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "keepOffline", "kosync", "readwise", "bookorbit", "grimmory", "hardcover", "neodb", "notion", "opdsCatalogs", "absServers", "customTranslators", "translationPrompts", "customTtsServices",
+    "replicas", "lastOpenBook", "syncedAt", "lastSyncedAtBooks", "customFonts", "customTextures", "pinCodeEnabled", "pinCodeHash", "pinCodeSalt", "isSideBarVisible", "keepOffline", "kosync", "readwise", "bookorbit", "grimmory", "hardcover", "neodb", "notion", "pagebound", "anilist", "opdsCatalogs", "absServers", "customTranslators", "translationPrompts", "customTtsServices",
     "webdav", "s3", "obsidian", "savedBookCoverForLockScreen", "externalLibraryFolders", "autoImportFolders", "autoImportFlattenFolders", "autoImportFolderFormats", "autoImportFolderMinSizes", "folderChoice",
 ];
 
@@ -148,6 +148,10 @@ fn inward(current: &Settings, backup: &Value) -> Settings {
     for t in Tracker::ALL {
         if let Some(theirs) = Some(&backup[t.key()]).filter(|k| has(k, "accessToken")).and_then(|k| crate::trackers::Account::deserialize(k).ok()) {
             *t.of_mut(&mut settings) = theirs;
+            // What was sent may be of another account.
+            for link in t.of_mut(&mut settings).rest.get_mut("series").and_then(Value::as_object_mut).into_iter().flatten() {
+                link.1["progress"] = 0.into();
+            }
         }
     }
     if let Some(mut theirs) = Some(&backup["webdav"]).filter(|k| has(k, "password")).and_then(|k| crate::folder::WebDav::deserialize(k).ok()) {

@@ -1,5 +1,6 @@
 //! Audiobooks: what an M4B says of itself (Readest's services/audiobook), and what plays one.
 
+mod id3;
 pub mod player;
 
 use crate::Result;
@@ -132,8 +133,7 @@ pub fn chapters(told: Vec<(f64, String)>, duration: f64, title: &str) -> Vec<Cha
     if all.is_empty() { vec![Chapter { title: title.to_owned(), start: 0.0, end: duration }] } else { all }
 }
 
-/// The same of a recording that needn't be an M4B: one that is no MP4 is one chapter without a name.
-// ponytail: chapters and titles in an MP3's tags aren't read; files of a book are mostly one for each chapter.
+/// The same of a recording that needn't be an M4B.
 pub fn about_any(path: &Path) -> Result<About> {
     let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ["m4b", "m4a", "mp4"].contains(&&*ending) {
@@ -141,7 +141,8 @@ pub fn about_any(path: &Path) -> Result<About> {
     }
     let file = File::open(path).map_err(|e| format!("Can't read {}: {e}", path.display()))?;
     let duration = player::Reel::open(Box::new(file), &ending)?.lasts().filter(|d| *d > 0.0).ok_or_else(|| format!("Could not determine the duration of {}", path.display()))?;
-    Ok(About { duration, chapters: chapters(Vec::new(), duration, ""), ..About::default() })
+    let (said, told) = id3::about(path).unwrap_or_default();
+    Ok(About { duration, chapters: chapters(told, duration, &said.title), ..said })
 }
 
 pub fn about(path: &Path) -> Result<About> {

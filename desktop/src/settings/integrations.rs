@@ -83,7 +83,9 @@ impl Readest {
                 self.service("RiPlanetLine", "BookOrbit", status(Home::Orbit.is_on(s), &s.bookorbit.username), Sub::Home(Home::Orbit), cx),
                 self.service("RiBookShelfLine", "Grimmory", status(Home::Grimmory.is_on(s), &s.grimmory.username), Sub::Home(Home::Grimmory), cx),
                 self.service("RiBook3Line", "Hardcover", status(Tracker::Hardcover.is_on(s), ""), Sub::Tracker(Tracker::Hardcover), cx),
+                self.service("RiBookmark3Line", "Pagebound", status(Tracker::Pagebound.is_on(s), &s.pagebound.username), Sub::Tracker(Tracker::Pagebound), cx),
                 self.service("RiBookMarkedLine", "NeoDB", status(Tracker::NeoDb.is_on(s), &s.neodb.username), Sub::Tracker(Tracker::NeoDb), cx),
+                self.service("RiBookletLine", "AniList", status(Tracker::AniList.is_on(s), &s.anilist.username), Sub::Tracker(Tracker::AniList), cx),
                 self.service("RiFileList3Line", "Notion", status(Tracker::Notion.is_on(s), ""), Sub::Tracker(Tracker::Notion), cx),
                 self.service("RiMarkdownLine", "Obsidian", if s.obsidian.enabled && !s.obsidian.folder.is_empty() { "On" } else { "Off" }.to_owned(), Sub::Obsidian, cx),
             ], &t))
@@ -152,6 +154,8 @@ impl Readest {
             Sub::Tracker(tracker) if !tracker.of(&self.settings).access_token.is_empty() => Vec::new(),
             Sub::Tracker(Tracker::Hardcover) => vec![field("Paste your Hardcover access token", String::new(), true, false)],
             Sub::Tracker(Tracker::NeoDb) => vec![field("neodb.social", self.settings.neodb.server.trim_start_matches("https://").to_owned(), false, false), field("Paste your NeoDB access token", String::new(), true, false)],
+            Sub::Tracker(Tracker::Pagebound) => vec![field("Your email address", String::new(), false, false), field("Your Password", String::new(), true, false)],
+            Sub::Tracker(Tracker::AniList) => vec![field("The ID of your AniList client", String::new(), false, false), field("Paste your AniList access token", String::new(), true, false)],
             Sub::Tracker(Tracker::Notion) => vec![field("Paste your Notion integration token (secret_...)", String::new(), true, false), field("Paste the Notion database ID to sync into", String::new(), false, false)],
             Sub::Server(Kind::WebDav) => {
                 let w = &self.settings.webdav;
@@ -275,6 +279,8 @@ impl Readest {
                 let account = match tracker {
                     Tracker::Hardcover => Account { access_token: a, ..old },
                     Tracker::NeoDb => Account { server: a, access_token: b, ..old },
+                    Tracker::Pagebound => Account { username: a, access_token: b, ..old },
+                    Tracker::AniList => Account { access_token: b, ..old },
                     Tracker::Notion => Account { access_token: a, database_id: b, ..old },
                 };
                 if account.access_token.is_empty() {

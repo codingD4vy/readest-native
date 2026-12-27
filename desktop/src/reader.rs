@@ -494,7 +494,7 @@ impl Readest {
     }
 
     /// Words that show for a moment at the page's top.
-    pub fn hint(&mut self, says: &'static str, cx: &mut Context<Self>) {
+    pub fn hint(&mut self, says: impl Into<SharedString>, cx: &mut Context<Self>) {
         let gone = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             let _ = this.update(cx, |this, cx| {

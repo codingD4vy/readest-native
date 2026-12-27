@@ -1,9 +1,11 @@
 //! Sites on which readers keep what they read: Hardcover, NeoDB and Notion. How far a book is read and its highlights go
 //! there, as Readest's services/hardcover, neodb and notion send them.
 
+pub mod anilist;
 mod hardcover;
 mod neodb;
 mod notion;
+mod pagebound;
 
 use crate::{
     library::{Book, Note, Settings},
@@ -41,6 +43,8 @@ pub enum Tracker {
     Hardcover,
     NeoDb,
     Notion,
+    Pagebound,
+    AniList,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +80,10 @@ pub struct Job<'a> {
     pub link: Option<Value>,
     /// The book's own folder, for what is remembered of its notes.
     pub dir: &'a Path,
+    /// The reader asked for it just now.
+    pub by_hand: bool,
+    /// The last chapter that is finished of the series it is of.
+    pub finished: f64,
     pub chapter: &'a dyn Fn(&Note) -> Option<String>,
 }
 
@@ -104,23 +112,23 @@ pub struct There {
 }
 
 impl Tracker {
-    pub const ALL: [Self; 3] = [Self::Notion, Self::Hardcover, Self::NeoDb];
+    pub const ALL: [Self; 5] = [Self::Notion, Self::Hardcover, Self::Pagebound, Self::NeoDb, Self::AniList];
 
     pub fn name(self) -> &'static str {
-        match self { Self::Hardcover => "Hardcover", Self::NeoDb => "NeoDB", Self::Notion => "Notion" }
+        match self { Self::Hardcover => "Hardcover", Self::NeoDb => "NeoDB", Self::Notion => "Notion", Self::Pagebound => "Pagebound", Self::AniList => "AniList" }
     }
 
     /// What Readest calls it in its settings and in a book's config.
     pub fn key(self) -> &'static str {
-        match self { Self::Hardcover => "hardcover", Self::NeoDb => "neodb", Self::Notion => "notion" }
+        match self { Self::Hardcover => "hardcover", Self::NeoDb => "neodb", Self::Notion => "notion", Self::Pagebound => "pagebound", Self::AniList => "anilist" }
     }
 
     pub fn of(self, s: &Settings) -> &Account {
-        match self { Self::Hardcover => &s.hardcover, Self::NeoDb => &s.neodb, Self::Notion => &s.notion }
+        match self { Self::Hardcover => &s.hardcover, Self::NeoDb => &s.neodb, Self::Notion => &s.notion, Self::Pagebound => &s.pagebound, Self::AniList => &s.anilist }
     }
 
     pub fn of_mut(self, s: &mut Settings) -> &mut Account {
-        match self { Self::Hardcover => &mut s.hardcover, Self::NeoDb => &mut s.neodb, Self::Notion => &mut s.notion }
+        match self { Self::Hardcover => &mut s.hardcover, Self::NeoDb => &mut s.neodb, Self::Notion => &mut s.notion, Self::Pagebound => &mut s.pagebound, Self::AniList => &mut s.anilist }
     }
 
     pub fn is_on(self, s: &Settings) -> bool {
@@ -128,7 +136,10 @@ impl Tracker {
     }
 
     /// The link of a book, unless it is of another server.
-    pub fn link(self, account: &Account, kept: Option<&Value>) -> Option<Value> {
+    pub fn link(self, account: &Account, kept: Option<&Value>, book: &Book) -> Option<Value> {
+        if self == Self::AniList {
+            return anilist::link(account, book);
+        }
         kept.filter(|l| self != Self::NeoDb || l["server"] == account.server).cloned()
     }
 
@@ -138,6 +149,8 @@ impl Tracker {
             Self::Hardcover => hardcover::connect(account),
             Self::NeoDb => neodb::connect(account),
             Self::Notion => notion::connect(account),
+            Self::Pagebound => pagebound::connect(account),
+            Self::AniList => anilist::connect(account),
         };
         done.map(|a| Account { enabled: true, ..a }).map_err(|e| match e { Fail::Refused => format!("Invalid {} access token", self.name()), e => e.to_string() })
     }
@@ -146,17 +159,22 @@ impl Tracker {
         let link = match self {
             Self::Hardcover => hardcover::progress(job)?,
             Self::NeoDb => neodb::progress(job)?,
+            Self::Pagebound => pagebound::progress(job)?,
+            Self::AniList => {
+                let (link, says) = anilist::progress(job)?;
+                return Ok(Done { link: Some(link), says, failed: None });
+            }
             Self::Notion => return Ok(Done::default()),
         };
         Ok(Done { link: Some(link), says: format!("Reading progress synced to {}", self.name()), failed: None })
     }
 
     pub fn notes(self, job: &Job) -> Answer<Done> {
-        match self { Self::Hardcover => hardcover::notes(job), Self::NeoDb => neodb::notes(job), Self::Notion => notion::notes(job) }
+        match self { Self::Hardcover => hardcover::notes(job), Self::NeoDb => neodb::notes(job), Self::Notion => notion::notes(job), Self::Pagebound | Self::AniList => Ok(Done::default()) }
     }
 
     pub fn search(self, account: &Account, words: &str) -> Answer<Vec<Found>> {
-        match self { Self::Hardcover => hardcover::search(account, words), Self::NeoDb => neodb::search(account, words), Self::Notion => Ok(Vec::new()) }
+        match self { Self::Hardcover => hardcover::search(account, words), Self::NeoDb => neodb::search(account, words), Self::Notion => Ok(Vec::new()), Self::Pagebound => pagebound::search(account, words), Self::AniList => anilist::search(account, words) }
     }
 
     /// Where the book is there, and which it is.
@@ -169,6 +187,11 @@ impl Tracker {
         if self == Self::Hardcover {
             let _ = std::fs::remove_file(dir.join("hardcover.json"));
         }
+    }
+
+    /// It has the notes of a book, too.
+    pub fn has_notes(self) -> bool {
+        matches!(self, Self::Hardcover | Self::NeoDb | Self::Notion)
     }
 }
 

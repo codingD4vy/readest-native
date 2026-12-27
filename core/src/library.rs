@@ -909,6 +909,8 @@ settings! {
     anki_profiles: crate::anki::Profiles = Default::default(),
     hardcover: crate::trackers::Account = Default::default(),
     neodb: crate::trackers::Account = Default::default(),
+    pagebound: crate::trackers::Account = Default::default(),
+    anilist: crate::trackers::Account = Default::default(),
     notion: crate::trackers::Account = Default::default(),
     webdav: crate::folder::WebDav = Default::default(),
     s3: crate::folder::S3 = Default::default(),
