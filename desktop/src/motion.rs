@@ -111,6 +111,8 @@ thread_local! {
     /// How fast things move with Animations Redux, unless that is off; and whether what is there now was there before,
     /// so that it doesn't come in.
     static REDUX: Cell<(Option<f32>, bool)> = const { Cell::new((None, false)) };
+    /// Whether what moves is on Material's expressive springs.
+    static EXPRESSIVE: Cell<bool> = const { Cell::new(false) };
     /// Which way the pages of a dialog go: 1 for one further on, -1 for one back.
     pub static WAY: Cell<f32> = const { Cell::new(1.) };
     /// Where the pointer was pressed last, and when.
@@ -127,6 +129,14 @@ pub const SIDE: f32 = 400.;
 pub fn go_by(redux: Option<f32>, still: bool) {
     let was = REDUX.get().0;
     REDUX.set((redux, still || was.is_none()));
+}
+
+pub fn expressive() -> bool {
+    EXPRESSIVE.get()
+}
+
+pub fn express(on: bool) {
+    EXPRESSIVE.set(on);
 }
 
 pub fn redux() -> Option<f32> {
@@ -165,6 +175,16 @@ impl Spring {
         *self = Self { from, speed, to, since: Moment::now(), stiff: 6600. / lasts.max(1.) * redux().unwrap_or(1.), held };
     }
 
+    /// The same for what has a place or a size, which goes too far a little where all is expressive: by the damping and
+    /// stiffness of Material's `ExpressiveMotionTokens`, fast, default or slow.
+    pub fn send(&mut self, to: f32, lasts: f32) {
+        self.aim(to, lasts, 1.);
+        if expressive() {
+            let (stiffness, held) = if lasts < 240. { (800f32, 0.6) } else if lasts < 330. { (380., 0.8) } else { (200., 0.8) };
+            (self.stiff, self.held) = (stiffness.sqrt() * redux().unwrap_or(1.), held);
+        }
+    }
+
     /// Where it is, how fast it goes (a second), and whether it moves still.
     pub fn now(&self) -> (f32, f32, bool) {
         let (t, w) = (self.since.past(), self.stiff);
@@ -197,6 +217,15 @@ impl Spring {
         (at, moves)
     }
 
+    /// To there as `send` has it.
+    pub fn run(&mut self, to: f32, lasts: f32) -> (f32, bool) {
+        if self.to != to {
+            self.send(to, lasts);
+        }
+        let (at, _, moves) = self.now();
+        (at, moves)
+    }
+
     /// Where it is and where it goes to are both elsewhere now.
     pub fn shift(&mut self, by: f32) {
         (self.from, self.to) = (self.from + by, self.to + by);
@@ -218,7 +247,7 @@ thread_local! {
 }
 
 /// The life of something that is there: it begins, or it turns back on its way out.
-pub fn life(of: &(WindowId, GlobalElementId), at: Bounds<Pixels>, lasts: f32) -> Rc<Life> {
+pub fn life(of: &(WindowId, GlobalElementId), at: Bounds<Pixels>, lasts: f32, lively: bool) -> Rc<Life> {
     // One that comes elsewhere while the last still goes is another: a menu of the next button.
     if LIVES.with_borrow(|all| all.get(of).is_some_and(|l| l.there.get().to == 0. && l.at.get().origin != at.origin)) {
         end(of);
@@ -231,7 +260,7 @@ pub fn life(of: &(WindowId, GlobalElementId), at: Bounds<Pixels>, lasts: f32) ->
     life.at.set(at);
     let mut there = life.there.get();
     if there.to != 1. {
-        there.aim(1., lasts, 1.);
+        if lively { there.send(1., lasts) } else { there.aim(1., lasts, 1.) }
         life.there.set(there);
     }
     life
@@ -362,7 +391,8 @@ impl Fade {
 
     fn sprung(&self) -> Option<(f32, f32, bool)> {
         let (faster, since) = (redux()?, self.since?);
-        Some(Spring { from: self.from, speed: self.speed, to: self.on as u8 as f32, since, stiff: 6600. / self.lasts.max(1.) * faster, held: self.held }.now())
+        let (stiff, held) = if self.held < 1. && expressive() { (800f32.sqrt(), 0.6) } else { (6600. / self.lasts.max(1.), self.held) };
+        Some(Spring { from: self.from, speed: self.speed, to: self.on as u8 as f32, since, stiff: stiff * faster, held }.now())
     }
 
     /// How fast it goes, in ways a second.

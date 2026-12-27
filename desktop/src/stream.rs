@@ -52,6 +52,8 @@ pub struct On<'a> {
     pub inert: bool,
     /// It can be put in another order by hand.
     pub by_hand: bool,
+    /// Whether it is the first in a list, and the last.
+    pub ends: [bool; 2],
 }
 
 enum Line {
@@ -242,6 +244,9 @@ impl Readest {
         let went = if inert { 0. } else { at - self.shelf.at.replace(at) };
         // Under a header of glass it begins below that, and goes on behind it.
         let low = if inert { 0. } else { self.floats(cx) };
+        // A large name comes first where the field to search in is at the other end.
+        let named = low > 0. && self.search_is_low();
+        let low = low + if named { 48. } else { 0. };
         let at = at - low;
         let (above, below) = if went == 0. { (200., 200.) } else if went > 0. { (0., 600.) } else { (600., 0.) };
         // ponytail: a shelf in an order by hand has its own way to move what is put down (`Standing`), and moves nothing else.
@@ -254,7 +259,7 @@ impl Readest {
         let shown: Vec<_> = seen.map(|row| {
             let s = &sections[row.section];
             let look = Look { number: s.group_by == "series" && self.shelf.is_open() && s.layout != "list", own: s.layout == "masonry", ..Look::of(&s.shelf) };
-            let on = On { shelf: &s.shelf.id, by: &s.group_by, look, inert, by_hand: s.by_hand && !inert && self.shelf.picked.is_none() };
+            let on = On { shelf: &s.shelf.id, by: &s.group_by, look, inert, by_hand: s.by_hand && !inert && self.shelf.picked.is_none(), ends: [false; 2] };
             let inside: AnyElement = match &row.line {
                 Line::Rule => div().mx(px(edge())).mt_1().h(px(1.)).bg(t.tint(t.text, 0.1)).into_any_element(),
                 Line::Heading => {
@@ -273,7 +278,7 @@ impl Readest {
                     };
                     div().absolute().top_0().left(px(side() + cell * *column as f32)).child(tile).into_any_element()
                 }
-                Line::Item(i) => flies(s, *i, self.render_cell(s, *i, on, None, cx)),
+                Line::Item(i) => flies(s, *i, self.render_cell(s, *i, On { ends: [*i == 0, *i + 1 == s.items.len()], ..on }, None, cx)),
             };
             div().absolute().left_0().w_full().top(px(row.top + low)).h(px(row.height)).child(inside)
         }).collect();
@@ -293,9 +298,11 @@ impl Readest {
             }).map(|b| &*b.hash));
         }
         // The last row has to come clear of the bar over it.
-        let length = low + length(rows) + if self.playing.is_some() && !inert { 64. } else { 0. };
+        let length = low + length(rows) + if self.playing.is_some() && !inert { 64. } else { 0. } + if !inert && (named || crate::material::library(&t)) { 60. } else { 0. };
         let whole = div().id(id).size_full().overflow_y_scroll().track_scroll(scroll);
-        (if inert { whole } else { self.carries(whole, cx) }).child(div().relative().w_full().h(px(length)).children(shown))
+        (if inert { whole } else { self.carries(whole, cx) }).child(div().relative().w_full().h(px(length)).children(shown).when(named, |el| {
+            el.child(div().absolute().top(px(self.header())).left(px(edge())).h(px(41.)).flex().items_center().text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).child("Library"))
+        }))
     }
 
     fn render_carousel(&self, s: &Section, on: On, cell: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {

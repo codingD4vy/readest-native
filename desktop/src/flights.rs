@@ -77,7 +77,7 @@ impl Flights {
         (s.when, s.middle) = (draws(), middle);
         for (spring, to) in [&mut s.x, &mut s.y, &mut s.wide].into_iter().zip(to) {
             // A window that is pulled larger takes its books along; one that comes to another row or column flies there.
-            if (to - spring.to).abs() > 12. && !self.rests { spring.aim(to, motion::TAB, 1.) } else { spring.shift(to - spring.to) }
+            if (to - spring.to).abs() > 12. && !self.rests { spring.send(to, motion::TAB) } else { spring.shift(to - spring.to) }
         }
         let [(x, _, a), (y, _, b), (w, _, c), (there, _, d)] = [s.x.now(), s.y.now(), s.wide.now(), s.there.now()];
         (Motion { by: point(px(x - to[0]), px(y - to[1])), scale: w / wide * (0.9 + 0.1 * there), around: middle, opacity: there.min(1.) }, a || b || c || d)

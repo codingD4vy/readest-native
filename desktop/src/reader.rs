@@ -1202,7 +1202,7 @@ impl Readest {
             .children(self.reader.as_ref().and_then(|r| r.page.clone()).and_then(|p| self.render_bar(&p, cx)).map(|bar| ui::moves("page bar", ui::How::Fades, crate::motion::MENU, bar)))
             .when(shown > 0., |el| {
                 let over = self.over_page();
-                let sky = div().absolute().top(-under).left(-over.left).right(-over.right).h(under + px(HEADER)).bg(t.base100);
+                let sky = div().absolute().top(-under).left(-over.left).right(-over.right).h(under + px(HEADER)).bg(t.material.map_or(t.base100, |m| m.bar));
                 let all = div().absolute().top(under).left(over.left).right(over.right).bottom(if self.phone { px(0.) } else { over.bottom });
                 el.child(all.opacity(shown).when(readest_core::phone() && glass(Kind::Bar, &t).is_none(), |el| el.child(sky)).child(self.render_header(window, cx)).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
             })
@@ -1227,9 +1227,10 @@ impl Readest {
         let notebook = self.render_notebook(window, cx);
         self.theme = t;
         // Beside the page, they begin under the system's bar.
+        let clear = |left: bool| glass(Kind::Menu, &t).is_some() && if left { beside == 0. } else { !notebook_pinned };
         let below = |el: AnyElement, left: bool| if readest_core::phone() && !self.slim {
             let over = self.over_page();
-            div().h_full().pt(under).pb(over.bottom).map(|el| if left { el.pl(over.left) } else { el.pr(over.right) }).bg(t.base200).child(el).into_any_element()
+            div().h_full().pt(under).pb(over.bottom).map(|el| if left { el.pl(over.left) } else { el.pr(over.right) }).when(!clear(left), |el| el.bg(t.base200)).child(el).into_any_element()
         } else {
             el
         };
@@ -1260,7 +1261,7 @@ impl Readest {
                             }),
                         ),
                     )
-                    .child(ui::moves("side", ui::How::From(-1.1, 0.), crate::motion::SIDE, div().absolute().top_0().bottom_0().left_0().raised(&t, Styled::shadow_2xl).glassy(Kind::Menu, &t).child(side)))
+                    .child(ui::moves("side", ui::How::From(-1.1, 0.), crate::motion::SIDE, ui::pane(div().absolute().top_0().bottom_0().left_0(), &t).child(side)))
                 })
             }
         })
@@ -1568,6 +1569,7 @@ impl Readest {
         let whole = window.is_maximized() || window.is_fullscreen();
         // A bar of glass floats.
         let floats = glass(Kind::Bar, &t).is_some();
+        let group = move |el: Div| if floats { el.h(px(36.)).px_2().items_center().rounded_full().glassy(Kind::Bar, &t) } else { el };
         drags_window(div().id("header"))
             .occlude()
             .on_hover(cx.listener(Self::left))
@@ -1580,21 +1582,25 @@ impl Readest {
             .pr_4()
             .bg(t.material.map_or(t.base100, |m| m.bar))
             .map(|el| if t.eink { el.border_b_1().border_color(t.text) } else { el.shadow_xs() })
-            .when(floats, |el| el.top(px(8.)).left(px(10.)).right(px(10.)).rounded_full().glassy(Kind::Bar, &t))
+            // Then only its groups of buttons are of glass, and the page fades out under them.
+            .when(floats, |el| {
+                let fade = gpui::linear_gradient(180., gpui::linear_color_stop(t.page.opacity(0.9), 0.), gpui::linear_color_stop(t.page.opacity(0.), 1.));
+                el.top(px(0.)).h(px(HEADER + 16.)).pb(px(8.)).bg(fade).shadow_none()
+            })
             .flex()
             .items_center()
             .when(Self::room(window).width >= px(640.) && self.page_room(window) >= 350., |el| {
                 el.child(
-                    div().absolute().inset_0().flex().items_center().justify_center().child(
+                    div().absolute().inset_0().when(floats, |el| el.bottom(px(8.))).flex().items_center().justify_center().child(
                         div().max_w_1_2().truncate().text_xs().line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(r.book.title.clone()),
                     ),
                 )
             })
             .child(
-                div()
+                group(div())
                     .when(!floats, |el| el.bg(t.material.map_or(t.base100, |m| m.bar)))
                     .flex()
-                    .gap_4()
+                    .gap(px(if floats { 8. } else { 16. }))
                     .when(!self.settings.is_side_bar_visible && !self.slim, |el| el.child(self.side_button(cx).occlude()))
                     .when(!self.slim, |el| el.child(act("VscLibrary", 18., "Go to Library").on_click(cx.listener(|this, _, window, cx| this.leave_book(true, window, cx)))))
                     .child(
@@ -1609,7 +1615,11 @@ impl Readest {
                 div()
                     .flex()
                     .items_center()
-                    .gap_4()
+                    .gap(px(if floats { 8. } else { 16. }))
+                    .child(group(div())
+                    .flex()
+                    .items_center()
+                    .gap(px(if floats { 8. } else { 16. }))
                     .children(self.translate_button(cx))
                     .child(act("RiQuillPenLine", 18., "Notebook").on_click(cx.listener(|this, _, _, cx| this.toggle_notebook(cx))))
                     .child(
@@ -1617,9 +1627,9 @@ impl Readest {
                             .relative()
                             .child(self.bar_icon("MdOutlineMenu", 20., "View Options", Menu::Page, t.text, cx))
                             .when(self.menu == Some(Menu::Page), |el| el.child(ui::drop_by(6., Anchor::TopRight, self.page_menu(cx)))),
-                    )
+                    ))
                     .child(
-                        div()
+                        group(div())
                             .flex()
                             .gap_2()
                             .when(own, |el| {
@@ -1893,7 +1903,8 @@ impl Readest {
             .px_4()
             .bg(t.material.map_or(t.base100, |m| m.bar))
             .map(|el| if t.eink { el.border_t_1().border_color(t.text) } else { el.shadow_xs() })
-            .when(glass(Kind::Bar, &t).is_some(), |el| el.bottom(px(8.)).left(px(10.)).right(px(10.)).rounded_full().glassy(Kind::Bar, &t))
+            // One of glass floats, and so do Material's.
+            .when(crate::glass::afloat(&t), |el| el.bottom(px(8.)).left(px(10.)).right(px(10.)).rounded_full().when(t.material.is_some(), Styled::shadow_lg).glassy(Kind::Bar, &t))
             .overflow_x_scroll()
             .flex()
             .items_center()
@@ -1990,13 +2001,16 @@ impl Readest {
         let app = cx.entity();
         // A browser's range input, which Readest's is.
         let blue = theme::hsla(if t.dark { 0x99c8ff } else { 0x0075ff });
+        let (apple, held) = (glass(Kind::Button, &t).is_some(), r.slide.is_some());
         let (track, line) = if t.dark { (theme::hsla(0x3b3b3b), theme::hsla(0x858585)) } else { (theme::hsla(0xefefef), theme::hsla(0xb2b2b2)) };
-        div().id("slider").role(gpui::Role::Slider).aria_label("Jump to Location").aria_numeric_value(f64::from(at)).flex_1().h(px(if t.material.is_some() { 32. } else { 16. })).mx_2().cursor_pointer().child(
+        div().id("slider").role(gpui::Role::Slider).aria_label("Jump to Location").aria_numeric_value(f64::from(at)).flex_1().h(px(if t.material.is_some() { 32. } else if apple { 26. } else { 16. })).mx_2().cursor_pointer().child(
             canvas(
                 |_, _, _| (),
-                move |b, _, window, _| {
+                move |b, _, window, cx| {
                     if let Some(m) = &t.material {
-                        crate::material::paint_slider(b, at, &t, m, window);
+                        crate::material::paint_slider(b, at, held, &t, m, window);
+                    } else if apple {
+                        ui::paint_apple_slider(b, at, held, &t, window, cx);
                     } else {
                         let bar = Bounds::new(b.origin + point(px(0.), px(4.)), size(b.size.width, px(8.)));
                         window.paint_quad(fill(bar, track).corner_radii(px(4.)).border_widths(px(1.)).border_color(line));

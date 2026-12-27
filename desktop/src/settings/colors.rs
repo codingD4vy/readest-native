@@ -17,12 +17,13 @@ const OWN: usize = 10;
 
 /// What the parts of a choice between a few lie on.
 pub fn track(t: &Theme) -> Div {
-    div().flex().items_center().rounded_full().p(px(2.)).bg(t.base200).lined(t)
+    ui::joins(div().flex().items_center().rounded_full().p(px(2.)).bg(t.base200).lined(t), t)
 }
 
-pub fn segment(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
-    let text = t.text;
-    div()
+/// The so manieth of so many.
+pub fn segment(label: &'static str, at: (usize, usize), on: bool, t: &Theme) -> Stateful<Div> {
+    let text = t.material.filter(|_| on).map_or(t.text, |m| m.on_primary);
+    let el = div()
         .id(label)
         .role(gpui::Role::RadioButton)
         .aria_label(label)
@@ -36,7 +37,8 @@ pub fn segment(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
         .text_size(px(ui::em(11.9)))
         .font_weight(FontWeight::MEDIUM)
         .when(on, |el| if t.eink { el.bg(t.text).text_color(t.base100) } else { el.bg(t.base300).raised(t, Styled::shadow_xs) })
-        .when(!on, |el| el.text_color(t.faint(0.6)).hover(move |s| s.text_color(text))).fades_in(t, 150.)
+        .when(!on, |el| el.text_color(t.faint(0.6)).hover(move |s| s.text_color(text))).fades_in(t, 150.);
+    ui::joined(el, at, on, t)
 }
 
 /// The last of the cards: it adds one.
@@ -69,7 +71,7 @@ impl Readest {
     fn scoped(&self, label: &'static str, shelf: bool, cx: &mut Context<Self>, set: fn(&mut Self, bool)) -> Stateful<Div> {
         let t = &self.theme;
         let sides = [("Library", true), ("Reader", false)].map(|(name, to)| {
-            segment(name, shelf == to, t).child(name).on_click(cx.listener(move |this, _, _, cx| {
+            segment(name, (!to as usize, 2), shelf == to, t).child(name).on_click(cx.listener(move |this, _, _, cx| {
                 set(this, to);
                 cx.notify();
             }))
@@ -89,9 +91,9 @@ impl Readest {
             "dark" => true,
             _ => matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark),
         };
-        let modes = [("auto", "TbSunMoon", "Auto Mode"), ("light", "MdOutlineLightMode", "Light Mode"), ("dark", "MdOutlineDarkMode", "Dark Mode")].map(|(mode, name, label)| {
+        let modes = [(0, "auto", "TbSunMoon", "Auto Mode"), (1, "light", "MdOutlineLightMode", "Light Mode"), (2, "dark", "MdOutlineDarkMode", "Dark Mode")].map(|(i, mode, name, label)| {
             let on = now_mode == mode;
-            segment(label, on, &t).tooltip(ui::tip(label, &t)).min_w(px(44.)).child(icon(name, ui::big(20.), if on { t.text } else { t.faint(0.6) })).on_click(cx.listener(move |this, _, _, cx| {
+            segment(label, (i, 3), on, &t).tooltip(ui::tip(label, &t)).min_w(px(44.)).child(icon(name, ui::big(20.), if t.eink { if on { t.text } else { t.faint(0.6) } } else { ui::joined_ink(on, &t) })).on_click(cx.listener(move |this, _, _, cx| {
                 this.set(|s| if shelf { s.library_theme_mode = Some(mode.into()) } else { s.theme_mode = mode.into() });
                 cx.notify();
             }))
@@ -276,7 +278,7 @@ impl Readest {
         let mut said = vec![self.toggle_noted(true, "Background", if !s.dialogue_highlight { "Off" } else if own { "Custom" } else { "Follows the theme color" }, s.dialogue_highlight, cx, |s, v| s.dialogue_highlight = v)];
         if s.dialogue_highlight {
             let sides = [("Auto", false), ("Custom", true)].map(|(label, to)| {
-                segment(label, own == to, &t).child(label).on_click(cx.listener(move |this, _, _, cx| {
+                segment(label, (to as usize, 2), own == to, &t).child(label).on_click(cx.listener(move |this, _, _, cx| {
                     this.set(|s| s.dialogue_highlight_custom_color = to);
                     cx.notify();
                 }))

@@ -6,8 +6,8 @@
 //! Changed: the tint is of the theme's color, menus are tinted where text would be hard to read, too, and more is
 //! blurred behind menus and bars, as there is text there.
 
-use crate::{mods::mods, theme::Theme};
-use gpui::{Glass, Hsla, Rgba, Styled};
+use crate::{material::between, mods::{eyes, mods}, theme::Theme};
+use gpui::{Bounds, BoxShadow, Glass, Hsla, Pixels, Rgba, Styled, Window, fill, hsla, point, px, size, white};
 
 pub const NOTICE: &str = include_str!("../../licenses/MORPHE-NOTICE.txt");
 
@@ -17,8 +17,6 @@ pub enum Kind {
     /// And dialogs, and whatever pops up.
     Menu,
     Button,
-    /// What a book lies on.
-    Shelf,
 }
 
 /// Whether the renderer can draw it. Where not, it is a color that lets through what is behind.
@@ -27,7 +25,7 @@ pub const DRAWN: bool = !cfg!(any(windows, target_os = "macos"));
 
 /// How far edges bend what is behind (the least, and as much more with all of it), how wide they are, the most of its
 /// height they take, how far colors go apart, how bright highlights are.
-const LOOKS: [[f32; 7]; 4] = [[5.5, 15., 20., 12., 0.44, 3.55, 0.95], [4.5, 12., 20., 12., 0.30, 2.8, 0.88], [4., 9., 12., 6., 0.44, 2.6, 0.90], [4., 9., 12., 6., 0.30, 2.6, 0.90]];
+const LOOKS: [[f32; 7]; 3] = [[5.5, 15., 20., 12., 0.44, 3.55, 0.95], [4.5, 12., 20., 12., 0.30, 2.8, 0.88], [4., 9., 12., 6., 0.44, 2.6, 0.90]];
 const REFRACTION: f32 = 0.9;
 const DISPERSION: f32 = 0.9;
 const GLOSS: f32 = 0.92;
@@ -37,7 +35,7 @@ const CONTRAST: f32 = 0.55;
 
 fn wants(kind: Kind) -> bool {
     let m = mods();
-    let on = match kind { Kind::Bar => m.glass_bars, Kind::Menu => m.glass_menus, Kind::Button => m.glass_buttons, Kind::Shelf => m.glass_library };
+    let on = match kind { Kind::Bar => m.glass_bars, Kind::Menu => m.glass_menus, Kind::Button => m.glass_buttons };
     m.liquid_glass && !m.material && on
 }
 
@@ -52,12 +50,15 @@ pub fn glass(kind: Kind, t: &Theme) -> Option<Glass> {
     // Clear glass is clear everywhere.
     let readable = (tint / 0.2).min(1.);
     let c = Rgba::from(t.solid);
+    let solid = eyes().1;
     let tint = match kind {
+        // With less transparency it is frosted, and what is behind it only a hint of color.
+        _ if solid => 0.9,
         Kind::Menu => (tint + if t.dark { 0.10 } else { 0.12 }).clamp(0.16, 0.72),
         _ => (tint * 1.1).clamp(0.04 * readable, 0.78),
     };
-    // Bars are clearer than what one reads.
-    let frost = match kind { Kind::Menu => m.glass_blur, Kind::Bar | Kind::Shelf => m.glass_blur / 2., Kind::Button => 0. };
+    // Whatever has words or signs on it is Apple's regular glass, which blurs. Only what one holds is clear.
+    let frost = match kind { _ if solid => m.glass_blur.max(12.), Kind::Button => m.glass_blur / 2., _ => m.glass_blur };
     let (shadow_alpha, shadow_blur) = match kind { Kind::Menu => (if t.dark { 0.30 } else { 0.16 }, 18.), _ => (if t.dark { 0.22 } else { 0.09 }, 10.5) };
     Some(Glass {
         tint: [c.r, c.g, c.b, tint],
@@ -78,12 +79,61 @@ pub fn glass(kind: Kind, t: &Theme) -> Option<Glass> {
     })
 }
 
+/// Whether what is at a page's foot floats over it: of glass, or as a toolbar of Material's.
+pub fn afloat(t: &Theme) -> bool {
+    glass(Kind::Bar, t).is_some() || t.material.is_some()
+}
+
+/// Whether the library's bars float in groups over its books, as Apple has it: nothing in it is of glass but those.
+pub fn library(t: &Theme) -> bool {
+    mods().glass_library && glass(Kind::Bar, t).is_some()
+}
+
+/// What one holds: a white capsule, which turns to clear glass and grows the more it is moved (`held`, 0 to 1).
+/// Nothing else on glass is of glass.
+pub fn paint_knob(middle: gpui::Point<Pixels>, high: f32, held: f32, t: &Theme, window: &mut Window) {
+    let held = held.clamp(0., 1.);
+    let by = high * (1. + 0.3 * held);
+    let at = Bounds::centered_at(middle, size(px(by * 1.55), px(by)));
+    let round = (at.size.height / 2.).into();
+    let clear = glass(Kind::Button, t).filter(|_| DRAWN && held > 0.01);
+    let white = white().opacity(if clear.is_some() { 1. - 0.9 * held } else { 1. });
+    window.paint_drop_shadows(at, round, &[BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., if clear.is_some() { 0.18 * (1. - held) } else { 0.18 })).blur_radius(px(6.))]);
+    if let Some(mut glass) = clear {
+        (glass.alpha, glass.frost, glass.tint[3]) = (held, 0., 0.);
+        window.paint_glass(at, round, glass);
+    }
+    window.paint_quad(fill(at, white).corner_radii(round));
+}
+
+/// Apple's switch: 63 x 28.
+pub fn paint_switch(b: Bounds<Pixels>, (at, strong): (f32, f32), t: &Theme, window: &mut Window) {
+    window.paint_quad(fill(b, between(t.text.opacity(0.16), t.primary, strong)).corner_radii(b.size.height / 2.));
+    let high = f32::from(b.size.height) * 24. / 28.;
+    let half = px(high * 1.55 / 2. + f32::from(b.size.height) / 14.);
+    let x = b.left() + half + (b.size.width - half * 2.) * at.clamp(-0.03, 1.03);
+    paint_knob(point(x, b.center().y), high, (5. * at * (1. - at)).min(1.), t, window);
+}
+
+/// And its slider, in all of `b`: a thin line, and the capsule on it.
+pub fn paint_slider(b: Bounds<Pixels>, part: f32, held: f32, t: &Theme, window: &mut Window) {
+    let (high, half, part) = (px(6.), px(18.6), part.clamp(0., 1.));
+    let line = Bounds::new(point(b.left(), b.center().y - high / 2.), size(b.size.width, high));
+    let x = b.left() + half + (b.size.width - half * 2.) * part;
+    window.paint_quad(fill(line, t.text.opacity(0.14)).corner_radii(px(3.)));
+    window.paint_quad(fill(Bounds::new(line.origin, size(x - b.left(), high)), t.primary).corner_radii(px(3.)));
+    paint_knob(point(x, b.center().y), 24., held, t, window);
+}
+
 pub trait Glassy: Styled {
     /// Glass instead of the color, the line and the shadow it has, if that is wanted for such things.
     fn glassy(mut self, kind: Kind, t: &Theme) -> Self {
         let Some(glass) = glass(kind, t) else { return self };
         self = self.border_0();
         (self.style().background, self.style().box_shadow) = (None, None);
+        if eyes().0 > 0. {
+            return self.bg(t.solid).border_1().border_color(t.text);
+        }
         if DRAWN { self.glass(glass) } else { self.bg(t.solid.opacity(0.85)) }
     }
 

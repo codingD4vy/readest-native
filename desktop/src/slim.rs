@@ -47,12 +47,17 @@ struct Track {
     bubble: AnyElement,
 }
 
+/// What is on the part of a track that is full, and on its bubble.
+fn on_full(t: &Theme) -> gpui::Hsla {
+    t.material.map_or(t.text, |m| m.on_primary)
+}
+
 impl Readest {
     /// The bar, as far as it has come up, with the panels behind it.
     pub fn render_bottom(&mut self, shown: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let below = f32::from(self.inset.bottom + self.over_page().bottom);
-        let (floats, low, track) = (glass(Kind::Bar, &t).is_some(), below + 12., ui::Track::default());
+        let (floats, low, track) = (crate::glass::afloat(&t), below + 12., ui::Track::default());
         let gone = BAR + if floats { low } else { below };
         let open = self.reader.as_ref().is_some_and(|r| r.bars).then_some(self.tray).flatten();
         let mut panels = Vec::new();
@@ -74,7 +79,7 @@ impl Readest {
             panels.push(
                 div().absolute().left_0().right_0().bottom(px(BAR - 1. + below - (1. - up) * high)).occlude().px_4().pt_8().pb_4()
                     .bg(if t.eink { t.base100 } else { t.base200 }).when(t.eink, |el| el.border_t_1().border_color(t.text))
-                    .when(floats, |el| el.left(px(16.)).right(px(16.)).bottom(px(low + CAPSULE + 8. - (1. - up) * 24.)).opacity(up).rounded(px(28.)).glassy(Kind::Menu, &t))
+                    .when(floats, |el| el.left(px(16.)).right(px(16.)).bottom(px(low + CAPSULE + 8. - (1. - up) * 24.)).opacity(up).rounded(px(28.)).when(t.material.is_some(), Styled::shadow_lg).glassy(Kind::Menu, &t))
                     .flex().flex_col().items_center().gap_8().child(inside),
             );
         }
@@ -92,7 +97,7 @@ impl Readest {
         let bar = div().absolute().left_0().right_0().bottom_0().h(px(BAR + below)).occlude().px_8().pt_4().flex().justify_between()
             .border_t_1().border_color(if t.eink { t.text } else { t.base300.opacity(0.5) }).bg(if t.eink { t.base100 } else { t.base200 })
             // One of glass floats.
-            .when(floats, |el| el.left(px(16.)).right(px(16.)).bottom(px(low)).h(px(CAPSULE)).pt_0().px_3().items_center().rounded_full().glassy(Kind::Bar, &t))
+            .when(floats, |el| el.left(px(16.)).right(px(16.)).bottom(px(low)).h(px(CAPSULE)).pt_0().px_3().items_center().rounded_full().when(t.material.is_some(), Styled::shadow_lg).glassy(Kind::Bar, &t))
             .children(track.mark("tray picked", open.map_or(9, |o| o as usize), &t, t.base300, CAPSULE / 2. - 4.))
             .when(!beside, |el| {
                 el.child(button("IoIosList", 23., "Table of Contents", false).on_click(cx.listener(|this, _, _, cx| {
@@ -148,9 +153,9 @@ impl Readest {
         }));
         let light = phone().then(|| {
             let level = self.lit();
-            let sun = |size| icon("PiSun", size, t.text).into_any_element();
+            let sun = |size, color| icon("PiSun", size, color).into_any_element();
             // As evenly as the eye sees it.
-            let light = Track { label: "Screen Brightness", now: level.sqrt() * 100., from: 0., to: 100., step: 1., high: 44., steps: false, ends: [sun(16.), sun(24.)], bubble: div().child(format!("{:.0}", level * 100.)).into_any_element() };
+            let light = Track { label: "Screen Brightness", now: level.sqrt() * 100., from: 0., to: 100., step: 1., high: 44., steps: false, ends: [sun(16., on_full(&t)), sun(24., t.text)], bubble: div().child(format!("{:.0}", level * 100.)).into_any_element() };
             self.track(light, cx, |this, to, done, _| this.light_up((to * to / 100.).round() / 100., done)).mb_8()
         });
         div().w_full()
@@ -204,7 +209,7 @@ impl Readest {
         let s = &self.settings;
         let words = |text: &'static str, size: f32| div().text_size(px(size)).line_height(px(if size < 13. { 16. } else if size < 15. { 20. } else { 24. })).child(text).into_any_element();
         let small = || [words("Small", 14.), words("Large", 14.)];
-        let picture = |name: &'static str| icon(name, big(20.), t.text).into_any_element();
+        let picture = |name: &'static str| icon(name, big(20.), on_full(&t)).into_any_element();
         let letters = Track { label: "Font Size", now: s.default_font_size, from: 8., to: 30., step: 1., high: 44., steps: true, ends: [words("A", 12.), words("A", 16.)], bubble: div().child(s.default_font_size.to_string()).into_any_element() };
         let margin = Track { label: "Page Margin", now: (s.margin_top_px / 88. + s.gap_percent / 10.) * 50., from: 0., to: 100., step: 10., high: 44., steps: true, ends: small(), bubble: picture("TbBoxMargin") };
         let lines = Track { label: "Line Spacing", now: s.line_height * 10., from: 8., to: 24., step: 1., high: 44., steps: true, ends: small(), bubble: picture("RxLineHeight") };
@@ -273,10 +278,10 @@ impl Readest {
             },
         );
         let [first, last] = track.ends;
-        let bubble = div().size(px(high)).rounded_full().bg(t.base200).when_some(t.material, |el, m| el.bg(t.primary).text_color(m.on_primary)).raised(&t, Styled::shadow_md).glassy(Kind::Button, &t).flex().items_center().justify_center().text_xs().line_height(px(16.)).child(track.bubble);
+        let bubble = div().size(px(high)).rounded_full().bg(if glass(Kind::Menu, &t).is_some() { crate::material::between(t.solid, t.text, if t.dark { 0.3 } else { 0. }) } else { t.base200 }).when_some(t.material, |el, m| el.bg(t.primary).text_color(m.on_primary)).raised(&t, Styled::shadow_md).flex().items_center().justify_center().text_xs().line_height(px(16.)).child(track.bubble);
         div().id(track.label).role(Role::Slider).aria_label(track.label).aria_numeric_value(f64::from(now)).relative().w_full().h(px(high)).flex_none().cursor_pointer()
             .child(under.absolute().inset_0())
-            .child(div().absolute().inset_0().px_6().flex().items_center().justify_between().child(first).child(last))
+            .child(div().absolute().inset_0().px_6().flex().items_center().justify_between().child(div().text_color(on_full(&t)).child(first)).child(last))
             // It goes as far as leaves it whole: the room for that is its box without its own width.
             .child(div().absolute().top_0().bottom_0().left_0().right(px(high)).child(div().absolute().left(gpui::relative(part)).child(bubble)))
             .children(ends.into_iter().flatten())
@@ -338,13 +343,18 @@ impl Readest {
         let (all, top) = (self.tall, self.sheet.top(part));
         // Clear of the system's bar where it reaches that far up.
         let clear = f32::from(self.over_top()) * (1. - (top * all / 44.).min(1.));
-        div().id("sheet").absolute().left_0().right_0().top(px(top * all)).bottom_0().occlude()
+        // One of glass that leaves some of the window free is a card a little in from the edges, and is less clear and at them
+        // the higher it is pulled.
+        let free = if glass(Kind::Menu, &self.theme).is_some() { (top / 0.15).min(1.) } else { 0. };
+        let (edge, round) = (px(8. * free), px(16. + 18. * free));
+        div().id("sheet").absolute().left(edge).right(edge).top(px(top * all)).bottom(edge).occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .pt(px(clear)).pb(self.under_sheet()).rounded_t(px(16.)).overflow_hidden().bg(back).glassy(Kind::Menu, &self.theme).text_color(self.theme.text)
+            .pt(px(clear)).pb(self.under_sheet()).rounded_t(round).when(free > 0., |el| el.rounded_b(round)).overflow_hidden().bg(back).glassy(Kind::Menu, &self.theme).text_color(self.theme.text)
             .map(|mut el| {
-                // It goes on below the window.
+                // At the edges it goes on below the window.
                 if let Some(glass) = &mut el.style().glass {
-                    glass.docked = 1.;
+                    glass.docked = (free == 0.) as u8 as f32;
+                    glass.tint[3] += (0.85 - glass.tint[3]).max(0.) * 0.6 * (1. - free);
                 }
                 el
             })

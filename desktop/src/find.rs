@@ -725,7 +725,8 @@ impl Readest {
             )
             .child(div().id("terms").max_h(px(320.)).overflow_y_scroll().py_1().children(lines))
             .when(!on, |el| el.child(div().px_3().py_2().border_t_1().border_color(t.base200).text_size(px(12.)).text_color(t.faint(0.65)).child("Search by field: author:tolkien or tag:\"science fiction\"")));
-        Some(gpui::deferred(div().absolute().top(px(36.)).left_0().right_0().child(ui::springs(motion::MENU, card))).with_priority(2))
+        let high = px(if self.search_is_low() { 56. } else if crate::material::library(&t) { 52. } else { 36. });
+        Some(gpui::deferred(div().absolute().map(|el| if self.search_is_low() { el.bottom(high) } else { el.top(high) }).left_0().right_0().child(ui::springs(motion::MENU, card))).with_priority(2))
     }
 
     /// Whether the results of a search in all books are in the place of the shelves.

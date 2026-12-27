@@ -298,11 +298,11 @@ impl Readest {
 
     fn stats_ranges(&self, now: Range, cx: &mut Context<Self>, set: fn(&mut Showing, Range)) -> Div {
         let t = self.theme;
-        div().w_full().flex().rounded_lg().p(px(2.)).bg(t.base200).lined(&t).children([(Range::Week, "Week"), (Range::Month, "Month"), (Range::Year, "Year")].map(|(range, label)| {
+        ui::joins(div().w_full().flex().rounded_lg().p(px(2.)).bg(t.base200).lined(&t), &t).children([(0, Range::Week, "Week"), (1, Range::Month, "Month"), (2, Range::Year, "Year")].map(|(i, range, label)| {
             let on = range == now;
             let el = div().id(label).role(Role::RadioButton).aria_label(label).flex_1().flex().justify_center().rounded_md().capsule().px_3().py_1().text_sm().font_weight(FontWeight::MEDIUM).child(label)
                 .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) }).fades_in(t, 150.);
-            self.on_stats(el, cx, move |s| if !on { set(s, range) })
+            self.on_stats(ui::joined(el, (i, 3), on, &t), cx, move |s| if !on { set(s, range) })
         }))
     }
 

@@ -680,6 +680,7 @@ impl Readest {
         };
         div()
             .id("sidebar")
+            .when(!pinned && !slim, |el| el.curved(20.))
             .occlude()
             .w(px(wide))
             .map(|el| if slim { el.flex_1().min_h_0().text_size(px(16.)).line_height(px(24.)) } else { el.flex_none().h_full() })

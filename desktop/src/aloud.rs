@@ -432,7 +432,7 @@ impl Readest {
                 cx.notify();
             })))
             .on_click(cx.listener(move |this, _, window, cx| this.open_book(&hash, window, cx)));
-        let below = 16. + f32::from(self.inset.bottom) / 4.;
+        let below = 16. + f32::from(self.inset.bottom) / 4. + if self.search_is_low() { 52. } else { 0. };
         Some(ui::rises("playing", div().absolute().left_0().right_0().bottom(px(below)).flex().justify_center().child(ui::moves("playing moves", ui::How::Rises(1.), crate::motion::DIALOG, pill)), below, &t))
     }
 

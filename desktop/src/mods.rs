@@ -20,10 +20,16 @@ pub struct Mods {
     /// Not both.
     pub material: bool,
     pub material_from: Source,
+    /// How lively the colors are that are made of it.
+    pub material_style: Style,
+    /// The library as Material's expressive apps have it.
+    pub material_library: bool,
+    /// Icons of the look that is on, instead of Readest's.
+    pub look_icons: bool,
     pub glass_bars: bool,
     pub glass_menus: bool,
     pub glass_buttons: bool,
-    /// Books lie on it.
+    /// The library's bars float over its books in groups.
     pub glass_library: bool,
     /// How much color there is in it, in percents, and how blurred what is behind menus is.
     pub glass_tint: f32,
@@ -74,6 +80,18 @@ pub enum Source {
     /// The accent of the theme color.
     Theme,
 }
+
+/// Android's own ways to make colors of one.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Style {
+    Tonal,
+    Vibrant,
+    Expressive,
+    Neutral,
+}
+
+const STYLES: [(Style, &str); 4] = [(Style::Tonal, "Tonal"), (Style::Vibrant, "Vibrant"), (Style::Expressive, "Expressive"), (Style::Neutral, "Neutral")];
 
 const SOURCES: [(Source, &str); 3] = [(Source::System, "Wallpaper"), (Source::Cover, "Book Cover"), (Source::Theme, "Theme Color")];
 
@@ -156,7 +174,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true }
+        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Vibrant, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true }
     }
 }
 
@@ -166,6 +184,19 @@ thread_local! {
     /// The same for every window; none before it was read.
     static MODS: Cell<Option<Mods>> = const { Cell::new(None) };
     static SAVED: Cell<Option<Mods>> = const { Cell::new(None) };
+    static EYES: Cell<(f32, bool)> = const { Cell::new((0., false)) };
+}
+
+/// What the reader told the system about contrast and transparency (`device::eyes`), for the looks that go by it.
+pub fn eyes() -> (f32, bool) {
+    EYES.get()
+}
+
+pub fn look_around() {
+    if mods().material || mods().liquid_glass {
+        EYES.set(crate::device::eyes());
+        crate::material::look_around();
+    }
 }
 
 pub fn mods() -> Mods {
@@ -181,7 +212,7 @@ pub fn begin(dir: &Path, window: &mut Window, cx: &mut App) {
         if mods().animations {
             cx.set_reduce_motion(crate::device::is_still());
         }
-        crate::material::look_around();
+        look_around();
     }
     window.set_interface_size(size(), cx);
 }
@@ -197,10 +228,10 @@ impl Readest {
         if new.animations && !mods().animations {
             cx.set_reduce_motion(crate::device::is_still());
         }
-        let turned = new.material && !mods().material;
+        let turned = new.material && !mods().material || new.liquid_glass && !mods().liquid_glass;
         MODS.set(Some(new));
         if turned {
-            crate::material::look_around();
+            look_around();
         }
         if SAVED.replace(Some(new)) == Some(new) {
             return;
@@ -295,18 +326,25 @@ impl Readest {
         if m.liquid_glass {
             glass.push(self.mod_switch("Glass Bars", "They float over the page", m.glass_bars, cx, |m, on| m.glass_bars = on));
             glass.push(self.mod_switch("Glass Menus and Dialogs", "", m.glass_menus, cx, |m, on| m.glass_menus = on));
-            glass.push(self.mod_switch("Glass Buttons", "They are round", m.glass_buttons, cx, |m, on| m.glass_buttons = on));
-            glass.push(self.mod_switch("Glass Library", "Books and groups lie on it. It shows best over a background image", m.glass_library, cx, |m, on| m.glass_library = on));
+            glass.push(self.mod_switch("Glass Buttons", "They are round. Switches and sliders turn to glass while you move them", m.glass_buttons, cx, |m, on| m.glass_buttons = on));
+            glass.push(self.mod_switch("Glass Library", "Search and buttons float over your books in groups. On a phone the search field is at the bottom", m.glass_library, cx, |m, on| m.glass_library = on));
+            glass.push(self.mod_switch("Rounded Icons", "Ionicons, which look like Apple's. Apple allows its own only on its systems", m.look_icons, cx, |m, on| m.look_icons = on));
             glass.push(self.mod_slider("Glass Tint", m.glass_tint, 60., "%", cx, |m, to| m.glass_tint = to));
             glass.push(self.mod_slider("Glass Blur", m.glass_blur, 18., " px", cx, |m, to| m.glass_blur = to));
         }
-        let mut material = vec![self.mod_switch("Material You", "Android's colors and shapes", m.material, cx, |m, on| (m.material, m.liquid_glass) = (on, m.liquid_glass && !on))];
+        let mut material = vec![self.mod_switch("Material 3 Expressive", "Google's colors, shapes and springs. It turns on Animations Redux, which moves it", m.material, cx, |m, on| (m.material, m.liquid_glass, m.animations) = (on, m.liquid_glass && !on, m.animations || on))];
         if m.material {
             let now = SOURCES.iter().find(|s| s.0 == m.material_from).map_or("", |s| s.1);
             let from = SOURCES.map(|s| (s.1.into(), s.1.into())).to_vec();
             material.push(ui::row("Colors From", self.value(true, "Colors From", now, from, cx, |this, name, cx| {
                 this.change_mods(|m| m.material_from = SOURCES.iter().find(|s| s.1 == name).map_or(Source::System, |s| s.0), cx);
             })));
+            let style = STYLES.iter().find(|s| s.0 == m.material_style).map_or("", |s| s.1);
+            material.push(ui::row("Color Style", self.value(true, "Color Style", style, STYLES.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                this.change_mods(|m| m.material_style = STYLES.iter().find(|s| s.1 == name).map_or(Style::Vibrant, |s| s.0), cx);
+            })));
+            material.push(self.mod_switch("Google's Icons", "Material Symbols, instead of Readest's", m.look_icons, cx, |m, on| m.look_icons = on));
+            material.push(self.mod_switch("Expressive Library", "A large search bar, a button to import over the books, and shelves in rounder shapes", m.material_library, cx, |m, on| m.material_library = on));
         }
         let mut aloud = vec![self.mod_switch("Clean Read Aloud", "Reads only the text of the book, and sentences whole from page to page. It counts from the next time you start it", m.clean_aloud, cx, |m, on| m.clean_aloud = on)];
         if m.clean_aloud {
@@ -341,7 +379,7 @@ impl Readest {
             .child(ui::card([self.mod_switch("Zoom Toward the Center", "With two fingers, or Ctrl and the mouse wheel. Else what is under them stays there", m.zoom_center, cx, |m, on| m.zoom_center = on)], t))
             .child(ui::heading("Read Aloud", t))
             .child(ui::card(aloud, t))
-            .child(ui::heading("Material You", t))
+            .child(ui::heading("Material 3 Expressive", t))
             .child(ui::card(material, t))
             .child(ui::heading("Glass", t))
             .child(ui::card(glass, t))
@@ -381,4 +419,5 @@ pub fn differs(was: &mut Option<Look>, t: &Theme, s: &Settings, reading: bool) -
 /// Tells the clock that things go by.
 pub fn tick(eink: bool, still: bool, cx: &App) {
     motion::go_by(moves(eink, cx), still);
+    motion::express(mods().material && motion::redux().is_some());
 }

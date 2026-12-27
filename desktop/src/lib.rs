@@ -302,7 +302,7 @@ impl Readest {
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
             if active {
-                material::look_around();
+                mods::look_around();
                 if this.reader.is_none() {
                     this.look_in_folders(window, cx);
                 }

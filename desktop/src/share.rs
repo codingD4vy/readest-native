@@ -254,9 +254,10 @@ impl Readest {
         body = match &s.made {
             None => {
                 let (days, busy) = (s.days, s.busy);
-                let pills = div().flex().p(px(3.)).rounded_lg().bg(t.base300.opacity(0.6)).children([1, 3, 7].map(|n| {
+                let pills = ui::joins(div().flex().p(px(3.)).rounded_lg().bg(t.base300.opacity(0.6)), &t).children([(0, 1), (1, 3), (2, 7)].map(|(i, n)| {
                     let on = n == days;
-                    div().id(("days", n as usize)).role(gpui::Role::RadioButton).px_3().py_1().rounded_md().capsule().cursor_pointer().when(on, |el| el.bg(t.base100).raised(&t, Styled::shadow_xs)).child(format!("{n} days")).when(!busy, |el| el.on_click(cx.listener(move |this, _, _, cx| {
+                    let el = div().id(("days", n as usize)).role(gpui::Role::RadioButton).px_3().py_1().rounded_md().capsule().cursor_pointer().when(on, |el| el.bg(t.base100).raised(&t, Styled::shadow_xs)).child(format!("{n} days"));
+                    ui::joined(el, (i, 3), on, &t).when(!busy, |el| el.on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(s) = this.sharing() {
                             s.days = n;
                         }

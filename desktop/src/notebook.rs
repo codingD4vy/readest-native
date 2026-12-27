@@ -2,7 +2,7 @@
 //! app/reader/components/notebook.
 
 use crate::{
-    glass::{Glassy, Kind},
+    glass::Glassy,
     Readest,
     dialogs::Dialog,
     field::{Field, Typed},
@@ -249,7 +249,7 @@ impl Readest {
             }))
             .child(ui::finger());
         let back = if t.eink { t.base100 } else { t.base200 };
-        let panel = div().id("notebook").occlude().w(px(wide)).flex().flex_col().relative().bg(back).text_color(t.text).text_sm()
+        let panel = div().id("notebook").when(!pinned && !slim, |el| el.curved(20.)).occlude().w(px(wide)).flex().flex_col().relative().bg(back).text_color(t.text).text_sm()
             .map(|el| if slim { el.flex_1().min_h_0() } else { el.flex_none().h_full().when(t.eink, |el| el.border_l_1().border_color(t.text)) })
             .children(self.textured(theme::written(back), cx)).child(header).child(body).child(tabs).when(!slim, |el| el.child(edge));
         Some(if slim {
@@ -259,7 +259,7 @@ impl Readest {
         } else {
             div().absolute().inset_0()
                 .child(ui::darkens(div().absolute().inset_0().occlude(), if t.eink { 0. } else { 0.2 }).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_notebook(cx))))
-                .child(ui::moves("notes side", ui::How::From(1.1, 0.), crate::motion::SIDE, div().absolute().top_0().bottom_0().right_0().raised(&t, Styled::shadow_2xl).glassy(Kind::Menu, &t).child(panel)))
+                .child(ui::moves("notes side", ui::How::From(1.1, 0.), crate::motion::SIDE, ui::pane(div().absolute().top_0().bottom_0().right_0(), &t).child(panel)))
                 .into_any_element()
         })
     }

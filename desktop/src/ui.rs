@@ -1,6 +1,6 @@
 //! Readest's controls, at its sizes.
 
-use crate::{Readest, field::Field, glass::{Glassy, Kind, glass}, motion::{self, BAR, Bezier, EASE, Fade, Glide, Moment, NOTCH, Roll, Spring, TAILWIND, curve}, theme::Theme};
+use crate::{Readest, field::Field, glass::{Glassy, Kind, glass}, material::Shaped, motion::{self, BAR, Bezier, EASE, Fade, Glide, Moment, NOTCH, Roll, Spring, TAILWIND, curve}, theme::Theme};
 use gpui::{
     Anchor, AnyElement, AnyView, App, AvailableSpace, Bounds, BoxShadow, ContentMask, Context, DispatchPhase, Div, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId, FontWeight, HitboxBehavior, Hsla, ListState, LongPressEvent,
     Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
@@ -59,7 +59,8 @@ pub fn em(size: f32) -> f32 {
 }
 
 pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
-    svg().path(name).size(px(size)).flex_none().text_color(color)
+    let (name, by) = crate::assets::in_look(name);
+    svg().path(name).size(px(size * by)).flex_none().text_color(color)
 }
 
 /// Under what is on a menu, whatever else its class says (`.dropdown-content`).
@@ -115,8 +116,7 @@ pub fn mute_button(name: &'static str, icon_size: f32, label: SharedString, t: &
         .flex()
         .items_center()
         .justify_center()
-        .rounded_lg().capsule()
-        .when(t.material.is_some(), |el| el.rounded_full())
+        .rounded_lg().capsule().morphs(t)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .fades(t)
@@ -140,7 +140,7 @@ fn round_in(color: Hsla, name: &'static str, across: f32, icon_size: f32, label:
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .rounded_full().morphs(t)
         .cursor_pointer()
         .bg(t.base200)
         .hover(move |s| s.bg(hover))
@@ -173,8 +173,7 @@ fn bare_plate(label: SharedString, back: Hsla, front: Hsla, t: &Theme) -> Statef
         .items_center()
         .justify_center()
         .gap_2()
-        .rounded_lg().capsule()
-        .when(t.material.is_some(), |el| el.rounded_full())
+        .rounded_lg().capsule().morphs(t)
         .bg(back)
         .lined(t)
         .text_color(front)
@@ -204,7 +203,7 @@ pub fn alert(title: impl Into<SharedString>, message: Option<SharedString>, insi
         _ => 576.,
     };
     let said = div().flex_1().min_w_0().flex().flex_col().gap_1().child(div().font_weight(FontWeight::MEDIUM).child(title.into())).children(message);
-    dialog_box(wide, t).bg(t.base300).rounded_lg().when_some(t.material, |el, m| el.rounded(px(28.)).bg(m.bar)).p_4().gap_3().text_size(px(14.)).line_height(px(20.))
+    dialog_box(wide, t).bg(t.base300).rounded_lg().when_some(t.material, |el, m| el.rounded(px(28.)).bg(m.high)).p_4().gap_3().text_size(px(14.)).line_height(px(20.))
         .child(div().flex().items_start().gap_3().child(div().h_5().flex_none().flex().items_center().child(icon("AlertInfo", 24., t.tint(crate::theme::hsla(crate::theme::INFO), 1.)))).child(said))
         .children(inside)
         .child(div().flex().items_center().justify_end().gap_2().child(no).child(yes))
@@ -290,6 +289,9 @@ pub fn round_and_round(lasts: f64, window: &mut Window, t: &Theme) -> f32 {
 
 /// A picture that turns about itself, once in a second.
 pub fn turning(name: &'static str, size: f32, color: Hsla, window: &mut Window, t: &Theme) -> AnyElement {
+    if t.material.is_some() {
+        return spinner(size * 1.25, color, t).into_any_element();
+    }
     let part = round_and_round(1., window, t);
     icon(name, size, color).with_transformation(gpui::Transformation::rotate(gpui::percentage(part))).into_any_element()
 }
@@ -320,6 +322,12 @@ pub fn spinner(across: f32, color: Hsla, t: &Theme) -> Spinner {
 impl RenderOnce for Spinner {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let Self { across, color, t } = self;
+        if t.material.is_some() {
+            return canvas(|_, _, _| (), move |b, _, window, _| {
+                window.request_animation_frame();
+                crate::material::paint_loading(b, color, window);
+            }).size(px(across)).flex_none();
+        }
         let (round, part) = (round_and_round(2., window, &t), round_and_round(1.5, window, &t));
         // Of a circle 24 wide, with a line 3 wide around a radius of 9.5.
         let whole = std::f32::consts::TAU * 9.5;
@@ -433,7 +441,7 @@ pub fn menu(t: &Theme) -> Menu {
         .rounded(px(14.)).curved(20.)
         .bg(t.base100)
         .raised(&t, under_menu)
-        .when_some(t.material, |el, m| el.rounded(px(16.)).p_2().bg(m.menu))
+        .when_some(t.material, |el, m| el.rounded(px(16.)).p_1().bg(m.menu))
         .glassy(Kind::Menu, t)
         .text_color(t.text)
         .text_size(px(em(14.)))
@@ -448,12 +456,66 @@ pub fn rule(t: &Theme) -> Div {
 
 /// A line of a menu, with an icon or a check mark (or room for one), 40 high; 44 in a narrow window.
 pub fn item(label: impl Into<SharedString>, name: &'static str, t: &Theme) -> Stateful<Div> {
+    let warm = t.material.filter(|_| name == "MdCheck");
     let picture = match name {
         "" => Check(false, t.text).into_any_element(),
-        "MdCheck" => Check(true, t.text).into_any_element(),
+        "MdCheck" => Check(true, warm.map_or(t.text, |m| m.on_warm)).into_any_element(),
         _ => icon(name, big(16.), t.text).into_any_element(),
     };
-    item_with(label, Some(picture), t)
+    item_over(label, Some(picture), warm.map_or(t.on_glass(Kind::Menu).base300, |m| m.warm), t).when_some(warm, |el, m| el.bg(m.warm).text_color(m.on_warm))
+}
+
+/// Apple's slider, whose knob turns to glass while it is held.
+pub fn paint_apple_slider(b: Bounds<Pixels>, now: f32, held: bool, t: &Theme, window: &mut Window, cx: &mut App) {
+    let fade = window.use_keyed_state("held", cx, |_, _| Fade::eased(200., false));
+    let (held, moves) = fade.update(cx, |f, _| f.show(held));
+    if moves {
+        window.request_animation_frame();
+    }
+    crate::glass::paint_slider(b, now, held, t, window);
+}
+
+/// One of `n` to choose from, side by side, as Material's connected buttons and Apple's segmented controls are. `el` is
+/// as Readest has it, and stays that without them.
+pub fn joined(el: Stateful<Div>, (i, n): (usize, usize), on: bool, t: &Theme) -> Stateful<Div> {
+    if let Some(m) = t.material {
+        let (first, last) = (px(if on || i == 0 { 999. } else { 8. }), px(if on || i + 1 == n { 999. } else { 8. }));
+        let el = el.shadow_none().border_0().bg(if on { t.primary } else { t.base300 }).text_color(if on { m.on_primary } else { t.quiet });
+        let (el, ends) = (el.rounded_l(first).rounded_r(last), if on { 999. } else { 4. });
+        return el.active(move |s| {
+            let s = if i == 0 { s } else { s.rounded_l(px(ends)) };
+            if i + 1 == n { s } else { s.rounded_r(px(ends)) }
+        });
+    }
+    if glass(Kind::Button, t).is_none() {
+        return el;
+    }
+    let el = el.rounded_full().text_color(t.text);
+    if on { el.bg(if t.dark { t.text.opacity(0.24) } else { t.solid }).shadow_sm().font_weight(FontWeight::SEMIBOLD) } else { el }
+}
+
+/// What they lie on.
+pub fn joins(el: Div, t: &Theme) -> Div {
+    match t.material {
+        Some(_) => el.p_0().gap(px(2.)).bg(gpui::transparent_black()),
+        None if glass(Kind::Button, t).is_some() => el.rounded_full().bg(t.text.opacity(0.09)),
+        None => el,
+    }
+}
+
+/// The color of a picture on one of them.
+pub fn joined_ink(on: bool, t: &Theme) -> Hsla {
+    match t.material {
+        Some(m) if on => m.on_primary,
+        Some(_) => t.quiet,
+        None if on || glass(Kind::Button, t).is_some() => t.text,
+        None => t.faint(0.6),
+    }
+}
+
+/// A panel at a side of the window, over the page. One of glass floats, a little in from the edges.
+pub fn pane(el: Div, t: &Theme) -> Div {
+    el.raised(t, Styled::shadow_2xl).when(glass(Kind::Menu, t).is_some(), |el| el.m(px(8.)).curved(20.)).glassy(Kind::Menu, t)
 }
 
 /// The mark of a line that is on. With Animations Redux it is put there, and goes, while one looks.
@@ -570,7 +632,11 @@ impl RenderOnce for AtTimes {
 }
 
 pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>, t: &Theme) -> Stateful<Div> {
-    let (label, hover) = (label.into(), t.on_glass(Kind::Menu).base300);
+    item_over(label, icon, t.on_glass(Kind::Menu).base300, t)
+}
+
+fn item_over(label: impl Into<SharedString>, icon: Option<impl IntoElement>, hover: Hsla, t: &Theme) -> Stateful<Div> {
+    let label = label.into();
     let hidden = crate::mods::hides(&label);
     div()
         .id(label.clone())
@@ -581,6 +647,7 @@ pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>,
         .px_1()
         .py(px(10.))
         .rounded_md().curved(10.)
+        .when(t.material.is_some(), |el| el.rounded(px(12.)).px_2())
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .map(|el| if slim() { el.text_size(px(16.)).line_height(px(24.)) } else { el.text_size(px(14.)).line_height(px(20.)) })
@@ -605,7 +672,8 @@ pub fn switch(label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
 /// One that can't be turned now is pale, and its knob hollow. A small one is as high as a line.
 pub fn switch_if(can: bool, small: bool, label: &'static str, on: bool, t: &Theme) -> Stateful<Div> {
     let t = *t;
-    let (wide, high, knob_size) = match (small, t.material) { (true, _) => (32., 20., 12.), (_, None) => (48., 24., 20.), _ => (52., 32., 24.) };
+    let apple = glass(Kind::Button, &t).is_some();
+    let (wide, high, knob_size) = match (small, t.material) { (true, None) if apple => (45., 20., 0.), (_, None) if apple => (63., 28., 0.), (true, _) => (32., 20., 12.), (_, None) => (48., 24., 20.), _ => (52., 32., 24.) };
     div()
         .id(label)
         .role(Role::Switch)
@@ -628,6 +696,9 @@ pub fn switch_if(can: bool, small: bool, label: &'static str, on: bool, t: &Them
                     let (at, strong) = if t.eink { (on as u8 as f32, on as u8 as f32) } else { (at, strong) };
                     if let Some(m) = &t.material {
                         return crate::material::paint_switch(b, (at, strong), &t, m, window);
+                    }
+                    if apple {
+                        return crate::glass::paint_switch(b, (at, strong), &t, window);
                     }
                     let color = t.text.opacity(0.5 + 0.5 * strong);
                     window.paint_quad(fill(b, color.opacity(0.)).corner_radii(b.size.height / 2.).border_widths(px(1.)).border_color(color));
@@ -1328,14 +1399,18 @@ impl Readest {
         let (t, this) = (self.theme, cx.entity().downgrade());
         let line = canvas(|_, _, _| (), move |b, _, window, cx| {
             let held = window.use_keyed_state(id, cx, |_, _| false);
+            let apple = glass(Kind::Button, &t).is_some();
             if let Some(m) = &t.material {
-                crate::material::paint_slider(b, now, &t, m, window);
+                crate::material::paint_slider(b, now, *held.read(cx), &t, m, window);
+            } else if apple {
+                let on = *held.read(cx);
+                paint_apple_slider(b, now, on, &t, window, cx);
             }
             let (knob, room) = (px(20.), b.size.width - px(20.));
             let at = room * now.clamp(0., 1.);
             let middle = b.center().y;
             let bar = Bounds::new(point(b.origin.x, middle - px(5.)), size(b.size.width, px(10.)));
-            if t.material.is_none() {
+            if t.material.is_none() && !apple {
                 window.paint_quad(fill(bar, t.text.opacity(0.1)).corner_radii(px(5.)));
                 window.paint_quad(fill(Bounds::new(bar.origin, size(at + knob / 2., px(10.))), t.text).corner_radii(px(5.)));
                 window.paint_quad(fill(Bounds::new(point(b.origin.x + at, middle - knob / 2.), size(knob, knob)), t.solid).corner_radii(knob / 2.).border_widths(px(4.)).border_color(t.text));
@@ -1366,7 +1441,7 @@ impl Readest {
                 }
             });
         });
-        div().w(px(128.)).h(px(if t.material.is_some() { 32. } else { 20. })).relative().cursor_pointer().child(line.size_full()).child(finger())
+        div().w(px(128.)).h(px(if t.material.is_some() { 32. } else if glass(Kind::Button, &t).is_some() { 26. } else { 20. })).relative().cursor_pointer().child(line.size_full()).child(finger())
     }
 
     /// The shade behind a dialog. A press on it closes that.
@@ -1487,7 +1562,7 @@ impl How {
         match self {
             Self::Grows => {
                 let around = out_of.map_or(b.center(), |p| point(p.x.clamp(b.left(), b.right()), p.y.clamp(b.top(), b.bottom())));
-                gpui::Motion { scale: 1. - 0.1 * off, around, opacity: (2. * there).min(1.), ..all }
+                gpui::Motion { scale: 1. - if motion::expressive() { 0.2 } else { 0.1 } * off, around, opacity: (2. * there).min(1.), ..all }
             }
             Self::Tip(x, low) => Self::Grows.seen(there, goes, b, Some(point(b.left() + px(x), if low { b.bottom() } else { b.top() }))),
             Self::Goes if !goes => all,
@@ -1554,7 +1629,7 @@ impl Element for Moves {
     fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
         let Some(id) = id else { return };
         let (how, lasts, of) = (self.how, self.lasts, (window.window_handle().window_id(), id.clone()));
-        let life = motion::life(&of, at, lasts);
+        let life = motion::life(&of, at, lasts, matches!(how, How::Grows | How::Rises(_) | How::Tip(..)));
         let comes = life.clone();
         let moving = Rc::new(move || {
             let (there, _, moves) = comes.there.get().now();
@@ -1718,11 +1793,13 @@ impl Track {
         if !Self::draws(t) {
             return None;
         }
-        // A drop on the bar: clearer than it.
-        let drop = glass(Kind::Bar, t).and(glass(Kind::Button, t)).filter(|_| crate::glass::DRAWN).map(|mut g| {
-            g.tint[3] *= 0.5;
+        // On glass it is a shade, and a drop of clear glass only on its way.
+        let floats = glass(Kind::Bar, t).is_some();
+        let drop = glass(Kind::Button, t).filter(|_| floats && crate::glass::DRAWN && motion::redux().is_some()).map(|mut g| {
+            (g.tint[3], g.frost) = (0., 0.);
             g
         });
+        let color = if floats { t.text.opacity(0.1) } else { color };
         let (this, begins, picked) = (self.clone(), self.base.clone(), picked.into());
         // Material's are round, and those of a bar are no wider than this.
         let (color, round) = t.material.map_or((color, round), |m| (m.picked, 999.));
@@ -1739,7 +1816,7 @@ impl Track {
                 } else if motion::redux().is_none() {
                     *s = to.map(Spring::at);
                 }
-                let now = std::array::from_fn::<_, 4, _>(|i| s[i].go(to[i], motion::TAB));
+                let now = std::array::from_fn::<_, 4, _>(|i| s[i].run(to[i], motion::TAB));
                 (now.map(|n| px(n.0)), now.iter().any(|n| n.1))
             });
             if moves {
@@ -1747,9 +1824,13 @@ impl Track {
             }
             let at = Bounds::new(from + point(now[0], now[1]), size(now[2], now[3]));
             let at = most.map_or(at, |most| Bounds::centered_at(at.center(), most.min(&at.size)));
-            match drop {
-                Some(drop) => window.paint_glass(at, (at.size.height / 2.).into(), drop),
-                None => window.paint_quad(fill(at, color).corner_radii(px(round).min(at.size.height / 2.))),
+            let round = px(if floats { 999. } else { round }).min(at.size.height / 2.);
+            let far = drop.map_or(0., |_| (now.iter().zip(to).map(|(n, to)| (f32::from(*n) - to).abs()).sum::<f32>() / 24.).min(1.));
+            window.paint_quad(fill(at, color.opacity(1. - 0.7 * far)).corner_radii(round));
+            if let Some(mut drop) = drop.filter(|_| far > 0.01) {
+                drop.alpha = far;
+                let at = at.dilate(px(4. * far));
+                window.paint_glass(at, (at.size.height / 2.).into(), drop);
             }
         }).absolute().top_0().left_0().size_0().into_any_element())
     }

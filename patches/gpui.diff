@@ -41,7 +41,14 @@
  
 --- gpui/src/elements/div.rs
 +++ gpui/src/elements/div.rs
-@@ -23,7 +23,7 @@
+@@ -17,13 +17,13 @@
+ 
+ use crate::{
+     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, BackGestureEvent, Bounds, ClickEvent,
+-    DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
++    Corners, DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
+     ExternalDragPayloadSource, FileDropEvent, FocusHandle, Global, GlobalElementId, Hitbox,
+     HitboxBehavior, HitboxId, InspectorElementId, IsZero, KeyContext, KeyDownEvent, KeyUpEvent,
      KeyboardButton, KeyboardClickEvent, LayoutId, LongPressEvent, ModifiersChangedEvent,
      MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
      MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
@@ -59,17 +66,18 @@
  };
  
  use super::ImageCacheProvider;
-@@ -52,6 +52,39 @@
+@@ -52,6 +52,45 @@
  const DEFAULT_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
  const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
  
-+/// What a CSS transition of colors moves: what is behind, the letters, the line around, and how much shows.
++/// What a CSS transition of colors moves: what is behind, the letters, the line around, how much shows, and the corners.
 +#[derive(Clone, Copy, PartialEq)]
 +struct Colors {
 +    back: Hsla,
 +    text: Hsla,
 +    line: Hsla,
 +    opacity: f32,
++    round: [f32; 4],
 +}
 +
 +struct ColorFade {
@@ -81,25 +89,30 @@
 +impl ColorFade {
 +    /// As it is now, and whether that goes on.
 +    fn now(&self, (lasts, curve): (Duration, fn(f32) -> f32)) -> (Colors, bool) {
-+        let part = self.since.elapsed().as_secs_f32() / lasts.as_secs_f32();
-+        if part >= 1. || self.from == self.to {
++        let past = self.since.elapsed().as_secs_f32();
++        let part = (past / lasts.as_secs_f32()).min(1.);
++        // Corners are on a spring: Material's fast one for what moves, stiffness 800 and damping 0.6.
++        let turns = self.from.round != self.to.round && past < 0.35;
++        if part >= 1. && !turns || self.from == self.to {
 +            return (self.to, false);
 +        }
++        let sprung = 1. - (-17. * past).exp() * ((22.6 * past).cos() + 0.75 * (22.6 * past).sin());
 +        let (k, a, b) = (curve(part), &self.from, &self.to);
++        let round = std::array::from_fn(|i| if turns { (a.round[i] + (b.round[i] - a.round[i]) * sprung).max(0.) } else { b.round[i] });
 +        let mix = |a: Hsla, b: Hsla| {
 +            let (a, b) = (Rgba::from(a), Rgba::from(b));
 +            let alpha = a.a + (b.a - a.a) * k;
 +            let side = |x: f32, y: f32| if alpha > 0. { (x * a.a + (y * b.a - x * a.a) * k) / alpha } else { 0. };
 +            Hsla::from(Rgba { r: side(a.r, b.r), g: side(a.g, b.g), b: side(a.b, b.b), a: alpha })
 +        };
-+        (Colors { back: mix(a.back, b.back), text: mix(a.text, b.text), line: mix(a.line, b.line), opacity: a.opacity + (b.opacity - a.opacity) * k }, true)
++        (Colors { back: mix(a.back, b.back), text: mix(a.text, b.text), line: mix(a.line, b.line), opacity: a.opacity + (b.opacity - a.opacity) * k, round }, true)
 +    }
 +}
 +
  /// The styling information for a given group.
  pub struct GroupStyle {
      /// The identifier for this group.
-@@ -871,6 +904,12 @@
+@@ -871,6 +910,12 @@
          self
      }
  
@@ -112,7 +125,7 @@
      /// Apply the given style to this element when the mouse hovers over a group member
      fn group_hover(
          mut self,
-@@ -2220,6 +2259,8 @@
+@@ -2220,6 +2265,8 @@
  /// interactivity in the `Div` element.
  #[derive(Default)]
  pub struct Interactivity {
@@ -121,7 +134,7 @@
      /// The element ID of the element. In id is required to support a stateful subset of the interactivity such as on_click.
      pub element_id: Option<ElementId>,
      /// Whether the element was clicked. This will only be present after layout.
-@@ -3631,6 +3672,7 @@
+@@ -3631,6 +3678,7 @@
          }
  
          if let Some(element_state) = element_state {
@@ -129,13 +142,13 @@
              let clicked_state = element_state
                  .clicked_state
                  .get_or_insert_with(Default::default)
-@@ -3646,11 +3688,44 @@
+@@ -3646,11 +3694,55 @@
              {
                  style.refine(active_style)
              }
 +            }
 +            if let Some(how) = self.color_fade {
-+                Self::fade_colors_of(&mut style, &mut element_state.color_fade, how, hitbox.is_some(), window);
++                Self::fade_colors_of(&mut style, &mut element_state.color_fade, how, hitbox.map(|h| h.bounds.size), window);
 +            }
          }
  
@@ -143,14 +156,21 @@
      }
  
 +    /// Whether it is hovered is only known for sure as it is painted; until then it is as it was.
-+    fn fade_colors_of(style: &mut Style, state: &mut Option<ColorFade>, how: (Duration, fn(f32) -> f32), paints: bool, window: &mut Window) {
-+        let clear = crate::transparent_black();
++    fn fade_colors_of(style: &mut Style, state: &mut Option<ColorFade>, how: (Duration, fn(f32) -> f32), at: Option<Size<Pixels>>, window: &mut Window) {
++        let (clear, paints) = (crate::transparent_black(), at.is_some());
++        // As round as can be is no more than half of it.
++        let (most, rem) = (at.map_or(f32::MAX, |s| s.width.min(s.height).0 / 2.), window.rem_size());
++        let radii = style.corner_radii;
 +        let to = Colors {
 +            back: style.background.as_ref().and_then(|b| b.color()).and_then(|b| b.as_solid()).unwrap_or(clear),
 +            text: style.text.color.unwrap_or_else(|| window.text_style().color),
 +            line: style.border_color.unwrap_or(clear),
 +            opacity: style.opacity.unwrap_or(1.),
++            round: [radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left].map(|r| r.to_pixels(rem).0.min(most)),
 +        };
++        if state.is_none() && !paints {
++            return;
++        }
 +        let fade = state.get_or_insert_with(|| ColorFade { from: to, to, since: Instant::now() - how.0 });
 +        if paints && fade.to != to {
 +            *fade = ColorFade { from: fade.now(how).0, to, since: Instant::now() };
@@ -165,6 +185,10 @@
 +            style.text.color = Some(now.text);
 +            style.border_color = Some(now.line);
 +            style.opacity = Some(now.opacity);
++            if now.round != to.round {
++                let [top_left, top_right, bottom_right, bottom_left] = now.round.map(|r| px(r).into());
++                style.corner_radii = Corners { top_left, top_right, bottom_right, bottom_left };
++            }
 +            if paints {
 +                window.request_animation_frame();
 +            }
@@ -174,7 +198,7 @@
      pub(crate) fn write_a11y_info(&self, node: &mut accesskit::Node) {
          if let Some(id) = &self.aria.author_id {
              node.set_author_id(id.to_string());
-@@ -3746,6 +3821,7 @@
+@@ -3746,6 +3838,7 @@
      pub(crate) pending_keyboard_down: Option<Rc<RefCell<Option<u64>>>>,
      pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
      ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,

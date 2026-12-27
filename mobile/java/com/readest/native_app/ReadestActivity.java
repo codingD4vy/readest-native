@@ -415,6 +415,12 @@ public class ReadestActivity extends GpuiInputActivity {
                 // The wallpaper's color, as Android has it since 12.
                 case "accent": return android.os.Build.VERSION.SDK_INT < 31 ? "" : String.format("%06x", it.getColor(android.R.color.system_accent1_500) & 0xffffff);
                 case "still": return Settings.Global.getFloat(it.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0 ? "1" : "0";
+                // How much more contrast the reader wants, 0 to 1, and whether nothing is to be seen through.
+                case "eyes": {
+                    float more = Settings.Secure.getInt(it.getContentResolver(), "high_text_contrast_enabled", 0);
+                    if (android.os.Build.VERSION.SDK_INT >= 34) more = Math.max(more, it.getSystemService(android.app.UiModeManager.class).getContrast());
+                    return more + " " + Settings.Global.getInt(it.getContentResolver(), "disable_window_blurs", 0);
+                }
                 case "locale": return java.util.Locale.getDefault().toString();
                 case "voices": return Voices.all(it);
                 case "say": {

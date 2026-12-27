@@ -90,11 +90,12 @@ impl Readest {
     fn segments<const N: usize>(&self, label: &'static str, now: &str, all: [(&'static str, &'static str); N], cx: &mut Context<Self>, set: fn(&mut Quoting, &'static str)) -> Div {
         let t = self.theme;
         div().flex().flex_col().gap_2().child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label)).child(
-            div().w_full().flex().rounded_lg().p(px(2.)).bg(t.base200).lined(&t).children(all.map(|(value, name)| {
+            ui::joins(div().w_full().flex().rounded_lg().p(px(2.)).bg(t.base200).lined(&t), &t).children(std::array::from_fn::<_, N, _>(|i| {
+                let (value, name) = all[i];
                 let on = value == now;
-                div().id(SharedString::from(format!("{label} {value}"))).role(Role::RadioButton).aria_label(name).flex_1().flex().justify_center().rounded_md().capsule().px_2().py_1().text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().child(name)
-                    .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) }).fades_in(t, 150.)
-                    .on_click(cx.listener(move |this, _, _, cx| this.quote_as(|q| set(q, value), cx)))
+                let el = div().id(SharedString::from(format!("{label} {value}"))).role(Role::RadioButton).aria_label(name).flex_1().flex().justify_center().rounded_md().capsule().px_2().py_1().text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().child(name)
+                    .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) }).fades_in(t, 150.);
+                ui::joined(el, (i, N), on, &t).on_click(cx.listener(move |this, _, _, cx| this.quote_as(|q| set(q, value), cx)))
             })),
         )
     }

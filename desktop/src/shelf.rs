@@ -1,7 +1,7 @@
 //! The library: covers in a grid or a list, found, grouped and picked as in Readest.
 
 use crate::{
-    glass::{Glassy, Kind, glass},
+    glass::{Glassy, Kind},
     Menu, Readest,
     dialogs::Dialog,
     drags_window,
@@ -105,7 +105,7 @@ pub struct Shelf {
     lines: std::cell::RefCell<HashMap<(String, u32, u32), usize>>,
 }
 
-type KeptRows = (Arc<Vec<Section>>, (usize, u32, u32, bool), Rc<Vec<Row>>);
+type KeptRows = (Arc<Vec<Section>>, (usize, u32, u32, bool, bool), Rc<Vec<Row>>);
 
 /// Which books have a cover, looked for when each is first shown: a library can have thousands.
 #[derive(Default)]
@@ -425,7 +425,17 @@ impl Readest {
             .when(self.shelf.is_open() && !searching, |el| el.child(self.render_group_header(cx)))
             .when(searching && !self.shelf.all.on, |el| el.child(self.render_to_contents(cx)))
             .child(div().relative().flex_1().min_h_0().child(body).children(self.render_way_up()).when(!texts, |el| el.child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain))))
-            .when(self.floats(cx) > 0., |el| el.child(div().absolute().top_0().left_0().right_0().child(self.render_shelf_header(window, cx))))
+            .when(self.floats(cx) > 0., |el| {
+                let fade = |angle: f32| div().absolute().left_0().right_0().bg(gpui::linear_gradient(angle, gpui::linear_color_stop(t.base200.opacity(0.8), 0.), gpui::linear_color_stop(t.base200.opacity(0.), 1.)));
+                // What goes under them fades out, as at the edges that Apple's scroll views have there.
+                el.child(fade(180.).top_0().h(px(self.header() + 12.))).when(self.search_is_low() && self.shelf.picked.is_none(), |el| el.child(fade(0.).bottom_0().h(px(76.))))
+                    .child(div().absolute().top_0().left_0().right_0().child(self.render_shelf_header(window, cx)))
+            })
+            .when(self.search_is_low() && self.shelf.picked.is_none(), |el| {
+                let search = self.render_shelf_search(window, cx);
+                el.child(div().absolute().bottom(px(12.)).left_4().right_4().flex().child(search))
+            })
+            .when(crate::material::library(&t) && self.shelf.picked.is_none() && !empty && !texts, |el| el.child(self.render_adding(cx)))
             .when(self.steps() && !empty && !texts, |el| el.child(self.render_turns(rows, f32::from(scroll.bounds().size.height), cx)))
             .when(self.shelf.picked.is_some() && self.dialog.is_none(), |el| el.child(self.render_pick_bar(cx)))
             .children(self.render_playing(cx))
@@ -437,22 +447,47 @@ impl Readest {
         div().size_full().flex().child(shelf).children(pinned.map(|wide| self.render_details(Some(wide), cx)))
     }
 
+    /// On a phone the glass one for searching is where the thumb is.
+    pub fn search_is_low(&self) -> bool {
+        self.slim && crate::glass::library(&self.theme)
+    }
+
     /// How high a header is that floats over the books: one of glass, where nothing else is between.
     pub fn floats(&self, cx: &App) -> f32 {
         let searching = !self.shelf.search.read(cx).text().trim().is_empty();
         let alone = !self.shelf.is_open() && !searching && !self.shelf.all.on && !self.shelf.sections.is_empty();
-        if alone && glass(Kind::Bar, &self.theme).is_some() { self.header() } else { 0. }
+        if alone && crate::glass::library(&self.theme) { self.header() } else { 0. }
     }
 
-    fn header(&self) -> f32 {
-        if self.slim { 52. } else { 44. }
+    pub fn header(&self) -> f32 {
+        if crate::material::library(&self.theme) { 64. } else if self.slim || crate::glass::library(&self.theme) { 52. } else { 44. }
     }
 
-    fn render_shelf_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// To add books, and to pick some.
+    fn shelf_actions(&self, faint: gpui::Hsla, cx: &mut Context<Self>) -> [AnyElement; 2] {
+        let (t, picking, small) = (self.theme, self.shelf.picked.is_some(), ui::wide() <= 480.);
+        let adds = div()
+            .relative()
+            .child(self.bar_icon("PiPlus", ui::exact(20.), "Import Books", Menu::Import(false), faint, cx).size_6())
+            .when(self.menu == Some(Menu::Import(false)), |el| el.child(ui::drop_down(Anchor::TopCenter, self.import_menu(cx))));
+        let picks = ui::button(if picking { "PiSelectionAllFill" } else { "PiSelectionAll" }, ui::exact(24.), "Select Books", &t)
+            .map(|el| if crate::glass::library(&t) { el } else if small { el.ml_2().w(px(30.)) } else { el.ml_4() })
+            .rounded_full()
+            .opacity(0.6)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pick_mode(!picking);
+                cx.notify();
+            }));
+        [adds.into_any_element(), picks.into_any_element()]
+    }
+
+    /// The field to search in, with the buttons for what is in the library unless those have a place of their own.
+    fn render_shelf_search(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
         let shelf = &self.shelf;
         let typed = !shelf.search.read(cx).text().is_empty();
-        let (count, picking) = (shelf.shown, shelf.picked.is_some());
+        let count = shelf.shown;
+        let (apart, material) = (crate::glass::library(&t), t.material.filter(|_| crate::material::library(&t)));
         let all = shelf.all.on;
         // `isPhone`, which is narrower than where its layout begins.
         let (slim, small) = (self.slim, ui::wide() <= 480.);
@@ -462,21 +497,21 @@ impl Readest {
         }
         hints.extend(if count > 1 { [format!("Search in {count} books...").into(), format!("{count} books").into()] } else { ["Search Books...".into(), "Search...".into()] });
         shelf.search.update(cx, |f, _| f.set_hints(hints, count));
-        let faint = t.faint(if glass(Kind::Bar, &t).is_some() { 0.8 } else { 0.5 });
-        let search = div()
+        let faint = t.faint(if material.is_some() { 0.8 } else { 0.5 });
+        div()
             .id("search")
             .occlude()
             .flex_1()
             .min_w_0()
-            .h(px(if slim { 36. } else { 28. }))
+            .h(px(match slim { _ if material.is_some() => 48., true if apart => 48., _ if apart => 36., true => 36., false => 28. }))
             .relative()
-            .pl(px(6.))
-            .when(!all, |el| el.pr(px(if small { 6. } else { 28. })))
+            .pl(px(if material.is_some() { 10. } else { 6. }))
+            .when(!all, |el| el.pr(px(if small || apart || material.is_some() { 6. } else { 28. })))
             .flex()
             .items_center()
             .rounded_full()
-
-            .map(|el| if t.eink { el.lined(&t) } else { el.bg(t.base300.opacity(0.45)) }.glassy(Kind::Bar, &t))
+            .map(|el| if t.eink { el.lined(&t) } else { el.bg(material.map_or(t.base300.opacity(0.45), |m| m.high)) })
+            .when(apart, |el| el.glassy(Kind::Bar, &t))
             .child(self.render_target(cx))
             .child(div().ml(px(2.)).flex_1().min_w_0().h_5().font_weight(FontWeight::LIGHT).child(shelf.search.clone()).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.shelf.all.recent = true;
@@ -492,23 +527,25 @@ impl Readest {
             })
             .children(self.render_recent(window, cx))
             .when(all, |el| el.child(self.render_all_options(cx)))
-            .when(!all, |el| el.child(div().ml_2().mr_3().h_4().w(px(1.)).bg(t.faint(0.35)))
-            .child(
-                div()
-                    .relative()
-                    .child(self.bar_icon("PiPlus", ui::exact(20.), "Import Books", Menu::Import(false), faint, cx).size_6())
-                    .when(self.menu == Some(Menu::Import(false)), |el| el.child(ui::drop_down(Anchor::TopCenter, self.import_menu(cx)))),
-            )
-            .child(
-                ui::button(if picking { "PiSelectionAllFill" } else { "PiSelectionAll" }, ui::exact(24.), "Select Books", &t)
-                    .map(|el| if small { el.ml_2().w(px(30.)) } else { el.ml_4() })
-                    .rounded_full()
-                    .opacity(0.6)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pick_mode(!picking);
-                        cx.notify();
-                    })),
-            ));
+            .when(!all && !apart, |el| {
+                let [adds, picks] = self.shelf_actions(faint, cx);
+                // Material has a button of its own over the books for the first.
+                el.when(material.is_none(), |el| el.child(div().ml_2().mr_3().h_4().w(px(1.)).bg(t.faint(0.35))).child(adds)).child(picks)
+            })
+    }
+
+    fn render_shelf_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (t, slim, shelf) = (self.theme, self.slim, &self.shelf);
+        let (picking, apart, low) = (shelf.picked.is_some(), crate::glass::library(&t), self.search_is_low());
+        // Buttons that belong together share a capsule.
+        let group = move || div().flex().items_center().when(apart, |el| el.occlude().h(px(if slim { 40. } else { 36. })).px_2().gap_2().rounded_full().glassy(Kind::Bar, &t));
+        let actions = (apart && !shelf.all.on).then(|| group().children(self.shelf_actions(t.text, cx)));
+        // The name that was large goes up into the bar as that scrolls away.
+        let name = low.then(|| {
+            let gone = if self.floats(cx) > 0. { (-f32::from(shelf.scroll.offset().y) / 40.).clamp(0., 1.) } else { 1. };
+            div().flex_1().min_w_0().truncate().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text.opacity(gone)).child("Library")
+        });
+        let search = (!low).then(|| self.render_shelf_search(window, cx).when(apart, |el| el.max_w(px(560.))));
         let all = shelf.picked.as_ref().is_some_and(|p| !p.is_empty() && p.len() == self.shelf.shown);
         drags_window(div().id("header"))
             .h(px(self.header()))
@@ -518,10 +555,14 @@ impl Readest {
             .flex()
             .items_center()
             .gap(px(match slim {
+                _ if apart => 8.,
                 true => if ui::wide() <= 361. { 8. } else { 24. },
                 false => 48.,
             }))
-            .child(search)
+            .children(name)
+            .children(search)
+            .when(apart && !low, |el| el.child(div().flex_1()))
+            .children(actions)
             .child(if picking {
                 ui::link(if all { "Deselect" } else { "Select All" }, t.faint(0.85))
                     .occlude()
@@ -538,7 +579,8 @@ impl Readest {
                     .flex()
                     .items_center()
                     .gap(px(if slim { 8. } else { 16. }))
-                    .when(glass(Kind::Bar, &t).is_some(), |el| el.h(px(if slim { 40. } else { 34. })).px_2().rounded_full().glassy(Kind::Bar, &t))
+                    .when(apart, |el| el.gap_2())
+                    .child(group().when(!apart, |el| el.gap(px(if slim { 8. } else { 16. })))
                     .child(
                         div()
                             .relative()
@@ -550,7 +592,7 @@ impl Readest {
                             .relative()
                             .child(self.bar_icon("MdOutlineMenu", 18., "Settings Menu", Menu::App, t.text, cx))
                             .when(self.menu == Some(Menu::App), |el| el.child(ui::drop_down(Anchor::TopRight, self.app_menu(cx)))),
-                    )
+                    ))
                     .children(self.window_buttons(window))
                     .into_any_element()
             })
@@ -577,13 +619,20 @@ impl Readest {
     }
 
     fn import_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        ui::menu(&self.theme)
-            .child(self.pick("From Local File", "IoFileTray", cx, |this, window, cx| this.choose_files(false, window, cx)))
-            .child(self.pick("From Directory", "IoFileTray", cx, |this, window, cx| this.choose_files(true, window, cx)))
-            .child(self.pick("From Pasted Text", "MdContentPaste", cx, |this, window, cx| this.paste_book(window, cx)))
-            .child(ui::rule(&self.theme))
-            .child(self.pick("From Feed URL", "MdRssFeed", cx, |this, window, cx| this.ask_for_feed(window, cx)))
-            .child(self.pick("Online Library", "LuLibrary", cx, |this, _, _| this.show_catalogs()))
+        let mut own = self.imports(cx);
+        let far = own.split_off(3);
+        ui::menu(&self.theme).children(own).child(ui::rule(&self.theme)).children(far)
+    }
+
+    /// The ways to add books: from here, and from the net.
+    fn imports(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        vec![
+            self.pick("From Local File", "IoFileTray", cx, |this, window, cx| this.choose_files(false, window, cx)),
+            self.pick("From Directory", "IoFileTray", cx, |this, window, cx| this.choose_files(true, window, cx)),
+            self.pick("From Pasted Text", "MdContentPaste", cx, |this, window, cx| this.paste_book(window, cx)),
+            self.pick("From Feed URL", "MdRssFeed", cx, |this, window, cx| this.ask_for_feed(window, cx)),
+            self.pick("Online Library", "LuLibrary", cx, |this, _, _| this.show_catalogs()),
+        ]
     }
 
     fn view_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1031,7 +1080,7 @@ impl Readest {
     pub fn render_add_tile(&self, cell: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let width = cover_in(cell);
-        let (menu, on_glass) = (self.menu == Some(Menu::Import(true)), glass(Kind::Shelf, &t).is_some());
+        let menu = self.menu == Some(Menu::Import(true));
         div().map(|el| if self.slim { el.py_2() } else { el.p_4() }).child(
             div()
                 .id("add")
@@ -1040,13 +1089,12 @@ impl Readest {
                 .relative()
                 .w(px(width))
                 .h(px(width * COVER))
-                .rounded(px(if on_glass { 16. } else { 4. }))
+                .rounded(px(4.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .bg(t.base100.opacity(0.5))
                 .lined(&t)
-                .glassy(Kind::Shelf, &t)
                 .hover(move |s| s.bg(t.base300.opacity(0.5)))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1056,6 +1104,34 @@ impl Readest {
                 .child(icon("PiPlus", 40., t.faint(0.6)))
                 .when(menu, |el| el.child(div().absolute().top_1_2().left_1_2().child(ui::drop_down(Anchor::TopCenter, self.import_menu(cx))))),
         )
+    }
+
+    /// Material's floating button, and the choices that come out of it.
+    fn render_adding(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (t, slim) = (self.theme, self.slim);
+        let m = t.material.expect("Material's colors");
+        let open = self.menu == Some(Menu::Import(true));
+        let (back, front) = if open { (t.primary, m.on_primary) } else { (m.strong, m.on_strong) };
+        let button = div().id("import").role(gpui::Role::Button).aria_label("Import Books").occlude().h(px(56.)).min_w(px(56.)).flex().items_center().justify_center().gap_2().cursor_pointer()
+            // It is as large as its name is where there is room, and round as long as it is open.
+            .when(!slim && !open, |el| el.pl_4().pr(px(20.)))
+            .rounded(px(if open { 28. } else { 16. })).active(|s| s.rounded(px(24.))).shadow_lg().bg(back).text_color(front).fades(&t)
+            .child(icon(if open { "MdClose" } else { "PiPlus" }, 24., front)).when(!slim && !open, |el| el.text_size(px(16.)).font_weight(FontWeight::MEDIUM).child("Import"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = (!open).then_some(Menu::Import(true));
+                cx.notify();
+            }));
+        let lines = open.then(|| {
+            let all = self.imports(cx);
+            let count = all.len();
+            div().flex().flex_col().items_end().gap_1().children(all.into_iter().enumerate().map(|(i, line)| {
+                // Those next to it come first.
+                let line = line.h(px(if slim { 56. } else { 48. })).px_6().rounded_full().bg(m.strong).shadow_md();
+                ui::moves(("import", i), ui::How::Grows, crate::motion::MENU * (1. + 0.25 * (count - 1 - i) as f32), line)
+            }))
+        });
+        let up = if self.playing.is_some() { 72. } else { 0. };
+        div().absolute().right(px(edge())).bottom(px(16. + up)).flex().flex_col().items_end().gap_2().children(lines).child(button)
     }
 
     /// Makes something of the shelf a book or group to press: to open, to pick, or for its menu.
@@ -1127,14 +1203,6 @@ impl Readest {
             .into_any_element()
     }
 
-    /// The glass that a book lies on, if it does.
-    fn lies_on(&self, inert: bool) -> Option<Div> {
-        let t = self.theme;
-        glass(Kind::Shelf, &t)?;
-        let over = div().size_full().rounded(px(16.)).when(!inert && !self.slim, |el| el.group_hover("tile", move |s| s.bg(t.text.opacity(0.07))));
-        Some(div().absolute().rounded(px(16.)).glassy(Kind::Shelf, &t).child(over))
-    }
-
     pub fn render_tile(&self, item: &Item, cell: f32, on: On, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, look, slim) = (self.theme, on.look, self.slim);
         let width = cover_in(cell);
@@ -1142,7 +1210,7 @@ impl Readest {
             Item::Book(b) => (b.hash.clone(), b.title.clone()),
             Item::Group { name, label, .. } => (format!("group {name}"), label.clone()),
         };
-        let (name, lies) = (SharedString::from(format!("{} {id}", on.shelf)), self.lies_on(on.inert));
+        let name = SharedString::from(format!("{} {id}", on.shelf));
         let tile = div()
             .id(name.clone())
             .role(gpui::Role::Button)
@@ -1154,9 +1222,8 @@ impl Readest {
             .flex_col()
             .map(|el| match slim {
                 true => el.py_2().pr_4(),
-                false => el.p_4().rounded_md().when(!on.inert && lies.is_none(), |el| el.hover(move |s| s.bg(t.base300.opacity(0.5)))),
+                false => el.p_4().rounded_md().when(crate::material::library(&t), |el| el.rounded(px(28.))).when(!on.inert, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5)))),
             })
-            .children(lies.map(|el| if slim { el.top(px(2.)).bottom(px(2.)).left(px(-6.)).right(px(10.)) } else { el.inset(px(4.)) }))
             .child(div().relative().child(match item {
                 Item::Book(b) => self.cover(b, width, false, look),
                 Item::Group { books, .. } => self.render_covers(books, width, look),
@@ -1181,7 +1248,7 @@ impl Readest {
     }
 
     /// The mark of select mode in a cover's corner.
-    fn render_pick(&self, books: &[&str]) -> Option<impl IntoElement + use<>> {
+    fn render_pick(&self, books: &[&str], round: f32) -> Option<impl IntoElement + use<>> {
         let picked = self.shelf.picked.as_ref()?;
         let on = books.iter().all(|h| picked.contains(*h));
         let (name, color) = if on { ("MdCheckCircle", self.theme.blue()) } else { ("MdCheckCircleOutline", theme::hsla(0xd1d5db)) };
@@ -1189,7 +1256,7 @@ impl Readest {
             div()
                 .absolute()
                 .inset_0()
-                .when(on, |el| el.bg(gpui::hsla(0., 0., 0., 0.3)))
+                .when(on, |el| el.rounded(px(round)).bg(gpui::hsla(0., 0., 0., 0.3)))
                 .child(div().absolute().bottom_1().right_1().child(icon(name, 20., color))),
         )
     }
@@ -1210,7 +1277,7 @@ impl Readest {
 
     /// Its picture, or what stands for it.
     pub fn face(&self, book: &Book, (width, high): (f32, f32), round: f32, look: Look) -> AnyElement {
-        let instead = fallback(book, width, (look.hide || look.plain).then_some(self.theme), &self.theme);
+        let instead = Fallback { round, ..fallback(book, width, (look.hide || look.plain).then_some(self.theme), &self.theme) };
         let Some(path) = self.shelf.covers.get(&book.hash).filter(|_| !look.hide) else { return instead.draw() };
         crate::covers::picture(&path, width, high).size_full().rounded(px(round)).object_fit(ObjectFit::Cover).with_fallback(move || instead.clone().draw()).into_any_element()
     }
@@ -1244,9 +1311,10 @@ impl Readest {
     }
 
     fn cover_at(&self, book: &Book, place: (f32, f32), small: bool, look: Look) -> AnyElement {
+        let t = self.theme;
         let series = book.series().and_then(|s| s.1).filter(|_| look.number && !small);
         let width = place.0;
-        let round = if width < 40. || look.inside { 2. } else { 4. };
+        let round = match crate::material::library(&t) { true if width >= 40. => if look.inside || width < 80. { 8. } else { 12. }, _ if width < 40. || look.inside => 2., _ => 4. };
         let radius = px(round);
         let moving = self.transfers.iter().find(|t| t.hash == book.hash && t.done < 1. && t.failed.is_none() && !look.inside).map(|t| t.done);
         let has_one = !look.hide && self.shelf.covers.get(&book.hash).is_some();
@@ -1254,7 +1322,6 @@ impl Readest {
         // On a grid all that belongs to a cover is on its picture; elsewhere that has a place of the same size as the others'.
         let (whole, loose) = (look.fit && has_one, look.row || look.inside);
         let own = if loose { place } else { picture };
-        let t = self.theme;
         let face = self.face(book, picture, round, look);
         let face = if look.inside || small { face } else { self.shelf.marks_face(&book.hash, face) };
         let cover = div()
@@ -1282,7 +1349,7 @@ impl Readest {
                     false => shade.bg(gpui::hsla(0., 0., 0., 0.4)).text_color(gpui::white()).child(done),
                 }
             }))
-            .children(self.render_pick(&[&book.hash]).filter(|_| !small && width > 40.));
+            .children(self.render_pick(&[&book.hash], round).filter(|_| !small && width > 40.));
         if own == place {
             return cover.into_any_element();
         }
@@ -1302,22 +1369,23 @@ impl Readest {
             .rounded(px(4.))
             .overflow_hidden()
             .bg(t.base100)
+            .when_some(t.material.filter(|_| crate::material::library(&t)), |el, m| el.rounded(px(16.)).bg(m.card))
             .raised(&t, Styled::shadow_md)
             .flex()
             .flex_wrap()
             .gap_1()
             .children(books.iter().take(4).map(|b| self.cover_at(b, (small, (width * COVER - 20.) / 2.), true, Look { inside: true, own: false, ..look })))
-            .children(self.render_pick(&all))
+            .children(self.render_pick(&all, if crate::material::library(&t) { 16. } else { 4. }))
             .into_any_element()
     }
 
     /// The rows of the shelf, which stay the same while it is scrolled.
     pub fn shelf_rows(&self, (cell, columns): (f32, usize), window: &Window) -> Rc<Vec<Row>> {
-        let of = (columns, cell.to_bits(), ui::wide().to_bits(), self.steps());
+        let of = (columns, cell.to_bits(), ui::wide().to_bits(), self.steps(), crate::material::library(&self.theme));
         if let Some((sections, by, rows)) = &*self.shelf.rows.borrow() && Arc::ptr_eq(sections, &self.shelf.sections) && *by == of {
             return rows.clone();
         }
-        let rows = Rc::new(self.rows(&self.shelf.sections, (cell, columns), true, window));
+        let rows = Rc::new(self.rows(&self.shelf.sections, (cell, columns), !crate::material::library(&self.theme), window));
         *self.shelf.rows.borrow_mut() = Some((self.shelf.sections.clone(), of, rows.clone()));
         rows
     }
@@ -1495,21 +1563,26 @@ impl Readest {
                     .gap_4()
                     .child(div().flex().gap_2().overflow_hidden().children(covers))
                     .child(div().flex_none().max_w(px(160.)).truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(t.faint(0.75)).child(label.clone()))
-                    .children(self.render_pick(&all));
+                    .children(self.render_pick(&all, 4.));
                 (format!("group {name}"), row)
             }
         };
-        let (name, lies) = (SharedString::from(format!("{} {id}", on.shelf)), self.lies_on(on.inert));
-        let plain = lies.is_none();
+        let name = SharedString::from(format!("{} {id}", on.shelf));
+        if let Some(m) = t.material.filter(|_| crate::material::library(&t)) {
+            // Each is a card of its own, and rounder under the pointer.
+            let line = div().id(name.clone()).group("tile").relative().mx(px(edge() - 8.)).mb(px(2.)).p_2().rounded(px(4.))
+                .when(on.ends[0], |el| el.rounded_t(px(20.))).when(on.ends[1], |el| el.rounded_b(px(20.))).bg(m.card)
+                .when(!on.inert, |el| el.hover(|s| s.rounded(px(12.))).active(|s| s.rounded(px(20.)))).fades(&t).child(inside);
+            return self.pressed(name, line, item, on, 1., cx);
+        }
         let line = div()
             .id(name.clone())
             .group("tile")
             .relative()
             .w_full()
             .px(px(edge()))
-            .when(!on.inert && !self.slim && plain, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5))))
-            .children(lies.map(|el| el.top(px(2.)).bottom(px(2.)).left(px(edge() - 6.)).right(px(edge() - 6.))))
-            .child(div().py_2().border_b_1().border_color(if plain { t.base300 } else { gpui::transparent_black() }).child(inside));
+            .when(!on.inert && !self.slim, |el| el.hover(move |s| s.bg(t.base300.opacity(0.5))))
+            .child(div().py_2().border_b_1().border_color(t.base300).child(inside));
         self.pressed(name, line, item, on, 1., cx)
     }
 
@@ -1574,7 +1647,7 @@ impl Readest {
         // In a narrow window they are in rows of four.
         let few = ui::wide() <= 500.;
         let act = |name: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>, does: fn(&mut Self, Vec<String>, &mut Window, &mut Context<Self>)| {
-            let color = if label == "Delete" { theme::hsla(0xef4444) } else { t.text };
+            let color = if label == "Delete" { theme::hsla(0xef4444) } else { t.material.map_or(t.text, |m| m.on_strong) };
             let el = div().id(label).role(gpui::Role::Button).aria_label(label).when(few, |el| el.whitespace_nowrap()).flex().flex_col().items_center().gap_1().text_color(color).child(icon(name, 20., color)).child(label);
             if !on {
                 return el.opacity(0.5);
@@ -1599,6 +1672,7 @@ impl Readest {
                 .text_xs()
                 .line_height(px(16.))
                 .raised(&t, Styled::shadow_lg)
+                .when_some(t.material, |el, m| el.rounded(px(28.)).px_6().bg(m.strong))
                 .glassy(Kind::Bar, &t)
                 .child(act("MdOpenInNew", "Open", one, cx, |this, picked, window, cx| {
                     this.pick_mode(false);
@@ -1631,20 +1705,21 @@ struct Fallback {
     back: gpui::Hsla,
     front: gpui::Hsla,
     width: f32,
+    round: f32,
     plain: Option<Theme>,
 }
 
 fn fallback(book: &Book, width: f32, plain: Option<Theme>, t: &Theme) -> Fallback {
     let text = |s: &str| SharedString::from(s.to_owned());
     let (back, front) = if t.eink { (t.base100, t.text) } else { (theme::cover(&book.hash), theme::hsla(0xfff8e7)) };
-    Fallback { title: text(&book.title), author: text(&book.author), format: text(&book.format), back, front, width, plain }
+    Fallback { title: text(&book.title), author: text(&book.author), format: text(&book.format), back, front, width, round: if width < 40. { 2. } else { 4. }, plain }
 }
 
 impl Fallback {
     fn draw(self) -> AnyElement {
         let (front, w) = (self.front, self.width);
         let large = w > 110.;
-        let base = div().relative().size_full().rounded(px(if w < 40. { 2. } else { 4. })).overflow_hidden().font_family("Bitter Cover").text_center().flex().flex_col();
+        let base = div().relative().size_full().rounded(px(self.round)).overflow_hidden().font_family("Bitter Cover").text_center().flex().flex_col();
         if let Some(t) = self.plain {
             let words = |size: f32| div().w_full().text_size(px(size)).line_height(px(size * 1.5));
             return base

@@ -167,6 +167,41 @@ pub fn is_still() -> bool {
     }
 }
 
+/// How much more contrast the reader wants everywhere, 0 to 1, and whether they want nothing to be seen through.
+pub fn eyes() -> (f32, bool) {
+    #[cfg(target_os = "macos")]
+    return (
+        (default(&["com.apple.universalaccess", "increaseContrast"]).as_deref() == Some("1")) as u8 as f32,
+        default(&["com.apple.universalaccess", "reduceTransparency"]).as_deref() == Some("1"),
+    );
+    #[cfg(target_os = "android")]
+    {
+        let said = ask("eyes", "");
+        let mut said = said.split(' ').map(|n| n.parse().unwrap_or(0f32));
+        (said.next().unwrap_or(0.).clamp(0., 1.), said.next() == Some(1.))
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW}, UI::{Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW}, WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW}}};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let (key, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("EnableTransparency"));
+        let (mut through, mut long) = (1u32, 4u32);
+        let mut high = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, dwFlags: 0, lpszDefaultScheme: std::ptr::null_mut() };
+        // SAFETY: each writes no more than what it is told the size of.
+        unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut through).cast(), &mut long);
+            SystemParametersInfoW(SPI_GETHIGHCONTRAST, high.cbSize, (&raw mut high).cast(), 0);
+        }
+        ((high.dwFlags & HCF_HIGHCONTRASTON != 0) as u8 as f32, through == 0)
+    }
+    // Plasma has no such settings.
+    #[cfg(target_os = "linux")]
+    {
+        let asked = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.a11y.interface", "high-contrast"]).output();
+        (asked.is_ok_and(|o| o.stdout.starts_with(b"true")) as u8 as f32, false)
+    }
+}
+
 /// From the activity: what happened, and to what.
 fn told(what: String, value: String) {
     if what == "around" {
