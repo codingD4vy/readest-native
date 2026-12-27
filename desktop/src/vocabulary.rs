@@ -52,6 +52,7 @@ pub struct Vocabulary {
     list: UniformListScrollHandle,
     /// The word is looked up again.
     pub over: Option<Over>,
+    pub anki: crate::anki::Linked,
     _typed: Subscription,
 }
 
@@ -84,9 +85,10 @@ impl Readest {
             cx.notify();
         });
         self.vocabulary = Some(Box::new(Vocabulary {
-            search, filter: Filter::default(), book: String::new(), sort: "recent".into(), chosen: None, hint: None, listed: None, list: UniformListScrollHandle::new(), over: None, _typed,
+            search, filter: Filter::default(), book: String::new(), sort: "recent".into(), chosen: None, hint: None, listed: None, list: UniformListScrollHandle::new(), over: None, anki: Default::default(), _typed,
         }));
         self.dialog = Some(Dialog::Vocabulary);
+        self.look_for_anki(cx);
         self.sync.ask(readest_core::sync::Do::Changed);
         cx.notify();
     }
@@ -101,6 +103,9 @@ impl Readest {
     /// Goes back from what is over the list. False if nothing is.
     pub fn leave_word(&mut self) -> bool {
         let slim = self.slim;
+        if self.vocabulary.as_ref().is_some_and(|v| v.over.is_none()) && self.leave_anki() {
+            return true;
+        }
         self.vocabulary.as_mut().is_some_and(|v| v.over.take().is_some() || v.hint.take().is_some() || slim && v.chosen.take().is_some())
     }
 
@@ -221,14 +226,17 @@ impl Readest {
         let Some(v) = &self.vocabulary else { return div().into_any_element() };
         let Some(l) = &v.listed else { return div().into_any_element() };
         let side = if self.slim { 16. } else { 24. };
-        let body = if l.any {
+        let body = if let Some(panel) = &v.anki.panel {
+            div().size_full().px(px(side)).flex().flex_col().child(self.render_anki(panel, cx))
+        } else if l.any {
             div().size_full().px(px(side)).flex().flex_col().text_size(px(ui::em(14.))).line_height(px(ui::em(21.)))
                 .child(self.word_search(v, l, cx))
                 .when(l.langs.len() > 1, |el| el.child(self.word_langs(v, l, side, cx)))
                 .child(self.word_filters(v, l, side, cx))
                 .child(self.word_list(v, l, window, cx))
         } else {
-            div().size_full().flex().items_center().justify_center().px_6().text_center().text_sm().text_color(t.faint(0.7)).child("Words you look up while reading appear here.")
+            div().size_full().flex().flex_col().gap_4().items_center().justify_center().px_6().text_center().text_sm().text_color(t.faint(0.7)).child("Words you look up while reading appear here.")
+                .when(v.anki.there, |el| el.child(ui::plate("Import from Anki", t.text, t.base100, &t).h_8().px_3().on_click(cx.listener(|this, _, window, cx| this.import_anki(window, cx)))))
         };
         let over = v.over.as_ref().and_then(|o| if let Over::Words(l) = o { Some(self.render_word_again(l, window, cx)) } else { None });
         if self.slim {
@@ -310,19 +318,29 @@ impl Readest {
                         }
                     })),
             )
+            .when(v.anki.there, |el| {
+                let b = self.word_button("PiArrowsClockwise", "Sync with Anki");
+                el.child(if v.anki.busy { b.opacity(0.4).cursor_default() } else { b.on_click(cx.listener(|this, _, window, cx| this.sync_anki(None, window, cx))) })
+            })
             .child(div().relative().child(opens(self.word_button("MdSort", "Sort by"), "Sort by", cx)).when(sorts, |el| {
                 let rows = SORTS.map(|(id, label)| self.choose(label, id == sorted, cx, move |this, _, _| if let Some(v) = &mut this.vocabulary { v.sort = id.into() }));
                 el.child(ui::drop_from(4., Anchor::TopRight, 0., ui::menu(&t).min_w(px(192.)).children(rows)))
             }))
-            .child(div().relative().child(self.word_button("PiExport", "Export").map(|el| if some { opens(el, "Export", cx) } else { el.opacity(0.4).cursor_default() })).when(exports, |el| {
+            .child(div().relative().child(if v.anki.there { self.word_button("PiDotsThreeVertical", "More") } else { self.word_button("PiExport", "Export") }.map(|el| if some || v.anki.there { opens(el, "Export", cx) } else { el.opacity(0.4).cursor_default() })).when(exports, |el| {
                 let premium = !self.sync.cloud.is_premium();
                 let anki = self.pick("Export to Anki", "PiCardsThree", cx, |this, window, cx| this.export_words(true, window, cx)).when(premium, |el| el.child(div().text_xs().text_color(t.faint(0.6)).child("Premium")));
-                el.child(ui::drop_from(4., Anchor::TopRight, 0., ui::menu(&t).min_w(px(192.)).child(self.pick("Export CSV", "PiFileCsv", cx, |this, window, cx| this.export_words(false, window, cx))).child(anki)))
+                let more = |label: &'static str, name: &'static str, cx: &mut Context<Self>, does: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                    self.pick(label, name, cx, does).when(premium, |el| el.child(div().text_xs().text_color(t.faint(0.6)).child("Premium")))
+                };
+                let menu = ui::menu(&t).min_w(px(192.))
+                    .when(some, |el| el.child(self.pick("Export CSV", "PiFileCsv", cx, |this, window, cx| this.export_words(false, window, cx))).child(anki))
+                    .when(v.anki.there, |el| el.child(more("Import Anki Deck...", "PiDownloadSimple", cx, Self::import_anki)).child(more("Anki Card Profiles...", "PiCards", cx, Self::anki_profiles)))
+                    .child(more("Dictionary for Anki Cards...", "PiBookOpenText", cx, Self::anki_dictionary));
+                el.child(ui::drop_from(4., Anchor::TopRight, 0., menu))
             }))
     }
 
     /// The words that are shown, as a file.
-    // ponytail: a card for Anki without what a dictionary says of the word, which Readest can put on it.
     fn export_words(&mut self, anki: bool, window: &mut Window, cx: &mut Context<Self>) {
         if anki && !self.sync.cloud.is_premium() {
             if self.account.is_none() {
@@ -335,12 +353,22 @@ impl Readest {
         let words = lock(&self.library).words.clone();
         let mut words = lock(&words);
         let kept = words.all();
-        let all: Vec<&Entry> = l.words.iter().filter_map(|id| kept.get(id)).collect();
-        let (name, text) = if anki { ("readest-vocabulary-anki.txt", vocabulary::to_anki(&all)) } else { ("readest-vocabulary.csv", vocabulary::to_csv(&all)) };
+        let all: Vec<Entry> = l.words.iter().filter_map(|id| kept.get(id)).cloned().collect();
+        drop(words);
+        let name = if anki { "readest-vocabulary-anki.txt" } else { "readest-vocabulary.csv" };
+        let entries = anki.then(|| self.entries_for(all.clone()));
+        // Dictionaries on the web take their time.
+        if anki && self.settings.dictionary_settings.anki_entry_provider_id.is_some() {
+            self.say("Looking up dictionary entries…", false, cx);
+        }
         let to = crate::device::save_path(cx, dirs::download_dir(), name);
         cx.spawn(async move |this, cx| {
             let Ok(Some(path)) = to.await else { return };
-            let saved = cx.background_spawn(async move { std::fs::write(&path, text).map_err(|e| e.to_string()).and_then(|()| crate::device::put(&path)) }).await;
+            let saved = cx.background_spawn(async move {
+                let all: Vec<&Entry> = all.iter().collect::<Vec<_>>();
+                let text = match entries { Some(entries) => vocabulary::to_anki(&all, &entries()), None => vocabulary::to_csv(&all) };
+                std::fs::write(&path, text).map_err(|e| e.to_string()).and_then(|()| crate::device::put(&path))
+            }).await;
             let _ = this.update(cx, |this, cx| {
                 this.say(if saved.is_ok() { "Exported successfully" } else { "Failed to export vocabulary." }, saved.is_err(), cx);
                 cx.notify();

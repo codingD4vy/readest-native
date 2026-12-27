@@ -45,7 +45,7 @@ icons! {
     "MdPlayCircleFilled" "MdPodcasts" "MdPushPin" "MdQrCode2" "MdRefresh" "MdRemove" "MdRestartAlt" "MdSearch"
     "MdComputer" "MdDevices" "MdSettings" "MdSmartphone" "MdWifiTethering" "RiWifiLine" "MdSkipNext" "MdSkipPrevious" "MdSort" "MdStop" "MdSync" "MdSyncProblem" "MdTaskAlt" "MdTextDecrease"
     "MdTextIncrease" "MdTextRotateVertical" "MdVolumeUp" "MdWarning" "MdZoomIn" "MdZoomOut" "MenuArrow" "PiBookmarkSimple" "PiBooks"
-    "PiArrowsClockwise" "PiCardsThree" "PiCaretDown" "PiChartBar" "PiDotsThreeCircle" "PiDotsThreeVerticalBold" "PiExport" "PiFileCsv"
+    "PiArrowsClockwise" "PiBookOpenText" "PiCards" "PiCardsThree" "PiCaretDown" "PiChartBar" "PiDotsThreeCircle" "PiDotsThreeVertical" "PiDotsThreeVerticalBold" "PiDownloadSimple" "PiExport" "PiFileCsv"
     "PiGear" "PiHighlighter" "PiHighlighterFill" "PiMagnifyingGlass" "PiMoon" "PiNotePencil" "PiPencilSimpleLine"
     "PiPlus" "PiRobot" "PiScribbleLoop" "PiSelectionAll" "PiSelectionAllFill" "PiSparkle" "PiSpeakerHigh" "PiSpinner"
     "PiSun" "PiTranslate" "PiUserCircle" "PiUserCircleCheck" "PiX" "RiArrowDownLine" "RiArrowGoBackLine"
@@ -136,8 +136,8 @@ looks! {
     "MdTextDecrease" "text_decrease" "", "MdTextIncrease" "text_increase" "", "MdTextRotateVertical" "text_rotate_vertical" "",
     "MdVolumeUp" "volume_up" "volume-high-outline", "MdWarning" "warning-fill" "warning", "MdWifiTethering" "wifi_tethering" "radio-outline", "MdZoomIn" "zoom_in" "", "MdZoomOut" "zoom_out" "",
     "PiArrowsClockwise" "sync" "sync-outline", "PiBookmarkSimple" "bookmark" "bookmark-outline", "PiBooks" "library_books" "library-outline",
-    "PiCardsThree" "style" "albums-outline", "PiCaretDown" "keyboard_arrow_down" "chevron-down-outline", "PiChartBar" "bar_chart" "stats-chart-outline",
-    "PiDotsThreeCircle" "more_horiz" "ellipsis-horizontal-circle-outline", "PiDotsThreeVerticalBold" "more_vert" "ellipsis-vertical",
+    "PiBookOpenText" "dictionary" "book-outline", "PiCards" "style" "albums-outline", "PiCardsThree" "style" "albums-outline", "PiCaretDown" "keyboard_arrow_down" "chevron-down-outline", "PiChartBar" "bar_chart" "stats-chart-outline",
+    "PiDotsThreeCircle" "more_horiz" "ellipsis-horizontal-circle-outline", "PiDotsThreeVertical" "more_vert" "ellipsis-vertical", "PiDotsThreeVerticalBold" "more_vert" "ellipsis-vertical", "PiDownloadSimple" "download" "download-outline",
     "PiExport" "ios_share" "share-outline", "PiFileCsv" "csv" "document-text-outline", "PiGear" "settings" "settings-outline", "PiHighlighter" "ink_highlighter" "",
     "PiHighlighterFill" "ink_highlighter-fill" "", "PiMagnifyingGlass" "search" "search-outline", "PiMoon" "dark_mode" "moon-outline",
     "PiNotePencil" "note_alt" "create-outline", "PiPencilSimpleLine" "edit_square" "create-outline", "PiPlus" "add" "add-outline",

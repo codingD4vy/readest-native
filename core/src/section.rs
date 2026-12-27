@@ -359,6 +359,11 @@ pub fn target(doc: &BaseDocument, fragment: &str) -> Option<NodeId> {
 }
 
 /// The document alone, for looking through its text: nothing is loaded or laid out.
+/// A page that is no book's.
+pub(crate) fn parse_text(html: &str) -> HtmlDocument {
+    HtmlDocument::from_html(html, unseen())
+}
+
 pub fn parse(book: &Book, index: usize) -> Result<HtmlDocument> {
     let item = book.spine.get(index).ok_or("No such chapter")?;
     let source = epub::decode(&book.read(&item.path)?);

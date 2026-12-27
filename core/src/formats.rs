@@ -5,7 +5,7 @@ pub mod comic;
 mod fb2;
 pub(crate) mod html;
 mod markdown;
-mod mobi;
+pub(crate) mod mobi;
 pub mod plain;
 
 use crate::{Result, epub::{Made, decode}};

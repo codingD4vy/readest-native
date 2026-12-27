@@ -99,7 +99,7 @@ pub struct Translating {
 }
 
 /// A dictionary, opened when it is first asked.
-fn opened_as(opened: &Opened, id: &str, own: &[dictionary::Imported], root: &std::path::Path) -> Result<Arc<dyn Dictionary>, String> {
+pub fn opened_as(opened: &Opened, id: &str, own: &[dictionary::Imported], root: &std::path::Path) -> Result<Arc<dyn Dictionary>, String> {
     let all = || opened.lock().unwrap_or_else(|e| e.into_inner());
     let known = all().get(id).cloned();
     if let Some(it) = known {

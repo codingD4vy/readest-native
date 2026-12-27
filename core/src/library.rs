@@ -883,6 +883,7 @@ settings! {
     readwise: crate::readwise::Readwise = Default::default(),
     bookorbit: crate::homes::Account = Default::default(),
     grimmory: crate::homes::Account = Default::default(),
+    anki_profiles: crate::anki::Profiles = Default::default(),
     hardcover: crate::trackers::Account = Default::default(),
     neodb: crate::trackers::Account = Default::default(),
     notion: crate::trackers::Account = Default::default(),

@@ -460,7 +460,7 @@ pub fn found_in(sentence: &str, word: &str) -> Vec<std::ops::Range<usize>> {
     re.map(|re| re.find_iter(sentence).map(|m| m.range()).filter(|r| !r.is_empty()).collect()).unwrap_or_default()
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -469,9 +469,11 @@ fn one_line(s: &str) -> String {
     BREAKS.replace_all(s, " ").into_owned()
 }
 
+/// What is written without spaces.
+pub(crate) static UNSPACED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}]").unwrap());
+
 /// The word in bold in a sentence that is HTML already.
 fn bold(sentence: &str, word: &str) -> String {
-    static UNSPACED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}]").unwrap());
     let w = regex::escape(&escape(word));
     if UNSPACED.is_match(word) {
         return Regex::new(&format!("(?i){w}")).map_or(sentence.into(), |re| re.replace_all(sentence, "<b>$0</b>").into_owned());
@@ -480,20 +482,35 @@ fn bold(sentence: &str, word: &str) -> String {
     re.map_or(sentence.into(), |re| re.replace_all(sentence, "$1<b>$2</b>").into_owned())
 }
 
-/// A file that Anki imports, a card for each word.
-pub fn to_anki(all: &[&Entry]) -> String {
+/// What a card says of a word, as HTML: the word, its last sentence with it in bold, the hint, the book and its author.
+pub(crate) fn parts(e: &Entry) -> [String; 5] {
+    let at = e.occurrences.first();
+    let own = |t: Option<&str>| escape(&one_line(t.unwrap_or_default()));
+    [
+        own(Some(&e.word)), at.map(|o| bold(&own(Some(&o.sentence)), &one_line(&e.word))).unwrap_or_default(), own(e.hint.as_deref()),
+        own(at.and_then(|o| o.book_title.as_deref())), own(at.and_then(|o| o.book_author.as_deref())),
+    ]
+}
+
+/// The card of a word: the word, both sides, and its tags.
+pub(crate) fn card(e: &Entry) -> (String, String, String, Vec<String>) {
+    let [word, sentence, hint, book, author] = parts(e);
+    let front = format!("<div style=\"font-size:1.6em\">{word}</div>{}", if sentence.is_empty() { sentence } else { format!("<div>{sentence}</div>") });
+    let source: Vec<String> = [book, author].into_iter().filter(|s| !s.is_empty()).collect();
+    let small = (!source.is_empty()).then(|| format!("<small>{}</small>", source.join(" — ")));
+    let back: Vec<String> = Some(hint).filter(|h| !h.is_empty()).into_iter().chain(small).collect();
+    let title = e.occurrences.first().and_then(|o| o.book_title.as_deref()).unwrap_or_default();
+    let tags = ["readest".to_owned(), title.split_whitespace().collect::<Vec<_>>().join("_")].into_iter().filter(|t| !t.is_empty()).collect();
+    (word, front, back.join("<br>"), tags)
+}
+
+/// A file that Anki imports, a card for each word. `entries`: what a dictionary has of them, by their ids.
+pub fn to_anki(all: &[&Entry], entries: &HashMap<String, String>) -> String {
     let mut out = "#separator:tab\n#html:true\n#notetype:Basic\n#deck:Readest Vocabulary\n#tags column:3\n".to_owned();
     for e in all {
-        let at = e.occurrences.first();
-        let sentence = at.map(|o| bold(&escape(&one_line(&o.sentence)), &one_line(&e.word))).filter(|s| !s.is_empty());
-        let front = format!("<div style=\"font-size:1.6em\">{}</div>{}", escape(&one_line(&e.word)), sentence.map_or(String::new(), |s| format!("<div>{s}</div>")));
-        let title = at.and_then(|o| o.book_title.as_deref()).filter(|t| !t.is_empty());
-        let author = at.and_then(|o| o.book_author.as_deref()).filter(|a| !a.is_empty());
-        let source: Vec<String> = [title, author].into_iter().flatten().map(one_line).collect();
-        let small = (!source.is_empty()).then(|| format!("<small>{}</small>", escape(&source.join(" — "))));
-        let back: Vec<String> = [Some(escape(&one_line(e.hint.as_deref().unwrap_or_default()))).filter(|h| !h.is_empty()), small].into_iter().flatten().collect();
-        let tags: Vec<String> = [Some("readest".to_owned()), title.map(|t| t.split_whitespace().collect::<Vec<_>>().join("_"))].into_iter().flatten().filter(|t| !t.is_empty()).collect();
-        out += &format!("{front}\t{}\t{}\n", back.join("<br>"), tags.join(" "));
+        let (_, front, back, tags) = card(e);
+        let entry = entries.get(&e.id).filter(|t| !t.is_empty()).map(|t| format!("<hr><div style=\"text-align:start;font-size:0.85em\">{}</div>", one_line(t))).unwrap_or_default();
+        out += &format!("{front}\t{back}{entry}\t{}\n", tags.join(" "));
     }
     out
 }
@@ -581,7 +598,7 @@ mod tests {
             assert_eq!(ids(Filter { state: Some(State::Learning), books: groups.first().map(|g| g.hashes.clone()), lang: "en".into(), ..Filter::default() }, "occurrences"), l["state"]);
             let here = filter(words.iter(), &Filter::default(), "recent");
             assert_eq!(to_csv(&here), l["csv"].as_str().unwrap());
-            assert_eq!(to_anki(&here), l["anki"].as_str().unwrap());
+            assert_eq!(to_anki(&here, &HashMap::new()), l["anki"].as_str().unwrap());
         }
     }
 

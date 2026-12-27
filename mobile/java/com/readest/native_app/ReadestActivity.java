@@ -410,6 +410,12 @@ public class ReadestActivity extends GpuiInputActivity {
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
+    @Override
+    public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+        super.onRequestPermissionsResult(code, names, results);
+        if (code == Anki.ASKED) Anki.answered = true;
+    }
+
     /** Called by Rust, on a thread of its own. Answers with an empty string where there is nothing to say. */
     public static String ask(String what, String value) {
         ReadestActivity it = now;
@@ -511,6 +517,7 @@ public class ReadestActivity extends GpuiInputActivity {
                     return "1";
                 }
                 case "widgets": Widgets.tell(it, value); break;
+                case "anki": return Anki.tell(it, value);
                 // To whichever app takes words: a dictionary, or one that translates.
                 case "define": {
                     Intent define = new Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain").putExtra(Intent.EXTRA_PROCESS_TEXT, value).putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true);

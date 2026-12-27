@@ -68,6 +68,8 @@ pub struct Dictionaries {
     /// Every word that is looked up is kept, with its sentence.
     pub save_lookups_to_vocabulary: bool,
     pub auto_play_pronunciation: bool,
+    /// Whose entry is on the cards for Anki.
+    pub anki_entry_provider_id: Option<String>,
 }
 
 impl Default for Dictionaries {
@@ -90,6 +92,7 @@ impl Default for Dictionaries {
             xray_inline: false,
             save_lookups_to_vocabulary: true,
             auto_play_pronunciation: false,
+            anki_entry_provider_id: None,
         }
     }
 }

@@ -69,6 +69,8 @@ With an AI service of your own and **Enable AI Assistant** (Settings, AI Service
 
 ## A server of your own
 
+On Android the vocabulary goes to **AnkiDroid** and back: Sync adds a note for each word you are learning, with its sentence, a voice and what a dictionary of your choice says, words that Anki counts as mature become mastered, and other decks can be taken in. Card profiles say which deck, note type and fields the words of a language or a book get. As in Readest it is one of the paid features.
+
 Settings, Integrations also has the places where you keep what you read. How far you are and your highlights go to **Hardcover** and **NeoDB**, highlights and notes to a page for each book in a **Notion** database, and to a note for each book in an **Obsidian** vault. With **BookOrbit** and **Grimmory**, library servers of your own, the place, highlights, notes and bookmarks go both ways, and the status and reading times go there. Hardcover, NeoDB and Notion are joined with an access token from their site. Which book is meant there can be put right with Link Book in the book's menu. Not there: a note template for Notion, and listing BookOrbit's books on the shelf.
 
 Settings, Integrations, **Cloud Sync** keeps the library, the places and the notes on a WebDAV server or in a bucket that speaks S3 (Cloudflare R2, AWS, MinIO, Backblaze), too, the books' files if you want that, and your own fonts. It is the folder that Readest itself writes (`Readest/library.json` and `Readest/books/`), so both apps can share it. As in Readest it is one of the paid features. The addresses and passwords stay on this device, and are in a backup only if you ask for that. Not there: Google Drive, OneDrive, Dropbox and iCloud.
@@ -149,7 +151,7 @@ Books have the hashes Readest gives them, page numbers count as Readest's do, an
 
 ## Not there yet
 
-- Audiobooks, and Anki's own app
+- Audiobooks
 - Web novels whose pages only a script fills, or that need a sign-in
 - Syncing with Google Drive, OneDrive, Dropbox, iCloud, AniList, Pagebound and Audiobookshelf
 - In a vertical book a chapter that is meant to go across goes down like the others.
