@@ -297,7 +297,7 @@ impl Readest {
         // A part that folds.
         let part = |name: &'static str, folded: bool, cx: &mut Context<Self>, set: fn(&mut readest_core::library::Settings, bool), inside: Div| {
             div().w_full()
-                .child(div().id(name).role(gpui::Role::Button).aria_label(name).px_4().py_3().flex().items_center().justify_between().rounded_lg().cursor_pointer().when(folded, |el| el.hover(move |s| s.bg(t.base200)))
+                .child(div().id(name).role(gpui::Role::Button).aria_label(name).px_4().py_3().flex().items_center().justify_between().rounded_lg().cursor_pointer().when(folded, |el| el.hover(move |s| s.bg(t.base200))).fades_in(t, 150.)
                     .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(t.tint(t.quiet, 0.85)).child(name)).child(icon(if folded { "MdExpandMore" } else { "MdExpandLess" }, 20., t.text))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set(|s| set(s, !folded));
@@ -750,7 +750,7 @@ impl Readest {
         let to = |template: &str| readest_core::dictionary::address(template, query.trim());
         let tile = |name: &'static str, label: &'static str| {
             div().id(label).role(gpui::Role::Button).aria_label(label).w(relative(0.485)).min_h_24().px_3().py_4().flex().flex_col().items_center().justify_center().gap_2().rounded_lg().border_1().border_color(if t.eink { t.text } else { t.base200 }).cursor_pointer()
-                .child(div().size_10().rounded_full().flex().items_center().justify_center().bg(t.base200).hover(move |s| s.bg(t.base300)).child(icon(name, 20., t.text))).child(label)
+                .child(div().id("round").size_10().rounded_full().flex().items_center().justify_center().bg(t.base200).hover(move |s| s.bg(t.base300)).fades_in(t, 150.).child(icon(name, 20., t.text))).child(label)
         };
         let engines = edits::ENGINES.into_iter().zip(["SiGoogle", "TbBrandBing", "SiDuckduckgo"]).map(|((label, template), name)| {
             let address = to(template);

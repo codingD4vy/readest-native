@@ -448,6 +448,7 @@ impl Readest {
                 .bg(t.base200)
                 .raised(&t, Styled::shadow_lg)
                 .glassy(Kind::Button, &t)
+                .fades_in(t, 150.)
                 .map(|el| match to {
                     Some(to) => el.cursor_pointer().hover(move |s| s.bg(t.on_glass(Kind::Button).base300)).on_click(cx.listener(move |this, _, window, cx| to(this, window, cx))),
                     None => el.opacity(0.4),
@@ -653,7 +654,7 @@ impl Readest {
             .child(
                 div().id("Search Options").role(gpui::Role::Button).aria_label("Search Options").tooltip(ui::tip("Search Options", &t)).h_7().w_9().flex().items_center().justify_center().rounded_r_full().cursor_pointer()
                     .when(!t.eink, |el| el.bg(t.base300.opacity(0.7)))
-                    .hover(move |s| s.bg(t.base300))
+                    .hover(move |s| s.bg(t.base300)).fades(t)
                     .child(icon("FaChevronDown", 12., t.faint(0.5)))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -800,7 +801,7 @@ impl Readest {
             .gap_3()
             .rounded_xl()
             .cursor_pointer()
-            .hover(move |s| s.bg(t.base200.opacity(0.6)))
+            .hover(move |s| s.bg(t.base200.opacity(0.6))).fades_in(t, 150.)
             .child(cover)
             .child(
                 div().flex_1().min_w_0().child(div().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(g.book.title.clone()))
@@ -825,7 +826,7 @@ impl Readest {
             for (k, found) in chapter.found.iter().enumerate() {
                 let (hash, section, range) = (hash.clone(), chapter.section, found.range.clone());
                 lines.push(
-                    div().id(SharedString::from(format!("{hash} {c} {k}"))).mx(px(6.)).px(px(10.)).py_2().rounded_lg().cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6))).text_size(px(14.)).line_height(px(22.)).text_color(t.faint(0.75)).child(div().line_clamp(3).text_ellipsis().child(excerpt(found, 60, &t)))
+                    div().id(SharedString::from(format!("{hash} {c} {k}"))).mx(px(6.)).px(px(10.)).py_2().rounded_lg().cursor_pointer().hover(move |s| s.bg(t.base200.opacity(0.6))).fades_in(t, 150.).text_size(px(14.)).line_height(px(22.)).text_color(t.faint(0.75)).child(div().line_clamp(3).text_ellipsis().child(excerpt(found, 60, &t)))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_result(&hash, section, range.clone(), window, cx)))
                         .into_any_element(),
                 );

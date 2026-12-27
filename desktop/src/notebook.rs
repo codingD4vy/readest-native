@@ -236,7 +236,7 @@ impl Readest {
         let track = ui::Track::default();
         let switch = |name: &'static str, label: &'static str, to: &'static str, cx: &mut Context<Self>| {
             let on = tab == to;
-            div().id(label).role(Role::Tab).aria_label(label).aria_selected(on).flex_1().m(px(6.)).h_10().flex().items_center().justify_center().rounded_lg().capsule().cursor_pointer().when(!on, |el| el.tooltip(ui::tip(label, &t)))
+            div().id(label).role(Role::Tab).aria_label(label).aria_selected(on).flex_1().m(px(6.)).h_10().flex().items_center().justify_center().rounded_lg().capsule().cursor_pointer().fades_in(t, 200.).when(!on, |el| el.tooltip(ui::tip(label, &t)))
                 .when(on, |el| track.here(el, &t, t.base300.opacity(0.85)).lined(&t)).child(icon(name, 20., t.text))
                 .on_click(cx.listener(move |this, _, _, cx| this.show_notebook(to, cx)))
         };

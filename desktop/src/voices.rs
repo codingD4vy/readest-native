@@ -169,7 +169,7 @@ impl Readest {
         let female_now = female;
         let genders = [(None, "All"), (Some(true), "Female"), (Some(false), "Male")].map(|(female, name)| {
             let on = female_now == female;
-            div().id(name).role(Role::RadioButton).aria_label(name).h(px(36.)).px_4().flex().items_center().rounded_full().text_size(px(12.)).font_weight(FontWeight::MEDIUM).cursor_pointer()
+            div().id(name).role(Role::RadioButton).aria_label(name).h(px(36.)).px_4().flex().items_center().rounded_full().text_size(px(12.)).font_weight(FontWeight::MEDIUM).cursor_pointer().fades_in(t, 150.)
                 .map(|el| if on { el.bg(t.base300) } else { el.text_color(t.faint(0.6)) }).child(name)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.voices.female = female;

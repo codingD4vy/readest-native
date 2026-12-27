@@ -630,7 +630,7 @@ impl Readest {
         let chapter_list = chapters.then(|| {
             let lines: Vec<_> = contents.iter().enumerate().map(|(i, c)| {
                 let (on, section) = (here == Some(i), c.section);
-                div().id(("chapter", i)).w_full().rounded_md().pr_4().py(px(10.)).pl(px(16. + c.depth as f32 * 14.)).cursor_pointer().hover(|s| s.bg(gray(0.1)))
+                div().id(("chapter", i)).w_full().rounded_md().pr_4().py(px(10.)).pl(px(16. + c.depth as f32 * 14.)).cursor_pointer().hover(|s| s.bg(gray(0.1))).fades_in(t, 150.)
                     .when(on, |el| el.bg(accent.opacity(0.15)).font_weight(FontWeight::SEMIBOLD)).child(c.label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
@@ -647,7 +647,7 @@ impl Readest {
             Some(_) => el.aria_label("Audio pace").tooltip(ui::tip("Speed follows audio", &t)).child(icon("IoLockClosed", 14., t.faint(0.7))).child(div().font_weight(FontWeight::MEDIUM).child("Audio pace")),
             None => el.gap_1().aria_label("Select reading speed").tooltip(ui::tip("Select reading speed", &t)).child(div().font_weight(FontWeight::SEMIBOLD).child(speed.to_string())).child(div().text_xs().text_color(t.faint(0.5)).child("WPM")),
         }).child(icon("FiChevronDown", 12., t.faint(0.5))).on_click(menu("speeds"));
-        let line = |id: usize, on: bool| div().id(("speed", id)).flex().items_center().justify_between().gap_3().rounded_md().px_4().py(px(6.)).cursor_pointer().hover(|s| s.bg(gray(0.1))).when(on, |el| el.bg(accent.opacity(0.15)).font_weight(FontWeight::SEMIBOLD));
+        let line = |id: usize, on: bool| div().id(("speed", id)).flex().items_center().justify_between().gap_3().rounded_md().px_4().py(px(6.)).cursor_pointer().hover(|s| s.bg(gray(0.1))).fades_in(t, 150.).when(on, |el| el.bg(accent.opacity(0.15)).font_weight(FontWeight::SEMIBOLD));
         let pace_list = speeds.then(|| {
             let lines: Vec<_> = if heard.is_some() {
                 (2..=12).map(|i| {
@@ -1027,7 +1027,7 @@ impl Readest {
                     }),
             )
             .child(
-                div().id("Cancel").role(Role::Button).mt_6().w_full().rounded_xl().border_1().border_color(gray(0.3)).px_4().py_3().flex().justify_center().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(|s| s.bg(gray(0.1))).fades_in(t, 150.).child("Cancel")
+                div().id("Cancel").role(Role::Button).mt_6().w_full().rounded_xl().border_1().border_color(gray(0.3)).px_4().py_3().flex().justify_center().font_weight(FontWeight::MEDIUM).cursor_pointer().hover(|s| s.bg(gray(0.1))).fades_in(t, 150.).fades_in(t, 150.).child("Cancel")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_dialog(window, cx);
                         cx.notify();

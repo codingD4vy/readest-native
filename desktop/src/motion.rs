@@ -331,6 +331,11 @@ impl Fade {
         Self { on, curve: EASE, ..Self::new(lasts) }
     }
 
+    /// One that says evenly how much of its time is over.
+    pub fn steady(lasts: f32, on: bool) -> Self {
+        Self { curve: (0., 0., 1., 1.), ..Self::eased(lasts, on) }
+    }
+
     /// One that is there, and moves with Tailwind's `ease-out`.
     pub fn out(lasts: f32) -> Self {
         Self { curve: (0., 0., 0.2, 1.), ..Self::eased(lasts, true) }

@@ -5,8 +5,8 @@ use crate::{
     glass::Glassy, Menu, Readest,
     field::{Field, Typed},
     find::Step,
-    motion::Fade,
-    sidebar::{Side, Tab},
+    motion::{self, Fade},
+    sidebar::{Folds, Side, Tab},
     theme::{self, COLORS},
     ui::{self, Fades, Scroll, big, icon},
 };
@@ -23,6 +23,8 @@ use readest_core::{
 use std::{
     cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -48,8 +50,12 @@ pub struct Notes {
     pub steps: Option<(Tab, Vec<String>, usize)>,
     list: ListState,
     lines: OnceCell<Arc<Vec<Line>>>,
+    /// Which row is which, also once others come or go.
+    keys: OnceCell<Arc<Vec<usize>>>,
     /// The one that was brought into view last.
     at: RefCell<Option<String>>,
+    /// How the others make room for a new one.
+    folds: Rc<RefCell<Folds>>,
 }
 
 /// A drawing's picture, and how large it is.
@@ -75,7 +81,7 @@ impl Notes {
         .detach();
         Self {
             find, noted: false, without: HashSet::new(), picked: None, asks: false, over: None, out: HashMap::new(), writing: None, sketches: HashMap::new(), steps: None,
-            list: ListState::new(0, ListAlignment::Top, px(500.)), lines: OnceCell::new(), at: RefCell::default(),
+            list: ListState::new(0, ListAlignment::Top, px(500.)), lines: OnceCell::new(), keys: OnceCell::new(), at: RefCell::default(), folds: Rc::default(),
         }
     }
 
@@ -85,6 +91,7 @@ impl Notes {
         self.without.clear();
         self.out.clear();
         self.at.take();
+        self.folds.take();
         self.stale();
         if !self.find.read(cx).text().is_empty() {
             self.find.update(cx, |f, cx| f.set("", cx));
@@ -94,6 +101,7 @@ impl Notes {
     /// What it has is to be looked up again.
     pub fn stale(&mut self) {
         self.lines.take();
+        self.keys.take();
     }
 
     fn narrows(&self, cx: &gpui::App) -> bool {
@@ -105,6 +113,22 @@ impl Notes {
         let says = |text: &str| text.to_lowercase().contains(query);
         !(self.noted && n.note.is_empty() || out(&n.color) || out(&n.style)) && (query.is_empty() || n.text.as_deref().is_some_and(says) || says(&n.note))
     }
+}
+
+fn keys_of(lines: &[Line], notes: &[Note]) -> Arc<Vec<usize>> {
+    let mut chapters = HashMap::new();
+    Arc::new(lines.iter().map(|line| {
+        let mut key = DefaultHasher::new();
+        match line {
+            Line::Chapter(name) => {
+                let before = chapters.entry(name.clone()).or_insert(0);
+                *before += 1;
+                (name, *before).hash(&mut key);
+            }
+            Line::Note(i) => notes[*i].id.hash(&mut key),
+        }
+        key.finish() as usize
+    }).collect())
 }
 
 fn is_note(n: &Note) -> bool {
@@ -226,8 +250,11 @@ impl Readest {
         let (notes, marks, lines) = (&r.side.notes, r.side.tab == Tab::Bookmarks, self.note_lines(cx));
         let around = div().size_full().flex().flex_col().when(!marks, |el| el.child(self.notes_bar(&lines, cx)));
         let inside = div().relative().flex_1().min_h_0();
+        let keys = notes.keys.get_or_init(|| keys_of(&lines, &r.notes)).clone();
+        let folds = motion::redux().map(|_| notes.folds.clone());
+        folds.iter().for_each(|f| f.borrow_mut().follow(r.side.tab, &keys));
         if lines.is_empty() {
-            return around.child(inside.child(self.no_notes(cx)));
+            return around.child(inside.child(ui::moves("no notes", ui::How::Fades, motion::TAB, self.no_notes(cx))));
         }
         let rows = notes.list.clone();
         if rows.item_count() != lines.len() {
@@ -261,7 +288,13 @@ impl Readest {
         let drawn = list(
             rows.clone(),
             cx.processor(move |this, k: usize, window, cx| match lines.get(k) {
-                Some(line) => div().w_full().when(k > 0 && matches!(line, Line::Chapter(_)), |el| el.pt_2()).when(k + 1 == count, |el| el.pb_2()).child(this.note_row(line, nearest == Some(k), window, cx)).into_any_element(),
+                Some(line) => {
+                    let row = div().w_full().when(k > 0 && matches!(line, Line::Chapter(_)), |el| el.pt_2()).when(k + 1 == count, |el| el.pb_2()).child(this.note_row(line, nearest == Some(k), window, cx)).into_any_element();
+                    match &folds {
+                        Some(folds) => Folds::slides(folds, keys[k], row),
+                        None => row,
+                    }
+                }
                 None => div().into_any_element(),
             }),
         );
@@ -304,7 +337,7 @@ impl Readest {
                 })))
             })
             .child(div().relative().child(filter).when(open, |el| el.child(div().absolute().inset_0().right(px(-12.)).child(ui::drop_by(4., Anchor::TopRight, self.note_filters(&all, cx))))));
-        div().flex_none().child(bar).children(notes.picked.as_ref().map(|picked| self.picked_notes(picked, lines, cx)))
+        div().flex_none().child(bar).child(ui::at_times("picked notes", notes.picked.as_ref().map(|picked| self.picked_notes(picked, lines, cx))))
     }
 
     fn note_filters(&self, all: &[&Note], cx: &mut Context<Self>) -> AnyElement {
@@ -330,7 +363,7 @@ impl Readest {
         let toggle = |name: String| -> Box<dyn Fn(&mut Notes)> {
             Box::new(move |n| if !n.without.remove(&name) { n.without.insert(name.clone()); })
         };
-        let chip = |label: &'static str| div().id(label).role(gpui::Role::Button).aria_label(label).h_7().px_3().flex().items_center().rounded_full().text_xs().line_height(px(16.)).when(t.eink, |el| el.border_1().border_color(t.text)).child(label);
+        let chip = |label: &'static str| div().id(label).role(gpui::Role::Button).aria_label(label).h_7().px_3().flex().items_center().rounded_full().text_xs().line_height(px(16.)).when(t.eink, |el| el.border_1().border_color(t.text)).fades(t).child(label);
         let kind = |label, noted: bool, cx: &mut Context<Self>| {
             let on = notes.noted == noted;
             change(chip(label).bg(if on { t.base300 } else { t.base200.opacity(0.6) }), cx, Box::new(move |n| n.noted = noted))
@@ -371,18 +404,19 @@ impl Readest {
         let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
         let act = |name: &'static str, label: &'static str, color: Hsla, on: bool| {
             div().id(label).role(gpui::Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).size_8().flex_none().flex().items_center().justify_center().rounded_full()
-                .when(on, |el| el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades(t)).child(icon(name, big(16.), color))
+                .when(on, |el| el.cursor_pointer().hover(move |s| s.bg(t.base300))).fades(t).child(icon(name, big(16.), color))
         };
         let said: Vec<String> = notes.iter().map(|n| [n.text.as_deref().unwrap_or_default(), &n.note].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n")).filter(|s| !s.is_empty()).collect();
         let (text, some) = (said.join("\n\n---\n\n"), !said.is_empty());
-        let copy = act("FiCopy", "Copy", t.faint(if some { 1. } else { 0.2 }), some).when(some, |el| {
+        // Its color fades, as each button's does.
+        let copy = act("FiCopy", "Copy", t.text, some).opacity(if some { 1. } else { 0.2 }).when(some, |el| {
             el.on_click(cx.listener(move |this, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 this.say("Copied to clipboard", false, cx);
             }))
         });
         let end = |this: &mut Self| this.reader.iter_mut().for_each(|r| (r.side.notes.picked, r.side.notes.asks) = (None, false));
-        let button = |label: &'static str| div().id(label).role(gpui::Role::Button).aria_label(label).h_8().px_2().flex().items_center().rounded_lg().capsule().text_size(px(14.)).line_height(px(20.)).cursor_pointer().child(label);
+        let button = |label: &'static str| div().id(label).role(gpui::Role::Button).aria_label(label).h_8().px_2().flex().items_center().rounded_lg().capsule().text_size(px(14.)).line_height(px(20.)).cursor_pointer().fades(t).child(label);
         let colored = notes.iter().any(|n| n.style.is_some());
         let own = self.settings.user_highlight_colors.iter().map(|c| c.hex.clone());
         let dots = COLORS.iter().map(|c| c.0.to_owned()).chain(own).map(|c| {
@@ -456,7 +490,10 @@ impl Readest {
             let blank = bookmark && field.read(cx).text().is_empty();
             let link = |label: &'static str, on: bool| ui::link(label, t.blue().opacity(if on { 1. } else { 0.4 })).line_height(px(letters * 1.3));
             return card.child(
-                div().p_2().flex().flex_col().gap_2().child(div().min_h(px(letters * 1.5)).line_height(px(letters * 1.5)).child(field.clone())).child(
+                div().p_2().flex().flex_col().gap_2().child(
+                    // As high as its lines, which are there a second time for that.
+                    div().relative().min_h(px(letters * 1.5)).line_height(px(letters * 1.5)).child(div().invisible().child(SharedString::from(format!("{}\u{200b}", field.read(cx).text())))).child(div().absolute().inset_0().child(field.clone())),
+                ).child(
                     div().flex().justify_end().gap_3()
                         .child(link("Cancel", true).on_click(cx.listener(|this, _, window, cx| this.end_line(false, window, cx))))
                         .child(link("Save", !blank).when(!blank, |el| el.on_click(cx.listener(|this, _, window, cx| this.end_line(true, window, cx))))),
@@ -481,8 +518,8 @@ impl Readest {
             _ => "PiHighlighter",
         };
         let lead = match picking {
-            Some(on) => ui::tick(on, &t),
-            None => div().size_5().flex_none().flex().items_center().justify_center().rounded_full().bg(t.faint(0.1)).child(icon(kind, big(12.), t.faint(0.6))),
+            Some(on) => ui::tick(on, &t).into_any_element(),
+            None => div().size_5().flex_none().flex().items_center().justify_center().rounded_full().bg(t.faint(0.1)).child(icon(kind, big(12.), t.faint(0.6))).into_any_element(),
         };
         // On one line, as a web page has it.
         let text = note.text.as_deref().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");

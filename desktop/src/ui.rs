@@ -1,6 +1,6 @@
 //! Readest's controls, at its sizes.
 
-use crate::{Readest, field::Field, glass::{Glassy, Kind, glass}, motion::{self, BAR, Bezier, Fade, Glide, Moment, NOTCH, Roll, Spring, TAILWIND, curve}, theme::Theme};
+use crate::{Readest, field::Field, glass::{Glassy, Kind, glass}, motion::{self, BAR, Bezier, EASE, Fade, Glide, Moment, NOTCH, Roll, Spring, TAILWIND, curve}, theme::Theme};
 use gpui::{
     Anchor, AnyElement, AnyView, App, AvailableSpace, Bounds, BoxShadow, ContentMask, Context, DispatchPhase, Div, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId, FontWeight, HitboxBehavior, Hsla, ListState, LongPressEvent,
     Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
@@ -218,23 +218,48 @@ pub fn checkbox(label: impl Into<SharedString>, on: bool, t: &Theme) -> Stateful
     ticked(label, on, None, t)
 }
 
-/// The box of a checkbox: daisyUI's, whose mark is two bars turned by an eighth.
-pub fn tick(on: bool, t: &Theme) -> Div {
-    let color = t.material.map_or(t.text, |m| m.on_primary);
-    let mark = canvas(|_, _, _| (), move |b, _, window, _| {
-        let (middle, half) = (b.center(), f32::from(b.size.width) / 2.);
-        let mut path = gpui::PathBuilder::fill();
-        for (i, (x, y)) in [(-0.6, 1.), (-0.6, 0.6), (0., 0.6), (0., -1.), (0.4, -1.), (0.4, 1.)].into_iter().enumerate() {
-            let turn = std::f32::consts::FRAC_1_SQRT_2 * half;
-            let at = point(middle.x + px((x - y) * turn), middle.y + px((x + y) * turn));
-            if i == 0 { path.move_to(at) } else { path.line_to(at) }
+/// The box of a checkbox: daisyUI's, whose mark is two bars turned by an eighth. The longer one grows out of the other.
+pub fn tick(on: bool, t: &Theme) -> Tick {
+    Tick(on, *t)
+}
+
+#[derive(IntoElement)]
+pub struct Tick(bool, Theme);
+
+impl RenderOnce for Tick {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self(on, t) = self;
+        let fade = window.use_keyed_state("tick", cx, |_, _| Fade::steady(400., on));
+        let (part, moves) = fade.update(cx, |f, _| f.show(on));
+        if moves && !t.eink {
+            window.request_animation_frame();
         }
-        path.close();
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
-    });
-    div().size_5().flex_none().rounded(px(8.)).border_1().border_color(if t.eink { t.text } else { t.text.opacity(0.2) }).p(px(3.)).when_some(t.material, |el, m| el.size(px(18.)).rounded(px(2.)).p_0().border_2().border_color(if on { t.primary } else { m.outline }).when(on, |el| el.bg(t.primary))).when(on, |el| el.child(mark.size_full()))
+        // It waits for 100 ms, is there 100 ms later, and grows for 300. With Animations Redux nothing waits.
+        let of = |lasts: f32| {
+            let k = curve(EASE, ((400. * if on { part } else { 1. - part } - 100.) / lasts).clamp(0., 1.));
+            if on { k } else { 1. - k }
+        };
+        let (grown, seen) = match motion::redux() {
+            _ if t.eink => (on as u8 as f32, on as u8 as f32),
+            Some(_) => (part, (3. * part).min(1.)),
+            None => (of(300.), of(100.)),
+        };
+        let (color, tip) = (t.material.map_or(t.text, |m| m.on_primary).opacity(seen), 0.6 - 1.6 * grown);
+        let mark = canvas(|_, _, _| (), move |b, _, window, _| {
+            let (middle, half) = (b.center(), f32::from(b.size.width) / 2.);
+            let mut path = gpui::PathBuilder::fill();
+            for (i, (x, y)) in [(-0.6, 1.), (-0.6, 0.6), (0., 0.6), (0., tip), (0.4, tip), (0.4, 1.)].into_iter().enumerate() {
+                let turn = std::f32::consts::FRAC_1_SQRT_2 * half;
+                let at = point(middle.x + px((x - y) * turn), middle.y + px((x + y) * turn));
+                if i == 0 { path.move_to(at) } else { path.line_to(at) }
+            }
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        });
+        div().size_5().flex_none().rounded(px(8.)).border_1().border_color(if t.eink { t.text } else { t.text.opacity(0.2) }).p(px(3.)).when_some(t.material, |el, m| el.size(px(18.)).rounded(px(2.)).p_0().border_2().border_color(if on { t.primary } else { m.outline }).when(on, |el| el.bg(t.primary))).when(seen > 0., |el| el.child(mark.size_full()))
+    }
 }
 
 /// With something between the box and what it is for.
@@ -493,6 +518,26 @@ impl RenderOnce for Moved {
             let (now, _, moves) = there.now();
             (gpui::Motion { by: point(px(0.), px(now - at)), ..Default::default() }, moves)
         }))
+    }
+}
+
+/// What hangs from above, if it is there: with Animations Redux it comes down, and goes up again.
+pub fn hangs(id: impl Into<ElementId>, there: bool, child: impl IntoElement) -> impl IntoElement {
+    Hangs(id.into(), there, child.into_any_element())
+}
+
+#[derive(IntoElement)]
+struct Hangs(ElementId, bool, AnyElement);
+
+impl RenderOnce for Hangs {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let there = goes_to(self.0, self.1 as u8 as f32, window, cx);
+        let (down, _, moves) = there.now();
+        (down > 0. || moves).then(|| on_its_way(self.2, move |b| Rc::new(move || {
+            let (down, _, moves) = there.now();
+            (gpui::Motion { by: point(px(0.), b.size.height * (down - 1.)), ..Default::default() }, moves)
+        })))
+        .map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
     }
 }
 

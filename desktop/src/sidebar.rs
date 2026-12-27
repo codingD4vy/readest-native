@@ -72,9 +72,9 @@ impl Line {
     }
 }
 
-/// How the rows of the contents get to where they are when others come between them or go, with Animations Redux.
+/// How the rows of a list get to where they are when others come between them or go, with Animations Redux.
 #[derive(Default)]
-struct Folds {
+pub struct Folds {
     /// How high up each row was seen last, and before the last change.
     seen: HashMap<usize, f32>,
     before: HashMap<usize, f32>,
@@ -83,6 +83,8 @@ struct Folds {
     /// What isn't there any more.
     gone: HashSet<usize>,
     changed: bool,
+    /// Of a list that isn't always the same one: which it is, and its rows.
+    list: Option<(Tab, Arc<Vec<usize>>)>,
     here: Option<usize>,
     way: Option<Spring>,
     /// How far the row above the next one comes.
@@ -98,12 +100,41 @@ impl Folds {
         let changed = std::mem::take(&mut self.changed) | (std::mem::replace(&mut self.here, here) != here);
         let seen = std::mem::take(&mut self.seen);
         self.last = 0.;
-        if changed && !seen.is_empty() && !motion::still() {
+        // One that had no rows yet has its first come, too.
+        if changed && (!seen.is_empty() || self.list.is_some()) && !motion::still() {
             (self.before, self.from) = (seen, HashMap::new());
             let mut way = Spring::at(0.);
             way.aim(1., motion::TAB, 1.);
             self.way = Some(way);
         }
+    }
+
+    /// These are about to be drawn, of the list of that tab.
+    pub fn follow(&mut self, tab: Tab, rows: &Arc<Vec<usize>>) {
+        match self.list.replace((tab, rows.clone())) {
+            Some((of, was)) if of == tab => if !Arc::ptr_eq(&was, rows) && was != *rows {
+                let now: HashSet<usize> = rows.iter().copied().collect();
+                self.gone = was.iter().copied().filter(|k| !now.contains(k)).collect();
+                self.changed = true;
+            },
+            _ => {
+                self.seen.clear();
+                (self.way, self.changed) = (None, false);
+            }
+        }
+        self.begin(None);
+    }
+
+    /// A row on its way.
+    pub fn slides(all: &Rc<RefCell<Self>>, key: usize, row: AnyElement) -> AnyElement {
+        let (folds, then) = (all.clone(), all.clone());
+        ui::aside(row, move |at, window, _| {
+            let (seen, moves) = folds.borrow_mut().row(key, f32::from(at.origin.y));
+            if moves {
+                window.request_animation_frame();
+            }
+            seen
+        }).leaves(("row", key), move || then.borrow().leaves(key)).into_any_element()
     }
 
     /// How this one is seen that belongs here, and whether that changes still.
@@ -687,15 +718,10 @@ impl Readest {
         }
         // Where a row is seen until it is where it belongs.
         let slides = move |key: usize, row: AnyElement| {
-            let Some(folds) = folds.clone() else { return row };
-            let then = folds.clone();
-            ui::aside(row, move |at, window, _| {
-                let (seen, moves) = folds.borrow_mut().row(key, f32::from(at.origin.y));
-                if moves {
-                    window.request_animation_frame();
-                }
-                seen
-            }).leaves(("row", key), move || then.borrow().leaves(key)).into_any_element()
+            match &folds {
+                Some(folds) => Folds::slides(folds, key, row),
+                None => row,
+            }
         };
         let look = Look::now(slim);
         let lines = list(

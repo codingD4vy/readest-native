@@ -309,6 +309,11 @@ impl Reader {
         page.strip.is_some() || page.beyond.0 > 1. || page.beyond.1 > 1.
     }
 
+    /// The page is taken hold of from the moment it is pressed where there is no text.
+    fn grips(&self) -> bool {
+        self.hand.is_some() || self.press.is_some() && self.fixed && self.selection.is_none() && self.under == Under::Nothing && self.roams()
+    }
+
     /// The hand goes from one point to another.
     fn drag(&self, from: (f32, f32), to: (f32, f32)) {
         // Unlike a wheel it doesn't move a strip that goes sideways by going up or down.
@@ -952,7 +957,7 @@ impl Readest {
         *dragging |= (from.0 - to.0).hypot(from.1 - to.1) > 4.;
         if *dragging {
             let from = *from;
-            if r.fixed && r.selection.is_none() && r.under == Under::Nothing && r.roams() {
+            if r.grips() {
                 // Not on text: this drags the page.
                 (r.hand, r.press) = (Some(to), None);
                 r.drag(from, to);
@@ -1143,7 +1148,7 @@ impl Readest {
             layers.push(self.render_restyled(shot.clone()));
             layers.extend(self.render_ruler(window, cx));
             layers.extend(shot.iter().filter(|_| shown < 1.).flat_map(|shot| self.render_around(shot, true)));
-            layers.extend(shot.iter().filter(|p| p.bookmarked && !bars && pulled.is_none()).map(|_| crate::page::ribbon().into_any_element()));
+            layers.push(ui::hangs("ribbon", shot.as_ref().is_some_and(|p| p.bookmarked) && !bars && pulled.is_none(), crate::page::ribbon()).into_any_element());
             layers
         });
         let footer = match shown > 0. {
@@ -1161,7 +1166,7 @@ impl Readest {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .cursor(if r.hand.is_some() { CursorStyle::ClosedHand } else if drawing { CursorStyle::Crosshair } else { match r.under {
+            .cursor(if r.grips() { CursorStyle::ClosedHand } else if drawing { CursorStyle::Crosshair } else { match r.under {
                 Under::Nothing if r.fixed && r.roams() => CursorStyle::OpenHand,
                 Under::Nothing => CursorStyle::Arrow,
                 Under::Text => CursorStyle::IBeam,

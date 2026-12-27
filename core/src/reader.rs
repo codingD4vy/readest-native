@@ -1682,6 +1682,9 @@ impl<'a, P: Clone> Reader<'a, P> {
                     }
                     _ => self.go_to_cfi(&note.cfi)?,
                 }
+                if note.kind == "ink" {
+                    self.show_drawing(id)?;
+                }
             }
         }
         Ok(())
@@ -1690,10 +1693,36 @@ impl<'a, P: Clone> Reader<'a, P> {
     /// To a page of a PDF, and in a strip to where some of its text is.
     fn go_to_letters(&mut self, page: usize, letters: &Range<usize>) -> Result<()> {
         self.go_to_place(page, None)?;
+        if !self.flows() && !letters.is_empty() {
+            let all = self.rects(&Part::Pdf(page, letters.clone()))?.into_iter().reduce(crate::ink::union);
+            return all.map_or(Ok(()), |all| self.have_in_sight(all));
+        }
         let first = if self.flows() && !self.sideways() { self.text(page).rects(letters).first().map(|r| r.y) } else { None };
         let Some(y) = first else { return Ok(()) };
         let y = (y - self.crop((page, 0)).y) * self.strip_scale(page) - self.above();
         self.scroll(y.max(0.0))
+    }
+
+    /// Moves a strip, or a page larger than the window, so far that this part of the screen is seen: in the middle if
+    /// there is room, or from its start.
+    fn have_in_sight(&mut self, part: Rect) -> Result<()> {
+        let way = |start: f32, size: f32, from: f32, room: f32| match start >= from && start + size <= from + room {
+            true => 0.0,
+            false => start - from - ((room - size) / 2.0).max(0.0),
+        };
+        let (width, height) = (self.style.width, self.style.height);
+        let (top, room) = if self.sideways() { (0.0, height) } else { self.window() };
+        let (x, y) = (way(part.x, part.width, 0.0, width), way(part.y, part.height, top, room));
+        if self.sideways() {
+            self.scroll(if self.rtl() { -x } else { x })?;
+            self.over.0 += y;
+        } else if self.flows() {
+            self.scroll(y)?;
+            self.over.0 += if self.fixed() { x } else { 0.0 };
+        } else if self.fixed() {
+            self.over = (self.over.0 + x, self.over.1 + y);
+        }
+        self.keep_over()
     }
 
     fn jump(&mut self, section: usize, fragment: Option<&str>) -> Result<()> {

@@ -484,6 +484,14 @@ impl<P: Clone> Reader<'_, P> {
         }).collect())
     }
 
+    /// Has a drawing in sight, once its page is there.
+    pub(super) fn show_drawing(&mut self, note: &str) -> Result<()> {
+        self.read_ink();
+        let own: Vec<String> = self.ink.strokes.iter().filter(|k| k.note == note).map(|k| k.stroke.id.clone()).collect();
+        let dots: Vec<Dot> = self.traces()?.into_iter().filter(|t| own.contains(&t.id)).flat_map(|t| t.dots).collect();
+        if dots.is_empty() { Ok(()) } else { self.have_in_sight(ink::bounds(&dots)) }
+    }
+
     /// The strokes on a page of a PDF that is so large.
     fn traces_on(&self, at: At, rect: Rect) -> Vec<Trace> {
         let size = Rect { x: 0.0, y: 0.0, ..rect };
