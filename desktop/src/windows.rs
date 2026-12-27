@@ -29,7 +29,7 @@ pub struct Common {
     pub root: PathBuf,
     /// The PIN wasn't typed yet.
     pub locked: bool,
-    /// Where the last window of each kind was: left, top, width, height, and whether it filled the screen.
+    /// Where the last window of each kind was, and that of each book (`reader/` and its hash): left, top, width, height, and whether it filled the screen.
     places: HashMap<String, (f32, f32, f32, f32, bool)>,
 }
 
@@ -140,14 +140,17 @@ pub fn open_book(hash: String, cx: &mut App) {
 }
 
 fn open(book: Option<String>, files: Vec<PathBuf>, cx: &mut App) {
-    let kind = if book.is_some() { "reader" } else { "main" };
-    let place = cx.global::<Common>().places.get(kind).copied();
+    // A book has the window it was left in, and a new one that of the last.
+    let places = &cx.global::<Common>().places;
+    let own = book.as_ref().and_then(|b| places.get(&format!("reader/{b}"))).copied();
+    let own_place = own.is_some();
+    let place = own.or_else(|| places.get(if book.is_some() { "reader" } else { "main" }).copied());
     let on_screen = |b: &Bounds<_>, cx: &App| cx.displays().iter().any(|d| d.bounds().intersects(b));
     let bounds = match place {
         Some((x, y, w, h, whole)) => {
             let own = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
             // Another of the same kind lies beside the first, not over it.
-            let others = all(cx).iter().filter(|w| w.read(cx).is_ok_and(|r| r.alone == book.is_some())).count() as f32 * 24.;
+            let others = if own_place { 0. } else { all(cx).iter().filter(|w| w.read(cx).is_ok_and(|r| r.alone == book.is_some())).count() as f32 * 24. };
             let own = own + point(px(others), px(others));
             let own = if on_screen(&own, cx) { own } else { Bounds::centered(None, own.size, cx) };
             if whole { WindowBounds::Maximized(own) } else { WindowBounds::Windowed(own) }
@@ -195,14 +198,18 @@ pub fn close(window: &mut Window, cx: &mut App) {
 }
 
 impl Readest {
-    /// Remembers where the window is, for the next one of its kind.
+    /// Remembers where the window is, for its book, and for the next one of its kind.
     pub fn stays(&mut self, window: &Window, cx: &mut App) {
         let (b, whole) = match window.window_bounds() {
             WindowBounds::Windowed(b) => (b, false),
             WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
         };
         let place = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height), whole);
-        cx.global_mut::<Common>().places.insert(if self.alone { "reader" } else { "main" }.into(), place);
+        let places = &mut cx.global_mut::<Common>().places;
+        if let Some(r) = self.reader.as_ref().filter(|_| self.alone) {
+            places.insert(format!("reader/{}", r.book.hash), place);
+        }
+        places.insert(if self.alone { "reader" } else { "main" }.into(), place);
     }
 
     /// The open book's thread saves its place and notes, and ends.

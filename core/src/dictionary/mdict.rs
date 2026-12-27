@@ -234,7 +234,8 @@ impl Mdict {
             let text = text.trim_end_matches(['\0', '\r', '\n']);
             // The same as for another word.
             out += &match text.strip_prefix("@@@LINK=") {
-                Some(to) if hops > 0 => self.html(to.trim(), hops - 1)?,
+                // To the end of the line: "take off" is one.
+                Some(to) if hops > 0 => self.html(to.split(['\r', '\n', '\0']).next().unwrap_or_default().trim(), hops - 1)?,
                 Some(_) => String::new(),
                 None => self.styled(text),
             };
@@ -315,7 +316,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("readest-mdict-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         for scrambled in [false, true] {
-            fs::write(dir.join("w.mdx"), build(&[("Alice", b"a `1`girl\r\n\0"), ("alices", b"@@@LINK=Alice\r\n\0"), ("zebra", "ein Ze\u{df}bra\0".as_bytes())], false, scrambled)).unwrap();
+            fs::write(dir.join("w.mdx"), build(&[("Alice", b"a `1`girl\r\n\0"), ("alices", b"@@@LINK=take off\r\n\0"), ("take off", b"@@@LINK=Alice\r\n\0"), ("zebra", "ein Ze\u{df}bra\0".as_bytes())], false, scrambled)).unwrap();
             fs::write(dir.join("w.mdd"), build(&[("\\img\\a.png", b"PNG")], true, false)).unwrap();
             let files = ["mdx", "mdd"].map(|e| dir.join(format!("w.{e}")));
             let (made, left) = super::super::import(&files, &dir.join("own")).unwrap();
