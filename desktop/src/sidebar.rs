@@ -682,6 +682,8 @@ impl Readest {
         let results = searching && side.tab != Tab::Notes && (side.finding.count() > 0 || side.finding.progress > 0. || side.finding.task.is_some());
         let body = match side.tab {
             _ if results => self.render_rows(cx).into_any_element(),
+            // As the book is read.
+            Tab::Contents if self.reader.as_ref().is_some_and(|r| !r.rtl()) => ui::turned(self.render_contents(cx)),
             Tab::Contents => self.render_contents(cx).into_any_element(),
             _ => self.render_notes(cx).into_any_element(),
         };

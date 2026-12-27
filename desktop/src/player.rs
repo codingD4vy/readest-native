@@ -198,7 +198,7 @@ fn drawn(names: [&'static str; 2], beat: &Beat, plays: bool, across: f32, color:
         };
         return div().relative().size(px(across)).flex_none().child(one(names[0], part)).child(one(names[1], 1. - part)).child(again()).into_any_element();
     }
-    canvas(|_, _, _| (), move |b, _, window, _| {
+    ui::drawn(move |b, window| {
         window.request_animation_frame();
         let part = part.clamp(0., 1.);
         // Halfway it is a little smaller.
@@ -257,7 +257,7 @@ pub fn step_picture(beat: &Beat, name: &'static str, across: f32, color: Hsla, o
 /// How far the chapter is, around something: from the top on, as a clock goes.
 pub fn ring(part: f32, wide: f32, t: &Theme) -> impl IntoElement {
     let (full, rest, gaps) = (if t.eink { t.text } else { t.primary }, t.text.opacity(0.15), t.material.is_some());
-    canvas(|_, _, _| (), move |b, _, window, _| {
+    ui::drawn(move |b, window| {
         let (r, middle) = (f32::from(b.size.width) / 2. - wide / 2., b.center());
         let on = |part: f32| { let (y, x) = ((part - 0.25) * TAU).sin_cos(); middle + point(px(r * x), px(r * y)) };
         let mut arc = |from: f32, to: f32, color: Hsla| {

@@ -732,7 +732,7 @@ pub fn frame(t: &Theme) -> Div {
 
 /// Two strokes in the corner, for what can be made larger.
 fn lines_of_grip(color: gpui::Hsla) -> impl IntoElement {
-    gpui::canvas(|_, _, _| (), move |b, _, window, _| {
+    ui::drawn(move |b, window| {
         for (from, to) in [((15., 6.), (6., 15.)), ((15., 11.), (11., 15.))] {
             let mut path = gpui::PathBuilder::stroke(px(1.5));
             path.move_to(b.origin + point(px(from.0), px(from.1)));

@@ -8,6 +8,7 @@ thread_local! {
     /// What was chosen: empty for the system's.
     static CHOSEN: RefCell<Option<String>> = const { RefCell::new(None) };
     static WORDS: Cell<Option<&'static Words>> = const { Cell::new(None) };
+    static FROM_RIGHT: Cell<bool> = const { Cell::new(false) };
     /// What was asked for already, also what there is nothing for.
     static SAID: RefCell<HashMap<String, Option<SharedString>>> = RefCell::default();
 }
@@ -18,12 +19,25 @@ pub fn speak(chosen: &str, cx: &mut App) {
         return;
     }
     let first = CHOSEN.replace(Some(chosen.to_owned())).is_none();
-    WORDS.set(words(nearest(&own())));
+    let nearest = nearest(&own());
+    FROM_RIGHT.set(["ar", "fa", "he"].contains(&nearest));
+    WORDS.set(words(nearest));
     SAID.take();
     gpui::set_other_words(WORDS.get().map(|_| say as fn(&str) -> _));
     if !first {
         cx.refresh_windows();
     }
+}
+
+/// Whether the app is read from right to left: then the window is seen from the other side, see [`crate::ui::turned`].
+pub fn from_right() -> bool {
+    FROM_RIGHT.get()
+}
+
+/// The icons that are seen from the other side with it, as arrows are.
+pub fn turns(icon: &str) -> bool {
+    let name = icon.rsplit('/').next().unwrap_or(icon);
+    ["Chevron", "ArrowBack", "ArrowLeft", "ArrowRight", "ArrowGo", "chevron", "arrow_back", "arrow_forward", "arrow_left", "arrow_right", "arrow-back", "arrow-forward"].iter().any(|w| name.contains(w))
 }
 
 fn say(text: &str) -> Option<SharedString> {
@@ -36,7 +50,11 @@ fn say(text: &str) -> Option<SharedString> {
         if said.len() > 5000 {
             said.clear();
         }
-        let new = words.say(text).map(SharedString::from);
+        let mut new = words.say(text).map(SharedString::from);
+        // One that begins with a name in other letters is still read from the right.
+        if let Some(text) = new.as_mut().filter(|t| from_right() && t.chars().find(|c| c.is_alphabetic()).is_some_and(|c| c < '\u{590}')) {
+            *text = format!("\u{200f}{text}").into();
+        }
         said.insert(text.to_owned(), new.clone());
         new
     })

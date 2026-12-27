@@ -208,13 +208,18 @@ impl Field {
         true
     }
 
+    /// How far from the left a line begins that is read from the right.
+    fn aside(&self, line: &WrappedLine) -> Pixels {
+        if self.lines && from_right(&line.text) { (self.bounds.size.width - line.width()).max(px(0.)) } else { px(0.) }
+    }
+
     /// Where an offset of the shown text is, from the text's top left.
     fn position(&self, at: usize) -> Point<Pixels> {
         let (mut from, mut top) = (0, px(0.));
         for line in &self.laid {
             if at <= from + line.len() {
                 let p = line.position_for_index(at - from, self.line_height).unwrap_or_default();
-                return point(p.x, p.y + top);
+                return point(p.x + self.aside(line), p.y + top);
             }
             from += line.len() + 1;
             top += line.size(self.line_height).height;
@@ -229,7 +234,7 @@ impl Field {
             let height = line.size(self.line_height).height;
             if p.y < top + height || i + 1 == self.laid.len() {
                 let y = (p.y - top).min(height - px(1.));
-                let (Ok(at) | Err(at)) = line.closest_index_for_position(point(p.x, y), self.line_height);
+                let (Ok(at) | Err(at)) = line.closest_index_for_position(point((p.x - self.aside(line)).max(px(0.)), y), self.line_height);
                 return self.of_shown(from + at);
             }
             from += line.len() + 1;
@@ -380,7 +385,7 @@ impl Field {
         let caret = if empty { Point::default() } else { self.position(self.to_shown(self.caret())) };
         let keep = |over: Pixels, at: Pixels, length: Pixels, room: Pixels| over.min(at).max(at + length - room).max(px(0.));
         self.over.x = if self.lines { px(0.) } else { keep(self.over.x, caret.x, px(2.), bounds.size.width) };
-        if self.at_end {
+        if self.at_end || !self.lines && crate::words::from_right() {
             // With room for the caret after it.
             let spare = bounds.size.width - self.laid.first().map_or(px(0.), |l| l.width()) - px(2.);
             self.over.x = if spare > px(0.) { -spare } else { self.over.x };
@@ -396,10 +401,11 @@ impl Field {
         let focused = self.focus.is_focused(window);
         let selected = self.to_shown(self.selected.start)..self.to_shown(self.selected.end);
         window.with_content_mask(Some(gpui::ContentMask { bounds, ..Default::default() }), |window| {
+            let asides: Vec<_> = self.laid.iter().map(|l| self.aside(l)).collect();
             let mut write = |lines: &[WrappedLine], window: &mut Window| {
                 let mut top = origin;
-                for line in lines {
-                    let _ = line.paint(top, line_height, TextAlign::Left, None, window, cx);
+                for (line, aside) in lines.iter().zip(&asides) {
+                    let _ = line.paint(top + point(*aside, px(0.)), line_height, TextAlign::Left, None, window, cx);
                     top.y += line.size(line_height).height;
                 }
             };
@@ -410,7 +416,11 @@ impl Field {
                 let mut y = from.y;
                 while y <= to.y + px(1.) {
                     let (first, last) = (y <= from.y, y >= to.y - px(1.));
-                    let (left, right) = (if first { from.x } else { px(0.) }, if last { to.x } else { bounds.size.width });
+                    let (left, right) = match self.laid.first().is_some_and(|l| from_right(&l.text)) {
+                        false => (if first { from.x } else { px(0.) }, if last { to.x } else { bounds.size.width }),
+                        true => (if last { to.x } else { px(0.) }, if first { from.x } else { bounds.size.width }),
+                    };
+                    let (left, right) = (left.min(right), left.max(right));
                     let row = Bounds::new(origin + point(left, y), size((right - left).max(px(2.)), line_height));
                     window.with_content_mask(Some(gpui::ContentMask { bounds: row, ..Default::default() }), |window| {
                         window.paint_quad(fill(row, crate::theme::selected()));
@@ -428,10 +438,16 @@ impl Field {
     }
 }
 
+/// Whether a text is read from right to left, by its first letter.
+fn from_right(text: &str) -> bool {
+    text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'))
+}
+
 impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let field = cx.entity();
-        div()
+        // What is typed is seen as ever, from the side where it begins.
+        crate::ui::turned(div()
             .id("field")
             .track_focus(&self.focus)
             .size_full()
@@ -455,7 +471,7 @@ impl Render for Field {
                     field.update(cx, |field, cx| field.paint(bounds, window, cx));
                 })
                 .size_full(),
-            )
+            ))
     }
 }
 

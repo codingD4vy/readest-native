@@ -438,6 +438,11 @@ impl Readest {
         self.slim = ui::slim();
         self.phone = self.slim || phone() && room.width <= room.height;
         self.inset = if phone() { Self::frame(window) } else { Edges::default() };
+        if words::from_right() {
+            // What is on the left is so on the page alone.
+            let side = self.inset.left.max(self.inset.right);
+            (self.inset.left, self.inset.right) = (side, side);
+        }
         if self.has_keys() {
             self.settle_phone();
         }
@@ -1112,6 +1117,17 @@ impl Readest {
         el.map(|el| div().absolute().inset_0().opacity(all).child(el).into_any_element())
     }
 
+    /// Where on the page something of the window is, which the page is told of from the other side if that is mirrored; and
+    /// the other way.
+    pub fn on_page(&self, at: gpui::Point<gpui::Pixels>, window: &Window) -> gpui::Point<gpui::Pixels> {
+        if !words::from_right() {
+            return at;
+        }
+        let (frame, room) = (Self::frame(window), Self::room(window));
+        let both = frame.left * 2. + room.width + px(self.beside(window) - self.beside_end(window));
+        point(both - at.x, at.y)
+    }
+
     /// What lies over the shelf and the books, in all of the window.
     fn render_overs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut overs: Vec<gpui::AnyElement> = self.render_dialogs(window, cx).into_iter().collect();
@@ -1135,12 +1151,13 @@ impl Readest {
                         this.pull = None;
                         return cx.notify();
                     }
+                    let on_page = this.on_page(e.position, window);
                     if let Pull::Tools { off, bar } = pull {
-                        this.drag_tools(off, bar, e.position, false);
+                        this.drag_tools(off, bar, on_page, false);
                         return cx.notify();
                     }
                     if let Pull::Note { from, width, left } = pull {
-                        return this.widen_note(from, width, left, e.position.x, false);
+                        return this.widen_note(from, width, left, on_page.x, false);
                     }
                     if let Pull::Books { .. } = pull {
                         this.pull_books(pull, e.position);
@@ -1152,11 +1169,11 @@ impl Readest {
                     }
                     if let Pull::Ruler(from, top) = pull {
                         let vertical = this.reader.as_ref().is_some_and(|r| r.vertical());
-                        this.drag_ruler((from, top), if vertical { -f32::from(e.position.x) } else { f32::from(e.position.y) });
+                        this.drag_ruler((from, top), if vertical { -f32::from(on_page.x) } else { f32::from(e.position.y) });
                         return cx.notify();
                     }
                     if let Pull::Popup { grip, from } = pull {
-                        this.pull_popup(grip, from, e.position);
+                        this.pull_popup(grip, from, on_page);
                         return cx.notify();
                     }
                     if pull == Pull::Details {
@@ -1176,8 +1193,8 @@ impl Readest {
                         Some(Pull::Sheet) => this.drop_sheet(e.position.y, window, cx),
                         Some(Pull::Popup { grip: true, .. }) => this.popup_pulled(window, cx),
                         Some(Pull::Ruler(..)) => this.ruler_dragged(),
-                        Some(Pull::Tools { off, bar }) => this.drag_tools(off, bar, e.position, true),
-                        Some(Pull::Note { from, width, left }) => this.widen_note(from, width, left, e.position.x, true),
+                        Some(Pull::Tools { off, bar }) => this.drag_tools(off, bar, this.on_page(e.position, window), true),
+                        Some(Pull::Note { from, width, left }) => this.widen_note(from, width, left, this.on_page(e.position, window).x, true),
                         _ => {}
                     }
                     cx.notify();
@@ -1193,6 +1210,9 @@ impl Render for Readest {
         motion::draw(window.frame_time());
         device::lively(false, cx);
         crate::words::speak(&self.settings.ui_language, cx);
+        if window.is_mirrored() != words::from_right() {
+            window.defer(cx, |window, cx| window.set_mirrored(words::from_right().then_some(words::turns), cx));
+        }
         self.seek_colors(cx);
         self.settle_books(window, cx);
         let others = self.parallel.others.clone();

@@ -191,7 +191,7 @@ fn comes() -> ui::How {
 fn ring(across: f32, t: &Theme) -> impl IntoElement {
     let color = t.text;
     let turn = if t.eink { 0. } else { (std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() % 1000) as f32 / 1000. };
-    canvas(|_, _, _| (), move |b, _, window, _| {
+    ui::drawn(move |b, window| {
         let wide = (across / 16.).round().max(2.);
         let (r, middle) = (across / 2. - wide / 2., b.center());
         for (from, part, alpha) in [(0., 1., 0.25), (turn, 0.25, 1.)] {
@@ -348,14 +348,15 @@ impl Readest {
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(format!("-{}", clock(left, false))))
                 .children(timer.map(|s| div().text_xs().text_color(t.faint(0.6)).child(s)));
             let play = self.play_button(false, 26., 4., cx).relative().when(waiting, |el| el.child(ring(34., &t)));
-            row.justify_between().px_3()
+            // As the buttons of a machine they are in this order everywhere.
+            row.child(ui::turned(div().size_full().flex().items_center().justify_between().px_3()
                 .child(marks)
                 .child(self.step_button("MdKeyboardDoubleArrowLeft", 26., 4., "Previous Paragraph", false, false, cx))
                 .child(self.step_button("MdKeyboardArrowLeft", 26., 4., "Previous Sentence", false, true, cx))
                 .child(play)
                 .child(self.step_button("MdKeyboardArrowRight", 26., 4., "Next Sentence", true, true, cx))
                 .child(self.step_button("MdKeyboardDoubleArrowRight", 26., 4., "Next Paragraph", true, false, cx))
-                .child(time.on_click(expand))
+                .child(time.on_click(expand))))
         } else {
             let time = format!("{} · -{}", clock(heard.at, hours), clock(left, hours));
             let under = [label.to_string(), time].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -682,8 +683,8 @@ impl Readest {
                     .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(crate::ui::said(r.book.title.clone())))
                     .child(div().truncate().text_sm().text_color(t.faint(0.7)).child(chapter))))
             .child(sheet)
-            .child(scrubber)
-            .child(transport)
+            .child(ui::turned(scrubber))
+            .child(ui::turned(transport))
             .child(tiles)
             .children(self.offline_tile(heard, cx))
             .children(self.end_button(cx))

@@ -1,3 +1,4 @@
+diff -ruN gpui/src/assets.rs gpui/src/assets.rs
 --- gpui/src/assets.rs
 +++ gpui/src/assets.rs
 @@ -46,6 +46,8 @@
@@ -39,6 +40,27 @@
          }
      }
  
+diff -ruN gpui/src/element.rs gpui/src/element.rs
+--- gpui/src/element.rs
++++ gpui/src/element.rs
+@@ -446,11 +446,12 @@
+                             let node_id = global_id.accesskit_node_id();
+                             let mut node = accesskit::Node::new(role);
+                             let scale = window.scale_factor();
++                            let seen = window.seen(bounds);
+                             node.set_bounds(accesskit::Rect {
+-                                x0: (bounds.origin.x.0 * scale) as f64,
+-                                y0: (bounds.origin.y.0 * scale) as f64,
+-                                x1: ((bounds.origin.x.0 + bounds.size.width.0) * scale) as f64,
+-                                y1: ((bounds.origin.y.0 + bounds.size.height.0) * scale) as f64,
++                                x0: (seen.origin.x.0 * scale) as f64,
++                                y0: (seen.origin.y.0 * scale) as f64,
++                                x1: ((seen.origin.x.0 + seen.size.width.0) * scale) as f64,
++                                y1: ((seen.origin.y.0 + seen.size.height.0) * scale) as f64,
+                             });
+                             self.element.write_a11y_info(&mut node);
+                             window.a11y.node_bounds.insert(node_id, bounds);
+diff -ruN gpui/src/elements/div.rs gpui/src/elements/div.rs
 --- gpui/src/elements/div.rs
 +++ gpui/src/elements/div.rs
 @@ -17,13 +17,13 @@
@@ -215,6 +237,7 @@
      pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
      /// The bounds of the element's hitbox in the latest prepaint, used to check whether a pending
      /// or visible tooltip is still hovered after the element has moved.
+diff -ruN gpui/src/elements/img.rs gpui/src/elements/img.rs
 --- gpui/src/elements/img.rs
 +++ gpui/src/elements/img.rs
 @@ -358,7 +358,10 @@
@@ -229,8 +252,16 @@
                                  style.aspect_ratio = Some(image_size.width / image_size.height);
                              }
  
+diff -ruN gpui/src/elements/text.rs gpui/src/elements/text.rs
 --- gpui/src/elements/text.rs
 +++ gpui/src/elements/text.rs
+@@ -1,5 +1,5 @@
+ use crate::{
+-    ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
++    ActiveTooltip, AnyView, App, Bounds, DispatchPhase, TextAlign, point, px, Element, ElementId, GlobalElementId,
+     HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
+     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextOverflow,
+     TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
 @@ -243,6 +243,22 @@
      }
  }
@@ -272,7 +303,16 @@
          (layout_id, state)
      }
  
-@@ -713,6 +729,18 @@
+@@ -596,6 +612,8 @@
+     truncate_width: Option<Pixels>,
+     size: Option<Size<Pixels>>,
+     bounds: Option<Bounds<Pixels>>,
++    /// Where its rows begin, and whether left is right.
++    seen: (TextAlign, bool),
+ }
+ 
+ /// What a text element's size depends on, and where its measurement is stored for
+@@ -713,6 +731,18 @@
              let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
              if let Some(max_lines) = text_style.line_clamp
                  && let Some(wrap_width) = wrap_width
@@ -291,6 +331,83 @@
              {
                  line_wrapper.truncate_wrapped_line(
                      text.clone(),
+@@ -780,6 +810,7 @@
+                 truncate_width,
+                 size: Some(size),
+                 bounds: None,
++                seen: Default::default(),
+             });
+         }
+         size
+@@ -787,6 +818,29 @@
+ }
+ 
+ impl TextLayoutInner {
++    /// How far a row is from where it would begin if it began on the left.
++    fn aside(&self, line: &WrappedLine, row: usize) -> Pixels {
++        let row = line.layout.row(row);
++        let room = self.bounds.map_or(px(0.), |b| b.size.width) - (row.end - row.start);
++        match self.seen {
++            (TextAlign::Center, _) => room / 2.,
++            (TextAlign::Right, false) | (TextAlign::Left, true) => room,
++            _ => px(0.),
++        }
++    }
++
++    fn other_side(&self, x: Pixels) -> Pixels {
++        self.bounds.filter(|_| self.seen.1).map_or(x, |b| b.left() + b.right() - x)
++    }
++
++    fn placed(&self, line: &WrappedLine, row: usize, x: Pixels) -> Pixels {
++        self.other_side(x) - self.aside(line, row)
++    }
++
++    fn placed_back(&self, line: &WrappedLine, row: usize, x: Pixels) -> Pixels {
++        self.other_side(x + self.aside(line, row))
++    }
++
+     fn clone_measurement(&self) -> Self {
+         Self {
+             len: self.len,
+@@ -804,6 +858,7 @@
+             truncate_width: self.truncate_width,
+             size: self.size,
+             bounds: None,
++            seen: self.seen,
+         }
+     }
+ }
+@@ -888,6 +943,9 @@
+         window: &mut Window,
+         cx: &mut App,
+     ) -> anyhow::Result<()> {
++        if let Some(state) = self.0.borrow_mut().as_mut() {
++            state.seen = (window.text_style().text_align, window.is_mirrored());
++        }
+         let element_state = self.0.borrow();
+         let element_state = element_state
+             .as_ref()
+@@ -950,6 +1008,8 @@
+                 line_origin.y = line_bottom;
+                 line_start_ix += line.len() + 1;
+             } else {
++                let row = ((position.y - line_origin.y) / line_height) as usize;
++                let position = point(element_state.placed(line, row, position.x), position.y);
+                 let position_within_line = position - line_origin;
+                 match line.index_for_position(position_within_line, line_height) {
+                     Ok(index_within_line) => return Ok(line_start_ix + index_within_line),
+@@ -985,7 +1045,9 @@
+                 continue;
+             } else {
+                 let ix_within_line = index - line_start_ix;
+-                return Some(line_origin + line.position_for_index(ix_within_line, line_height)?);
++                let at = line.position_for_index(ix_within_line, line_height)?;
++                let row = (at.y / line_height).round() as usize;
++                return Some(point(element_state.placed_back(line, row, line_origin.x + at.x), line_origin.y + at.y));
+             }
+         }
+ 
+diff -ruN gpui/src/gestures.rs gpui/src/gestures.rs
 --- gpui/src/gestures.rs
 +++ gpui/src/gestures.rs
 @@ -15,7 +15,7 @@
@@ -354,7 +471,49 @@
  }
  
  /// Tracks the dominant axis across the events in a scroll gesture.
-@@ -531,6 +572,15 @@
+@@ -395,7 +436,12 @@
+     }
+ }
+ impl GestureEvent for TouchDragEvent {}
+-impl MouseEvent for TouchDragEvent {}
++#[allow(private_interfaces)]
++impl MouseEvent for TouchDragEvent {
++    fn turned(&self, turn: &crate::scene::Turn) -> Option<Self> {
++        Some(Self { start_position: turn.point(self.start_position), position: turn.point(self.position), ..self.clone() })
++    }
++}
+ 
+ /// A back-navigation gesture, such as the iOS swipe from the leading screen
+ /// edge.
+@@ -438,7 +484,12 @@
+     }
+ }
+ impl GestureEvent for BackGestureEvent {}
+-impl MouseEvent for BackGestureEvent {}
++#[allow(private_interfaces)]
++impl MouseEvent for BackGestureEvent {
++    fn turned(&self, turn: &crate::scene::Turn) -> Option<Self> {
++        Some(Self { start_position: turn.point(self.start_position), ..self.clone() })
++    }
++}
+ 
+ /// A phased long-press gesture recognized from a touch.
+ #[derive(Clone, Debug)]
+@@ -468,7 +519,12 @@
+     }
+ }
+ impl GestureEvent for LongPressEvent {}
+-impl MouseEvent for LongPressEvent {}
++#[allow(private_interfaces)]
++impl MouseEvent for LongPressEvent {
++    fn turned(&self, turn: &crate::scene::Turn) -> Option<Self> {
++        Some(Self { start_position: turn.point(self.start_position), position: turn.point(self.position), ..self.clone() })
++    }
++}
+ 
+ /// Platform gesture recognition services.
+ ///
+@@ -531,6 +587,15 @@
      state: TouchGestureState,
      momentum: Option<Momentum>,
      last_tap: Option<CompletedTap>,
@@ -370,7 +529,7 @@
  }
  
  /// A semantic event recognized from raw touches, ready to dispatch through
-@@ -575,6 +625,7 @@
+@@ -575,6 +640,7 @@
  
  struct ActiveTouch {
      id: TouchId,
@@ -378,7 +537,7 @@
      start_position: Point<Pixels>,
      /// The latest raw position reported for this touch.
      last_position: Point<Pixels>,
-@@ -611,6 +662,8 @@
+@@ -611,6 +677,8 @@
      duration: Duration,
      /// Distance already emitted along `direction`, in pixels.
      emitted_distance: f32,
@@ -387,7 +546,7 @@
  }
  
  impl TouchGestureRecognizer {
-@@ -620,6 +673,10 @@
+@@ -620,6 +688,10 @@
              state: TouchGestureState::Idle,
              momentum: None,
              last_tap: None,
@@ -398,7 +557,7 @@
          }
      }
  
-@@ -627,7 +684,7 @@
+@@ -627,7 +699,7 @@
          &mut self,
          event: &TouchEvent,
      ) -> SmallVec<[RecognizedTouchGesture; 2]> {
@@ -407,7 +566,7 @@
      }
  
      fn handle_event_at(
-@@ -636,12 +693,20 @@
+@@ -636,12 +708,20 @@
          now: Instant,
      ) -> SmallVec<[RecognizedTouchGesture; 2]> {
          let mut recognized = SmallVec::new();
@@ -428,7 +587,7 @@
                          TouchPhase::Ended,
                      )));
                      true
-@@ -653,6 +718,7 @@
+@@ -653,6 +733,7 @@
                      velocity_tracker.push(now, event.position);
                      let touch = ActiveTouch {
                          id: event.id,
@@ -436,7 +595,7 @@
                          start_position: event.position,
                          last_position: event.position,
                          emitted_position: event.position,
-@@ -670,6 +736,7 @@
+@@ -670,6 +751,7 @@
                          recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
                              touch.start_position,
                              Point::default(),
@@ -444,7 +603,7 @@
                              TouchPhase::Started,
                          )));
                          self.state = TouchGestureState::Caught(touch);
-@@ -697,21 +764,12 @@
+@@ -697,21 +779,12 @@
                          // Carry the full movement so far into the first scroll
                          // step: the content catches up to the finger instead
                          // of losing the slop distance.
@@ -469,7 +628,7 @@
                              TouchPhase::Started,
                          )));
                          self.state = TouchGestureState::Panning { touch, axis };
-@@ -737,32 +795,14 @@
+@@ -737,32 +810,14 @@
                      }
                  }
                  TouchGestureState::Panning { mut touch, axis } if touch.id == event.id => {
@@ -506,7 +665,7 @@
                          TouchPhase::Moved,
                      )));
                      self.state = TouchGestureState::Panning { touch, axis };
-@@ -788,6 +828,7 @@
+@@ -788,6 +843,7 @@
                  other => self.state = other,
              },
              TouchPhase::Ended => match mem::replace(&mut self.state, TouchGestureState::Idle) {
@@ -514,7 +673,7 @@
                  TouchGestureState::Pending { touch, .. } if touch.id == event.id => {
                      let tap_count = match &self.last_tap {
                          Some(tap)
-@@ -825,6 +866,7 @@
+@@ -825,6 +881,7 @@
                      recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
                          touch.start_position,
                          Point::default(),
@@ -522,7 +681,7 @@
                          TouchPhase::Ended,
                      )));
                  }
-@@ -847,13 +889,15 @@
+@@ -847,13 +904,15 @@
                      } else {
                          touch.velocity_tracker.velocity()
                      };
@@ -543,7 +702,7 @@
                      if speed >= self.tuning.min_fling_velocity {
                          let direction = point(velocity.x / speed, velocity.y / speed);
                          let speed = speed.min(MAX_FLING_VELOCITY);
-@@ -884,12 +928,15 @@
+@@ -884,12 +943,15 @@
                                  started_at: now,
                                  duration,
                                  emitted_distance,
@@ -559,7 +718,7 @@
                          TouchPhase::Ended,
                      )));
                  }
-@@ -909,7 +956,11 @@
+@@ -909,7 +971,11 @@
                  }
                  other => self.state = other,
              },
@@ -572,7 +731,7 @@
                  TouchGestureState::Pending { touch, .. } if touch.id == event.id => {}
                  TouchGestureState::Panning { touch, .. } | TouchGestureState::Caught(touch)
                      if touch.id == event.id =>
-@@ -917,6 +968,7 @@
+@@ -917,6 +983,7 @@
                      recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
                          touch.start_position,
                          Point::default(),
@@ -580,7 +739,7 @@
                          TouchPhase::Cancelled,
                      )));
                  }
-@@ -935,11 +987,33 @@
+@@ -935,11 +1002,33 @@
                      }));
                  }
                  other => self.state = other,
@@ -615,7 +774,7 @@
      pub(crate) fn pending_long_press(&self) -> Option<(TouchId, Duration)> {
          let TouchGestureState::Pending {
              touch,
-@@ -953,6 +1027,13 @@
+@@ -953,6 +1042,13 @@
          Some((touch.id, deadline.saturating_duration_since(Instant::now())))
      }
  
@@ -629,7 +788,7 @@
      pub(crate) fn offer_long_press(&mut self, id: TouchId) -> Option<RecognizedTouchGesture> {
          let TouchGestureState::Pending {
              touch,
-@@ -1023,6 +1104,10 @@
+@@ -1023,6 +1119,10 @@
          };
      }
  
@@ -640,7 +799,7 @@
      pub(crate) fn has_momentum(&self) -> bool {
          self.momentum.is_some()
      }
-@@ -1030,8 +1115,8 @@
+@@ -1030,8 +1130,8 @@
      /// Advances post-fling momentum by one frame, returning the scroll step
      /// to dispatch, or `None` when no momentum is in progress. The final step
      /// carries [`TouchPhase::Ended`] to close the synthetic scroll stream.
@@ -651,7 +810,7 @@
      }
  
      fn tick_momentum_at(&mut self, now: Instant) -> Option<RecognizedTouchGesture> {
-@@ -1049,18 +1134,21 @@
+@@ -1049,18 +1149,21 @@
              px(momentum.direction.x * step),
              px(momentum.direction.y * step),
          );
@@ -674,7 +833,7 @@
                  TouchPhase::Moved,
              )))
          }
-@@ -1069,9 +1157,12 @@
+@@ -1069,9 +1172,12 @@
  
  fn scroll_event(
      position: Point<Pixels>,
@@ -688,7 +847,7 @@
      ScrollEvent {
          position,
          delta: ScrollDelta::Pixels(delta),
-@@ -1081,6 +1172,16 @@
+@@ -1081,6 +1187,16 @@
      }
  }
  
@@ -705,7 +864,7 @@
  /// Estimates the velocity a touch had at its newest sample.
  #[derive(Default)]
  struct VelocityTracker {
-@@ -1434,6 +1535,30 @@
+@@ -1434,6 +1550,30 @@
      }
  
      #[test]
@@ -736,7 +895,7 @@
      fn touch_pan_locks_to_horizontal_axis() {
          let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
          let now = Instant::now();
-@@ -1829,6 +1954,31 @@
+@@ -1829,6 +1969,31 @@
      }
  
      #[test]
@@ -768,9 +927,31 @@
      fn catching_a_fling_takes_the_axis_from_the_new_touch() {
          let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
          let now = Instant::now();
+diff -ruN gpui/src/interactive.rs gpui/src/interactive.rs
 --- gpui/src/interactive.rs
 +++ gpui/src/interactive.rs
-@@ -132,7 +132,8 @@
+@@ -1,3 +1,4 @@
++use crate::scene::Turn;
+ use crate::{
+     BackGestureEvent, Bounds, Capslock, Context, Empty, IntoElement, Keystroke, LongPressEvent,
+     Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
+@@ -15,7 +16,14 @@
+ pub trait KeyEvent: InputEvent {}
+ 
+ /// A mouse event from the platform.
+-pub trait MouseEvent: InputEvent {}
++#[allow(private_interfaces)]
++pub trait MouseEvent: InputEvent {
++    /// As who is in a part of the window that is seen from another side is told of it.
++    #[doc(hidden)]
++    fn turned(&self, _: &Turn) -> Option<Self> where Self: Sized {
++        None
++    }
++}
+ 
+ /// A gesture event from the platform.
+ pub trait GestureEvent: InputEvent {}
+@@ -132,7 +140,8 @@
      /// classification, or velocity estimation, and any error it introduces
      /// must be corrected by later events for the same touch.
      pub predicted_position: Option<Point<Pixels>>,
@@ -780,19 +961,157 @@
      pub force: Option<f32>,
  }
  
-@@ -142,6 +143,7 @@
+@@ -142,6 +151,12 @@
          PlatformInput::Touch(self)
      }
  }
-+impl MouseEvent for TouchEvent {}
++#[allow(private_interfaces)]
++impl MouseEvent for TouchEvent {
++    fn turned(&self, turn: &Turn) -> Option<Self> {
++        Some(Self { position: turn.point(self.position), predicted_position: self.predicted_position.map(|p| turn.point(p)), ..self.clone() })
++    }
++}
  
  /// A mouse down event from the platform
  #[derive(Clone, Debug, Default)]
-@@ -779,6 +781,41 @@
+@@ -168,7 +183,12 @@
+         PlatformInput::MouseDown(self)
+     }
+ }
+-impl MouseEvent for MouseDownEvent {}
++#[allow(private_interfaces)]
++impl MouseEvent for MouseDownEvent {
++    fn turned(&self, turn: &Turn) -> Option<Self> {
++        Some(Self { position: turn.point(self.position), ..self.clone() })
++    }
++}
+ 
+ impl MouseDownEvent {
+     /// Returns true if this mouse up event should focus the element.
+@@ -203,7 +223,12 @@
+     }
+ }
+ 
+-impl MouseEvent for MouseUpEvent {}
++#[allow(private_interfaces)]
++impl MouseEvent for MouseUpEvent {
++    fn turned(&self, turn: &Turn) -> Option<Self> {
++        Some(Self { position: turn.point(self.position), ..self.clone() })
++    }
++}
+ 
+ impl MouseUpEvent {
+     /// Returns true if this mouse up event should focus the element.
+@@ -257,7 +282,12 @@
+         PlatformInput::MousePressure(self)
+     }
+ }
+-impl MouseEvent for MousePressureEvent {}
++#[allow(private_interfaces)]
++impl MouseEvent for MousePressureEvent {
++    fn turned(&self, turn: &Turn) -> Option<Self> {
++        Some(Self { position: turn.point(self.position), ..self.clone() })
++    }
++}
+ 
+ /// A click event that was generated by a keyboard button being pressed and released.
+ #[derive(Clone, Debug, Default)]
+@@ -508,7 +538,12 @@
+         PlatformInput::MouseMove(self)
+     }
+ }
+-impl MouseEvent for MouseMoveEvent {}
++#[allow(private_interfaces)]
++impl MouseEvent for MouseMoveEvent {
++    fn turned(&self, turn: &Turn) -> Option<Self> {
++        Some(Self { position: turn.point(self.position), ..self.clone() })
++    }
++}
+ 
+ impl MouseMoveEvent {
+     /// Returns true if the left mouse button is currently held down.
+@@ -560,7 +595,18 @@
+         PlatformInput::Scroll(self)
+     }
+ }
+-impl MouseEvent for ScrollEvent {}
++#[allow(private_interfaces)]
++impl MouseEvent for ScrollEvent {
++    fn turned(&self, turn: &Turn) -> Option<Self> {
++        let mut delta = self.delta;
++        match &mut delta {
++            _ if !turn.flip => {}
++            ScrollDelta::Pixels(d) => d.x = -d.x,
++            ScrollDelta::Lines(d) => d.x = -d.x,
++        }
++        Some(Self { position: turn.point(self.position), delta, ..self.clone() })
++    }
++}
+ 
+ impl Deref for ScrollEvent {
+     type Target = Modifiers;
+@@ -612,7 +658,12 @@
+     }
+ }
+ impl GestureEvent for PinchEvent {}
+-impl MouseEvent for PinchEvent {}
++#[allow(private_interfaces)]
++impl MouseEvent for PinchEvent {
++    fn turned(&self, turn: &Turn) -> Option<Self> {
++        Some(Self { position: turn.point(self.position), ..self.clone() })
++    }
++}
+ 
+ impl Deref for PinchEvent {
+     type Target = Modifiers;
+@@ -700,7 +751,12 @@
+     }
+ }
+ 
+-impl MouseEvent for MouseExitEvent {}
++#[allow(private_interfaces)]
++impl MouseEvent for MouseExitEvent {
++    fn turned(&self, turn: &Turn) -> Option<Self> {
++        Some(Self { position: turn.point(self.position), ..self.clone() })
++    }
++}
+ 
+ impl Deref for MouseExitEvent {
+     type Target = Modifiers;
+@@ -779,6 +835,70 @@
      Ended,
  }
  
 +impl PlatformInput {
++    /// The same in a window that is seen from the other side.
++    pub(crate) fn turned(mut self, turn: &Turn) -> Self {
++        fn at<E: MouseEvent>(e: &mut E, turn: &Turn) {
++            if let Some(turned) = e.turned(turn) {
++                *e = turned;
++            }
++        }
++        match &mut self {
++            Self::MouseDown(e) => at(e, turn),
++            Self::MouseUp(e) => at(e, turn),
++            Self::MousePressure(e) => at(e, turn),
++            Self::MouseMove(e) => at(e, turn),
++            Self::MouseExited(e) => at(e, turn),
++            Self::Pinch(e) => at(e, turn),
++            Self::Scroll(e) => at(e, turn),
++            Self::Touch(e) => at(e, turn),
++            Self::LongPress(e) => at(e, turn),
++            Self::TouchDrag(e) => at(e, turn),
++            Self::BackGesture(e) => at(e, turn),
++            Self::FileDrop(
++                FileDropEvent::Entered { position, .. }
++                | FileDropEvent::Pending { position }
++                | FileDropEvent::Submit { position },
++            ) => *position = turn.point(*position),
++            _ => {}
++        }
++        self
++    }
++
 +    /// The same in a window where everything is of another size than the platform knows.
 +    pub(crate) fn sized(mut self, by: f32) -> Self {
 +        if by == 1. {
@@ -830,6 +1149,26 @@
  impl Sealed for FileDropEvent {}
  impl InputEvent for FileDropEvent {
      fn to_platform_input(self) -> PlatformInput {
+diff -ruN gpui/src/path_builder.rs gpui/src/path_builder.rs
+--- gpui/src/path_builder.rs
++++ gpui/src/path_builder.rs
+@@ -398,6 +398,15 @@
+         }
+     }
+ 
++    /// As it is seen from the other side, or somewhere else.
++    pub(crate) fn turned(&self, turn: &crate::scene::Turn) -> Self {
++        let bend = |p: Point<f32>| if turn.flip { point(-p.x, p.y) } else { p };
++        let curves = self.curves.iter().map(|c| PathCurve {
++            p0: point(turn.x(c.p0.x), c.p0.y), p1: point(turn.x(c.p1.x), c.p1.y), a: bend(c.a), b: bend(c.b), ..*c
++        });
++        Self { curves: curves.collect(), even_odd: self.even_odd }
++    }
++
+     pub(crate) fn even_odd(&self) -> bool {
+         self.even_odd
+     }
+diff -ruN gpui/src/path_winding.rs gpui/src/path_winding.rs
 --- gpui/src/path_winding.rs
 +++ gpui/src/path_winding.rs
 @@ -79,6 +79,27 @@
@@ -860,6 +1199,7 @@
      pub(crate) fn tiles(&self) -> &[PathTile] {
          &self.tiles
      }
+diff -ruN gpui/src/platform.rs gpui/src/platform.rs
 --- gpui/src/platform.rs
 +++ gpui/src/platform.rs
 @@ -1934,6 +1934,11 @@
@@ -932,7 +1272,7 @@
 -            .update(|window, cx| self.handler.bounds_for_range(range_utf16, window, cx))
 +            .update(|window, cx| {
 +                let bounds = self.handler.bounds_for_range(range_utf16, window, cx);
-+                bounds.map(|b| b.map(|v| v * window.interface_size()))
++                bounds.map(|b| window.input_seen(b).map(|v| v * window.interface_size()))
 +            })
              .ok()
              .flatten()
@@ -944,7 +1284,7 @@
 -                self.handler
 -                    .selection_bounds_for_range(range_utf16, window, cx)
 +                let all = self.handler.selection_bounds_for_range(range_utf16, window, cx);
-+                all.into_iter().map(|b| b.map(|v| v * window.interface_size())).collect()
++                all.into_iter().map(|b| window.input_seen(b).map(|v| v * window.interface_size())).collect()
              })
              .unwrap_or_default()
      }
@@ -954,7 +1294,7 @@
          Self::compute_ime_candidate_bounds(marked_range, &selection, |range| {
 -            self.handler.bounds_for_range(range, window, cx)
 +            let bounds = self.handler.bounds_for_range(range, window, cx);
-+            bounds.map(|b| b.map(|v| v * window.interface_size()))
++            bounds.map(|b| window.input_seen(b).map(|v| v * window.interface_size()))
          })
      }
  
@@ -970,6 +1310,7 @@
              .ok()
              .flatten()
      }
+diff -ruN gpui/src/profiler.rs gpui/src/profiler.rs
 --- gpui/src/profiler.rs
 +++ gpui/src/profiler.rs
 @@ -1556,6 +1556,10 @@
@@ -983,9 +1324,10 @@
              return;
          };
          self.frames_for(frame.refresh_interval)
+diff -ruN gpui/src/scene.rs gpui/src/scene.rs
 --- gpui/src/scene.rs
 +++ gpui/src/scene.rs
-@@ -38,6 +38,38 @@
+@@ -38,6 +38,87 @@
      }
  }
  
@@ -1021,10 +1363,59 @@
 +    }
 +}
 +
++/// Where what is told of in a part of the window is seen: as it is, or from the other side. In a language that is read
++/// from right to left the window is told of as in any other, and seen from the other side; what stays as it is there, as
++/// a page, is told of from the other side once more.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub(crate) struct Turn {
++    pub flip: bool,
++    pub by: f32,
++}
++
++impl Turn {
++    pub fn x(&self, x: f32) -> f32 {
++        if self.flip { self.by - x } else { self.by + x }
++    }
++
++    pub fn point(&self, p: Point<Pixels>) -> Point<Pixels> {
++        Point::new(Pixels(self.x(p.x.0)), p.y)
++    }
++
++    pub fn bounds(&self, b: Bounds<Pixels>) -> Bounds<Pixels> {
++        let x = b.origin.x.0 + if self.flip { b.size.width.0 } else { 0. };
++        Bounds { origin: Point::new(Pixels(self.x(x)), b.origin.y), size: b.size }
++    }
++
++    /// The same of what is told of in device pixels.
++    pub fn placed(&self, b: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
++        let x = b.origin.x.0 + if self.flip { b.size.width.0 } else { 0. };
++        Bounds { origin: Point::new(ScaledPixels(self.x(x)), b.origin.y), size: b.size }
++    }
++
++    /// What takes this one back.
++    pub fn back(&self) -> Self {
++        Self { flip: self.flip, by: if self.flip { self.by } else { -self.by } }
++    }
++
++    /// This one, and then another.
++    pub fn then(&self, next: &Self) -> Self {
++        Self { flip: self.flip != next.flip, by: next.x(self.by) }
++    }
++
++    pub fn scaled(&self, by: f32) -> Self {
++        Self { flip: self.flip, by: self.by * by }
++    }
++
++    pub fn drift(&self, d: Drift) -> Drift {
++        let by = if self.flip { -d.by.x.0 } else { d.by.x.0 };
++        Drift { by: Point::new(ScaledPixels(self.by * (1. - d.scale) + by), d.by.y), ..d }
++    }
++}
++
  struct Layer {
      primitives: SmallVec<[Range<usize>; 1]>,
      bounds: Bounds<ScaledPixels>,
-@@ -53,6 +85,9 @@
+@@ -53,6 +134,9 @@
  pub struct Scene {
      pub(crate) paint_operations: Vec<PaintOperation>,
      primitive_bounds: BoundsTree,
@@ -1034,11 +1425,13 @@
      layer_stack: Vec<usize>,
      layers: VecDeque<Layer>,
      pub shadows: Vec<Shadow>,
-@@ -65,13 +100,99 @@
+@@ -65,13 +149,101 @@
      pub surfaces: Vec<PaintSurface>,
      pub native_views: Vec<PaintNativeView>,
      animations: Vec<SpriteAnimation>,
 +    drifts: Vec<Drift>,
++    /// Where what is painted now is seen.
++    pub(crate) turn: Turn,
 +    clips: Vec<Bounds<ScaledPixels>>,
 +    /// Which one there is from which operation on.
 +    clipped: Vec<(usize, Option<Bounds<ScaledPixels>>)>,
@@ -1116,7 +1509,7 @@
 +                    if let Primitive::MonochromeSprite(sprite) = &mut primitive {
 +                        sprite.animation = SpriteAnimationId::NONE;
 +                    }
-+                    self.insert_primitive(primitive);
++                    self.try_insert_primitive(primitive);
 +                }
 +                PaintOperation::StartLayer => self.push_layer(),
 +                PaintOperation::EndLayer => self.pop_layer(),
@@ -1134,7 +1527,7 @@
          self.layer_stack.clear();
          self.layers.clear();
          self.paths.clear();
-@@ -84,6 +205,10 @@
+@@ -84,6 +256,10 @@
          self.surfaces.clear();
          self.native_views.clear();
          self.animations.clear();
@@ -1145,9 +1538,20 @@
      }
  
      /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
-@@ -94,7 +219,13 @@
+@@ -93,8 +269,24 @@
+         mut sprite: MonochromeSprite,
          mut animation: SpriteAnimation,
      ) {
++        if self.turn != Turn::default() {
++            let was = sprite.bounds.origin.x;
++            sprite.bounds = self.turn.placed(sprite.bounds);
++            sprite.content_mask.bounds = self.turn.placed(sprite.content_mask.bounds);
++            animation.center.x += Pixels((sprite.bounds.origin.x - was).0 / animation.scale_factor);
++        }
++        self.insert_placed_animated_sprite(sprite, animation);
++    }
++
++    fn insert_placed_animated_sprite(&mut self, mut sprite: MonochromeSprite, mut animation: SpriteAnimation) {
          sprite.animation = SpriteAnimationId(self.animations.len() as u32);
 -        animation.base_color = sprite.color;
 +        let drift = self.drift();
@@ -1160,7 +1564,7 @@
          if self.try_insert_primitive(sprite.into()) {
              self.animations.push(animation);
          }
-@@ -162,13 +293,11 @@
+@@ -162,13 +354,11 @@
              self.insert_layer_around_native_views(layer);
              return;
          }
@@ -1176,7 +1580,7 @@
              }
          }
      }
-@@ -185,8 +314,9 @@
+@@ -185,8 +375,9 @@
              let PaintOperation::Primitive(primitive) = &self.paint_operations[index] else {
                  continue;
              };
@@ -1188,7 +1592,7 @@
                  self.insert_layer_part(std::mem::take(&mut part));
                  self.insert_layer_part(vec![primitive]);
              } else {
-@@ -209,11 +339,12 @@
+@@ -209,20 +400,53 @@
              max_kind = max_kind.max(kind);
              max_shared_kind = max_shared_kind.min(kind.max_shared_kind());
          }
@@ -1205,10 +1609,15 @@
          }
      }
  
-@@ -221,8 +352,36 @@
-         self.try_insert_primitive(primitive.into());
-     }
- 
+     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
+-        self.try_insert_primitive(primitive.into());
++        let mut primitive = primitive.into();
++        if self.turn != Turn::default() {
++            primitive.turned(&self.turn);
++        }
++        self.try_insert_primitive(primitive);
++    }
++
 +    fn order_of(&mut self, bounds: Bounds<ScaledPixels>, kind: PrimitiveKind, shared: PrimitiveKind) -> DrawOrder {
 +        if self.glass_order.is_some() {
 +            self.since_glass.push(bounds);
@@ -1232,8 +1641,8 @@
 +        self.glass_order = Some(order);
 +        self.since_glass.push(shape);
 +        order
-+    }
-+
+     }
+ 
      /// Returns whether the primitive was kept, rather than clipped away.
 -    fn try_insert_primitive(&mut self, primitive: Primitive) -> bool {
 +    fn try_insert_primitive(&mut self, mut primitive: Primitive) -> bool {
@@ -1243,7 +1652,7 @@
          let clipped_bounds = primitive.clipped_bounds();
          if clipped_bounds.is_empty() {
              return false;
-@@ -235,24 +394,32 @@
+@@ -235,24 +459,32 @@
              layer.bounds = layer.bounds.join(&clipped_bounds);
              layer.max_kind = layer.max_kind.max(kind);
              layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
@@ -1282,7 +1691,16 @@
          match primitive {
              Primitive::Shadow(shadow) => self.shadows.push(Shadow { order, ..shadow }),
              Primitive::Quad(quad) => self.quads.push(Quad { order, ..quad }),
-@@ -299,6 +466,8 @@
+@@ -292,13 +524,15 @@
+                         && let Some(animation) =
+                             prev_scene.animations.get(sprite.animation.0 as usize)
+                     {
+-                        self.insert_animated_sprite(*sprite, *animation);
++                        self.insert_placed_animated_sprite(*sprite, *animation);
+                     } else {
+-                        self.insert_primitive(primitive.clone());
++                        self.try_insert_primitive(primitive.clone());
+                     }
                  }
                  PaintOperation::StartLayer => self.push_layer(),
                  PaintOperation::EndLayer => self.pop_layer(),
@@ -1291,7 +1709,7 @@
              }
          }
      }
-@@ -477,15 +646,21 @@
+@@ -477,15 +711,21 @@
              Self::MonochromeSprite => Self::Underline,
              Self::SubpixelSprite => Self::MonochromeSprite,
              Self::PolychromeSprite => Self::SubpixelSprite,
@@ -1313,7 +1731,7 @@
  }
  
  #[derive(Clone)]
-@@ -504,6 +679,99 @@
+@@ -504,6 +744,168 @@
  
  #[expect(missing_docs)]
  impl Primitive {
@@ -1330,6 +1748,75 @@
 +            Primitive::NativeView(v) => &mut v.content_mask,
 +        };
 +        mask.bounds = mask.bounds.intersect(clip);
++    }
++
++    /// Has it where it is seen. What is in a picture or a letter stays as it is.
++    fn turned(&mut self, t: &Turn) {
++        let flip = t.flip;
++        let mask = |mask: &mut ContentMask<ScaledPixels>| mask.bounds = t.placed(mask.bounds);
++        let corners = |c: &mut Corners<ScaledPixels>| if flip {
++            std::mem::swap(&mut c.top_left, &mut c.top_right);
++            std::mem::swap(&mut c.bottom_left, &mut c.bottom_right);
++        };
++        let background = |b: &mut Background| if flip && b.tag == crate::BackgroundTag::LinearGradient {
++            b.gradient_angle_or_pattern_height = (360. - b.gradient_angle_or_pattern_height) % 360.;
++        };
++        let placed = |bounds: &mut Bounds<ScaledPixels>, m: &mut TransformationMatrix| {
++            let was = bounds.origin.x;
++            *bounds = t.placed(*bounds);
++            let by = (bounds.origin.x - was).0;
++            m.translation[0] += by * (1. - m.rotation_scale[0][0]);
++            m.translation[1] -= by * m.rotation_scale[1][0];
++        };
++        match self {
++            Primitive::Shadow(s) => {
++                (s.bounds, s.shape_bounds) = (t.placed(s.bounds), t.placed(s.shape_bounds));
++                corners(&mut s.corner_radii);
++                corners(&mut s.shape_corner_radii);
++                mask(&mut s.content_mask);
++            }
++            Primitive::Quad(q) => {
++                q.bounds = t.placed(q.bounds);
++                corners(&mut q.corner_radii);
++                if flip {
++                    std::mem::swap(&mut q.border_widths.left, &mut q.border_widths.right);
++                }
++                mask(&mut q.content_mask);
++                background(&mut q.background);
++            }
++            // It was turned before it was put together.
++            Primitive::Path(_) => {}
++            Primitive::Underline(u) => {
++                u.bounds = t.placed(u.bounds);
++                mask(&mut u.content_mask);
++            }
++            Primitive::MonochromeSprite(s) => {
++                placed(&mut s.bounds, &mut s.transformation);
++                mask(&mut s.content_mask);
++            }
++            Primitive::SubpixelSprite(s) => {
++                placed(&mut s.bounds, &mut s.transformation);
++                mask(&mut s.content_mask);
++            }
++            Primitive::PolychromeSprite(s) => {
++                s.bounds = t.placed(s.bounds);
++                corners(&mut s.corner_radii);
++                mask(&mut s.content_mask);
++            }
++            Primitive::Surface(s) => {
++                s.bounds = t.placed(s.bounds);
++                mask(&mut s.content_mask);
++                if let Some(g) = &mut s.glass {
++                    g.shape[0] = t.x(if flip { g.shape[0] + g.shape[2] } else { g.shape[0] });
++                    g.bubble[0] = t.x(if flip { g.bubble[0] + g.bubble[2] } else { g.bubble[0] });
++                    g.touch_lens[0] = t.x(g.touch_lens[0]);
++                }
++            }
++            Primitive::NativeView(v) => {
++                v.bounds = t.placed(v.bounds);
++                mask(&mut v.content_mask);
++            }
++        }
 +    }
 +
 +    fn moved(&mut self, d: &Drift) {
@@ -1413,7 +1900,7 @@
      pub(crate) fn kind(&self) -> PrimitiveKind {
          match self {
              Primitive::Shadow(_) => PrimitiveKind::Shadow,
-@@ -803,6 +1071,7 @@
+@@ -803,6 +1205,7 @@
      allow(dead_code)
  )]
  #[allow(missing_docs)]
@@ -1421,7 +1908,7 @@
  pub enum PrimitiveBatch {
      Shadows(Range<usize>),
      Quads(Range<usize>),
-@@ -1164,12 +1433,99 @@
+@@ -1164,12 +1567,99 @@
      }
  }
  
@@ -1521,24 +2008,7 @@
      #[cfg(any(target_os = "macos", target_os = "ios"))]
      pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
  }
---- gpui/src/styled.rs
-+++ gpui/src/styled.rs
-@@ -496,6 +496,15 @@
-         self
-     }
- 
-+    /// Glass that what is behind shows through, under the background if there is one.
-+    fn glass(mut self, glass: crate::Glass) -> Self
-+    where
-+        Self: Sized,
-+    {
-+        self.style().glass = Some(glass);
-+        self
-+    }
-+
-     /// Sets the border style of the element.
-     fn border_dashed(mut self) -> Self {
-         self.style().border_style = Some(BorderStyle::Dashed);
+diff -ruN gpui/src/style.rs gpui/src/style.rs
 --- gpui/src/style.rs
 +++ gpui/src/style.rs
 @@ -278,6 +278,9 @@
@@ -1580,6 +2050,26 @@
              border_color: None,
              border_style: BorderStyle::default(),
              corner_radii: Corners::default(),
+diff -ruN gpui/src/styled.rs gpui/src/styled.rs
+--- gpui/src/styled.rs
++++ gpui/src/styled.rs
+@@ -496,6 +496,15 @@
+         self
+     }
+ 
++    /// Glass that what is behind shows through, under the background if there is one.
++    fn glass(mut self, glass: crate::Glass) -> Self
++    where
++        Self: Sized,
++    {
++        self.style().glass = Some(glass);
++        self
++    }
++
+     /// Sets the border style of the element.
+     fn border_dashed(mut self) -> Self {
+         self.style().border_style = Some(BorderStyle::Dashed);
+diff -ruN gpui/src/svg_renderer.rs gpui/src/svg_renderer.rs
 --- gpui/src/svg_renderer.rs
 +++ gpui/src/svg_renderer.rs
 @@ -291,7 +291,10 @@
@@ -1594,9 +2084,94 @@
  
          let render_pixmap = |bytes| {
              let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
+diff -ruN gpui/src/text_system/line.rs gpui/src/text_system/line.rs
+--- gpui/src/text_system/line.rs
++++ gpui/src/text_system/line.rs
+@@ -536,6 +536,15 @@
+         &mut Window,
+     ),
+ ) -> Result<()> {
++    if window.is_mirrored() {
++        let (wide, align) = match (align_width, align) {
++            (Some(wide), TextAlign::Left) => (wide, TextAlign::Right),
++            (Some(wide), TextAlign::Right) => (wide, TextAlign::Left),
++            (wide, align) => (wide.unwrap_or(layout.width), align),
++        };
++        let row = Bounds::new(origin, size(wide, line_height));
++        return window.turned_over(row, |window| paint_line(origin, layout, line_height, align, Some(wide), decoration_runs, wrap_boundaries, window, paint_underline));
++    }
+     window.paint_layer(|window| {
+         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
+         let baseline_offset = point(px(0.), padding_top + layout.ascent);
+@@ -802,6 +811,15 @@
+     wrap_boundaries: &[WrapBoundary],
+     window: &mut Window,
+ ) -> Result<()> {
++    if window.is_mirrored() {
++        let (wide, align) = match (align_width, align) {
++            (Some(wide), TextAlign::Left) => (wide, TextAlign::Right),
++            (Some(wide), TextAlign::Right) => (wide, TextAlign::Left),
++            (wide, align) => (wide.unwrap_or(layout.width), align),
++        };
++        let row = Bounds::new(origin, size(wide, line_height));
++        return window.turned_over(row, |window| paint_line_background(origin, layout, line_height, align, Some(wide), decoration_runs, wrap_boundaries, window));
++    }
+     window.paint_layer(|window| {
+         let mut decoration_runs = decoration_runs.iter();
+         let mut wraps = wrap_boundaries.iter().peekable();
+diff -ruN gpui/src/text_system/line_layout.rs gpui/src/text_system/line_layout.rs
 --- gpui/src/text_system/line_layout.rs
 +++ gpui/src/text_system/line_layout.rs
-@@ -448,7 +448,8 @@
+@@ -248,6 +248,9 @@
+ impl LineLayout {
+     /// The index for the character at the given x coordinate
+     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
++        if let Some(seen) = self.seen_from_right() {
++            return seen.iter().find(|g| g.1 <= x && x < g.2).map(|g| g.0);
++        }
+         if x >= self.width {
+             None
+         } else {
+@@ -262,9 +265,26 @@
+         }
+     }
+ 
++    /// Of a line with letters that are read from right to left each one's place in the text, where it is seen from and to,
++    /// and whether the next is at its left.
++    fn seen_from_right(&self) -> Option<Vec<(usize, Pixels, Pixels, bool)>> {
++        let glyphs = || self.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, g.position.x)));
++        if glyphs().is_sorted_by_key(|g| g.0) {
++            return None;
++        }
++        let all: Vec<_> = glyphs().collect();
++        let back = |i: usize| all.get(i + 1).is_some_and(|n| n.0 < all[i].0) || i > 0 && all[i - 1].0 > all[i].0;
++        Some(all.iter().enumerate().map(|(i, g)| (g.0, g.1, all.get(i + 1).map_or(self.width, |n| n.1), back(i))).collect())
++    }
++
+     /// closest_index_for_x returns the character boundary closest to the given x coordinate
+     /// (e.g. to handle aligning up/down arrow keys)
+     pub fn closest_index_for_x(&self, x: Pixels) -> usize {
++        if let Some(seen) = self.seen_from_right() {
++            let Some(&(at, left, right, back)) = seen.iter().find(|g| x < g.2).or(seen.last()) else { return 0 };
++            let next = || seen.iter().map(|g| g.0).filter(|i| *i > at).min().unwrap_or(self.len);
++            return if (x < (left + right) / 2.) == back { next() } else { at };
++        }
+         let mut prev_index = 0;
+         let mut prev_x = px(0.);
+ 
+@@ -295,6 +315,11 @@
+ 
+     /// The x position of the character at the given index
+     pub fn x_for_index(&self, index: usize) -> Pixels {
++        if let Some(seen) = self.seen_from_right() {
++            // Before the letter that is there, or after the last.
++            let at = seen.iter().filter(|g| g.0 <= index).max_by_key(|g| g.0);
++            return at.map_or(self.width, |g| if g.3 == (index >= self.len) { g.1 } else { g.2 });
++        }
+         for run in &self.runs {
+             for glyph in &run.glyphs {
+                 if glyph.index >= index {
+@@ -448,7 +473,8 @@
              let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
              let width = next_x - last_boundary_x;
  
@@ -1606,6 +2181,20 @@
                  // When used line_clamp, we should limit the number of lines.
                  if let Some(max_lines) = max_lines
                      && boundaries.len() >= max_lines.saturating_sub(1)
+@@ -622,6 +648,12 @@
+         }
+     }
+ 
++    /// Where in the whole line the letters of one of its rows begin and end.
++    pub(crate) fn row(&self, row: usize) -> Range<Pixels> {
++        let at = |i: usize| self.wrap_boundaries.get(i).map(|b| self.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x);
++        row.checked_sub(1).and_then(at).unwrap_or_default()..at(row).unwrap_or(self.unwrapped_layout.width)
++    }
++
+     /// Returns the pixel position for the given byte index.
+     pub fn position_for_index(&self, index: usize, line_height: Pixels) -> Option<Point<Pixels>> {
+         let mut line_start_ix = 0;
+diff -ruN gpui/src/text_system/line_wrapper.rs gpui/src/text_system/line_wrapper.rs
 --- gpui/src/text_system/line_wrapper.rs
 +++ gpui/src/text_system/line_wrapper.rs
 @@ -407,7 +407,7 @@
@@ -1651,17 +2240,98 @@
  fn truncate_runs(
      runs: &[TextRun],
      removed: Range<usize>,
+diff -ruN gpui/src/text_system.rs gpui/src/text_system.rs
+--- gpui/src/text_system.rs
++++ gpui/src/text_system.rs
+@@ -833,6 +833,10 @@
+         wrap_width: Option<Pixels>,
+         line_clamp: Option<usize>,
+     ) -> Result<SmallVec<[WrappedLine; 1]>> {
++        let text = match wrap_width {
++            Some(width) if text.contains(from_right) => self.broken_from_right(text, font_size, runs, width, line_clamp),
++            _ => text,
++        };
+         let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
+         let mut font_runs = self.font_runs_buffer.take();
+ 
+@@ -953,6 +957,45 @@
+         Ok(lines)
+     }
+ 
++    /// Has lines that are read from right to left end where they are too long, at a space each. Wrapped as others are,
++    /// by where their letters are seen, such a line would begin with its end.
++    fn broken_from_right(&self, text: SharedString, font_size: Pixels, runs: &[TextRun], width: Pixels, clamp: Option<usize>) -> SharedString {
++        let mut broken = text.as_bytes().to_vec();
++        let mut left = clamp.map_or(usize::MAX, |clamp| clamp.saturating_sub(1));
++        let mut start = 0;
++        for line in text.split('\n') {
++            if line.chars().find(|c| c.is_alphabetic() || from_right(*c)).is_some_and(from_right) {
++                let mut from = 0;
++                let own: Vec<_> = runs.iter().filter_map(|run| {
++                    let at = from..from + run.len;
++                    from = at.end;
++                    let len = at.end.min(start + line.len()).saturating_sub(at.start.max(start));
++                    (len > 0).then(|| TextRun { len, ..run.clone() })
++                }).collect();
++                let layout = self.layout_line(line, font_size, &own, None);
++                if layout.width > width {
++                    let glyphs: Vec<_> = layout.runs.iter().flat_map(|run| run.glyphs.iter().map(|g| (g.index, g.position.x))).collect();
++                    let ends = glyphs.iter().skip(1).map(|g| g.1).chain([layout.width]);
++                    let mut steps: Vec<_> = glyphs.iter().zip(ends).map(|(g, end)| (g.0, end - g.1)).collect();
++                    steps.sort_by_key(|s| s.0);
++                    let (mut wide, mut space) = (px(0.), None);
++                    for (at, step) in steps {
++                        wide += step;
++                        if line.as_bytes().get(at) == Some(&b' ') {
++                            space = Some((at, wide));
++                        } else if wide > width && left > 0 && let Some((at, until)) = space.take() {
++                            broken[start + at] = b'\n';
++                            wide -= until;
++                            left -= 1;
++                        }
++                    }
++                }
++            }
++            start += line.len() + 1;
++        }
++        String::from_utf8(broken).map_or(text, Into::into)
++    }
++
+     pub(crate) fn finish_frame(&self) {
+         self.line_layout_cache.finish_frame()
+     }
+@@ -1563,6 +1606,11 @@
+     }
+ }
+ 
++/// Whether a letter is of a script that is read from right to left, or says so.
++fn from_right(c: char) -> bool {
++    matches!(c, '\u{590}'..='\u{8ff}' | '\u{200f}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefe}')
++}
++
+ #[cfg(test)]
+ mod line_wrapper_pool_tests {
+     use super::*;
+diff -ruN gpui/src/window.rs gpui/src/window.rs
 --- gpui/src/window.rs
 +++ gpui/src/window.rs
 @@ -30,6 +30,7 @@
  
  use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
  use crate::interactive::TouchEvent;
-+use crate::scene::{Drift, PaintOperation};
++use crate::scene::{Drift, PaintOperation, Turn};
  use anyhow::{Context as _, Result, anyhow};
  use derive_more::{Deref, DerefMut};
  use futures::channel::oneshot;
-@@ -1050,6 +1051,84 @@
+@@ -1042,6 +1043,7 @@
+     content_mask: Option<ContentMask<Pixels>>,
+     rem_size: Pixels,
+     element: Option<AnyElement>,
++    turn: Turn,
+     absolute_offset: Point<Pixels>,
+     prepaint_range: Range<PrepaintStateIndex>,
+     paint_range: Range<PaintIndex>,
+@@ -1050,6 +1052,87 @@
      accessed_entities: FxHashSet<EntityId>,
  }
  
@@ -1702,6 +2372,7 @@
 +struct Mover {
 +    painted: Range<usize>,
 +    scale_factor: f32,
++    turn: Turn,
 +    /// Where it was moved to when it was painted, and what it is in.
 +    drift: Drift,
 +    outer: Drift,
@@ -1715,6 +2386,7 @@
 +    painted: Range<usize>,
 +    images: Range<usize>,
 +    drift: Drift,
++    turn: Turn,
 +    clip: Option<Bounds<ScaledPixels>>,
 +    leaves: Leaves,
 +}
@@ -1725,6 +2397,7 @@
 +    painted: Vec<PaintOperation>,
 +    images: Vec<RenderImageParams>,
 +    drift: Drift,
++    turn: Turn,
 +    /// It is seen only there.
 +    clip: Option<Bounds<ScaledPixels>>,
 +    leaves: Leaves,
@@ -1735,7 +2408,7 @@
 +    leaving.retain(|l| {
 +        let Some(motion) = (l.leaves)() else { return false };
 +        l.clip.iter().for_each(|clip| scene.push_clip(*clip));
-+        scene.push_drift(l.drift.back().then(&motion.drift(scale_factor)));
++        scene.push_drift(l.drift.back().then(&l.turn.drift(motion.drift(scale_factor))));
 +        scene.repaint(&l.painted);
 +        scene.pop_drift();
 +        l.clip.iter().for_each(|_| scene.pop_clip());
@@ -1746,7 +2419,7 @@
  pub(crate) struct Frame {
      pub(crate) focus: Option<FocusId>,
      pub(crate) window_active: bool,
-@@ -1065,6 +1144,10 @@
+@@ -1065,6 +1148,10 @@
      pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
      pub(crate) cursor_styles: Vec<CursorStyleRequest>,
      pub(crate) painted_images: Vec<RenderImageParams>,
@@ -1757,7 +2430,7 @@
      #[cfg(any(test, feature = "test-support"))]
      pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
      #[cfg(any(test, feature = "test-support"))]
-@@ -1123,6 +1206,9 @@
+@@ -1123,6 +1210,9 @@
              tooltip_requests: Vec::new(),
              cursor_styles: Vec::new(),
              painted_images: Vec::new(),
@@ -1767,7 +2440,7 @@
  
              #[cfg(any(test, feature = "test-support"))]
              debug_bounds: FxHashMap::default(),
-@@ -1148,6 +1234,9 @@
+@@ -1148,6 +1238,9 @@
          self.tooltip_requests.clear();
          self.cursor_styles.clear();
          self.painted_images.clear();
@@ -1777,7 +2450,7 @@
          self.hitboxes.clear();
          self.window_control_hitboxes.clear();
          self.deferred_draws.clear();
-@@ -1294,11 +1383,9 @@
+@@ -1294,11 +1387,9 @@
          rendered_painted: &[RenderImageParams],
          next_painted: &[RenderImageParams],
      ) {
@@ -1792,7 +2465,7 @@
              if rendered_painted.contains(&params) || next_painted.contains(&params) {
                  if let Some(tile) = self.resident_tiles.get_mut(&params) {
                      tile.evict_when_inactive = true;
-@@ -1522,7 +1609,19 @@
+@@ -1522,7 +1613,19 @@
      is_minimizable: bool,
      sprite_atlas: Arc<dyn PlatformAtlas>,
      image_atlas_cache: WindowImageAtlasCache,
@@ -1812,7 +2485,16 @@
      text_system: Rc<WindowTextSystem>,
      glyph_cache: WindowGlyphCache,
      text_rendering_mode: Rc<Cell<TextRenderingMode>>,
-@@ -1565,6 +1664,7 @@
+@@ -1562,9 +1665,16 @@
+     focus_lost_path: SmallVec<[FocusId; 8]>,
+     default_prevented: bool,
+     mouse_position: Point<Pixels>,
++    /// If the window is seen from the other side: which icons are, too.
++    mirrored: Option<fn(&str) -> bool>,
++    /// How the part that is laid out, painted or told of something now is in the window.
++    turn: Turn,
++    paint_zoom: f32,
++    input_turn: Turn,
      mouse_hit_test: HitTest,
      modifiers: Modifiers,
      capslock: Capslock,
@@ -1820,7 +2502,7 @@
      scale_factor: f32,
      pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
      appearance: WindowAppearance,
-@@ -1588,6 +1688,7 @@
+@@ -1588,6 +1698,7 @@
      touch_gestures: TouchGestureRecognizer,
      touch_prediction_enabled: bool,
      long_press_timer: Option<Task<()>>,
@@ -1828,7 +2510,7 @@
      long_press_capture: Option<EntityId>,
      pub(crate) refreshing: bool,
      pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
-@@ -1925,6 +2026,10 @@
+@@ -1925,6 +2036,10 @@
      window_bounds_ctor(Bounds::new(final_origin, base_size))
  }
  
@@ -1839,7 +2521,7 @@
  impl Window {
      pub(crate) fn new(
          handle: AnyWindowHandle,
-@@ -2241,7 +2346,10 @@
+@@ -2241,7 +2356,10 @@
                      mem::take(&mut deferred_force_render) || request_frame_options.force_render;
  
                  let power_state = handle
@@ -1851,19 +2533,22 @@
                      .with_context(|| {
                          format!(
                              "reading power state for frame request for window {:?}",
-@@ -2583,7 +2691,10 @@
+@@ -2583,7 +2701,13 @@
              let mut cx = cx.to_async();
              Box::new(move |event| {
                  handle
 -                    .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
 +                    .update(&mut cx, |_, window, cx| {
-+                        let event = event.sized(1. / window.interface);
++                        let mut event = event.sized(1. / window.interface);
++                        if window.mirrored.is_some() {
++                            event = event.turned(&window.other_side());
++                        }
 +                        window.dispatch_event(event, cx)
 +                    })
                      .with_context(|| {
                          format!("dispatching input for window {:?}", handle.window_id())
                      })
-@@ -2734,7 +2845,16 @@
+@@ -2734,7 +2858,16 @@
              is_minimizable,
              sprite_atlas,
              image_atlas_cache: WindowImageAtlasCache::new(MAX_INACTIVE_IMAGE_ATLAS_BYTES),
@@ -1880,7 +2565,15 @@
              text_system,
              glyph_cache: WindowGlyphCache::new(),
              text_rendering_mode: cx.text_rendering_mode.clone(),
-@@ -2770,6 +2890,7 @@
+@@ -2766,10 +2899,15 @@
+             focus_lost_path: SmallVec::new(),
+             default_prevented: true,
+             mouse_position,
++            mirrored: None,
++            turn: Turn::default(),
++            paint_zoom: 1.,
++            input_turn: Turn::default(),
+             mouse_hit_test: HitTest::default(),
              modifiers,
              capslock,
              scale_factor,
@@ -1888,7 +2581,7 @@
              bounds_observers: SingleSubscriberSet::new(),
              appearance,
              appearance_observers: SingleSubscriberSet::new(),
-@@ -2791,6 +2912,7 @@
+@@ -2791,6 +2929,7 @@
              ),
              touch_prediction_enabled: true,
              long_press_timer: None,
@@ -1896,7 +2589,25 @@
              long_press_capture: None,
              refreshing: false,
              activation_observers: SingleSubscriberSet::new(),
-@@ -3393,7 +3515,73 @@
+@@ -3163,7 +3302,16 @@
+     /// Start an interactive window resize operation if this window is resizable.
+     pub fn start_window_resize(&self, edge: ResizeEdge) {
+         if self.is_resizable {
+-            self.platform_window.start_window_resize(edge);
++            self.platform_window.start_window_resize(match edge {
++                _ if self.mirrored.is_none() => edge,
++                ResizeEdge::Left => ResizeEdge::Right,
++                ResizeEdge::Right => ResizeEdge::Left,
++                ResizeEdge::TopLeft => ResizeEdge::TopRight,
++                ResizeEdge::TopRight => ResizeEdge::TopLeft,
++                ResizeEdge::BottomLeft => ResizeEdge::BottomRight,
++                ResizeEdge::BottomRight => ResizeEdge::BottomLeft,
++                edge => edge,
++            });
+         }
+     }
+ 
+@@ -3393,7 +3541,74 @@
  
      pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
          let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
@@ -1925,7 +2636,7 @@
 +        let mut parts: Vec<_> = was.movers.iter().rev().map(|m| {
 +            let (motion, goes_on) = (m.moving)();
 +            rests |= !goes_on;
-+            (m.painted.clone(), m.drift.back().then(&motion.drift(m.scale_factor)).then(&m.outer))
++            (m.painted.clone(), m.drift.back().then(&m.turn.drift(motion.drift(m.scale_factor))).then(&m.outer))
 +        }).collect();
 +        parts.sort_by_key(|(at, _)| (at.start, cmp::Reverse(at.end)));
 +        self.moved.clear();
@@ -1964,14 +2675,15 @@
 +    /// What is painted by this is seen only there, however far it moves; and so when it goes.
 +    pub fn with_clip<R>(&mut self, bounds: Bounds<Pixels>, f: impl FnOnce(&mut Self) -> R) -> R {
 +        self.invalidator.debug_assert_paint();
-+        self.next_frame.scene.push_clip(bounds.scale(self.scale_factor));
++        let clip = self.next_frame.scene.turn.placed(bounds.scale(self.scale_factor));
++        self.next_frame.scene.push_clip(clip);
 +        let result = f(self);
 +        self.next_frame.scene.pop_clip();
 +        result
      }
  
      /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
-@@ -3453,16 +3641,16 @@
+@@ -3453,16 +3668,19 @@
      /// the platform window, then notifies observers. Normally called automatically
      /// by the platform's resize callback, but exposed publicly for test infrastructure.
      pub fn bounds_changed(&mut self, cx: &mut App) {
@@ -1988,10 +2700,13 @@
          cx.sync_window_update_display(self);
 -        self.mouse_position = self.platform_window.mouse_position();
 +        self.mouse_position = self.platform_window.mouse_position().map(|v| v * (1. / self.interface));
++        if self.mirrored.is_some() {
++            self.mouse_position = self.other_side().point(self.mouse_position);
++        }
  
          self.refresh();
  
-@@ -3471,6 +3659,18 @@
+@@ -3471,6 +3689,71 @@
              .retain(|callback| callback(self, cx));
      }
  
@@ -2003,6 +2718,59 @@
 +        }
 +    }
 +
++    /// Has the whole window seen from the other side, as the screens of a language are that is read from right to left:
++    /// what is said to be on the left is on the right. Letters and pictures stay as they are, but for the icons that
++    /// this names.
++    pub fn set_mirrored(&mut self, mirrored: Option<fn(&str) -> bool>, cx: &mut App) {
++        if self.mirrored.is_some() != mirrored.is_some() {
++            self.mirrored = mirrored;
++            self.bounds_changed(cx);
++        }
++    }
++
++    /// Whether what is on the left here is seen on the right.
++    pub fn is_mirrored(&self) -> bool {
++        self.mirrored.is_some() != self.turn.flip
++    }
++
++    fn other_side(&self) -> Turn {
++        Turn { flip: true, by: self.viewport_size.width.0 }
++    }
++
++    fn set_turn(&mut self, turn: Turn) -> Turn {
++        let seen = if self.mirrored.is_some() { turn.then(&self.other_side()) } else { turn };
++        let mut seen = seen.scaled(self.scale_factor / self.paint_zoom);
++        seen.by = seen.by.round();
++        self.next_frame.scene.turn = seen;
++        mem::replace(&mut self.turn, turn)
++    }
++
++    /// Where something is seen in the window that is told of here.
++    pub(crate) fn seen(&self, b: Bounds<Pixels>) -> Bounds<Pixels> {
++        let b = self.turn.bounds(b);
++        if self.mirrored.is_some() { self.other_side().bounds(b) } else { b }
++    }
++
++    /// How what an input method is told of is seen.
++    pub(crate) fn input_seen(&self, b: Bounds<Pixels>) -> Bounds<Pixels> {
++        let b = self.input_turn.bounds(b);
++        if self.mirrored.is_some() { self.other_side().bounds(b) } else { b }
++    }
++
++    /// What is laid out, painted or registered by this is seen from the other side within these bounds: as it was meant, in
++    /// a window that is mirrored.
++    pub fn turned_over<R>(&mut self, bounds: Bounds<Pixels>, f: impl FnOnce(&mut Self) -> R) -> R {
++        let both = |b: Bounds<Pixels>| (b.left() + b.right()).0;
++        let turn = Turn { flip: true, by: both(zoomed(bounds, self.layout_zoom * self.paint_zoom)) }.then(&self.turn);
++        let mask = Turn { flip: true, by: both(bounds) }.bounds(self.content_mask().bounds);
++        let was = self.set_turn(turn);
++        self.content_mask_stack.push(ContentMask { bounds: mask });
++        let result = f(self);
++        self.content_mask_stack.pop();
++        self.set_turn(was);
++        result
++    }
++
 +    pub(crate) fn interface_size(&self) -> f32 {
 +        self.interface
 +    }
@@ -2010,7 +2778,7 @@
      fn display_changed(handle: AnyWindowHandle, cx: &mut App) {
          let moved_to = handle
              .update(cx, |_, window, _| {
-@@ -3580,7 +3780,7 @@
+@@ -3580,7 +3863,7 @@
  
      /// Set the content size of the window.
      pub fn resize(&mut self, size: Size<Pixels>) {
@@ -2019,16 +2787,17 @@
      }
  
      /// Returns whether or not the window is currently fullscreen
-@@ -3686,7 +3886,7 @@
+@@ -3686,7 +3969,8 @@
  
      /// Opens the native title bar context menu, useful when implementing client side decorations (Wayland and X11)
      pub fn show_window_menu(&self, position: Point<Pixels>) {
 -        self.platform_window.show_window_menu(position)
++        let position = if self.mirrored.is_some() { self.other_side().point(position) } else { position };
 +        self.platform_window.show_window_menu(position.map(|v| v * self.interface))
      }
  
      /// Handle window movement for Linux and macOS.
-@@ -3700,7 +3900,7 @@
+@@ -3700,7 +3984,7 @@
      /// When using client side decorations, set this to the width of the invisible decorations (Wayland and X11)
      pub fn set_client_inset(&mut self, inset: Pixels) {
          self.client_inset = Some(inset);
@@ -2037,7 +2806,16 @@
      }
  
      /// Sets the client-drawn corner radii so platform effects can match the window's shape.
-@@ -4226,7 +4426,9 @@
+@@ -4122,7 +4406,7 @@
+ 
+     /// The position of the mouse relative to the window.
+     pub fn mouse_position(&self) -> Point<Pixels> {
+-        self.mouse_position
++        self.turn.back().point(self.mouse_position)
+     }
+ 
+     /// Captures the pointer for the given hitbox. While captured, all mouse move and mouse up
+@@ -4226,7 +4510,9 @@
                  .as_mut()
                  .unwrap()
                  .clear_if_scale_factor_changed(self.scale_factor);
@@ -2048,7 +2826,7 @@
                  let scale_factor = self.scale_factor;
                  self.sprite_atlas.remove_where(&mut |key| match key {
                      AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
-@@ -4291,8 +4493,17 @@
+@@ -4291,8 +4577,17 @@
          let previous_focus_path = self.rendered_frame.focus_path();
          let previous_window_active = self.rendered_frame.window_active;
          mem::swap(&mut self.rendered_frame, &mut self.next_frame);
@@ -2067,7 +2845,7 @@
          self.next_frame.clear();
          self.image_atlas_cache.finish_frame(
              self.sprite_atlas.as_ref(),
-@@ -4390,7 +4601,7 @@
+@@ -4390,7 +4685,7 @@
          let _foreground_turn = profiler::journal::foreground_turn();
          #[cfg(feature = "profiler")]
          let present_start = Instant::now();
@@ -2076,7 +2854,15 @@
          #[cfg(feature = "profiler")]
          self.window_profiler.record_present(
              present_start,
-@@ -4535,6 +4746,7 @@
+@@ -4455,6 +4750,7 @@
+     fn draw_roots(&mut self, cx: &mut App) {
+         self.invalidator.set_phase(DrawPhase::Prepaint);
+         self.tooltip_bounds.take();
++        self.set_turn(Turn::default());
+ 
+         self.a11y.sync_active_flag();
+         if self.a11y.is_active() {
+@@ -4535,6 +4831,7 @@
          self.paint_inspector(inspector_element, cx);
  
          self.paint_deferred_draws(cx);
@@ -2084,7 +2870,65 @@
  
          if let Some(mut prompt_element) = prompt_element {
              prompt_element.paint(self, cx);
-@@ -4986,6 +5198,33 @@
+@@ -4697,6 +4994,7 @@
+                     )
+                 };
+                 self.next_frame.dispatch_tree.set_active_node(parent_node);
++                self.set_turn(self.next_frame.deferred_draws[deferred_draw_ix].turn);
+ 
+                 let prepaint_start = self.prepaint_index();
+                 if let Some(mut element) = element {
+@@ -4732,6 +5030,7 @@
+ 
+             self.element_id_stack.clear();
+             self.text_style_stack.clear();
++            self.set_turn(Turn::default());
+             round_start = round_end;
+         }
+     }
+@@ -4756,6 +5055,7 @@
+                 .set_active_node(deferred_draw.parent_node);
+ 
+             let paint_start = self.paint_index();
++            self.set_turn(deferred_draw.turn);
+             let content_mask = deferred_draw.content_mask;
+             if let Some(element) = deferred_draw.element.as_mut() {
+                 let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
+@@ -4775,6 +5075,7 @@
+             deferred_draw.paint_range = paint_start..paint_end;
+         }
+         self.next_frame.deferred_draws = deferred_draws;
++        self.set_turn(Turn::default());
+         self.element_id_stack.clear();
+     }
+ 
+@@ -4840,6 +5141,7 @@
+                     rem_size: deferred_draw.rem_size,
+                     priority: deferred_draw.priority,
+                     element: None,
++                    turn: deferred_draw.turn,
+                     absolute_offset: deferred_draw.absolute_offset,
+                     prepaint_range: deferred_draw.prepaint_range.clone(),
+                     paint_range: deferred_draw.paint_range.clone(),
+@@ -4957,6 +5259,17 @@
+     /// during the paint phase of element drawing.
+     pub fn set_tooltip(&mut self, tooltip: AnyTooltip) -> TooltipId {
+         self.invalidator.debug_assert_prepaint();
++        let mut tooltip = tooltip;
++        if self.turn != Turn::default() {
++            let (turn, check) = (self.turn, tooltip.check_visible_and_update.clone());
++            tooltip.mouse_position = turn.point(tooltip.mouse_position);
++            tooltip.check_visible_and_update = Rc::new(move |bounds, window, cx| {
++                let was = window.set_turn(turn);
++                let seen = check(turn.back().bounds(bounds), window, cx);
++                window.set_turn(was);
++                seen
++            });
++        }
+         let id = TooltipId(post_inc(&mut self.next_tooltip_id.0));
+         self.next_frame
+             .tooltip_requests
+@@ -4986,6 +5299,34 @@
          }
      }
  
@@ -2106,19 +2950,20 @@
 +    pub fn with_zoom<R>(&mut self, zoom: f32, f: impl FnOnce(&mut Self) -> R) -> R {
 +        self.invalidator.debug_assert_paint();
 +        let bounds = zoomed(self.content_mask().bounds, 1. / zoom);
-+        let was = self.scale_factor;
++        let was = (self.scale_factor, self.paint_zoom);
 +        self.scale_factor *= zoom;
++        self.paint_zoom *= zoom;
 +        self.content_mask_stack.push(ContentMask { bounds });
 +        let result = f(self);
 +        self.content_mask_stack.pop();
-+        self.scale_factor = was;
++        (self.scale_factor, self.paint_zoom) = was;
 +        result
 +    }
 +
      /// Updates the global element offset relative to the current offset. This is used to implement
      /// scrolling. This method should only be called during the prepaint phase of element drawing.
      pub fn with_element_offset<R>(
-@@ -5036,6 +5275,118 @@
+@@ -5036,6 +5377,121 @@
          result
      }
  
@@ -2129,7 +2974,8 @@
 +        if motion == Motion::default() {
 +            return f(self);
 +        }
-+        self.next_frame.scene.push_drift(motion.drift(self.scale_factor));
++        let drift = self.next_frame.scene.turn.drift(motion.drift(self.scale_factor));
++        self.next_frame.scene.push_drift(drift);
 +        let result = f(self);
 +        self.next_frame.scene.pop_drift();
 +        result
@@ -2149,7 +2995,7 @@
 +            let (drift, scale_factor) = (this.next_frame.scene.drift(), this.scale_factor);
 +            let result = f(this);
 +            let painted = from..this.next_frame.scene.len();
-+            this.next_frame.movers.push(Mover { painted, scale_factor, drift, outer, moving });
++            this.next_frame.movers.push(Mover { painted, scale_factor, turn: this.next_frame.scene.turn, drift, outer, moving });
 +            result
 +        })
 +    }
@@ -2163,7 +3009,7 @@
 +            let result = f(this);
 +            let (painted, images) = (from.0..this.next_frame.scene.len(), from.1..this.next_frame.painted_images.len());
 +            let clip = this.next_frame.scene.clip();
-+            this.next_frame.leavers.push(Leaver { id: id.clone(), painted, images, drift, clip, leaves });
++            this.next_frame.leavers.push(Leaver { id: id.clone(), painted, images, drift, turn: this.next_frame.scene.turn, clip, leaves });
 +            result
 +        })
 +    }
@@ -2193,6 +3039,7 @@
 +            painted: if o.id == *id { scene..self.next_frame.scene.len() } else { shifted(&o.painted, painted.start, scene) },
 +            images: shifted(&o.images, images.start, next),
 +            drift: o.drift,
++            turn: o.turn,
 +            clip: o.clip,
 +            leaves: o.leaves.clone(),
 +        }));
@@ -2217,6 +3064,7 @@
 +                painted: was.scene.paint_operations[l.painted.clone()].to_vec(),
 +                images: was.painted_images[l.images.clone()].to_vec(),
 +                drift: l.drift,
++                turn: l.turn,
 +                clip: l.clip,
 +                leaves: l.leaves.clone(),
 +            });
@@ -2226,7 +3074,7 @@
 +            let (id, all) = (GlobalElementId::new(&["dissolves".into()]), &was.scene.paint_operations);
 +            let painted = [&all[..was.left.start], &all[was.left.end..]].concat();
 +            self.leaving.retain(|l| l.id != id);
-+            self.leaving.insert(0, Leaving { id, painted, images: was.painted_images.clone(), drift: Drift::NONE, clip: None, leaves });
++            self.leaving.insert(0, Leaving { id, painted, images: was.painted_images.clone(), drift: Drift::NONE, turn: Turn::default(), clip: None, leaves });
 +        }
 +        let from = self.next_frame.scene.len();
 +        paint_those(&mut self.leaving, &mut self.next_frame.scene, self.scale_factor);
@@ -2237,7 +3085,15 @@
      /// Perform prepaint on child elements in a "retryable" manner, so that any side effects
      /// of prepaints can be discarded before prepainting again. This is used to support autoscroll
      /// where we need to prepaint children to detect the autoscroll bounds, then adjust the
-@@ -5377,7 +5728,8 @@
+@@ -5328,6 +5784,7 @@
+             rem_size: self.rem_size(),
+             priority,
+             element: Some(element),
++            turn: self.turn,
+             absolute_offset,
+             prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
+             paint_range: PaintIndex::default()..PaintIndex::default(),
+@@ -5377,7 +5834,8 @@
              if shape_bounds.is_empty() {
                  continue;
              }
@@ -2247,7 +3103,7 @@
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
                  blur_radius,
-@@ -5426,7 +5778,7 @@
+@@ -5426,7 +5884,7 @@
              };
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
@@ -2256,7 +3112,29 @@
                  bounds: element_bounds,
                  content_mask,
                  corner_radii: element_corner_radii,
-@@ -5938,6 +6290,24 @@
+@@ -5609,6 +6067,9 @@
+         let content_mask = self.content_mask();
+         let opacity = self.element_opacity();
+         let color: Background = color.into();
++        // The scene has it in device pixels.
++        let turn = self.next_frame.scene.turn.scaled(1. / scale_factor);
++        let (path, content_mask) = if turn == Turn::default() { (path, content_mask) } else { (path.turned(&turn), ContentMask { bounds: turn.bounds(content_mask.bounds) }) };
+         self.next_frame.scene.insert_primitive(PaintedPath::new(
+             path,
+             scale_factor,
+@@ -5850,6 +6311,11 @@
+ 
+         let element_opacity = self.element_opacity();
+         let bounds = self.snap_bounds(bounds);
++        let mut transformation = transformation;
++        if self.is_mirrored() && self.mirrored.is_some_and(|is| is(&path)) {
++            let middle = bounds.center();
++            transformation = transformation.compose(TransformationMatrix::unit().translate(middle).scale(size(-1., 1.)).translate(point(-middle.x, -middle.y)));
++        }
+ 
+         let params = RenderSvgParams {
+             path,
+@@ -5938,6 +6404,24 @@
              frame_index,
          };
          let frame_size = data.size(frame_index);
@@ -2281,7 +3159,7 @@
          let tile_bytes = (frame_size.width.0.max(0) as usize)
              .saturating_mul(frame_size.height.0.max(0) as usize)
              .saturating_mul(4);
-@@ -6028,6 +6398,115 @@
+@@ -6028,6 +6512,115 @@
          Ok(())
      }
  
@@ -2397,7 +3275,7 @@
      /// Paint a surface into the scene for the next frame at the current z-index.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -6047,10 +6526,33 @@
+@@ -6047,10 +6640,33 @@
              order: 0,
              bounds,
              content_mask,
@@ -2431,7 +3309,7 @@
      /// Removes an image from the sprite atlas.
      pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
          self.image_atlas_cache.request_drop(
-@@ -6287,10 +6789,11 @@
+@@ -6287,13 +6903,17 @@
          let content_mask = self.content_mask();
          let id = self.next_hitbox_id;
          self.next_hitbox_id = self.next_hitbox_id.next();
@@ -2444,21 +3322,58 @@
 +            content_mask: ContentMask { bounds: zoomed(content_mask.bounds, zoom) },
              behavior,
          };
-         self.next_frame.hitboxes.push(hitbox.clone());
-@@ -6820,6 +7323,12 @@
+-        self.next_frame.hitboxes.push(hitbox.clone());
++        let mut seen = hitbox.clone();
++        seen.bounds = self.turn.bounds(seen.bounds);
++        seen.content_mask.bounds = self.turn.bounds(seen.content_mask.bounds);
++        self.next_frame.hitboxes.push(seen);
+         hitbox
+     }
+ 
+@@ -6386,6 +7006,7 @@
+         self.invalidator.debug_assert_paint();
+ 
+         if focus_handle.is_focused(self) {
++            self.input_turn = self.turn;
+             let cx = self.to_async(cx);
+             self.next_frame.input_handlers.push(Some(
+                 PlatformInputHandler::new(cx, Box::new(input_handler)).with_focus(focus_handle.id),
+@@ -6446,11 +7067,17 @@
+     ) {
+         self.invalidator.debug_assert_paint();
+ 
++        let turn = self.turn;
+         self.next_frame.mouse_listeners.push(Some(Box::new(
+             move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
+-                if let Some(event) = event.downcast_ref() {
+-                    listener(event, phase, window, cx)
+-                }
++                let Some(event) = event.downcast_ref::<Event>() else { return };
++                if turn == Turn::default() {
++                    return listener(event, phase, window, cx);
++                }
++                let was = window.set_turn(turn);
++                let turned = event.turned(&turn.back());
++                listener(turned.as_ref().unwrap_or(event), phase, window, cx);
++                window.set_turn(was);
+             },
+         )));
+     }
+@@ -6820,6 +7447,13 @@
          self.touch_prediction_enabled = enabled;
      }
  
 +    /// How far a finger went, or its momentum, at the `ScrollEvent` being told of, for what scrolls both ways
 +    /// at once: the delta of that goes one way alone. As in Chromium it is held to a rail until the finger strays.
 +    pub fn free_scroll(&self) -> Point<Pixels> {
-+        self.touch_gestures.free
++        let free = self.touch_gestures.free;
++        if self.turn.flip { point(-free.x, free.y) } else { free }
 +    }
 +
      /// Runs the portable gesture recognizer over a raw touch event and
      /// dispatches whatever it resolves (scroll steps, synthesized taps)
      /// through the ordinary mouse-event path.
-@@ -6828,6 +7337,16 @@
+@@ -6828,6 +7462,16 @@
          if !self.touch_prediction_enabled {
              event.predicted_position = None;
          }
@@ -2475,7 +3390,7 @@
          let recognized_gestures = self.touch_gestures.handle_event(&event);
          if event.phase == crate::TouchPhase::Started
              && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
-@@ -6867,7 +7386,13 @@
+@@ -6867,7 +7511,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -2489,7 +3404,7 @@
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +7400,7 @@
+@@ -6875,6 +7525,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -2497,7 +3412,7 @@
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +7441,24 @@
+@@ -6915,6 +7566,24 @@
          }
      }
  
@@ -2522,7 +3437,7 @@
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
-@@ -6940,7 +7484,7 @@
+@@ -6940,7 +7609,7 @@
  
      fn schedule_touch_momentum_tick(&mut self) {
          self.on_next_frame(|window, cx| {
@@ -2531,7 +3446,7 @@
                  window.dispatch_recognized_touch_gesture(gesture, cx);
              }
              if window.touch_gestures.has_momentum() {
-@@ -12431,3 +12975,79 @@
+@@ -12431,3 +13100,79 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }

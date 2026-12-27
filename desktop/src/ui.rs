@@ -248,7 +248,7 @@ impl RenderOnce for Tick {
             None => (of(300.), of(100.)),
         };
         let (color, tip) = (t.material.map_or(t.text, |m| m.on_primary).opacity(seen), 0.6 - 1.6 * grown);
-        let mark = canvas(|_, _, _| (), move |b, _, window, _| {
+        let mark = drawn(move |b, window| {
             let (middle, half) = (b.center(), f32::from(b.size.width) / 2.);
             let mut path = gpui::PathBuilder::fill();
             for (i, (x, y)) in [(-0.6, 1.), (-0.6, 0.6), (0., 0.6), (0., tip), (0.4, tip), (0.4, 1.)].into_iter().enumerate() {
@@ -327,7 +327,7 @@ impl RenderOnce for Spinner {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let Self { across, color, t } = self;
         if t.material.is_some() {
-            return canvas(|_, _, _| (), move |b, _, window, _| {
+            return drawn(move |b, window| {
                 window.request_animation_frame();
                 crate::material::paint_loading(b, color, window);
             }).size(px(across)).flex_none();
@@ -341,7 +341,7 @@ impl RenderOnce for Spinner {
             (_, p) => (16. + 43. * (p - 0.475) / 0.525, 42.),
         };
         let to = (from + long).min(whole).max(from + 0.01);
-        canvas(|_, _, _| (), move |b, _, window, _| {
+        drawn(move |b, window| {
             let by = across / 24.;
             let at = |s: f32| {
                 let a = (s / whole + round) * std::f32::consts::TAU;
@@ -812,6 +812,49 @@ fn glow(label: &str) -> Option<gpui::Canvas<()>> {
     })
 }
 
+/// Paints something that is seen the same way in a mirrored window, as a check mark is.
+pub fn upright(b: Bounds<Pixels>, window: &mut Window, paint: impl FnOnce(&mut Window)) {
+    if window.is_mirrored() { window.turned_over(b, paint) } else { paint(window) }
+}
+
+/// A canvas of that kind.
+pub fn drawn(paint: impl FnOnce(Bounds<Pixels>, &mut Window) + 'static) -> gpui::Canvas<()> {
+    canvas(|_, _, _| (), move |b, _, window, _| upright(b, window, |window| paint(b, window)))
+}
+
+/// Something in a language that is read from right to left: what stays as it is there, as a page does, or within that what
+/// is mirrored after all.
+pub fn turned(el: impl IntoElement) -> AnyElement {
+    if crate::words::from_right() { Turned(el.into_any_element()).into_any_element() } else { el.into_any_element() }
+}
+
+struct Turned(AnyElement);
+
+impl Element for Turned {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        window.turned_over(at, |window| self.0.prepaint(window, cx));
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        window.turned_over(at, |window| self.0.paint(window, cx));
+    }
+}
+
 /// What isn't the app's own: a title, a name, a note. It is never taken for a label and said in another language.
 pub fn said(text: impl Into<SharedString>) -> gpui::StyledText {
     gpui::StyledText::new(text)
@@ -824,7 +867,7 @@ pub fn tight(text: impl Into<SharedString>, size: f32) -> Div {
     let long = text.chars().count() as f32;
     let closer = px(size * 0.025);
     let shown = said(text.clone());
-    let letters = canvas(|_, _, _| (), move |b, _, window, _| {
+    let letters = drawn(move |b, window| {
         let style = window.text_style();
         let shape = |text: SharedString| window.text_system().shape_line(text.clone(), px(size), &[style.to_run(text.len())], None);
         let (line, dots) = (shape(text), shape("…".into()));

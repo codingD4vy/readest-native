@@ -204,8 +204,8 @@ impl Readest {
         });
         let row = div().w_full().flex().map(|el| if rtl { el.flex_row_reverse() } else { el }).justify_between().children(row);
         div().w_full().flex().flex_col().items_center().gap_8()
-            .child(div().w_full().flex().flex_col().items_center().gap_4().when(numbers > 0, |el| el.child(pill)).child(slide))
-            .child(row)
+            .child(ui::turned(div().w_full().flex().flex_col().items_center().gap_4().when(numbers > 0, |el| el.child(pill)).child(slide)))
+            .child(ui::turned(row))
     }
 
     fn font_tray(&self, cx: &mut Context<Self>) -> Div {

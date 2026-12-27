@@ -1230,7 +1230,7 @@ impl Readest {
         let footer = match shown > 0. {
             // Beside another book, that one is over them all: see `render_over_pages`.
             true if self.phone && self.parallel.cell.is_some() => div().into_any_element(),
-            true if self.phone => self.render_bottom(shown, window, cx),
+            true if self.phone => ui::turned(div().absolute().inset_0().child(self.render_bottom(shown, window, cx))),
             true => self.render_footer(cx).into_any_element(),
             false => div().into_any_element(),
         };
@@ -1282,7 +1282,7 @@ impl Readest {
                 let over = self.over_page();
                 let sky = div().absolute().top(-under).left(-over.left).right(-over.right).h(under + px(HEADER)).bg(t.material.map_or(t.base100, |m| m.bar));
                 let all = div().absolute().top(under).left(over.left).right(over.right).bottom(if self.phone { px(0.) } else { over.bottom });
-                el.child(all.opacity(shown).when(readest_core::phone() && glass(Kind::Bar, &t).is_none(), |el| el.child(sky)).child(self.render_header(window, cx)).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
+                el.child(all.opacity(shown).when(readest_core::phone() && glass(Kind::Bar, &t).is_none(), |el| el.child(sky)).child(ui::turned(div().size_full().child(self.render_header(window, cx)))).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
             })
             .children(self.render_back_to_voice(cx))
             .children(auto)
@@ -1365,7 +1365,7 @@ impl Readest {
             self.parallel.cell = Some(cell);
         }
         overs.extend(self.render_popup_sheet(window, cx));
-        overs.extend(self.render_solo(window, cx));
+        overs.extend(self.render_solo(window, cx).map(ui::turned));
         overs.extend(self.render_viewer(window, cx));
         overs.extend(self.render_picture_menu(cx));
         overs

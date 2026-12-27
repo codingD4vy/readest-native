@@ -297,7 +297,7 @@ impl Readest {
     pub fn render_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let others = self.parallel.others.clone();
         if others.is_empty() {
-            return self.render_open(window, cx).into_any_element();
+            return ui::turned(self.render_open(window, cx));
         }
         for (k, o) in others.iter().enumerate() {
             let leads = self.parallel.keys == k + 1;
@@ -321,11 +321,11 @@ impl Readest {
             div().id(("book", id)).absolute().left(cell.at.left()).top(cell.at.top()).w(cell.at.size.width).h(cell.at.size.height).flex().child(page)
         };
         self.parallel.cell = Some(cells[0]);
-        let mut pages = vec![place(self.render_open(window, cx).into_any_element(), cx.entity_id(), &cells[0])];
+        let mut pages = vec![place(ui::turned(self.render_open(window, cx)), cx.entity_id(), &cells[0])];
         for (o, cell) in others.iter().zip(&cells[1..]) {
             let page = o.update(cx, |o, cx| {
                 o.parallel.cell = Some(*cell);
-                o.render_open(window, cx).into_any_element()
+                ui::turned(o.render_open(window, cx))
             });
             pages.push(place(page, o.entity_id(), cell));
         }
