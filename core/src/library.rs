@@ -463,6 +463,22 @@ pub struct Open {
     saving: Arc<Mutex<()>>,
 }
 
+/// As `Library::open_book`, for other threads than the window's, which needn't wait while a config with thousands of notes is read.
+pub fn open_book(library: &Shared, hash: &str) -> Result<Open> {
+    let (dir, book) = {
+        let library = lock(library);
+        if let Some(open) = library.open.get(hash) {
+            return Ok(open.clone());
+        }
+        (library.book_dir(hash), library.book(hash).cloned())
+    };
+    if let Some(book) = book {
+        crate::feeds::begin(&dir, &book)?;
+    }
+    let config = load(&dir.join("config.json"))?.unwrap_or_default();
+    Ok(lock(library).opened(hash, config))
+}
+
 impl Open {
     /// Don't take the library while holding this.
     pub fn config(&self) -> MutexGuard<'_, Config> {
@@ -1276,7 +1292,13 @@ impl Library {
         let own = hash.and_then(|h| self.open.get(h)).and_then(|o| o.config().rest.get(OWN).and_then(Value::as_object).cloned());
         let Some(own) = own.filter(|o| !o.is_empty()) else { return self.settings.clone() };
         let (mut all, mut settings) = (fields(&self.settings), None);
-        for (key, value) in own.into_iter().filter(|(k, _)| VIEW.contains(&k.as_str()) || BOOK.contains(&k.as_str())) {
+        let own: Vec<_> = own.into_iter().filter(|(k, _)| VIEW.contains(&k.as_str()) || BOOK.contains(&k.as_str())).collect();
+        // All of them at once, as reading the settings takes a while. One by one only to find those that are no good.
+        let whole: Map<String, Value> = all.clone().into_iter().chain(own.clone()).collect();
+        if let Ok(s) = serde_json::from_value::<Settings>(Value::Object(whole)) {
+            return Settings { replicas: self.settings.replicas.clone(), ..s };
+        }
+        for (key, value) in own {
             let before = all.insert(key.clone(), value);
             match serde_json::from_value::<Settings>(Value::Object(all.clone())) {
                 Ok(s) => settings = Some(s),
@@ -1329,8 +1351,8 @@ impl Library {
         }
         let (was, mut all) = (fields(&before), fields(&self.settings));
         let mut config = open.config();
-        let mut own = config.rest.get(OWN).and_then(Value::as_object).cloned().unwrap_or_default();
-        let mut travels = false;
+        let had = config.rest.get(OWN).and_then(Value::as_object).cloned().unwrap_or_default();
+        let (mut own, mut travels) = (had.clone(), false);
         for (key, value) in fields(&after).into_iter().filter(|(k, v)| was.get(k) != Some(v)) {
             travels |= matches!(key.as_str(), "referencePageCount" | "ttsRoles");
             if key == "userStylesheet" && !before.is_global {
@@ -1344,9 +1366,15 @@ impl Library {
         }
         // Only what is different is the book's.
         own.retain(|key, value| all.get(key) != Some(value));
-        config.rest.insert(OWN.into(), Value::Object(own));
+        let other = own != had;
+        if other {
+            config.rest.insert(OWN.into(), Value::Object(own));
+        }
         drop(config);
-        self.save(Save::Config(open));
+        // Writing it holds it for a moment, for which the window would wait.
+        if other {
+            self.save(Save::Config(open));
+        }
         if let Ok(settings) = serde_json::from_value::<Settings>(Value::Object(all)) {
             self.set(|s| *s = Settings { replicas: after.replicas, ..settings });
         }
@@ -1656,11 +1684,14 @@ impl Library {
         if let Some(book) = self.book(hash) {
             crate::feeds::begin(&dir, book)?;
         }
-        let path = dir.join("config.json");
-        let config = load(&path)?.unwrap_or_default();
-        let open = Open { hash: hash.into(), path, config: Arc::new(Mutex::new(config)), saving: Arc::default() };
-        self.open.insert(hash.into(), open.clone());
-        Ok(open)
+        let config = load(&dir.join("config.json"))?.unwrap_or_default();
+        Ok(self.opened(hash, config))
+    }
+
+    /// One that is open already stays as it is.
+    fn opened(&mut self, hash: &str, config: Config) -> Open {
+        let path = self.book_dir(hash).join("config.json");
+        self.open.entry(hash.into()).or_insert_with(|| Open { hash: hash.into(), path, config: Arc::new(Mutex::new(config)), saving: Arc::default() }).clone()
     }
 
     /// The same to look into the book with only: nothing is kept of what is done there.

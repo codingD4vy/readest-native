@@ -1028,7 +1028,7 @@ impl Worker {
         let here = self.open.iter().position(|o| o.hash == book.hash);
         let is_open = here.is_some();
         let local = |e: String| Error::Other(e);
-        let open = lock(&self.library).open_book(&book.hash).map_err(local)?;
+        let open = library::open_book(&self.library, &book.hash).map_err(local)?;
         let of = Of { hash: &book.hash, meta_hash: book.meta_hash.as_deref() };
         let reader = here.map(|k| self.open[k].asks.clone());
         let tell_reader = |ask: Ask| {

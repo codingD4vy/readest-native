@@ -109,8 +109,14 @@ pub async fn step(app: &WeakEntity<Readest>, line: &str, cx: &mut AsyncWindowCon
         }
     }
     let (mut drawn, mut shown, mut last) = (Vec::new(), Vec::new(), Instant::now());
+    // When this thread was kept from going on, by whatever.
+    let (mut beat, mut held) = (Instant::now(), Vec::new());
     while last.elapsed() < STILL && began.elapsed() < Duration::from_secs(20) {
-        cx.background_executor().timer(Duration::from_millis(20)).await;
+        cx.background_executor().timer(Duration::from_millis(5)).await;
+        if beat.elapsed() > Duration::from_millis(12) {
+            held.push((ms(beat - began), ms(beat.elapsed())));
+        }
+        beat = Instant::now();
         for event in frames.collect_unseen() {
             match event {
                 profiler::FrameEvent::Draw(d) => drawn.push(d),
@@ -142,6 +148,7 @@ pub async fn step(app: &WeakEntity<Readest>, line: &str, cx: &mut AsyncWindowCon
             let drawn = d.map_or("only moved".to_owned(), |d| format!("{:5.1} render {:5.1} layout {:5.1} paint", ms(d.phases.request_layout), ms(d.phases.prepaint), ms(d.phases.paint)));
             say(&format!("      {:7.1} to {:7.1}: {drawn}, sent in {:5.1}", ms(d.map_or(p.present_start, |d| d.draw_start) - began), ms(p.present_end - began), ms(p.present_duration())));
         }
+        held.iter().for_each(|(at, long)| say(&format!("      {at:7.1} the thread was held for {long:5.1}")));
         for t in tasks.iter().filter(|t| ms(t.poll_duration()) > 0.5) {
             say(&format!("      {:7.1} task {:5.1} {}:{}", ms(t.start - began), ms(t.poll_duration()), t.location.file(), t.location.line()));
         }

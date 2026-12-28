@@ -1185,6 +1185,11 @@ impl Readest {
         };
         let (left, right, held, rests) = (all.clone(), all.clone(), all.clone(), all);
         let group = open.is_some();
+        // By the time it is let go, what is known of the book is read: with many notes that takes longer than a frame.
+        let soon = (!group).then(|| (self.library.clone(), left[0].clone())).map(|(library, hash)| ui::touched(move |_| {
+            let (library, hash) = (library.clone(), hash.clone());
+            drop(crate::integrations::apart(move || drop(readest_core::library::open_book(&library, &hash))));
+        }));
         let this = cx.entity().downgrade();
         // A finger that rests on it picks it.
         let held = if on.by_hand {
@@ -1201,6 +1206,7 @@ impl Readest {
         };
         let el = self.carried(el.cursor_pointer(), item, on, cx)
             .child(held)
+            .children(soon)
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if this.shelf.picked.is_some() || e.modifiers().secondary(cx) {
                     this.pick_books(&left);

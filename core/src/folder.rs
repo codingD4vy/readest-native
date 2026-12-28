@@ -381,7 +381,7 @@ impl Folder<'_> {
     fn pull_config(&self, book: &Book) -> Answer<Pulled> {
         let Some(text) = self.place.read(&format!("{}/config.json", folder_of(&book.hash)))? else { return Ok(Pulled::default()) };
         let Some(theirs) = serde_json::from_slice::<Value>(&text).ok().filter(|v| v["schemaVersion"] == 1) else { return Ok(Pulled::default()) };
-        let open = lock(self.library).open_book(&book.hash).map_err(Trouble::Other)?;
+        let open = crate::library::open_book(self.library, &book.hash).map_err(Trouble::Other)?;
         let reader = (self.reading)(&book.hash);
         let (new, place) = take_config(&mut open.config(), &theirs, reader.is_none());
         let moves = place.is_some();
@@ -402,7 +402,7 @@ impl Folder<'_> {
 
     fn push_config(&self, book: &Book, theirs: Option<&Value>, device: &str) -> Answer<()> {
         let config = {
-            let open = lock(self.library).open_book(&book.hash).map_err(Trouble::Other)?;
+            let open = crate::library::open_book(self.library, &book.hash).map_err(Trouble::Other)?;
             let config = open.config().clone();
             config
         };
@@ -419,7 +419,7 @@ impl Folder<'_> {
         let Some(book) = lock(self.library).book(hash).filter(|b| b.deleted_at.is_none()).cloned() else { return Ok(false) };
         let Pulled { new, moves, theirs } = if ways.strategy == "send" { Pulled::default() } else { self.pull_config(&book)? };
         if ways.strategy != "receive" && !moves {
-            let open = lock(self.library).open_book(hash).map_err(Trouble::Other)?;
+            let open = crate::library::open_book(self.library, hash).map_err(Trouble::Other)?;
             let differs = theirs.as_ref().is_none_or(|t| {
                 let ours = give_config(&book, &open.config(), Some(t), &ways.device_id);
                 ["config", "booknotes", "referencePageCount", "userStylesheets", "ttsRoles"].iter().any(|k| ours[*k] != t[*k])

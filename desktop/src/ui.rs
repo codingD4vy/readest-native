@@ -948,6 +948,26 @@ fn takes_fingers(hitbox: Hitbox, window: &mut Window) {
     });
 }
 
+/// Calls back as soon as a finger or the mouse is down in here, whatever comes of that.
+pub fn touched(on: impl Fn(&mut App) + 'static) -> impl IntoElement {
+    let on = std::rc::Rc::new(on);
+    canvas(|_, _, _| (), move |b, _, window, _| {
+        let finger = on.clone();
+        window.on_mouse_event(move |e: &gpui::TouchEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture && e.phase == TouchPhase::Started && b.contains(&e.position) {
+                finger(cx);
+            }
+        });
+        window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture && e.button == MouseButton::Left && b.contains(&e.position) {
+                on(cx);
+            }
+        });
+    })
+    .absolute()
+    .inset_0()
+}
+
 /// Calls back when a finger rests in here, which may take it, and then with where that goes until it is gone.
 pub fn held(on: impl Fn(&LongPressEvent, &mut Window, &mut App) -> bool + 'static) -> impl IntoElement {
     canvas(|b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal), move |_, hitbox, window, _| {

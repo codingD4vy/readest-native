@@ -162,7 +162,7 @@ impl Readest {
         // Of thousands of notes that takes a while.
         let made = apart(move || {
             let groups = export.chosen(&all);
-            let config = readest_core::library::lock(&library).open_book(&book.hash).map(|o| o.config().clone()).unwrap_or_default();
+            let config = readest_core::library::open_book(&library, &book.hash).map(|o| o.config().clone()).unwrap_or_default();
             let out = export.render(&book, &groups, &contexts, &config);
             let lines = if out.is_empty() { "No content to preview".into() } else { out.lines().take(1000).collect::<Vec<_>>().join("\n") };
             let look = if looks { look.page(&sheet::markdown(&out), &fonts::of(&Settings::default())).parts.into_iter().map(picture).collect() } else { Vec::new() };
