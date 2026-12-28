@@ -274,7 +274,18 @@ impl Reader {
                 }
             }
         };
-        let asks = reader::open(path.clone(), open, style.clone(), picture, told_of);
+        // A page is on the GPU before it is asked for, by the threads that paint: the book's own has to answer for each frame
+        // while it is scrolled. Of one that is much larger than the window only what is seen goes there, by `told_of`.
+        let (ahead, most) = (window.picture_uploads(), 2. * style.height.max(style.width) * style.scale);
+        let made = move |image: Image| {
+            let made = picture(image);
+            let high = i32::from(made.size(0).height) as f32;
+            if let Some(uploads) = ahead.as_ref().filter(|_| high <= most) {
+                readest_core::timed!(uploads.send(&made, 0. ..high), "uploads a page ahead");
+            }
+            made
+        };
+        let asks = reader::open(path.clone(), open, style.clone(), made, told_of);
         let (usual, stats, hash) = (asks.clone(), lock(&app.library).stats.clone(), book.hash.clone());
         cx.background_spawn(async move {
             let seconds = lock(&stats).usual_page(&hash);

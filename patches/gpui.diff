@@ -1,16 +1,18 @@
 diff -ruN gpui/src/assets.rs gpui/src/assets.rs
 --- gpui/src/assets.rs
 +++ gpui/src/assets.rs
-@@ -46,6 +46,8 @@
+@@ -46,6 +46,10 @@
      /// The scale factor of this image on render.
      pub(crate) scale_factor: f32,
      data: SmallVec<[Frame; 1]>,
 +    /// Which of its parts went to the GPU from another thread, the texture each is in, and its bytes.
 +    pub(crate) sent: parking_lot::Mutex<Vec<(usize, crate::AtlasTextureId, usize)>>,
++    /// What sent them. If no window hears of it, it is taken back when nobody has the image any more.
++    pub(crate) sent_by: parking_lot::Mutex<Option<crate::PictureUploads>>,
  }
  
  impl PartialEq for RenderImage {
-@@ -56,6 +58,21 @@
+@@ -56,6 +60,24 @@
  
  impl Eq for RenderImage {}
  
@@ -18,6 +20,9 @@ diff -ruN gpui/src/assets.rs gpui/src/assets.rs
 +#[cfg(not(target_family = "wasm"))]
 +impl Drop for RenderImage {
 +    fn drop(&mut self) {
++        if let Some(uploads) = self.sent_by.get_mut().take() {
++            uploads.take_back(self);
++        }
 +        static BIN: std::sync::LazyLock<std::sync::mpsc::Sender<SmallVec<[Frame; 1]>>> = std::sync::LazyLock::new(|| {
 +            let (bin, thrown) = std::sync::mpsc::channel();
 +            let _ = std::thread::Builder::new().name("bin".into()).spawn(move || thrown.into_iter().for_each(drop));
@@ -32,11 +37,12 @@ diff -ruN gpui/src/assets.rs gpui/src/assets.rs
  impl RenderImage {
      /// Create a new image from the given data.
      pub fn new(data: impl Into<SmallVec<[Frame; 1]>>) -> Self {
-@@ -65,6 +82,7 @@
+@@ -65,6 +87,8 @@
              id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
              scale_factor: 1.0,
              data: data.into(),
 +            sent: Default::default(),
++            sent_by: Default::default(),
          }
      }
  
@@ -1526,7 +1532,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
      layer_stack: Vec<usize>,
      layers: VecDeque<Layer>,
      pub shadows: Vec<Shadow>,
-@@ -65,13 +151,101 @@
+@@ -65,13 +151,110 @@
      pub surfaces: Vec<PaintSurface>,
      pub native_views: Vec<PaintNativeView>,
      animations: Vec<SpriteAnimation>,
@@ -1580,8 +1586,8 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
 +    }
 +
 +    /// Paints again what another scene has there, parts of it moved further by so much: the outer ones before what is
-+    /// in them.
-+    pub(crate) fn repaint_moved(&mut self, was: &Scene, range: Range<usize>, parts: &[(Range<usize>, Drift)]) {
++    /// in them. Those of which nothing shows now are left out: they cost as much as if they were seen.
++    pub(crate) fn repaint_moved(&mut self, was: &Scene, range: Range<usize>, parts: &[(Range<usize>, Drift, bool)]) {
 +        let mut parts = parts.iter().filter(|p| p.0.start >= range.start && p.0.end <= range.end && !p.0.is_empty()).peekable();
 +        let mut within: Vec<usize> = Vec::new();
 +        let mut at = range.start;
@@ -1590,9 +1596,18 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
 +                within.pop();
 +                self.pop_drift();
 +            }
-+            while let Some((part, drift)) = parts.next_if(|p| p.0.start <= at) {
++            let mut unseen = false;
++            while let Some((part, drift, seen)) = parts.next_if(|p| p.0.start <= at) {
++                if !seen {
++                    (at, unseen) = (part.end, true);
++                    while parts.next_if(|p| p.0.start < part.end).is_some() {}
++                    break;
++                }
 +                within.push(part.end);
 +                self.push_drift(*drift);
++            }
++            if unseen {
++                continue;
 +            }
 +            let next = parts.peek().map_or(range.end, |p| p.0.start).min(within.last().copied().unwrap_or(range.end));
 +            self.replay(at..next, was);
@@ -1628,7 +1643,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
          self.layer_stack.clear();
          self.layers.clear();
          self.paths.clear();
-@@ -84,6 +258,10 @@
+@@ -84,6 +267,10 @@
          self.surfaces.clear();
          self.native_views.clear();
          self.animations.clear();
@@ -1639,7 +1654,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
      }
  
      /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
-@@ -93,8 +271,24 @@
+@@ -93,8 +280,24 @@
          mut sprite: MonochromeSprite,
          mut animation: SpriteAnimation,
      ) {
@@ -1665,7 +1680,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
          if self.try_insert_primitive(sprite.into()) {
              self.animations.push(animation);
          }
-@@ -162,13 +356,11 @@
+@@ -162,13 +365,11 @@
              self.insert_layer_around_native_views(layer);
              return;
          }
@@ -1681,7 +1696,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
              }
          }
      }
-@@ -185,8 +377,9 @@
+@@ -185,8 +386,9 @@
              let PaintOperation::Primitive(primitive) = &self.paint_operations[index] else {
                  continue;
              };
@@ -1693,7 +1708,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
                  self.insert_layer_part(std::mem::take(&mut part));
                  self.insert_layer_part(vec![primitive]);
              } else {
-@@ -209,20 +402,53 @@
+@@ -209,20 +411,53 @@
              max_kind = max_kind.max(kind);
              max_shared_kind = max_shared_kind.min(kind.max_shared_kind());
          }
@@ -1753,7 +1768,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
          let clipped_bounds = primitive.clipped_bounds();
          if clipped_bounds.is_empty() {
              return false;
-@@ -235,24 +461,32 @@
+@@ -235,24 +470,32 @@
              layer.bounds = layer.bounds.join(&clipped_bounds);
              layer.max_kind = layer.max_kind.max(kind);
              layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
@@ -1792,7 +1807,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
          match primitive {
              Primitive::Shadow(shadow) => self.shadows.push(Shadow { order, ..shadow }),
              Primitive::Quad(quad) => self.quads.push(Quad { order, ..quad }),
-@@ -292,13 +526,15 @@
+@@ -292,13 +535,15 @@
                          && let Some(animation) =
                              prev_scene.animations.get(sprite.animation.0 as usize)
                      {
@@ -1810,7 +1825,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
              }
          }
      }
-@@ -477,15 +713,21 @@
+@@ -477,15 +722,21 @@
              Self::MonochromeSprite => Self::Underline,
              Self::SubpixelSprite => Self::MonochromeSprite,
              Self::PolychromeSprite => Self::SubpixelSprite,
@@ -1832,7 +1847,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
  }
  
  #[derive(Clone)]
-@@ -504,6 +746,170 @@
+@@ -504,6 +755,170 @@
  
  #[expect(missing_docs)]
  impl Primitive {
@@ -2003,7 +2018,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
      pub(crate) fn kind(&self) -> PrimitiveKind {
          match self {
              Primitive::Shadow(_) => PrimitiveKind::Shadow,
-@@ -803,6 +1209,7 @@
+@@ -803,6 +1218,7 @@
      allow(dead_code)
  )]
  #[allow(missing_docs)]
@@ -2011,7 +2026,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
  pub enum PrimitiveBatch {
      Shadows(Range<usize>),
      Quads(Range<usize>),
-@@ -1164,12 +1571,151 @@
+@@ -1164,12 +1580,151 @@
      }
  }
  
@@ -2802,9 +2817,9 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
 +        let mut parts: Vec<_> = was.movers.iter().rev().map(|m| {
 +            let (motion, goes_on) = (m.moving)();
 +            rests |= !goes_on;
-+            (m.painted.clone(), m.drift.back().then(&m.turn.drift(motion.drift(m.scale_factor))).then(&m.outer))
++            (m.painted.clone(), m.drift.back().then(&m.turn.drift(motion.drift(m.scale_factor))).then(&m.outer), motion.opacity > 0.003)
 +        }).collect();
-+        parts.sort_by_key(|(at, _)| (at.start, cmp::Reverse(at.end)));
++        parts.sort_by_key(|(at, ..)| (at.start, cmp::Reverse(at.end)));
 +        self.moved.clear();
 +        self.moved.repaint_moved(&was.scene, 0..was.left.start, &parts);
 +        paint_those(&mut self.leaving, &mut self.moved, self.scale_factor);
@@ -3709,7 +3724,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
                  window.dispatch_recognized_touch_gesture(gesture, cx);
              }
              if window.touch_gestures.has_momentum() {
-@@ -12431,3 +13181,91 @@
+@@ -12431,3 +13181,92 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }
@@ -3726,6 +3741,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
 +        if own.width.0.max(own.height.0) <= 512 || data.frame_count() != 1 {
 +            return;
 +        }
++        data.sent_by.lock().get_or_insert_with(|| self.clone());
 +        // All of it at once, which is nothing like its parts one by one.
 +        let all: Vec<_> = parts_of(data).map(|(part, x, y, wide, high)| {
 +            let at = Bounds { origin: point(DevicePixels(x as i32), DevicePixels(y as i32)), size: size(DevicePixels(wide as i32 + 2), DevicePixels(high as i32 + 2)) };
