@@ -74,9 +74,6 @@ fn leaf(name: &str, at: impl std::fmt::Display, el: Div) -> AnyElement {
     ui::moves(SharedString::from(format!("{name} {at}")), ui::How::Leafs, PAGE, el)
 }
 
-/// What a page of the dialog has beside its cards.
-const ROOM: f32 = 560. - 48.;
-
 fn number(n: f64) -> String {
     let digits = format!("{:.0}", n.abs());
     let mut out = if n < 0. { "-".to_owned() } else { String::new() };
@@ -156,6 +153,11 @@ fn numeric() -> Div {
 
 impl Readest {
     /// Opens them, or those of one book.
+    /// How wide its cards are: in the box, or on a phone's sheet.
+    fn stats_room(&self) -> f32 {
+        if self.slim { f32::from(self.room.width) - 32. } else { 560. - 48. }
+    }
+
     pub fn open_stats(&mut self, book: Option<Total>, cx: &mut Context<Self>) {
         let now = today();
         self.stats = Some(Box::new(Showing {
@@ -444,7 +446,7 @@ impl Readest {
         let quarter = [0.25, 0.5, 0.75].map(|q| long_ones.get((q * long_ones.len() as f32) as usize).copied().unwrap_or(0));
         let shades: [Hsla; 5] = [t.base200, t.faint(0.2), t.faint(0.4), t.faint(0.65), t.text];
         let shade = |seconds: u64| shades[if seconds == 0 { 0 } else { 1 + quarter.iter().filter(|q| seconds >= **q).count() }];
-        let cell = ((ROOM - 34. - 27. * 3.) / 28.).floor();
+        let cell = ((self.stats_room() - 34. - 27. * 3.) / 28.).floor();
         let step = cell + 3.;
         let half = |from: i8, cx: &mut Context<Self>| {
             let start = jiff::civil::date(s.year, from, 1);
@@ -640,7 +642,7 @@ impl Readest {
             })
         };
         // Seven beside each other, with 4 px between.
-        let cell = ((ROOM - 34. - 8. - 24.) / 7.).floor();
+        let cell = ((self.stats_room() - 34. - 8. - 24.) / 7.).floor();
         let go = |this: &mut Self, to: Date, cx: &mut Context<Self>| {
             let Some(s) = &mut this.stats else { return };
             let month = to.first_of_month();
