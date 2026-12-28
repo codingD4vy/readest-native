@@ -200,10 +200,10 @@ impl Readest {
                 let (count, notes, file) = { let l = lock(&this.library); (l.books().count(), l.peek_book(&book.hash).config().booknotes.len(), l.book_path(&book)) };
                 let (size, scale) = (window.viewport_size(), window.scale_factor());
                 let head = format!(
-                    "Readest Native {} on {}, {}. {} x {} at {scale}, {}\n{}, {:.1} MB, {notes} notes, of {count} books; {}; signed {}\n{}\n{}",
+                    "Readest Native {} on {}, {}. {} x {} at {scale}, {}\n{}, {:.1} MB, {notes} notes, of {count} books; {}; signed {}\n{}",
                     env!("CARGO_PKG_VERSION"), std::env::consts::OS, window.gpu_specs().map_or(String::new(), |g| g.device_name), f32::from(size.width), f32::from(size.height), if this.theme.dark { "dark" } else { "light" },
                     book.format, std::fs::metadata(file).map_or(0., |m| m.len() as f64 / 1e6), if FIRST.swap(false, Relaxed) { "the first since the start" } else { "not the first" }, if this.account.is_some() { "in" } else { "out" },
-                    window.picture_uploads().map_or(String::new(), |u| u.told()), serde_json::to_string(&mods()).unwrap_or_default(),
+                    serde_json::to_string(&mods()).unwrap_or_default(),
                 );
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("{head}\n{text}\n{others}")));
                 #[cfg(feature = "profiler")]
