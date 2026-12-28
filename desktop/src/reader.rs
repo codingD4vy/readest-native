@@ -643,7 +643,9 @@ impl Readest {
                         }));
                     }
                 }
-                if std::mem::take(&mut r.goes_over) && let Some(from) = r.page.clone() {
+                // Most of what may change is not seen on the page: it has the same pictures then, and doesn't go to come again.
+                let same = |from: &Shot| from.tiles.iter().any(|a| page.tiles.iter().any(|b| Arc::ptr_eq(&a.image, &b.image)));
+                if std::mem::take(&mut r.goes_over) && let Some(from) = r.page.clone().filter(|from| !same(from)) {
                     r.restyled = Some(crate::page::Restyled::new(from, &page, r.fixed, r.goes_through));
                 }
                 // One that a finger turned is on its way.

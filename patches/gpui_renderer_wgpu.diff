@@ -2127,3 +2127,16 @@ diff -ruN gpui_renderer_wgpu/src/leaf.wgsl gpui_renderer_wgpu/src/leaf.wgsl
 +    }
 +    return vec4<f32>(color, alpha);
 +}
+diff -ruN gpui_renderer_wgpu/src/wgpu_context.rs gpui_renderer_wgpu/src/wgpu_context.rs
+--- gpui_renderer_wgpu/src/wgpu_context.rs
++++ gpui_renderer_wgpu/src/wgpu_context.rs
+@@ -472,7 +472,8 @@
+                 label: Some("gpui_device"),
+                 required_features,
+                 required_limits,
+-                memory_hints: wgpu::MemoryHints::MemoryUsage,
++                // The first use of a block holds up the queue, and all that draws, for longer the larger it is: they don't grow.
++                memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 8 << 20..16 << 20 },
+                 trace: wgpu::Trace::Off,
+                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                 default_queue: wgpu::QueueDescriptor::default(),
