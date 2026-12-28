@@ -524,66 +524,49 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  };
  use gpui_util::collections::FxHashMap;
  use parking_lot::Mutex;
-@@ -46,6 +46,94 @@
+@@ -46,6 +46,77 @@
      stopped: bool,
  }
  
-+/// How many pictures as large as the window are kept for the next ones.
-+const SPARES: usize = 6;
-+/// How many are there before they are needed. A phone's driver takes 50 to 80 ms for each new one, at the first thing sent
-+/// to it, for which who draws has to wait: so many are in use as pages scroll by there.
++/// As high as a part of a large picture is, with the pixels around it.
++const PART: i32 = 128;
++/// As much room as there is for the parts of large pictures from the start.
 +#[cfg(not(target_family = "wasm"))]
-+const MADE: usize = if cfg!(target_os = "android") { SPARES } else { 2 };
-+/// A picture may be so many times smaller than what it is put in.
-+#[cfg(not(target_family = "wasm"))]
-+const LOOSE: i64 = if cfg!(target_os = "android") { 4 } else { 2 };
++const ROOM: i32 = 64 << 20;
 +/// Nothing moves if nothing was drawn for as long.
 +#[cfg(not(target_family = "wasm"))]
-+const STILL: Duration = Duration::from_millis(150);
++const STILL: Duration = Duration::from_millis(100);
 +/// How many bytes go to the graphics card at once.
 +#[cfg(not(target_family = "wasm"))]
 +const STAGED: usize = 4 << 20;
 +
-+/// Textures for whole pages, and what these are written by. An app that was just started gets such memory from a phone's
-+/// driver only after two or three frames, for which who draws would wait: it is there beforehand, and goes from page to page.
++/// Room for the parts of large pictures, as pages are. A driver takes long for the first use of memory it just gave, however
++/// little that is, 50 to 100 ms on a phone, for which who draws has to wait: so there is one large piece that stays, which is
++/// used before it is needed, and pictures only take their places in it.
 +#[cfg(not(target_family = "wasm"))]
 +#[derive(Default)]
-+struct Ready {
++struct Room {
 +    window: Size<DevicePixels>,
-+    /// How large they are: as the window, or as pages that are zoomed a little.
-+    size: Size<DevicePixels>,
-+    textures: Vec<(wgpu::Texture, wgpu::TextureView)>,
++    texture: Option<AtlasTextureId>,
 +    staging: Arc<Mutex<Option<Staging>>>,
-+    begun: bool,
-+    /// There is a thread that makes some.
-+    fills: bool,
++    /// Held by who makes it.
++    making: Arc<Mutex<()>>,
 +    drawn: Option<std::time::Instant>,
-+    atlas: std::sync::Weak<WgpuAtlas>,
++    /// Somebody waits for nothing to move, to make it then.
++    awaited: bool,
++    told: String,
++    /// How often it was full.
++    more: usize,
 +}
 +
 +#[cfg(not(target_family = "wasm"))]
-+impl Ready {
-+    /// Whether a picture is nearly as large as one of these.
-+    fn suits(&self, size: Size<DevicePixels>) -> bool {
-+        size.width <= self.size.width && size.height <= self.size.height && Self::area(size) * LOOSE >= Self::area(self.size) && Self::area(size) > 0
-+    }
-+
-+    /// Whether all of it is worth its room: not of a chapter that scrolls, of which only some lines are seen.
-+    fn allows(&self, size: Size<DevicePixels>) -> bool {
-+        Self::area(size) * 2 <= Self::area(self.window) * 3
-+    }
-+
-+    /// Pages that are a little larger get theirs from here too, from now on.
-+    fn grows(&mut self, size: Size<DevicePixels>) {
-+        let larger = self.size.max(&size);
-+        if larger != self.size && self.allows(larger) {
-+            self.size = larger;
-+            self.textures.clear();
-+        }
-+    }
-+
-+    fn area(size: Size<DevicePixels>) -> i64 {
-+        i64::from(size.width.0) * i64::from(size.height.0)
++impl Room {
++    /// Four parts of a page as wide as the window fit side by side, and the pages about the one that is read below each other.
++    fn size(&self, most: u32) -> Size<DevicePixels> {
++        let (one, other) = (self.window.width.0, self.window.height.0);
++        let wide = (one.min(other) * 2 + 16).min(most as i32);
++        let high = (one.max(other) * 3).min(ROOM / 4 / wide.max(1)).min(most as i32) / PART * PART;
++        Size { width: DevicePixels(wide), height: DevicePixels(high) }
 +    }
 +}
 +
@@ -619,25 +602,25 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  pub struct WgpuAtlas {
      state: Mutex<AtlasState<WgpuAtlasTextures>>,
      glyphs_invalidated: AtlasInvalidationFlag,
-@@ -74,6 +162,8 @@
+@@ -74,6 +145,8 @@
      dropped_textures: bool,
      dropped_texture_count: u64,
      #[cfg(not(target_family = "wasm"))]
-+    ready: Ready,
++    room: Room,
 +    #[cfg(not(target_family = "wasm"))]
      reclaim_poll: Arc<Mutex<ReclaimPollState>>,
  }
  
-@@ -101,6 +191,8 @@
+@@ -101,6 +174,8 @@
              dropped_textures: false,
              dropped_texture_count: 0,
              #[cfg(not(target_family = "wasm"))]
-+            ready: Ready::default(),
++            room: Room::default(),
 +            #[cfg(not(target_family = "wasm"))]
              reclaim_poll: Arc::new(Mutex::new(ReclaimPollState::default())),
          });
          let glyphs_invalidated = state.glyphs_invalidated_flag();
-@@ -119,7 +211,12 @@
+@@ -119,7 +194,12 @@
      }
  
      pub fn before_frame(&self) {
@@ -645,90 +628,107 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 +        let mut lock = self.state.lock();
 +        #[cfg(not(target_family = "wasm"))]
 +        {
-+            lock.backend.ready.drawn = Some(std::time::Instant::now());
++            lock.backend.room.drawn = Some(std::time::Instant::now());
 +        }
 +        lock.backend.flush_uploads();
      }
  
      pub fn take_dropped_textures(&self) -> bool {
-@@ -242,6 +339,68 @@
+@@ -242,6 +322,73 @@
          })
      }
  
-+    /// The window is so large, and so are the pictures that will come. They are made on a thread of their own, the first two soon.
++    /// The window is so large. The room for its pictures is made once nothing moves.
 +    #[cfg(not(target_family = "wasm"))]
 +    pub fn prepare(self: &Arc<Self>, window: Size<DevicePixels>) {
-+        // A picture has its edge around it once more.
-+        let size = window.map(|side| DevicePixels(side.0 + 2));
++        if window.width.0 <= 0 || window.height.0 <= 0 {
++            return;
++        }
 +        {
 +            let mut lock = self.state.lock();
-+            let ready = &mut lock.backend.ready;
-+            if ready.window == size || size.width.0 <= 0 || size.height.0 <= 0 {
++            let room = &mut lock.backend.room;
++            if std::mem::replace(&mut room.window, window) == window || std::mem::replace(&mut room.awaited, true) {
 +                return;
 +            }
-+            (ready.window, ready.size) = (size, size);
-+            ready.textures.clear();
-+            ready.atlas = Arc::downgrade(self);
 +        }
-+        self.fill();
-+    }
-+
-+    /// Makes pictures for later while nothing moves, until there are enough.
-+    #[cfg(not(target_family = "wasm"))]
-+    fn fill(&self) {
-+        let (atlas, mut soon) = {
-+            let mut lock = self.state.lock();
-+            let ready = &mut lock.backend.ready;
-+            if ready.atlas.strong_count() == 0 || std::mem::replace(&mut ready.fills, true) {
-+                return;
-+            }
-+            (ready.atlas.clone(), if std::mem::replace(&mut ready.begun, true) { 0u8 } else { 2 })
-+        };
++        let atlas = Arc::downgrade(self);
 +        let make = move || loop {
-+            // A window may get another size as it opens, and has enough to do until it is there.
 +            std::thread::sleep(STILL);
-+            let Some(this) = atlas.upgrade() else { return };
-+            let (device, queue, format, staging, size) = {
-+                let mut lock = this.state.lock();
-+                let backend = &mut lock.backend;
-+                if backend.has_enough() {
-+                    backend.ready.fills = false;
-+                    return;
-+                }
-+                if soon == 0 && backend.ready.drawn.is_some_and(|d| d.elapsed() < STILL) {
++            let Some(atlas) = atlas.upgrade() else { return };
++            {
++                let mut lock = atlas.state.lock();
++                let room = &mut lock.backend.room;
++                if room.drawn.is_none_or(|d| d.elapsed() < STILL) {
 +                    continue;
 +                }
-+                (Arc::clone(&backend.device), Arc::clone(&backend.queue), backend.color_texture_format, Arc::clone(&backend.ready.staging), backend.ready.size)
-+            };
-+            drop(this);
-+            soon = soon.saturating_sub(1);
-+            let made = make_texture(&device, size, format);
-+            // Nothing of it is cleared later, then.
-+            write_whole(&device, &queue, &staging, &made.0, format, size, &vec![0; size.width.0 as usize * size.height.0 as usize * 4]);
-+            let Some(this) = atlas.upgrade() else { return };
-+            let mut lock = this.state.lock();
-+            let ready = &mut lock.backend.ready;
-+            if Arc::ptr_eq(&ready.staging, &staging) && ready.size == size && ready.textures.len() < SPARES {
-+                ready.textures.push(made);
++                room.awaited = false;
 +            }
++            atlas.make_room();
++            return;
 +        };
 +        if let Err(error) = std::thread::Builder::new().name("pictures".to_owned()).spawn(make) {
-+            log::warn!("no pictures are made beforehand: {error}");
++            log::warn!("no room is made for pictures beforehand: {error}");
++        }
++    }
++
++    #[cfg(not(target_family = "wasm"))]
++    fn make_room(&self) {
++        let making = Arc::clone(&self.state.lock().backend.room.making);
++        let _making = making.lock();
++        let (device, queue, format, staging, size) = {
++            let lock = self.state.lock();
++            let atlas = &lock.backend;
++            let size = atlas.room.size(atlas.max_texture_size);
++            // It grows with the window, but not for a little.
++            let there = atlas.room.texture.and_then(|id| atlas.storage.get(id)).map_or(0, |t| t.texture.width() * t.texture.height());
++            if there * 3 >= (size.width.0 * size.height.0) as u32 * 2 {
++                return;
++            }
++            (Arc::clone(&atlas.device), Arc::clone(&atlas.queue), atlas.color_texture_format, Arc::clone(&atlas.room.staging), size)
++        };
++        let since = std::time::Instant::now();
++        // Its first use: all of it is cleared then, too.
++        let made = gpui::marked("makes room for pages", || {
++            let made = make_texture(&device, size, format);
++            write_parts(&device, &queue, &staging, format, &[(Bounds { origin: Point::default(), size: Size { width: DevicePixels(1), height: DevicePixels(1) } }, made.0.clone())], &mut |_| vec![0; 4]);
++            made
++        });
++        let mut lock = self.state.lock();
++        let atlas = &mut lock.backend;
++        if !Arc::ptr_eq(&atlas.device, &device) {
++            return;
++        }
++        atlas.room.told = format!("{} MB in {:.0} ms", size.width.0 * size.height.0 >> 18, since.elapsed().as_secs_f32() * 1000.);
++        let id = atlas.push_made(made, size, AtlasTextureKind::Polychrome, false, true, true).id;
++        if let Some(old) = atlas.room.texture.replace(id) {
++            atlas.drop_empty(old);
 +        }
 +    }
 +
      /// Clears all cached textures and tiles, forcing them to be recreated.
      /// Use this for incremental recovery when the device is still valid.
      pub fn clear(&self) {
-@@ -264,6 +423,7 @@
+@@ -249,6 +396,10 @@
+             textures.dropped_textures |= textures.storage.has_live_textures();
+             textures.storage = WgpuAtlasStorage::default();
+             textures.pending_uploads.clear();
++            #[cfg(not(target_family = "wasm"))]
++            {
++                textures.room.texture = None;
++            }
+         });
+     }
+ 
+@@ -264,6 +415,8 @@
              textures.dropped_textures = false;
              #[cfg(not(target_family = "wasm"))]
              {
-+                textures.ready = Ready::default();
++                textures.room.texture = None;
++                textures.room.staging = Arc::default();
                  textures.reclaim_poll.lock().stopped = true;
                  textures.reclaim_poll = Arc::new(Mutex::new(ReclaimPollState::default()));
              }
-@@ -339,6 +499,76 @@
+@@ -339,6 +492,53 @@
      fn take_glyphs_invalidated(&self) -> bool {
          self.glyphs_invalidated.take()
      }
@@ -741,62 +741,39 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 +
 +#[cfg(not(target_family = "wasm"))]
 +impl AtlasUploads for WgpuAtlas {
-+    fn upload_whole(&self, parts: &[(AtlasKey, Bounds<DevicePixels>)], size: Size<DevicePixels>, build: &mut dyn FnMut() -> Vec<u8>) -> Option<(AtlasTextureId, Vec<usize>)> {
-+        let kind = parts.first()?.0.texture_kind();
-+        let (device, queue, format, room, spare, staging) = {
-+            let mut lock = self.state.lock();
-+            if parts.iter().any(|p| lock.has(&p.0)) {
-+                return None;
-+            }
-+            let atlas = lock.backend();
-+            let suits = atlas.ready.suits(size);
-+            if kind != AtlasTextureKind::Polychrome || !suits && !atlas.ready.allows(size) || size.width.0.max(size.height.0) as u32 > atlas.max_texture_size {
-+                return None;
-+            }
-+            if !suits {
-+                atlas.ready.grows(size);
-+            }
-+            let suits = suits || atlas.ready.suits(size);
-+            let spare = if suits { atlas.ready.textures.pop() } else { None };
-+            (Arc::clone(&atlas.device), Arc::clone(&atlas.queue), atlas.color_texture_format, if suits { atlas.ready.size } else { size }, spare, Arc::clone(&atlas.ready.staging))
-+        };
-+        self.fill();
-+        // Whoever draws needs the lock for each letter: it isn't held for what takes long.
-+        let made = spare.unwrap_or_else(|| gpui::marked("makes a texture for a page", || make_texture(&device, room, format)));
-+        write_whole(&device, &queue, &staging, &made.0, format, size, &build());
-+        let mut lock = self.state.lock();
-+        let atlas = lock.backend();
-+        // The graphics card is another one meanwhile.
-+        if !Arc::ptr_eq(&atlas.device, &device) {
-+            return None;
++    fn upload(&self, parts: &[(AtlasKey, Size<DevicePixels>)], build: &mut dyn FnMut(usize) -> Vec<u8>) -> Vec<(usize, AtlasTextureId)> {
++        if self.state.lock().backend.room.texture.is_none() {
++            self.make_room();
 +        }
-+        let texture = atlas.push_made(made, room, kind, true, true);
-+        let tile = texture.allocate(size)?;
-+        // It is there for as long as one of them is.
-+        texture.live_atlas_keys = parts.len() as u32;
-+        let known = parts.iter().enumerate().filter(|(_, (key, bounds))| lock.adopt(key.clone(), AtlasTile { bounds: *bounds, ..tile })).map(|p| p.0).collect();
-+        Some((tile.texture_id, known))
++        let (device, queue, format, staging, places) = {
++            let mut lock = self.state.lock();
++            let new: Vec<usize> = (0..parts.len()).filter(|i| !lock.has(&parts[*i].0)).collect();
++            let atlas = lock.backend();
++            let places: Vec<_> = new.into_iter().filter_map(|i| {
++                let tile = atlas.allocate(parts[i].1, AtlasTextureKind::Polychrome, true)?;
++                let texture = atlas.storage.get(tile.texture_id)?;
++                Some((i, tile, texture.texture.clone(), texture.generation))
++            }).collect();
++            (Arc::clone(&atlas.device), Arc::clone(&atlas.queue), atlas.color_texture_format, Arc::clone(&atlas.room.staging), places)
++        };
++        // Whoever draws needs the lock for each letter: nobody waits for it while the pixels are copied, and nobody finds them before they are there.
++        let to: Vec<_> = places.iter().map(|p| (p.1.bounds, p.2.clone())).collect();
++        write_parts(&device, &queue, &staging, format, &to, &mut |k| build(places[k].0));
++        let mut lock = self.state.lock();
++        places.into_iter().filter_map(|(i, tile, _, generation)| {
++            // It was cleared meanwhile.
++            if lock.backend().storage.get(tile.texture_id).is_none_or(|t| t.generation != generation) {
++                return None;
++            }
++            lock.adopt(parts[i].0.clone(), tile).then_some((i, tile.texture_id))
++        }).collect()
 +    }
 +
-+    fn upload(&self, key: AtlasKey, size: Size<DevicePixels>, build: &mut dyn FnMut() -> Vec<u8>) -> Option<AtlasTextureId> {
-+        let (tile, texture, format, generation, queue) = {
-+            let mut lock = self.state.lock();
-+            if lock.has(&key) {
-+                return None;
-+            }
-+            let atlas = lock.backend();
-+            let tile = atlas.allocate(size, key.texture_kind(), true)?;
-+            let texture = atlas.storage.get(tile.texture_id)?;
-+            (tile, texture.texture.clone(), texture.format, texture.generation, Arc::clone(&atlas.queue))
-+        };
-+        // Nobody waits for the lock while the pixels are copied, and nobody finds them before they are there.
-+        write_tile(&queue, &texture, format, tile.bounds, &swizzle_upload_data(&build(), format));
-+        let mut lock = self.state.lock();
-+        // It was cleared meanwhile.
-+        if lock.backend().storage.get(tile.texture_id).is_none_or(|t| t.generation != generation) {
-+            return None;
-+        }
-+        lock.adopt(key, tile).then_some(tile.texture_id)
++    fn told(&self) -> String {
++        let lock = self.state.lock();
++        let room = &lock.backend.room;
++        let memory = lock.backend.device.generate_allocator_report().map_or(String::new(), |r| format!("; graphics memory {} of {} MB in {} blocks", r.total_allocated_bytes >> 20, r.total_reserved_bytes >> 20, r.blocks.len()));
++        format!("room for pages: {}, {} times more was needed{memory}", room.told, room.more)
 +    }
 +
 +    fn forget(&self, key: &AtlasKey) {
@@ -805,42 +782,98 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  }
  
  impl AtlasBackend for WgpuAtlasTextures {
-@@ -364,11 +594,20 @@
+@@ -362,19 +562,11 @@
+             return;
+         };
  
-         if let Some(mut texture) = texture_slot.take() {
+-        if let Some(mut texture) = texture_slot.take() {
++        if let Some(texture) = texture_slot {
              self.pending_uploads.remove(&(id, tile.tile_id.0));
--            texture.allocator.deallocate(tile.tile_id.into());
-+            // One of its own has one place, which all parts of a picture share.
-+            if !texture.dedicated {
-+                texture.allocator.deallocate(tile.tile_id.into());
-+            }
+             texture.allocator.deallocate(tile.tile_id.into());
              texture.decrement_ref_count();
-             if texture.is_unreferenced() {
-                 self.dropped_textures = true;
-                 self.dropped_texture_count = self.dropped_texture_count.wrapping_add(1);
-+                #[cfg(not(target_family = "wasm"))]
-+                if texture.dedicated && id.kind != AtlasTextureKind::Monochrome && self.ready.textures.len() < SPARES
-+                    && (texture.texture.width(), texture.texture.height()) == (self.ready.size.width.0 as u32, self.ready.size.height.0 as u32)
-+                {
-+                    self.ready.textures.push((texture.texture.clone(), texture.view.clone()));
-+                }
-                 self.storage[id.kind]
-                     .free_list
-                     .push(texture.id.index as usize);
-@@ -440,6 +679,12 @@
+-            if texture.is_unreferenced() {
+-                self.dropped_textures = true;
+-                self.dropped_texture_count = self.dropped_texture_count.wrapping_add(1);
+-                self.storage[id.kind]
+-                    .free_list
+-                    .push(texture.id.index as usize);
+-            } else {
+-                *texture_slot = Some(texture);
+-            }
++            self.drop_empty(id);
+         }
+     }
+ 
+@@ -386,6 +578,21 @@
+ }
+ 
+ impl WgpuAtlasTextures {
++    /// Lets go of a texture that nothing is in, unless it is the one that stays.
++    fn drop_empty(&mut self, id: AtlasTextureId) {
++        #[cfg(not(target_family = "wasm"))]
++        if self.room.texture == Some(id) {
++            return;
++        }
++        let list = &mut self.storage[id.kind];
++        if let Some(slot) = list.textures.get_mut(id.index as usize) && slot.as_ref().is_some_and(WgpuAtlasTexture::is_unreferenced) {
++            *slot = None;
++            list.free_list.push(id.index as usize);
++            self.dropped_textures = true;
++            self.dropped_texture_count = self.dropped_texture_count.wrapping_add(1);
++        }
++    }
++
+     fn allocate(
+         &mut self,
+         size: Size<DevicePixels>,
+@@ -400,6 +607,24 @@
+         {
+             return None;
+         }
++        #[cfg(not(target_family = "wasm"))]
++        if is_image && size.height.0 <= PART && texture_kind == AtlasTextureKind::Polychrome && let Some(room) = self.room.texture {
++            let whole = self.room.size(self.max_texture_size);
++            let all = &mut self.storage[texture_kind];
++            // The one that stays comes first, so that others are empty again soon.
++            if let Some(tile) = all.textures.get_mut(room.index as usize).and_then(|t| t.as_mut()?.allocate(size)) {
++                return Some(tile);
++            }
++            if let Some(tile) = all.iter_mut().filter(|t| t.parts && t.id != room).find_map(|t| t.allocate(size)) {
++                return Some(tile);
++            }
++            if size.width <= whole.width {
++                self.room.more += 1;
++                let more = Size { width: whole.width, height: DevicePixels((whole.height.0 / 4).max(PART)) };
++                let made = gpui::marked("makes more room for pages", || make_texture(&self.device, more, self.color_texture_format));
++                return self.push_made(made, more, texture_kind, false, true, true).allocate(size);
++            }
++        }
+         let dedicated = is_dedicated_size(size);
+         if !dedicated {
+             let textures = &mut self.storage[texture_kind];
+@@ -407,7 +632,7 @@
+             if let Some(tile) = textures
+                 .iter_mut()
+                 .rev()
+-                .filter(|texture| !texture.dedicated && texture.is_image == is_image)
++                .filter(|texture| !texture.dedicated && !texture.parts && texture.is_image == is_image)
+                 .find_map(|texture| texture.allocate(size))
+             {
+                 return Some(tile);
+@@ -440,6 +665,12 @@
              AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
              AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
          };
 +        let made = make_texture(&self.device, size, format);
-+        self.push_made(made, size, kind, dedicated, is_image)
++        self.push_made(made, size, kind, dedicated, is_image, false)
 +    }
 +
-+    fn push_made(&mut self, (texture, view): (wgpu::Texture, wgpu::TextureView), size: Size<DevicePixels>, kind: AtlasTextureKind, dedicated: bool, is_image: bool) -> &mut WgpuAtlasTexture {
++    fn push_made(&mut self, (texture, view): (wgpu::Texture, wgpu::TextureView), size: Size<DevicePixels>, kind: AtlasTextureKind, dedicated: bool, is_image: bool, parts: bool) -> &mut WgpuAtlasTexture {
 +        let format = texture.format();
          let bytes_per_pixel = match format {
              wgpu::TextureFormat::R8Unorm => 1usize,
              _ => 4usize,
-@@ -448,24 +693,6 @@
+@@ -448,24 +679,6 @@
              .saturating_mul(size.height.0 as usize)
              .saturating_mul(bytes_per_pixel);
  
@@ -865,12 +898,43 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
          let texture_list = &mut self.storage[kind];
          let index = texture_list.free_list.pop();
          let generation = self.next_texture_generation;
-@@ -526,35 +753,90 @@
+@@ -479,7 +692,9 @@
+             generation,
+             dedicated,
+             is_image,
+-            byte_size,
++            parts,
++            // Of a room for parts only what is in it counts.
++            byte_size: if parts { 0 } else { byte_size },
+             allocator: AtlasAllocator::new(device_size_to_etagere(size)),
+             format,
+             texture,
+@@ -526,35 +741,97 @@
              let Some(texture) = self.storage.get(id) else {
                  continue;
              };
 -            let bytes_per_pixel = texture.bytes_per_pixel();
--
++            write_tile(&self.queue, &texture.texture, texture.format, upload.bounds, &upload.data);
++        }
++    }
++}
++
++fn make_texture(device: &wgpu::Device, size: Size<DevicePixels>, format: wgpu::TextureFormat) -> (wgpu::Texture, wgpu::TextureView) {
++    let texture = device.create_texture(&wgpu::TextureDescriptor {
++        label: Some("atlas"),
++        size: wgpu::Extent3d { width: size.width.0 as u32, height: size.height.0 as u32, depth_or_array_layers: 1 },
++        mip_level_count: 1,
++        sample_count: 1,
++        dimension: wgpu::TextureDimension::D2,
++        format,
++        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
++        view_formats: &[],
++        texture_binding_view_dimension: None,
++    });
++    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
++    (texture, view)
++}
+ 
 -            self.queue.write_texture(
 -                wgpu::TexelCopyTextureInfo {
 -                    texture: &texture.texture,
@@ -894,63 +958,49 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 -                    depth_or_array_layers: 1,
 -                },
 -            );
-+            write_tile(&self.queue, &texture.texture, texture.format, upload.bounds, &upload.data);
-         }
-     }
- }
- 
-+fn make_texture(device: &wgpu::Device, size: Size<DevicePixels>, format: wgpu::TextureFormat) -> (wgpu::Texture, wgpu::TextureView) {
-+    let texture = device.create_texture(&wgpu::TextureDescriptor {
-+        label: Some("atlas"),
-+        size: wgpu::Extent3d { width: size.width.0 as u32, height: size.height.0 as u32, depth_or_array_layers: 1 },
-+        mip_level_count: 1,
-+        sample_count: 1,
-+        dimension: wgpu::TextureDimension::D2,
-+        format,
-+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-+        view_formats: &[],
-+        texture_binding_view_dimension: None,
-+    });
-+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-+    (texture, view)
-+}
-+
-+/// Fills a texture from its left top by a buffer that is there for that. `write_texture` holds the queue for as long as it copies, and who draws waits for that.
++/// Fills places in textures by a buffer that is there for that, as many at once as it has room for. `write_texture` holds the queue for as long as it copies, and who draws waits for that.
 +#[cfg(not(target_family = "wasm"))]
-+fn write_whole(device: &wgpu::Device, queue: &wgpu::Queue, staging: &Mutex<Option<Staging>>, texture: &wgpu::Texture, format: wgpu::TextureFormat, size: Size<DevicePixels>, pixels: &[u8]) {
-+    let (across, rows) = (size.width.0 as usize * 4, size.height.0 as usize);
-+    let row = across.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
-+    if row > STAGED {
-+        return;
-+    }
++fn write_parts(device: &wgpu::Device, queue: &wgpu::Queue, staging: &Mutex<Option<Staging>>, format: wgpu::TextureFormat, places: &[(Bounds<DevicePixels>, wgpu::Texture)], build: &mut dyn FnMut(usize) -> Vec<u8>) {
 +    let mut staging = staging.lock();
-+    let mut from = 0;
-+    while from < rows {
-+        let count = (STAGED / row).min(rows - from);
++    let mut next = 0;
++    while next < places.len() {
 +        if !staging.as_ref().is_some_and(|s| gpui::marked("waits for the last part of a page", || s.comes_back(device))) {
 +            *staging = Some(Staging::new(device));
 +        }
 +        let Staging { buffer, mapped } = staging.as_ref().expect("a buffer");
++        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("picture") });
++        let (mut offset, from) = (0, next);
 +        gpui::marked("copies a part of a page", || if let Ok(mut to) = buffer.slice(..).get_mapped_range_mut() {
-+            for (i, line) in pixels[from * across..].chunks_exact(across).take(count).enumerate() {
-+                to.slice(i * row..i * row + across).copy_from_slice(&swizzle_upload_data(line, format));
++            while let Some((bounds, texture)) = places.get(next) {
++                let (across, high) = (bounds.size.width.0 as usize * 4, bounds.size.height.0 as usize);
++                let row = across.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
++                if offset + row * high > STAGED {
++                    break;
++                }
++                for (i, line) in swizzle_upload_data(&build(next), format).chunks_exact(across).enumerate() {
++                    to.slice(offset + i * row..offset + i * row + across).copy_from_slice(line);
++                }
++                encoder.copy_buffer_to_texture(
++                    wgpu::TexelCopyBufferInfo { buffer, layout: wgpu::TexelCopyBufferLayout { offset: offset as u64, bytes_per_row: Some(row as u32), rows_per_image: None } },
++                    wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: bounds.origin.x.0 as u32, y: bounds.origin.y.0 as u32, z: 0 }, aspect: wgpu::TextureAspect::All },
++                    wgpu::Extent3d { width: bounds.size.width.0 as u32, height: high as u32, depth_or_array_layers: 1 },
++                );
++                offset += row * high;
++                next += 1;
 +            }
 +        });
 +        mapped.store(false, Ordering::Release);
 +        buffer.unmap();
-+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("picture") });
-+        encoder.copy_buffer_to_texture(
-+            wgpu::TexelCopyBufferInfo { buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: None } },
-+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: from as u32, z: 0 }, aspect: wgpu::TextureAspect::All },
-+            wgpu::Extent3d { width: size.width.0 as u32, height: count as u32, depth_or_array_layers: 1 },
-+        );
 +        gpui::marked("sends a part of a page", || queue.submit([encoder.finish()]));
 +        let mapped = Arc::clone(mapped);
 +        buffer.slice(..).map_async(wgpu::MapMode::Write, move |done| mapped.store(done.is_ok(), Ordering::Release));
-+        from += count;
-+    }
-+}
-+
++        // It is larger than all there is.
++        if next == from {
++            return;
+         }
+     }
+ }
+ 
 +fn write_tile(queue: &wgpu::Queue, texture: &wgpu::Texture, format: wgpu::TextureFormat, bounds: Bounds<DevicePixels>, data: &[u8]) {
 +    let bytes_per_pixel = if format == wgpu::TextureFormat::R8Unorm { 1 } else { 4 };
 +    queue.write_texture(
@@ -981,24 +1031,15 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  #[derive(Default)]
  struct WgpuAtlasStorage {
      monochrome_textures: AtlasTextureList<WgpuAtlasTexture>,
-@@ -583,6 +865,16 @@
-     }
- }
- 
-+#[cfg(not(target_family = "wasm"))]
-+impl WgpuAtlasTextures {
-+    /// Whether there is a picture for the next page, and as many as pages need that scroll by.
-+    fn has_enough(&self) -> bool {
-+        let size = self.ready.size;
-+        let used = self.storage.polychrome_textures.textures.iter().flatten().filter(|t| t.dedicated && (t.texture.width(), t.texture.height()) == (size.width.0 as u32, size.height.0 as u32)).count();
-+        !self.ready.textures.is_empty() && self.ready.textures.len() + used >= MADE
-+    }
-+}
-+
- impl WgpuAtlasStorage {
-     fn get(&self, id: AtlasTextureId) -> Option<&WgpuAtlasTexture> {
-         self[id.kind]
-@@ -637,14 +929,6 @@
+@@ -610,6 +887,7 @@
+     generation: u64,
+     dedicated: bool,
+     is_image: bool,
++    parts: bool,
+     byte_size: usize,
+     allocator: AtlasAllocator,
+     texture: wgpu::Texture,
+@@ -637,14 +915,6 @@
          Some(tile)
      }
  
@@ -2215,13 +2256,14 @@ diff -ruN gpui_renderer_wgpu/src/leaf.wgsl gpui_renderer_wgpu/src/leaf.wgsl
 diff -ruN gpui_renderer_wgpu/src/wgpu_context.rs gpui_renderer_wgpu/src/wgpu_context.rs
 --- gpui_renderer_wgpu/src/wgpu_context.rs
 +++ gpui_renderer_wgpu/src/wgpu_context.rs
-@@ -472,7 +472,8 @@
+@@ -472,7 +472,9 @@
                  label: Some("gpui_device"),
                  required_features,
                  required_limits,
 -                memory_hints: wgpu::MemoryHints::MemoryUsage,
-+                // The first use of a block holds up the queue, and all that draws, for longer the larger it is: they don't grow.
-+                memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 8 << 20..16 << 20 },
++                // The first use of a block holds up the queue, and all that draws, nearly as long for a small one as for a large one:
++                // so there are few, which are used as the window opens. The room for pages is larger, and so gets one of its own.
++                memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 32 << 20..32 << 20 },
                  trace: wgpu::Trace::Off,
                  experimental_features: wgpu::ExperimentalFeatures::disabled(),
                  default_queue: wgpu::QueueDescriptor::default(),

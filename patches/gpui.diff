@@ -1286,7 +1286,7 @@ diff -ruN gpui/src/path_winding.rs gpui/src/path_winding.rs
 diff -ruN gpui/src/platform.rs gpui/src/platform.rs
 --- gpui/src/platform.rs
 +++ gpui/src/platform.rs
-@@ -1934,12 +1934,47 @@
+@@ -1934,12 +1934,43 @@
      /// since the last call.
      fn take_glyphs_invalidated(&self) -> bool;
  
@@ -1319,14 +1319,10 @@ diff -ruN gpui/src/platform.rs gpui/src/platform.rs
 +
 +#[doc(hidden)]
 +pub trait AtlasUploads: Send + Sync {
-+    /// Takes a large picture there as a whole, of which each part has a key. None if that can't be, or some of it is there.
-+    /// Else which texture it is in, and which of the parts are known by that from now on.
-+    fn upload_whole(&self, _parts: &[(AtlasKey, Bounds<DevicePixels>)], _size: Size<DevicePixels>, _build: &mut dyn FnMut() -> Vec<u8>) -> Option<(AtlasTextureId, Vec<usize>)> {
-+        None
-+    }
++    /// Takes those of the pictures there that aren't yet, and says which these are and which texture each is in.
++    fn upload(&self, parts: &[(AtlasKey, Size<DevicePixels>)], build: &mut dyn FnMut(usize) -> Vec<u8>) -> Vec<(usize, AtlasTextureId)>;
 +
-+    /// Takes a picture there that isn't there yet, and says which texture it is in.
-+    fn upload(&self, key: AtlasKey, size: Size<DevicePixels>, build: &mut dyn FnMut() -> Vec<u8>) -> Option<AtlasTextureId>;
++    fn told(&self) -> String;
 +
 +    fn forget(&self, key: &AtlasKey);
 +}
@@ -1334,7 +1330,7 @@ diff -ruN gpui/src/platform.rs gpui/src/platform.rs
  #[doc(hidden)]
  pub trait AtlasBackend {
      fn insert(
-@@ -1993,6 +2028,14 @@
+@@ -1993,6 +2024,14 @@
          self.tiles_by_key.contains_key(key)
      }
  
@@ -1349,7 +1345,7 @@ diff -ruN gpui/src/platform.rs gpui/src/platform.rs
      pub fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend)) {
          self.tiles_by_key.clear();
          reset_backend(&mut self.backend);
-@@ -2029,6 +2072,20 @@
+@@ -2029,6 +2068,20 @@
          }
      }
  
@@ -1370,7 +1366,7 @@ diff -ruN gpui/src/platform.rs gpui/src/platform.rs
      pub fn remove(&mut self, key: &AtlasKey) {
          if let Some(tile) = self.tiles_by_key.remove(key) {
              self.backend.remove(tile);
-@@ -2370,7 +2427,10 @@
+@@ -2370,7 +2423,10 @@
  
      pub fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
          self.cx
@@ -1382,7 +1378,7 @@ diff -ruN gpui/src/platform.rs gpui/src/platform.rs
              .ok()
              .flatten()
      }
-@@ -2378,8 +2438,8 @@
+@@ -2378,8 +2434,8 @@
      pub fn selection_bounds_for_range(&mut self, range_utf16: Range<usize>) -> Vec<Bounds<Pixels>> {
          self.cx
              .update(|window, cx| {
@@ -1393,7 +1389,7 @@ diff -ruN gpui/src/platform.rs gpui/src/platform.rs
              })
              .unwrap_or_default()
      }
-@@ -2438,7 +2498,8 @@
+@@ -2438,7 +2494,8 @@
          let marked_range = self.handler.marked_text_range(window, cx);
          let selection = self.handler.selected_text_range(true, window, cx)?;
          Self::compute_ime_candidate_bounds(marked_range, &selection, |range| {
@@ -1403,7 +1399,7 @@ diff -ruN gpui/src/platform.rs gpui/src/platform.rs
          })
      }
  
-@@ -2453,7 +2514,10 @@
+@@ -2453,7 +2510,10 @@
      #[allow(unused)]
      pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
          self.cx
@@ -3724,7 +3720,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
                  window.dispatch_recognized_touch_gesture(gesture, cx);
              }
              if window.touch_gestures.has_momentum() {
-@@ -12431,3 +13181,92 @@
+@@ -12431,3 +13181,84 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }
@@ -3742,28 +3738,18 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
 +            return;
 +        }
 +        data.sent_by.lock().get_or_insert_with(|| self.clone());
-+        // All of it at once, which is nothing like its parts one by one.
-+        let all: Vec<_> = parts_of(data).map(|(part, x, y, wide, high)| {
-+            let at = Bounds { origin: point(DevicePixels(x as i32), DevicePixels(y as i32)), size: size(DevicePixels(wide as i32 + 2), DevicePixels(high as i32 + 2)) };
-+            (AtlasKey::from(RenderImageParams { image_id: data.id, frame_index: part }), at)
++        let parts: Vec<_> = parts_of(data).filter(|(_, _, y, _, high)| (y + high) as f32 > lines.start && (*y as f32) < lines.end).collect();
++        let all: Vec<_> = parts.iter().map(|&(part, _, _, wide, high)| {
++            (AtlasKey::from(RenderImageParams { image_id: data.id, frame_index: part }), size(DevicePixels(wide as i32 + 2), DevicePixels(high as i32 + 2)))
 +        }).collect();
-+        let (wide, high) = (own.width.0 as usize, own.height.0 as usize);
-+        let whole = size(DevicePixels(own.width.0 + 2), DevicePixels(own.height.0 + 2));
-+        if let Some((texture, known)) = self.0.upload_whole(&all, whole, &mut || pixels_of_part(data, 0, 0, wide, high)) {
-+            let bytes = |i: usize| (all[i].1.size.width.0 * all[i].1.size.height.0 * 4) as usize;
-+            data.sent.lock().extend(known.into_iter().map(|i| (i + 1, texture, bytes(i))));
-+            return;
-+        }
-+        for (part, x, y, wide, high) in parts_of(data) {
-+            if (y + high) as f32 <= lines.start || y as f32 >= lines.end {
-+                continue;
-+            }
-+            let key = AtlasKey::from(RenderImageParams { image_id: data.id, frame_index: part });
-+            let size = size(DevicePixels(wide as i32 + 2), DevicePixels(high as i32 + 2));
-+            if let Some(texture) = self.0.upload(key, size, &mut || pixels_of_part(data, x, y, wide, high)) {
-+                data.sent.lock().push((part, texture, (wide + 2) * (high + 2) * 4));
-+            }
-+        }
++        // All of them at once: each time holds up who draws a little.
++        let sent = self.0.upload(&all, &mut |i| pixels_of_part(data, parts[i].1, parts[i].2, parts[i].3, parts[i].4));
++        data.sent.lock().extend(sent.into_iter().map(|(i, texture)| (parts[i].0, texture, (parts[i].3 + 2) * (parts[i].4 + 2) * 4)));
++    }
++
++    /// What there is to say about the memory they are in.
++    pub fn told(&self) -> String {
++        self.0.told()
 +    }
 +
 +    /// It won't be drawn after all.
@@ -3792,14 +3778,16 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
 +
 +/// The parts a large image is drawn in: a number for each, as 0 is the whole of it, its left and top, and its size.
 +fn parts_of(data: &RenderImage) -> impl Iterator<Item = (usize, usize, usize, usize, usize)> + use<> {
-+    const WIDE: usize = 510;
++    const WIDE: usize = 640;
 +    const HIGH: usize = 126;
 +    let own = data.size(0);
 +    let (width, height) = (own.width.0 as usize, own.height.0 as usize);
++    // All as wide as each other, so that none is a narrow rest.
 +    let columns = width.div_ceil(WIDE);
++    let wide = width.div_ceil(columns.max(1)).max(1);
 +    (0..height).step_by(HIGH).enumerate().flat_map(move |(row, y)| {
-+        (0..width).step_by(WIDE).enumerate().map(move |(column, x)| {
-+            (1 + row * columns + column, x, y, WIDE.min(width - x), HIGH.min(height - y))
++        (0..width).step_by(wide).enumerate().map(move |(column, x)| {
++            (1 + row * columns + column, x, y, wide.min(width - x), HIGH.min(height - y))
 +        })
 +    })
 +}

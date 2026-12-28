@@ -275,12 +275,12 @@ impl Reader {
             }
         };
         // A page is on the GPU before it is asked for, by the threads that paint: the book's own has to answer for each frame
-        // while it is scrolled. Of one that is much larger than the window only what is seen goes there, by `told_of`.
-        let (ahead, most) = (window.picture_uploads(), 2. * style.height.max(style.width) * style.scale);
+        // while it is scrolled. Of one that is larger than the window only what is seen goes there, by `told_of`.
+        let (ahead, most) = (window.picture_uploads(), 1.1 * style.height * style.width * style.scale * style.scale);
         let made = move |image: Image| {
             let made = picture(image);
-            let high = i32::from(made.size(0).height) as f32;
-            if let Some(uploads) = ahead.as_ref().filter(|_| high <= most) {
+            let [wide, high] = [made.size(0).width, made.size(0).height].map(|v| i32::from(v) as f32);
+            if let Some(uploads) = ahead.as_ref().filter(|_| wide * high <= most) {
                 readest_core::timed!(uploads.send(&made, 0. ..high), "uploads a page ahead");
             }
             made
