@@ -89,7 +89,7 @@ mod update;
 mod upright;
 mod viewer;
 mod vim;
-#[cfg(feature = "profiler")]
+#[cfg(feature = "report")]
 mod sweep;
 mod vocabulary;
 mod voices;
@@ -765,6 +765,8 @@ impl Readest {
         if book.is_audiobook() {
             return self.open_audiobook(book, window, cx);
         }
+        #[cfg(feature = "report")]
+        let _until = self.report(&book, window, cx);
         // The one that is read aloud comes back as it is.
         let plays = self.playing.as_ref().is_some_and(|r| r.book.hash == hash);
         // As in Readest, it takes the place of all that are open.

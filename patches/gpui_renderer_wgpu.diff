@@ -766,18 +766,19 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  }
  
  struct WgpuBindGroupLayouts {
-@@ -225,6 +228,10 @@
+@@ -225,6 +228,11 @@
      transient_attachments: bool,
      adapter_info: wgpu::AdapterInfo,
      depth_texture: Option<DepthTexture>,
 +    /// None until there is glass.
 +    glass: Option<GlassKit>,
++    glass_comes: Option<std::thread::JoinHandle<[wgpu::RenderPipeline; 6]>>,
 +    leaves: LeafKit,
 +    surface_format: wgpu::TextureFormat,
      /// Read by the headless renderer to create its render target.
      #[cfg(all(
          not(target_family = "wasm"),
-@@ -234,6 +241,268 @@
+@@ -234,6 +242,282 @@
      max_texture_size: u32,
  }
  
@@ -952,16 +953,21 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +impl GlassKit {
 +    const HALVES: usize = 4;
 +
-+    fn new(resources: &WgpuResources, format: wgpu::TextureFormat) -> Self {
-+        let device = &resources.device;
++    /// What it is drawn by takes a phone longer than many frames to make: that is begun with the window, not with the first glass.
++    fn begin(device: &Arc<wgpu::Device>, layouts: &WgpuBindGroupLayouts, format: wgpu::TextureFormat, premultiplied: bool, can: bool) -> Option<std::thread::JoinHandle<[wgpu::RenderPipeline; 6]>> {
++        let device = device.clone();
++        let layouts = [&layouts.globals, &layouts.instances, &layouts.texture].map(Clone::clone);
++        can.then(|| std::thread::spawn(move || Self::pipelines(&device, layouts.each_ref(), format, premultiplied)))
++    }
++
++    fn pipelines(device: &wgpu::Device, [globals, instances, texture]: [&wgpu::BindGroupLayout; 3], format: wgpu::TextureFormat, premultiplied: bool) -> [wgpu::RenderPipeline; 6] {
 +        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("glass"), source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()) });
-+        let layouts = &resources.bind_group_layouts;
-+        let blend = if resources.pipelines.premultiplied_alpha { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::ALPHA_BLENDING };
++        let blend = if premultiplied { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::ALPHA_BLENDING };
 +        let mixed = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Constant, dst_factor: wgpu::BlendFactor::OneMinusConstant, operation: wgpu::BlendOperation::Add };
 +        // What is drawn along with the rest is given its depth, though it has none.
 +        let pipeline = |label: &str, vertex: &str, fragment: &str, blend: Option<wgpu::BlendState>, textures: usize, deep: bool| {
-+            let mut groups = vec![Some(&layouts.globals), Some(&layouts.instances)];
-+            groups.extend(std::iter::repeat_n(Some(&layouts.texture), textures));
++            let mut groups = vec![Some(globals), Some(instances)];
++            groups.extend(std::iter::repeat_n(Some(texture), textures));
 +            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &groups, immediate_size: 0 });
 +            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 +                label: Some(label),
@@ -975,15 +981,24 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +                cache: None,
 +            })
 +        };
++        [
++            pipeline("glass", "vs_glass", "fs_glass", Some(blend), 2, true),
++            pipeline("halve", "vs_blur", "fs_copy", None, 2, false),
++            pipeline("blur_x", "vs_blur", "fs_blur_x", None, 2, false),
++            pipeline("blur_y", "vs_blur", "fs_blur_y", None, 2, false),
++            pipeline("present", "vs_whole", "fs_copy", None, 1, true),
++            pipeline("over", "vs_whole", "fs_copy", Some(wgpu::BlendState { color: mixed, alpha: mixed }), 1, true),
++        ]
++    }
++
++    fn new(resources: &WgpuResources, format: wgpu::TextureFormat, coming: &mut Option<std::thread::JoinHandle<[wgpu::RenderPipeline; 6]>>) -> Self {
++        let (device, layouts) = (&resources.device, &resources.bind_group_layouts);
++        let made = coming.take().and_then(|c| c.join().ok());
++        let [glass, halve, blur_x, blur_y, present, over] = made.unwrap_or_else(|| Self::pipelines(device, [&layouts.globals, &layouts.instances, &layouts.texture], format, resources.pipelines.premultiplied_alpha));
 +        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("no glasses"), size: std::mem::size_of::<GlassInstance>() as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
 +        let nothing = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("no glasses"), layout: &layouts.instances, entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }] });
 +        Self {
-+            glass: pipeline("glass", "vs_glass", "fs_glass", Some(blend), 2, true),
-+            halve: pipeline("halve", "vs_blur", "fs_copy", None, 2, false),
-+            blur_x: pipeline("blur_x", "vs_blur", "fs_blur_x", None, 2, false),
-+            blur_y: pipeline("blur_y", "vs_blur", "fs_blur_y", None, 2, false),
-+            present: pipeline("present", "vs_whole", "fs_copy", None, 1, true),
-+            over: pipeline("over", "vs_whole", "fs_copy", Some(wgpu::BlendState { color: mixed, alpha: mixed }), 1, true),
++            glass, halve, blur_x, blur_y, present, over,
 +            kept: None,
 +            nothing, layers: Vec::new(), half: resources.half_globals(), half_depth: None,
 +        }
@@ -1046,7 +1061,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  /// GPU resources of a windowed renderer. A surface is only ever configured against the
  /// device that owns `core`, so it cannot outlive it: there is no surface-only state.
  enum RendererState {
-@@ -1160,9 +1429,9 @@
+@@ -1160,9 +1444,9 @@
          let frame_view = frame
              .texture
              .create_view(&wgpu::TextureViewDescriptor::default());
@@ -1058,25 +1073,27 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
              log::error!("{error:#}");
              return false;
          }
-@@ -1276,6 +1545,7 @@
+@@ -1276,6 +1560,8 @@
              ],
          });
          let max_texture_size = device.limits().max_texture_dimension_2d;
++        let glass_comes = GlassKit::begin(&device, &bind_group_layouts, target_format, pipelines.premultiplied_alpha, !uses_texture_instance_data);
 +        let leaves = LeafKit::new(&device, &bind_group_layouts, target_format, pipelines.premultiplied_alpha, !uses_texture_instance_data);
  
          Self {
              resources: WgpuResources {
-@@ -1301,6 +1571,9 @@
+@@ -1301,6 +1587,10 @@
              transient_attachments: context.supports_transient_attachments(),
              adapter_info: context.adapter.get_info(),
              depth_texture: None,
 +            glass: None,
++            glass_comes,
 +            leaves,
 +            surface_format: target_format,
              #[cfg(all(
                  not(target_family = "wasm"),
                  any(test, feature = "bench-support", feature = "test-support")
-@@ -1319,6 +1592,7 @@
+@@ -1319,6 +1609,7 @@
          surface_format: wgpu::TextureFormat,
          alpha_mode: wgpu::CompositeAlphaMode,
      ) {
@@ -1084,15 +1101,16 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          self.resources.pipelines = Self::create_pipelines(
              &self.resources.device,
              &self.resources.bind_group_layouts,
-@@ -1327,6 +1601,7 @@
+@@ -1327,6 +1618,8 @@
              self.dual_source_blending,
              self.uses_texture_instance_data,
          );
++        self.glass_comes = GlassKit::begin(&self.resources.device, &self.resources.bind_group_layouts, surface_format, self.resources.pipelines.premultiplied_alpha, !self.uses_texture_instance_data);
 +        self.leaves = LeafKit::new(&self.resources.device, &self.resources.bind_group_layouts, surface_format, self.resources.pipelines.premultiplied_alpha, !self.uses_texture_instance_data);
      }
  
      fn resources_mut(&mut self) -> &mut WgpuResources {
-@@ -1383,7 +1658,7 @@
+@@ -1383,7 +1676,7 @@
          mut queries: Option<&mut (dyn FrameQueries + 'static)>,
      ) -> Result<()> {
          let mut instance_offset = 0;
@@ -1101,7 +1119,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
              .write_instances(scene, &mut instance_offset)
              .with_context(|| {
                  format!(
-@@ -1397,6 +1672,7 @@
+@@ -1397,6 +1690,7 @@
                      scene.polychrome_sprites.len(),
                  )
              })?;
@@ -1109,7 +1127,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          let depth_scale = quad_depth_scale(scene.quads.len());
          let globals = GlobalParams {
              viewport_size: [size.width.0 as f32, size.height.0 as f32],
-@@ -1405,7 +1681,7 @@
+@@ -1405,7 +1699,7 @@
              depth_scale,
              quad_count: scene.quads.len() as u32,
              premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
@@ -1118,7 +1136,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          };
          self.resources().queue.write_buffer(
              &self.resources().globals_buffer,
-@@ -1413,6 +1689,43 @@
+@@ -1413,6 +1707,43 @@
              bytemuck::bytes_of(&globals),
          );
          self.prepare_texture_bind_groups(scene);
@@ -1162,7 +1180,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          self.ensure_depth_texture(size);
          let depth_view = &self
              .depth_texture
-@@ -1431,14 +1744,50 @@
+@@ -1431,14 +1762,50 @@
                      label: Some("main_encoder"),
                  });
  
@@ -1219,7 +1237,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                      resolve_target: None,
                      ops: wgpu::Operations {
                          load: wgpu::LoadOp::Clear(clear_color),
-@@ -1447,7 +1796,7 @@
+@@ -1447,7 +1814,7 @@
                      depth_slice: None,
                  })],
                  depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1228,7 +1246,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                      depth_ops: Some(wgpu::Operations {
                          load: wgpu::LoadOp::Clear(0.0),
                          store: wgpu::StoreOp::Discard,
-@@ -1455,116 +1804,113 @@
+@@ -1455,116 +1822,113 @@
                      stencil_ops: None,
                  }),
                  ..Default::default()
@@ -1446,7 +1464,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                  queries.pass_ending(&mut pass);
              }
          }
-@@ -1572,9 +1918,309 @@
+@@ -1572,9 +1936,309 @@
          self.resources()
              .queue
              .submit(std::iter::once(encoder.finish()));
@@ -1470,7 +1488,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +        }
 +        let sheet = GlassKit::sheet(&self.resources, self.surface_format, size, 0);
 +        self.render_frame(was, &sheet.view, size, wgpu::Color::TRANSPARENT, None)?;
-+        self.glass.get_or_insert_with(|| GlassKit::new(&self.resources, self.surface_format)).kept = Some((was.clone(), sheet));
++        self.glass.get_or_insert_with(|| GlassKit::new(&self.resources, self.surface_format, &mut self.glass_comes)).kept = Some((was.clone(), sheet));
          Ok(())
      }
  
@@ -1669,7 +1687,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +            all.push(GlassInstance { area: whole, mask: whole, veil: [0.; 4], glass: gpui::Glass { shape: whole, frost: Self::frost(scene, range.clone()), ..Default::default() } });
 +        }
 +        let glasses = all.len() - scene.surfaces.len();
-+        self.glass.get_or_insert_with(|| GlassKit::new(&self.resources, self.surface_format)).layer(&self.resources, self.surface_format, size, glasses);
++        self.glass.get_or_insert_with(|| GlassKit::new(&self.resources, self.surface_format, &mut self.glass_comes)).layer(&self.resources, self.surface_format, size, glasses);
 +        self.write_instance_binding("glasses_bind_group", instance_offset, &all)
 +    }
 +
@@ -1756,7 +1774,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
          let width = size.width.0 as u32;
          let height = size.height.0 as u32;
-@@ -1648,6 +2294,7 @@
+@@ -1648,6 +2312,7 @@
                  instance_offset,
                  &scene.polychrome_sprites,
              )?,

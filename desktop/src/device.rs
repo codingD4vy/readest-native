@@ -275,7 +275,7 @@ extern "C" fn Java_com_readest_native_1app_ReadestActivity_tell(_: *mut std::ffi
 #[cfg(target_os = "android")]
 pub fn ask(what: &str, value: &str) -> String {
     use gpui_mobile::android::jni::{find_app_class, get_string, with_env};
-    let answer = with_env(|env| {
+    let answer = readest_core::timed!(with_env(|env| {
         let class = find_app_class(env, "com.readest.native_app.ReadestActivity")?;
         let say = |e: jni::errors::Error| e.to_string();
         let (what, value) = (env.new_string(what).map_err(say)?, env.new_string(value).map_err(say)?);
@@ -285,7 +285,7 @@ pub fn ask(what: &str, value: &str) -> String {
             e.to_string()
         })?;
         Ok(get_string(env, &answer))
-    });
+    }), "asks Android: {what}");
     answer.unwrap_or_else(|e| format!("!{e}"))
 }
 

@@ -1089,24 +1089,26 @@ enum Save {
 /// The library as the app's threads share it.
 pub type Shared = Arc<Mutex<Library>>;
 
-#[cfg(not(feature = "profiler"))]
+#[cfg(not(feature = "report"))]
 pub fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Says who waited for whom.
-#[cfg(feature = "profiler")]
+#[cfg(feature = "report")]
 #[track_caller]
 pub fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    if !crate::timeline::on() {
+        return of.lock().unwrap_or_else(|e| e.into_inner());
+    }
     static HELD: Mutex<Vec<(usize, &std::panic::Location<'static>)>> = Mutex::new(Vec::new());
     let (here, id) = (std::panic::Location::caller(), std::ptr::from_ref(of) as usize);
     let held = || HELD.lock().unwrap_or_else(|e| e.into_inner());
     let got = of.try_lock().unwrap_or_else(|_| {
         let (by, at) = (held().iter().find(|h| h.0 == id).map(|h| h.1), std::time::Instant::now());
         let got = of.lock().unwrap_or_else(|e| e.into_inner());
-        let ms = at.elapsed().as_secs_f64() * 1000.;
-        if ms > 1. {
-            eprintln!("   {here} waited {ms:.1} ms for {}", by.map_or(String::new(), |b| b.to_string()));
+        if at.elapsed().as_millis() > 0 {
+            crate::timeline::did(format_args!("{here} waited for {}", by.map_or(String::new(), |b| b.to_string())), at);
         }
         got
     });

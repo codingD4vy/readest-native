@@ -8,7 +8,9 @@ description = "Opens, lays out, paints and annotates EPUBs and PDFs with no brow
 
 [features]
 # Says which thread waits for which: see ../desktop/src/sweep.rs.
-profiler = []
+profiler = ["report"]
+# What took how long can be told, if it is asked for.
+report = []
 
 [dependencies]
 minijinja = { version = "2", default-features = false, features = ["builtins", "macros", "serde"] }

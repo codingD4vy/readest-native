@@ -16,6 +16,8 @@ pub struct Mods {
     pub animation_speed: f32,
     /// The whole window goes over into its new look.
     pub more_animations: bool,
+    /// Says what took how long as a book opens.
+    pub timing_report: bool,
     pub liquid_glass: bool,
     /// Not both.
     pub material: bool,
@@ -200,7 +202,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false }
+        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false }
     }
 }
 
@@ -423,6 +425,7 @@ impl Readest {
                 page("Motion", cx).child(ui::card(rows, t))
                     .when(m.animations && cx.reduce_motion(), |el| el.child(says("Your system asks apps not to animate, so nothing moves.")))
                     .when(m.animations && t.eink && !cx.reduce_motion(), |el| el.child(says("Nothing moves in E-Ink Mode.")))
+                    .when(cfg!(feature = "report"), |el| el.child(ui::card([self.mod_switch("Timing Report", "Open a book, and what took how long is copied, to paste where you report that it lags. Nothing of the book is in it", m.timing_report, cx, |m, on| m.timing_report = on)], t)))
             }
             Sub::Contents => page("Contents", cx).child(ui::card([
                 ui::noted("Contents Style", "As the Look: Apple’s own with Liquid Glass, Google’s own with Material 3 Expressive", self.value(true, "Contents Style", named(&CONTENTS, m.contents), CONTENTS.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
@@ -484,7 +487,7 @@ pub struct Look(Theme, Mods, Option<String>, [bool; 2]);
 
 /// Whether it looks different now, and is to go over into that.
 pub fn differs(was: &mut Option<Look>, t: &Theme, s: &Settings, reading: bool) -> bool {
-    let m = Mods { glass_tint: 0., glass_blur: 0., animation_speed: 1., more_animations: true, ..mods() };
+    let m = Mods { glass_tint: 0., glass_blur: 0., animation_speed: 1., more_animations: true, timing_report: false, ..mods() };
     let behind = if reading { Some(s.background_texture_id.clone()) } else { s.library_background_texture_id.clone() };
     let now = Look(Theme { boxes: 1., ..*t }, m, behind, [s.show_pagination_buttons, s.show_footer]);
     let differs = was.replace(now.clone()).is_some_and(|was| was != now);

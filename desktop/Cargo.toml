@@ -8,7 +8,9 @@ description = "Readest's native desktop app for Windows, Linux and Macs"
 
 [features]
 # To measure what everything costs: see src/sweep.rs.
-profiler = ["gpui/profiler", "readest-core/profiler"]
+profiler = ["report", "readest-core/profiler"]
+# Mods, Motion, Timing Report: for what is slow on a device that nobody else has.
+report = ["gpui/profiler", "readest-core/report"]
 
 [dependencies]
 readest-core = { path = "../core" }

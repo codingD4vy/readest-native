@@ -7,9 +7,12 @@
 //!
 //! What takes longer than READEST_NATIVE_BUDGET ms (4) is marked with `!!`.
 
-use crate::Readest;
-use gpui::{AsyncWindowContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, TasksIncluded, WeakEntity, point, profiler, px, size};
-use std::time::{Duration, Instant};
+#![cfg_attr(not(feature = "profiler"), allow(dead_code, unused_imports))]
+
+use crate::{Readest, Said, mods::mods};
+use gpui::{AsyncWindowContext, Context, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, TasksIncluded, WeakEntity, Window, point, profiler, px, size};
+use readest_core::library::{Book, lock};
+use std::{sync::atomic::{AtomicBool, Ordering::Relaxed}, time::{Duration, Instant}};
 
 /// Nothing was drawn for so long: it is still.
 const STILL: Duration = Duration::from_millis(300);
@@ -19,6 +22,7 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.
 }
 
+#[cfg(feature = "profiler")]
 /// The events of a line, one for each frame. None if it isn't one of these.
 fn events(line: &str) -> Option<Vec<Vec<PlatformInput>>> {
     let (verb, more) = line.split_once(' ').unwrap_or((line, ""));
@@ -66,6 +70,7 @@ fn events(line: &str) -> Option<Vec<Vec<PlatformInput>>> {
     })
 }
 
+#[cfg(feature = "profiler")]
 pub fn say(text: &str) {
     #[cfg(target_os = "android")]
     log::info!("{text}");
@@ -73,14 +78,15 @@ pub fn say(text: &str) {
     eprintln!("{text}");
 }
 
+#[cfg(feature = "profiler")]
 pub async fn step(app: &WeakEntity<Readest>, line: &str, cx: &mut AsyncWindowContext) -> gpui::Result<()> {
     profiler::set_trace_enabled(true);
     if let Some(ms) = line.strip_prefix("wait ").and_then(|n| n.parse().ok()) {
         cx.background_executor().timer(Duration::from_millis(ms)).await;
         return Ok(());
     }
-    let (mut frames, began) = (profiler::FrameTimingCollector::new(), Instant::now());
-    readest_core::timeline::begin(began);
+    let (frames, began) = (profiler::FrameTimingCollector::new(), Instant::now());
+    readest_core::timeline::begin(began, false);
     let mut act = Duration::ZERO;
     match events(line) {
         Some(all) => for (i, some) in all.into_iter().enumerate() {
@@ -108,10 +114,16 @@ pub async fn step(app: &WeakEntity<Readest>, line: &str, cx: &mut AsyncWindowCon
             act = at.elapsed();
         }
     }
+    say(&account(line, frames, (began, act), STILL, std::env::var_os("READEST_NATIVE_FRAMES").is_some(), cx).await);
+    Ok(())
+}
+
+/// What the frames were like since something was begun, which took so long itself: once all is still, but not before `least`.
+async fn account(line: &str, mut frames: profiler::FrameTimingCollector, (began, act): (Instant, Duration), least: Duration, each: bool, cx: &mut AsyncWindowContext) -> String {
     let (mut drawn, mut shown, mut last) = (Vec::new(), Vec::new(), Instant::now());
     // When this thread was kept from going on, by whatever.
     let (mut beat, mut held) = (Instant::now(), Vec::new());
-    while last.elapsed() < STILL && began.elapsed() < Duration::from_secs(20) {
+    while (last.elapsed() < STILL || began.elapsed() < least) && began.elapsed() < Duration::from_secs(20) {
         cx.background_executor().timer(Duration::from_millis(5)).await;
         if beat.elapsed() > Duration::from_millis(12) {
             held.push((ms(beat - began), ms(beat.elapsed())));
@@ -133,25 +145,67 @@ pub async fn step(app: &WeakEntity<Readest>, line: &str, cx: &mut AsyncWindowCon
     let budget = std::env::var("READEST_NATIVE_BUDGET").ok().and_then(|b| b.parse().ok()).unwrap_or(4.);
     let worst = [act, draw.map_or(Duration::ZERO, |d| d.draw_duration()), task.map_or(Duration::ZERO, |t| t.poll_duration())].into_iter().max().map_or(0., ms);
     let when = |p: Option<&profiler::PresentTiming>| p.map_or(0., |p| ms(p.present_end - began));
-    say(&format!(
+    let mut out = format!(
         "{} {line:<34} event {:5.1} | first {:6.1} last {:7.1} | {:3} frames, {:3} drawn, longest {:5.1} = {:.1} render {:.1} layout {:.1} paint, sent in {:4.1} | task {:5.1} {} | in all {:6.1}",
         if worst > budget { "!!" } else { "  " }, ms(act), when(shown.first()), when(shown.last()), shown.len(), drawn.len(),
         draw.map_or(0., |d| ms(d.draw_duration())), draw.map_or(0., |d| ms(d.phases.request_layout)), draw.map_or(0., |d| ms(d.phases.prepaint)), draw.map_or(0., |d| ms(d.phases.paint)), ms(present),
         task.map_or(0., |t| ms(t.poll_duration())), task.map_or(String::new(), |t| format!("{}:{}", t.location.file().rsplit('/').next().unwrap_or_default(), t.location.line())),
         ms(drawn.iter().map(|d| d.draw_duration()).sum::<Duration>() + tasks.iter().map(|t| t.poll_duration()).sum()),
-    ));
+    );
     // Each of them: when it was begun and shown, and what it took.
-    if std::env::var_os("READEST_NATIVE_FRAMES").is_some() {
+    if each {
         let mut all = drawn.iter().peekable();
         for p in &shown {
             let d = std::iter::from_fn(|| all.next_if(|d| d.draw_end <= p.present_end)).last();
             let drawn = d.map_or("only moved".to_owned(), |d| format!("{:5.1} render {:5.1} layout {:5.1} paint", ms(d.phases.request_layout), ms(d.phases.prepaint), ms(d.phases.paint)));
-            say(&format!("      {:7.1} to {:7.1}: {drawn}, sent in {:5.1}", ms(d.map_or(p.present_start, |d| d.draw_start) - began), ms(p.present_end - began), ms(p.present_duration())));
+            out += &format!("\n      {:7.1} to {:7.1}: {drawn}, sent in {:5.1}", ms(d.map_or(p.present_start, |d| d.draw_start) - began), ms(p.present_end - began), ms(p.present_duration()));
         }
-        held.iter().for_each(|(at, long)| say(&format!("      {at:7.1} the thread was held for {long:5.1}")));
+        held.iter().for_each(|(at, long)| out += &format!("\n      {at:7.1} the thread was held for {long:5.1}"));
         for t in tasks.iter().filter(|t| ms(t.poll_duration()) > 0.5) {
-            say(&format!("      {:7.1} task {:5.1} {}:{}", ms(t.start - began), ms(t.poll_duration()), t.location.file(), t.location.line()));
+            out += &format!("\n      {:7.1} task {:5.1} {}:{}", ms(t.start - began), ms(t.poll_duration()), t.location.file().rsplit("/src/").next().unwrap_or_default(), t.location.line());
         }
     }
-    Ok(())
+    out
+}
+
+/// Notes down until when it was there.
+pub struct Until(&'static str, Instant);
+
+impl Drop for Until {
+    fn drop(&mut self) {
+        readest_core::timeline::did(format_args!("{}", self.0), self.1);
+    }
+}
+
+impl Readest {
+    /// If the reader wants that: copies what took how long as a book opens. There is nothing in it of what is read.
+    pub fn report(&mut self, book: &Book, window: &mut Window, cx: &mut Context<Self>) -> Option<Until> {
+        static FIRST: AtomicBool = AtomicBool::new(true);
+        if !mods().timing_report || readest_core::timeline::on() {
+            return None;
+        }
+        profiler::set_trace_enabled(true);
+        let (frames, began, book) = (profiler::FrameTimingCollector::new(), Instant::now(), book.clone());
+        readest_core::timeline::begin(began, true);
+        cx.spawn_in(window, async move |this, cx| {
+            let text = account("open", frames, (began, Duration::ZERO), Duration::from_millis(2500), true, cx).await;
+            profiler::set_trace_enabled(false);
+            let others = readest_core::timeline::end().join("\n");
+            let _ = this.update_in(cx, |this, window, cx| {
+                let (count, notes, file) = { let l = lock(&this.library); (l.books().count(), l.peek_book(&book.hash).config().booknotes.len(), l.book_path(&book)) };
+                let (size, scale) = (window.viewport_size(), window.scale_factor());
+                let head = format!(
+                    "Readest Native {} on {}, {}. {} x {} at {scale}, {}\n{}, {:.1} MB, {notes} notes, of {count} books; {}; signed {}\n{}",
+                    env!("CARGO_PKG_VERSION"), std::env::consts::OS, window.gpu_specs().map_or(String::new(), |g| g.device_name), f32::from(size.width), f32::from(size.height), if this.theme.dark { "dark" } else { "light" },
+                    book.format, std::fs::metadata(file).map_or(0., |m| m.len() as f64 / 1e6), if FIRST.swap(false, Relaxed) { "the first since the start" } else { "not the first" }, if this.account.is_some() { "in" } else { "out" },
+                    serde_json::to_string(&mods()).unwrap_or_default(),
+                );
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("{head}\n{text}\n{others}")));
+                #[cfg(feature = "profiler")]
+                say(&format!("{head}\n{text}\n{others}"));
+                this.say("Timing report copied", Said::Done, cx);
+            });
+        }).detach();
+        Some(Until("the tap itself", began))
+    }
 }

@@ -89,35 +89,52 @@ pub fn give_way() {
 #[cfg(not(target_os = "android"))]
 pub fn give_way() {}
 
-/// With the feature `profiler` and READEST_NATIVE_FRAMES=1: what other threads do meanwhile, beside the frames of desktop/src/sweep.rs.
-#[cfg(feature = "profiler")]
+/// What other threads do meanwhile, beside the frames of desktop/src/sweep.rs: printed with READEST_NATIVE_FRAMES=1, or kept for a report.
+#[cfg(feature = "report")]
 pub mod timeline {
-    use std::{sync::{LazyLock, Mutex}, time::Instant};
+    use std::{sync::{Mutex, atomic::{AtomicU8, Ordering::Relaxed}}, time::Instant};
 
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("READEST_NATIVE_FRAMES").is_some());
-    static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+    const PRINTED: u8 = 1;
+    const KEPT: u8 = 2;
+    static ON: AtomicU8 = AtomicU8::new(0);
+    static SINCE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
 
-    pub fn begin(at: Instant) {
-        *SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+    pub fn on() -> bool {
+        ON.load(Relaxed) != 0
+    }
+
+    pub fn begin(at: Instant, keeps: bool) {
+        *SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, Vec::new()));
+        ON.store(if keeps { KEPT } else if std::env::var_os("READEST_NATIVE_FRAMES").is_some() { PRINTED } else { 0 }, Relaxed);
+    }
+
+    /// What was kept, and no more of it.
+    pub fn end() -> Vec<String> {
+        ON.store(0, Relaxed);
+        SINCE.lock().unwrap_or_else(|e| e.into_inner()).take().map_or_else(Vec::new, |s| s.1)
     }
 
     pub fn did(what: std::fmt::Arguments, from: Instant) {
-        if let Some(since) = SINCE.lock().unwrap_or_else(|e| e.into_inner()).filter(|_| *ON) {
-            let ms = |t: Instant| t.saturating_duration_since(since).as_secs_f64() * 1000.;
-            let line = format!("      {:7.1} to {:7.1}  [{}] {what}", ms(from), ms(Instant::now()), std::thread::current().name().unwrap_or("?"));
-            eprintln!("{line}");
+        let (on, now) = (ON.load(Relaxed), Instant::now());
+        if on == 0 || on == KEPT && (now - from).as_secs_f64() < 0.0003 {
+            return;
+        }
+        if let Some((since, kept)) = &mut *SINCE.lock().unwrap_or_else(|e| e.into_inner()) {
+            let ms = |t: Instant| t.saturating_duration_since(*since).as_secs_f64() * 1000.;
+            let line = format!("      {:7.1} to {:7.1}  [{}] {what}", ms(from), ms(now), std::thread::current().name().unwrap_or("?"));
+            if on == KEPT { kept.push(line) } else { eprintln!("{line}") }
         }
     }
 }
 
-/// Notes down how long something took, for the profiler alone.
+/// Notes down how long something took, for the profiler and reports alone.
 #[macro_export]
 macro_rules! timed {
     ($what:expr, $($says:tt)*) => {{
-        #[cfg(feature = "profiler")]
+        #[cfg(feature = "report")]
         let from = std::time::Instant::now();
         let out = $what;
-        #[cfg(feature = "profiler")]
+        #[cfg(feature = "report")]
         $crate::timeline::did(format_args!($($says)*), from);
         out
     }};

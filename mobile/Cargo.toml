@@ -14,7 +14,7 @@ profiler = ["readest-native/profiler"]
 
 [dependencies]
 readest-core = { path = "../core" }
-readest-native = { path = "../desktop" }
+readest-native = { path = "../desktop", features = ["report"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 gpui = { version = "=0.3.0", default-features = false }
