@@ -1751,30 +1751,24 @@ impl Element for Moves {
     }
 }
 
-/// The page beside a side panel this wide (or 0), which goes along when that comes and goes. `says` is told how far it is,
-/// how far it is to, and how wide the panel is.
-pub fn makes_room(page: impl IntoElement, wide: f32, says: &Rc<Cell<[f32; 3]>>) -> AnyElement {
+/// The room that a side panel this wide (or 0) has beside the page, as it comes and goes: the page has the rest of it, so its
+/// other edge stays where it is.
+pub fn makes_room(wide: f32, window: &mut Window, cx: &mut App) -> f32 {
     let to = (wide > 0.) as u8 as f32;
-    if motion::redux().is_none() {
-        says.set([to, to, wide]);
-        return page.into_any_element();
-    }
-    let says = says.clone();
-    aside(page, move |_, window, cx| {
-        let state = window.use_keyed_state("makes room", cx, |_, _| (Spring::at(to), wide));
-        let (at, was, moves) = state.update(cx, |(there, was), _| {
-            if wide > 0. {
-                *was = wide;
-            }
-            let (at, moves) = there.go(to, if wide > 0. { motion::SIDE } else { motion::SIDE / 1.5 });
-            (at, *was, moves)
-        });
-        says.set([at, to, was]);
-        if moves {
-            window.request_animation_frame();
+    let (room, moves) = window.use_keyed_state("makes room", cx, |_, _| (Spring::at(to), wide)).update(cx, |(there, was), _| {
+        if motion::redux().is_none() {
+            *there = Spring::at(to);
         }
-        gpui::Motion { by: point(px((at - to) * was), px(0.)), ..Default::default() }
-    }).into_any_element()
+        if wide > 0. {
+            *was = wide;
+        }
+        let (at, moves) = there.go(to, if wide > 0. { motion::SIDE } else { motion::SIDE / 1.5 });
+        (at * *was, moves)
+    });
+    if moves {
+        window.request_animation_frame();
+    }
+    room.max(0.)
 }
 
 /// Whether a panel is beside the page (1) or over it (0), and what is between as that changes while it is there.

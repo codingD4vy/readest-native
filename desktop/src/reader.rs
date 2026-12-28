@@ -531,10 +531,10 @@ impl Readest {
 
     /// Has the window show its new size with the page that fits it, as browsers do, not with the last one: at the
     /// edge that is pulled that would lag behind. A book that takes longer than a few frames is not waited for.
-    fn wait_for_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn wait_for_page(&mut self, slides: bool, window: &mut Window, cx: &mut Context<Self>) {
         // What is pulled goes along with the mouse first of all, and what moves begins at once: until there is another, the page
         // stays in the middle as it is.
-        let in_time = if self.pull.is_some() || self.reader.as_ref().is_some_and(|r| r.goes_over) { Duration::ZERO } else { IN_TIME };
+        let in_time = if self.pull.is_some() || slides { Duration::ZERO } else { IN_TIME };
         let Some(r) = &mut self.reader else { return };
         r.resized = Instant::now();
         if !r.prompt {
@@ -1248,12 +1248,14 @@ impl Readest {
             let resized = (style.width, style.height) != (r.style.width, r.style.height);
             let colors = |s: &PageStyle| (s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark, s.settings.scrolled);
             let inks = |s: &PageStyle| (s.paper, s.ink, s.link, s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark);
-            r.goes_through = resized || style.settings.scrolled != r.style.settings.scrolled || inks(&style) == inks(&r.style);
-            r.goes_over = motion::redux().is_some() && same_window && !pulled && (resized || colors(&style) != colors(&r.style) || crate::mods::mods().more_animations);
+            r.goes_through = style.settings.scrolled != r.style.settings.scrolled || inks(&style) == inks(&r.style);
+            r.goes_over = motion::redux().is_some() && same_window && !pulled && if resized { r.fixed } else { colors(&style) != colors(&r.style) || crate::mods::mods().more_animations };
+            // Text beside a sidebar that comes or goes only moves: it is as it will be as soon as that is there.
+            let slides = same_window && motion::redux().is_some();
             r.style = style.clone();
             r.ask(Ask::Style(Box::new(style)));
             if resized && r.page.is_some() {
-                self.wait_for_page(window, cx);
+                self.wait_for_page(slides, window, cx);
             }
         }
         let r = self.reader.as_mut().expect("an open book");
@@ -1406,12 +1408,12 @@ impl Readest {
         let s = &self.settings;
         let (side, notebook) = (side.map(|el| below(el, true)), notebook.map(|el| below(el, false)));
         let (fixed, over) = if s.is_notebook_pinned && !self.slim { (notebook, None) } else { (None, notebook) };
-        let page = ui::makes_room(page, beside, &self.makes_room);
+        let room = ui::makes_room(beside, window, cx);
         let all = div().size_full().relative().flex().map(|el| {
             // The page comes first, so that it goes out from under the sidebar.
             let el = el.child(div().flex_1().min_w_0().h_full().flex().child(page).children(fixed));
             {
-                el.when(beside > 0., |el| el.flex_row_reverse().child(div().flex_none().w(px(beside)))).when_some(side, |el, side| {
+                el.when(room > 0., |el| el.flex_row_reverse().child(div().flex_none().w(px(room)))).when_some(side, |el, side| {
                     if self.slim {
                         let gone = cx.listener(|this, _, _, cx| {
                             this.set(|s| s.is_side_bar_visible = false);

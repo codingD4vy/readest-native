@@ -263,8 +263,6 @@ pub struct Readest {
     pub label: Option<(SharedString, Entity<field::Field>)>,
     /// The edge of a panel follows the pointer.
     pub pull: Option<Pull>,
-    /// How far the page has made room for the sidebar, how far it is to, and how wide that is.
-    pub makes_room: Rc<std::cell::Cell<[f32; 3]>>,
     /// How much the sidebar is beside the page and not over it, as that changes.
     pub side_pins: f32,
     /// The window is narrower than Readest's layout for desktops needs; and whether the reader's bars are the ones for phones.
@@ -428,7 +426,6 @@ impl Readest {
             of_shelf: (true, true),
             label: None,
             pull: None,
-            makes_room: Default::default(),
             side_pins: 0.,
             slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(), playing: None, audiobook: None, podcast: None, pairing: None, abs_libraries: None,
             pass: None, seen: None,

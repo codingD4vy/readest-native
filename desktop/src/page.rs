@@ -577,10 +577,9 @@ impl Readest {
     fn keeps_middle(&self, page: Option<&Shot>, el: impl IntoElement) -> AnyElement {
         let r = self.reader.as_ref().expect("an open book");
         let Some(page) = page.filter(|_| !r.fixed && self.parallel.cell.is_none()) else { return el.into_any_element() };
-        let (own, room) = (page.size.0, self.makes_room.clone());
+        let own = page.size.0;
         ui::aside(el, move |at, _, _| {
-            let [now, to, wide] = room.get();
-            let by = (f32::from(at.size.width) + (to - now) * wide - own) / 2.;
+            let by = (f32::from(at.size.width) - own) / 2.;
             Motion { by: point(px(by.round()), px(0.)), ..Default::default() }
         }).into_any_element()
     }
