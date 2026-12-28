@@ -99,6 +99,15 @@ impl Pinch {
 }
 
 impl Reader {
+    /// Where a part of the page is seen while two fingers or the wheel zoom.
+    pub fn zoomed(&self, r: &Rect) -> Rect {
+        let mut r = *r;
+        if let Some(p) = self.pinch.as_ref().filter(|p| p.meant) {
+            p.now().place(&mut r);
+        }
+        r
+    }
+
     /// How large the pages are, also while that changes.
     pub fn zoom(&self) -> f32 {
         self.page.as_ref().map_or(1., |p| p.zoom) * self.pinch.as_ref().filter(|p| p.meant).map_or(1., |p| p.ratio)

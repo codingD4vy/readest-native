@@ -263,6 +263,10 @@ pub struct Readest {
     pub label: Option<(SharedString, Entity<field::Field>)>,
     /// The edge of a panel follows the pointer.
     pub pull: Option<Pull>,
+    /// How far the page has made room for the sidebar, how far it is to, and how wide that is.
+    pub makes_room: Rc<std::cell::Cell<[f32; 3]>>,
+    /// How much the sidebar is beside the page and not over it, as that changes.
+    pub side_pins: f32,
     /// The window is narrower than Readest's layout for desktops needs; and whether the reader's bars are the ones for phones.
     pub slim: bool,
     pub phone: bool,
@@ -424,6 +428,8 @@ impl Readest {
             of_shelf: (true, true),
             label: None,
             pull: None,
+            makes_room: Default::default(),
+            side_pins: 0.,
             slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(), playing: None, audiobook: None, podcast: None, pairing: None, abs_libraries: None,
             pass: None, seen: None,
             came: None,
@@ -1244,13 +1250,14 @@ impl Readest {
                     if pull == Pull::Details {
                         let all = f32::from(Self::room(window).width);
                         let wide = (all - f32::from(e.position.x)).min(all - details::SHELF).max(details::LEAST).round();
-                        this.set(|s| s.library_book_details_width = wide);
+                        this.settings.library_book_details_width = wide;
                         return cx.notify();
                     }
                     let part = f32::from(e.position.x - px(f32::from(Self::frame(window).left))) / f32::from(Self::room(window).width);
                     let part = if pull == Pull::Notebook { 1. - part } else { part };
                     let width = format!("{}%", (part.clamp(0.05, 0.45) * 10000.).round() / 100.);
-                    this.set(|s| if pull == Pull::Notebook { s.notebook_width = width } else { s.side_bar_width = width });
+                    // It is written down once it is let go: a mouse says where it is many times in a frame.
+                    *(if pull == Pull::Notebook { &mut this.settings.notebook_width } else { &mut this.settings.side_bar_width }) = width;
                     cx.notify();
                 }))
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
@@ -1260,6 +1267,10 @@ impl Readest {
                         Some(Pull::Ruler(..)) => this.ruler_dragged(),
                         Some(Pull::Tools { off, bar }) => this.drag_tools(off, bar, this.on_page(e.position, window), true),
                         Some(Pull::Note { from, width, left }) => this.widen_note(from, width, left, this.on_page(e.position, window).x, true),
+                        Some(Pull::Side | Pull::Notebook | Pull::Details) => {
+                            let (side, notebook, details) = (this.settings.side_bar_width.clone(), this.settings.notebook_width.clone(), this.settings.library_book_details_width);
+                            this.set(|s| (s.side_bar_width, s.notebook_width, s.library_book_details_width) = (side, notebook, details));
+                        }
                         _ => {}
                     }
                     cx.notify();

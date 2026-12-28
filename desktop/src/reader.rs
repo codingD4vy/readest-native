@@ -105,6 +105,12 @@ pub struct Reader {
     /// With Animations Redux: the page goes over into the next one, which has other colors or is beside the sidebar; and
     /// how far it is.
     goes_over: bool,
+    /// The bars come or go in a moment, unless the click has a second.
+    waits: Option<Task<()>>,
+    /// The page numbers in the contents are more than a guess, and are seen.
+    pub counted: Fade,
+    /// Whether the tools for what is selected are over it.
+    pub popup_up: Cell<Option<bool>>,
     pub restyled: Option<crate::page::Restyled>,
     /// The size of the window it was laid out for.
     room: gpui::Size<Pixels>,
@@ -298,7 +304,7 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
+            book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, waits: None, counted: Fade::eased(200., false), popup_up: Cell::default(), restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
             bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), next: None, cover_goes: None, inked: 0, refreshes: None, solo: None, viewer: None, file: None, rules, _news: news,
         })
@@ -524,6 +530,8 @@ impl Readest {
     /// Has the window show its new size with the page that fits it, as browsers do, not with the last one: at the
     /// edge that is pulled that would lag behind. A book that takes longer than a few frames is not waited for.
     fn wait_for_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What is pulled is to go along with the mouse first of all.
+        let in_time = if self.pull.is_some() { IN_TIME / 4 } else { IN_TIME };
         let Some(r) = &mut self.reader else { return };
         r.resized = Instant::now();
         if !r.prompt {
@@ -535,7 +543,7 @@ impl Readest {
                 self.told_by(&hash, tell, window, cx);
             }
             let Some(r) = self.reader.as_mut().filter(|r| r.page.as_ref().is_some_and(|p| p.size != size)) else { return };
-            let left = IN_TIME.saturating_sub(r.resized.elapsed());
+            let left = in_time.saturating_sub(r.resized.elapsed());
             if left.is_zero() || r.came.recv_timeout(left).is_err() {
                 r.prompt = false;
                 return;
@@ -568,7 +576,9 @@ impl Readest {
                     cx.drop_image(gone, Some(window));
                 }
             }
+            Tell::Guesses(numbers) => r.numbers = Arc::new(numbers),
             Tell::Numbers { contents, ticks } => {
+                r.counted.show(true);
                 (r.numbers, r.ticks) = (Arc::new(contents), Arc::new(ticks));
                 r.side.notes.stale();
                 if self.settings.sorted_t_o_c {
@@ -589,7 +599,7 @@ impl Readest {
                 if r.style.settings.disable_click || (0.375..=0.625).contains(&across) {
                     r.ask(Ask::Look(Look::At(x, y)));
                 } else {
-                    self.clicked(x);
+                    self.clicked(x, cx);
                 }
             }
             // It was written down already.
@@ -694,7 +704,7 @@ impl Readest {
             }
             Tell::Highlight(_) if std::mem::take(&mut r.silent) => {}
             Tell::Highlight(id) => (r.chosen, r.reading, r.writing) = (Some(id), false, None),
-            Tell::Blank(x) => if !self.clicks_in_page(cx) { self.clicked(x) },
+            Tell::Blank(x) => if !self.clicks_in_page(cx) { self.clicked(x, cx) },
             Tell::Ink(Some(note)) => r.unfolded = Some(note),
             Tell::Ink(None) => self.toggle_drawing(cx),
             Tell::Under(under) => r.under = under,
@@ -749,14 +759,26 @@ impl Readest {
     }
 
     /// A click on the page itself: the sides turn it, the middle shows the bars.
-    fn clicked(&mut self, x: f32) {
+    fn clicked(&mut self, x: f32, cx: &mut Context<Self>) {
         let s = self.settings.clone();
         let Some(r) = &mut self.reader else { return };
         let across = x / r.style.width;
-        if s.disable_click || (0.375..=0.625).contains(&across) {
-            (r.bars, r.did) = (!r.bars, Some(Did::Bars));
-        } else if r.bars {
-            (r.bars, r.did) = (false, Some(Did::Bars));
+        let bars = if s.disable_click || (0.375..=0.625).contains(&across) { Some(!r.bars) } else { r.bars.then_some(false) };
+        if let Some(to) = bars {
+            // On text it may be the first of two, which pick a word: as long as Readest waits for the second.
+            if r.under == Under::Text && !s.disable_double_click {
+                r.waits = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(r) = &mut this.reader {
+                            r.bars = to;
+                        }
+                        cx.notify();
+                    });
+                }));
+            } else {
+                (r.bars, r.did) = (to, Some(Did::Bars));
+            }
         } else {
             let by = if s.fullscreen_click_area || (across > 0.5) != (s.swap_click_area != r.rtl()) { 1 } else { -1 };
             r.did = Some(Did::Turn(by));
@@ -960,6 +982,7 @@ impl Readest {
         self.focus.focus(window, cx);
         let Some(r) = &mut self.reader else { return };
         let at = r.at(e.position);
+        r.waits = None;
         if r.drawing.is_some() {
             return self.draw_from(at, None, cx);
         }
@@ -1352,7 +1375,10 @@ impl Readest {
         let (side_there, notebook_pinned) = (s.is_side_bar_visible, s.is_notebook_pinned && !self.slim);
         // Apple's own contents over all of a phone aren't of glass: what lies on them is.
         let solid = self.slim && crate::sidebar::own(&t) == Some(crate::sidebar::Own::Apple);
-        self.theme = if beside > 0. || solid { t } else { t.on_glass(Kind::Menu) };
+        // While it is pinned or let go of, it is on its way between lying over the page and being beside it.
+        let pins = ui::pins(side_there, beside > 0., window, cx);
+        self.side_pins = pins;
+        self.theme = if pins >= 1. || solid { t } else { t.on_glass(Kind::Menu) };
         let side = side_there.then(|| self.render_side(window, cx).into_any_element());
         self.theme = if notebook_pinned { t } else { t.on_glass(Kind::Menu) };
         let notebook = self.render_notebook(window, cx);
@@ -1368,14 +1394,12 @@ impl Readest {
         let s = &self.settings;
         let (side, notebook) = (side.map(|el| below(el, true)), notebook.map(|el| below(el, false)));
         let (fixed, over) = if s.is_notebook_pinned && !self.slim { (notebook, None) } else { (None, notebook) };
-        let page = ui::makes_room(page, beside);
+        let page = ui::makes_room(page, beside, &self.makes_room);
         div().size_full().relative().flex().bg(t.page).map(|el| {
-            // The page comes first, so that it goes out from under the sidebar when that is pinned.
+            // The page comes first, so that it goes out from under the sidebar.
             let el = el.child(div().flex_1().min_w_0().h_full().flex().child(page).children(fixed));
-            if beside > 0. {
-                el.flex_row_reverse().children(side.map(|side| ui::moves("side", ui::How::From(-1., 0.), crate::motion::SIDE, side)))
-            } else {
-                el.when_some(side, |el, side| {
+            {
+                el.when(beside > 0., |el| el.flex_row_reverse().child(div().flex_none().w(px(beside)))).when_some(side, |el, side| {
                     if self.slim {
                         let gone = cx.listener(|this, _, _, cx| {
                             this.set(|s| s.is_side_bar_visible = false);
@@ -1383,7 +1407,17 @@ impl Readest {
                         });
                         return el.child(self.sheet_shade(1.).on_mouse_down(MouseButton::Left, gone).child(if solid { self.over_solid(1., t.base200, side, cx) } else { self.over_sheet(1., t.base200, side, cx) }));
                     }
-                    el.child(
+                    let place = div().absolute().top_0().bottom_0().left_0();
+                    let over = 1. - pins;
+                    let panel = match pins {
+                        0. => ui::pane(place, &t),
+                        1. => place,
+                        _ if t.eink => place,
+                        _ if glass(Kind::Menu, &t).is_some() => place.m(px(8. * over)).curved(20. * over).glassy(Kind::Menu, &t).child(div().absolute().inset_0().curved(20. * over).bg(t.base200.opacity(pins))),
+                        // That of a pane, as it goes.
+                        _ => place.shadow(vec![gpui::BoxShadow::new(px(0.), px(25.), gpui::hsla(0., 0., 0., 0.25 * over)).blur_radius(px(50.)).spread_radius(px(-12.))]),
+                    };
+                    el.when(beside == 0., |el| el.child(
                         ui::darkens(div().absolute().inset_0().occlude(), 0.2).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -1391,8 +1425,8 @@ impl Readest {
                                 cx.notify();
                             }),
                         ),
-                    )
-                    .child(ui::moves("side", ui::How::From(-1.1, 0.), crate::motion::SIDE, ui::pane(div().absolute().top_0().bottom_0().left_0(), &t).child(side)))
+                    ))
+                    .child(ui::moves("side", ui::How::From(-1. - 0.1 * over, 0.), crate::motion::SIDE, panel.child(side)))
                 })
             }
         })
@@ -2162,8 +2196,9 @@ impl Readest {
         let (track, line) = if t.dark { (theme::hsla(0x3b3b3b), theme::hsla(0x858585)) } else { (theme::hsla(0xefefef), theme::hsla(0xb2b2b2)) };
         div().id("slider").role(gpui::Role::Slider).aria_label("Jump to Location").aria_numeric_value(f64::from(at)).flex_1().h(px(if t.material.is_some() { 32. } else if apple { 26. } else { 16. })).mx_2().cursor_pointer().child(
             canvas(
-                |_, _, _| (),
-                move |b, _, window, cx| {
+                // What lies over it is pressed instead.
+                |b, window, _| window.insert_hitbox(b, gpui::HitboxBehavior::Normal),
+                move |b, hit, window, cx| {
                     if let Some(m) = &t.material {
                         crate::material::paint_slider(b, at, held, &t, m, window);
                     } else if apple {
@@ -2188,8 +2223,8 @@ impl Readest {
                         });
                     };
                     let down = app.clone();
-                    window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
-                        if phase.bubble() && e.button == MouseButton::Left && b.contains(&e.position) {
+                    window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                        if phase.bubble() && e.button == MouseButton::Left && hit.is_hovered(window) {
                             slide(&down, Some(to(e.position)), cx);
                         }
                     });

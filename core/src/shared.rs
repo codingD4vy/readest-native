@@ -188,7 +188,13 @@ impl Settings {
         if self.synced_at == 0 {
             return;
         }
-        let (was, is) = (fields(before), fields(self));
+        let names = || SHARED.iter().map(|p| { let (group, name) = place(p); group.unwrap_or(name) }).chain(KINDS.iter().map(|k| k.list));
+        let others = self.others(before);
+        if !others.iter().any(|o| matches!(o.as_str(), "syncCategories" | "syncedAt") || names().any(|n| n == o)) {
+            return;
+        }
+        let of = |s: &Settings| names().filter_map(|n| Some((n.to_owned(), s.field(n)?))).collect::<Map<_, _>>();
+        let (was, is) = (of(before), of(self));
         let new: Vec<_> = SHARED.into_iter().filter(|p| self.syncs_path(p) && read(&was, p) != read(&is, p)).map(|p| (p, read(&is, p).cloned().unwrap_or_default())).collect();
         if !new.is_empty() {
             self.replicas.write(SETTINGS, SINGLETON, new, false);

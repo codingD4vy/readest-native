@@ -169,6 +169,17 @@ impl<P: Clone> Reader<'_, P> {
         }
     }
 
+    /// The same before that, as if each entry was where its chapter begins. A PDF says at once where they are.
+    pub(super) fn guess_contents(&mut self) {
+        let Doc::Epub(book) = &self.doc else {
+            self.number_contents();
+            return;
+        };
+        let (screens, all) = (self.counts_screens(), self.numbers() as f64);
+        let guess = |i: usize| if screens { (book.progress(i, 0.0) * all) as u64 + 1 } else { book.location(i, 0.0) };
+        (self.tell)(Tell::Guesses(book.toc.iter().map(|t| guess(t.section)).collect()));
+    }
+
     /// Works out the page numbers in the contents, once, and again when pages are counted anew.
     pub(super) fn number_contents(&mut self) -> bool {
         if std::mem::replace(&mut self.numbered, true) {

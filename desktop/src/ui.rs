@@ -92,9 +92,12 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = self.1;
         // Clear of the pointer.
-        div().pt_4().font_family("Inter").child(
+        div().pt_4().font_family("Inter").child(moves(
+            "tip",
+            How::Rises(0.25),
+            motion::MENU,
             div().px_2().py_1().rounded_md().bg(t.text).text_color(t.solid).text_xs().raised(&t, Styled::shadow_none).child(self.0.clone()),
-        )
+        ))
     }
 }
 
@@ -1501,7 +1504,7 @@ impl Readest {
     /// A part of the whole, 0 to 1, on a line to drag along.
     pub fn slider(&self, id: &'static str, now: f32, step: f32, cx: &mut Context<Self>, set: impl Fn(&mut Self, f32) + Clone + 'static) -> Div {
         let (t, this) = (self.theme, cx.entity().downgrade());
-        let line = canvas(|_, _, _| (), move |b, _, window, cx| {
+        let line = canvas(|b, window, _| window.insert_hitbox(b, gpui::HitboxBehavior::Normal), move |b, hit, window, cx| {
             let held = window.use_keyed_state(id, cx, |_, _| false);
             let apple = glass(Kind::Button, &t).is_some();
             if let Some(m) = &t.material {
@@ -1528,8 +1531,8 @@ impl Readest {
                 });
             };
             let (press, drag, moved) = (held.clone(), held.clone(), go.clone());
-            window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, _, cx| {
-                if phase == gpui::DispatchPhase::Bubble && e.button == MouseButton::Left && b.contains(&e.position) {
+            window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble && e.button == MouseButton::Left && hit.is_hovered(window) {
                     press.update(cx, |held, _| *held = true);
                     go(e.position.x, cx);
                 }
@@ -1748,26 +1751,45 @@ impl Element for Moves {
     }
 }
 
-/// The page beside a side panel this wide (or 0), which goes along when that comes and goes.
-pub fn makes_room(page: impl IntoElement, wide: f32) -> AnyElement {
+/// The page beside a side panel this wide (or 0), which goes along when that comes and goes. `says` is told how far it is,
+/// how far it is to, and how wide the panel is.
+pub fn makes_room(page: impl IntoElement, wide: f32, says: &Rc<Cell<[f32; 3]>>) -> AnyElement {
+    let to = (wide > 0.) as u8 as f32;
     if motion::redux().is_none() {
+        says.set([to, to, wide]);
         return page.into_any_element();
     }
+    let says = says.clone();
     aside(page, move |_, window, cx| {
-        let to = (wide > 0.) as u8 as f32;
         let state = window.use_keyed_state("makes room", cx, |_, _| (Spring::at(to), wide));
-        let (by, moves) = state.update(cx, |(there, was), _| {
+        let (at, was, moves) = state.update(cx, |(there, was), _| {
             if wide > 0. {
                 *was = wide;
             }
             let (at, moves) = there.go(to, if wide > 0. { motion::SIDE } else { motion::SIDE / 1.5 });
-            ((at - to) * *was, moves)
+            (at, *was, moves)
         });
+        says.set([at, to, was]);
         if moves {
             window.request_animation_frame();
         }
-        gpui::Motion { by: point(px(by), px(0.)), ..Default::default() }
+        gpui::Motion { by: point(px((at - to) * was), px(0.)), ..Default::default() }
     }).into_any_element()
+}
+
+/// Whether a panel is beside the page (1) or over it (0), and what is between as that changes while it is there.
+pub fn pins(there: bool, pinned: bool, window: &mut Window, cx: &mut App) -> f32 {
+    let to = pinned as u8 as f32;
+    let (at, moves) = window.use_keyed_state("pins", cx, |_, _| (Spring::at(to), there)).update(cx, |(way, was), _| {
+        if !std::mem::replace(was, there) || motion::redux().is_none() {
+            *way = Spring::at(to);
+        }
+        way.go(to, motion::SIDE)
+    });
+    if moves {
+        window.request_animation_frame();
+    }
+    at.clamp(0., 1.)
 }
 
 /// Something that is painted this far from where it is.

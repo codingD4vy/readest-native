@@ -420,7 +420,9 @@ impl Readest {
         } else if empty {
             self.render_empty(cx).into_any_element()
         } else if self.shelf.sections.is_empty() {
-            div().px(px(edge())).py_8().text_color(t.faint(0.6)).child("No books").into_any_element()
+            // Those that were there go as they do from one search to the next, and come so again.
+            let _ = self.shelf.fly(crate::flights::NONE, f32::from(scroll.offset().y), false);
+            ui::moves("no books", ui::How::Fades, crate::motion::MENU, div().px(px(edge())).py_8().text_color(t.faint(0.6)).child("No books"))
         } else {
             self.render_stream("shelf", &self.shelf.sections, &rows, &scroll, (high, cell), false, cx).into_any_element()
         };
@@ -565,7 +567,7 @@ impl Readest {
             let gone = if self.floats(cx) > 0. { (-f32::from(shelf.scroll.offset().y) / 40.).clamp(0., 1.) } else { 1. };
             div().flex_1().min_w_0().truncate().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text.opacity(gone)).child("Library")
         });
-        let search = (!low).then(|| self.render_shelf_search(window, cx).when(apart, |el| el.max_w(px(560.))));
+        let search = (!low).then(|| self.render_shelf_search(window, cx));
         let all = shelf.picked.as_ref().is_some_and(|p| !p.is_empty() && p.len() == self.shelf.shown);
         drags_window(div().id("header"))
             .h(px(self.header()))
@@ -581,7 +583,6 @@ impl Readest {
             }))
             .children(name)
             .children(search)
-            .when(apart && !low, |el| el.child(div().flex_1()))
             .children(actions)
             .child(if picking {
                 ui::link(if all { "Deselect" } else { "Select All" }, t.faint(0.85))

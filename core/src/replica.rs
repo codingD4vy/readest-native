@@ -5,7 +5,7 @@
 use crate::{library::now, shared::{SECRET, SHARED}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub const SHELF: &str = "bookshelf";
 pub const SETTINGS: &str = "settings";
@@ -135,7 +135,32 @@ impl Row {
 pub struct Replicas {
     device: String,
     clock: Clock,
-    pub rows: BTreeMap<String, Row>,
+    pub rows: Rows,
+}
+
+/// The rows by their ids. Settings are copied with each change of them, and these only when one of them changes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Rows(Arc<BTreeMap<String, Row>>);
+
+impl std::ops::Deref for Rows {
+    type Target = BTreeMap<String, Row>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Rows {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl PartialEq for Rows {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
 }
 
 /// A theme of the reader's own: text, page and link color, in the light and in the dark.

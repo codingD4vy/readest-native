@@ -603,7 +603,43 @@ macro_rules! settings {
                 Self { $($name: $default,)* }
             }
         }
+        /// One by one, as writing down and reading all of them takes a phone longer than two frames.
+        impl Settings {
+            /// The names of those that are others in `than`, but for what is shared by rows.
+            pub(crate) fn others(&self, than: &Self) -> Vec<String> {
+                let mut all = Vec::new();
+                $(if stringify!($name) != "replicas" && self.$name != than.$name { all.push(camel(stringify!($name)).collect()); })*
+                all
+            }
+
+            pub(crate) fn field(&self, name: &str) -> Option<Value> {
+                // By way of text, so that 0.6 is 0.6.
+                $(if camel(stringify!($name)).eq(name.chars()) { return serde_json::to_string(&self.$name).ok().and_then(|t| serde_json::from_str(&t).ok()); })*
+                None
+            }
+
+            /// What isn't a value for it changes nothing.
+            pub(crate) fn put(&mut self, name: &str, value: &Value) {
+                $(if camel(stringify!($name)).eq(name.chars()) {
+                    if let Ok(value) = <$type as Deserialize>::deserialize(value) { self.$name = value; }
+                    return;
+                })*
+            }
+
+            pub(crate) fn take(&mut self, name: &str, from: &Self) {
+                $(if camel(stringify!($name)).eq(name.chars()) { self.$name = from.$name.clone(); return; })*
+            }
+        }
     };
+}
+
+/// A field's name as serde has it.
+fn camel(name: &str) -> impl Iterator<Item = char> + '_ {
+    let mut large = false;
+    name.chars().filter_map(move |c| {
+        if c == '_' { large = true; return None; }
+        Some(if std::mem::take(&mut large) { c.to_ascii_uppercase() } else { c })
+    })
 }
 
 settings! {
@@ -1291,24 +1327,13 @@ impl Library {
 
     /// The settings in force while a book is open: its own, and for the rest everyone's.
     pub fn settings_in(&self, hash: Option<&str>) -> Settings {
-        let own = hash.and_then(|h| self.open.get(h)).and_then(|o| o.config().rest.get(OWN).and_then(Value::as_object).cloned());
-        let Some(own) = own.filter(|o| !o.is_empty()) else { return self.settings.clone() };
-        let (mut all, mut settings) = (fields(&self.settings), None);
-        let own: Vec<_> = own.into_iter().filter(|(k, _)| VIEW.contains(&k.as_str()) || BOOK.contains(&k.as_str())).collect();
-        // All of them at once, as reading the settings takes a while. One by one only to find those that are no good.
-        let whole: Map<String, Value> = all.clone().into_iter().chain(own.clone()).collect();
-        if let Ok(s) = serde_json::from_value::<Settings>(Value::Object(whole)) {
-            return Settings { replicas: self.settings.replicas.clone(), ..s };
+        let mut settings = self.settings.clone();
+        if let Some(open) = hash.and_then(|h| self.open.get(h)) {
+            let config = open.config();
+            let own = config.rest.get(OWN).and_then(Value::as_object).into_iter().flatten();
+            own.filter(|(k, _)| VIEW.contains(&k.as_str()) || BOOK.contains(&k.as_str())).for_each(|(k, v)| settings.put(k, v));
         }
-        for (key, value) in own {
-            let before = all.insert(key.clone(), value);
-            match serde_json::from_value::<Settings>(Value::Object(all.clone())) {
-                Ok(s) => settings = Some(s),
-                // Not a value for it: as if there was none.
-                Err(_) => drop(before.map(|b| all.insert(key, b))),
-            }
-        }
-        settings.map_or_else(|| self.settings.clone(), |s| Settings { replicas: self.settings.replicas.clone(), ..s })
+        settings
     }
 
     /// Something else that a book has of its own among its settings.
@@ -1348,26 +1373,29 @@ impl Library {
         let before = self.settings_in(hash);
         let mut after = before.clone();
         change(&mut after);
-        if after == before {
+        let others = after.others(&before);
+        if others.is_empty() && after.replicas == before.replicas {
             return;
         }
-        let (was, mut all) = (fields(&before), fields(&self.settings));
+        let mut all = self.settings.clone();
         let mut config = open.config();
         let had = config.rest.get(OWN).and_then(Value::as_object).cloned().unwrap_or_default();
         let (mut own, mut travels) = (had.clone(), false);
-        for (key, value) in fields(&after).into_iter().filter(|(k, v)| was.get(k) != Some(v)) {
+        for key in others {
             travels |= matches!(key.as_str(), "referencePageCount" | "ttsRoles");
             if key == "userStylesheet" && !before.is_global {
                 own.insert("userStylesheetsUpdatedAt".into(), now().into());
                 travels = true;
             }
             if !BOOK.contains(&key.as_str()) && (before.is_global || !VIEW.contains(&key.as_str())) {
-                all.insert(key.clone(), value.clone());
+                all.take(&key, &after);
             }
-            own.insert(key, value);
+            if let Some(value) = after.field(&key) {
+                own.insert(key, value);
+            }
         }
         // Only what is different is the book's.
-        own.retain(|key, value| all.get(key) != Some(value));
+        own.retain(|key, value| all.field(key).as_ref() != Some(value));
         let other = own != had;
         if other {
             config.rest.insert(OWN.into(), Value::Object(own));
@@ -1377,9 +1405,8 @@ impl Library {
         if other {
             self.save(Save::Config(open));
         }
-        if let Ok(settings) = serde_json::from_value::<Settings>(Value::Object(all)) {
-            self.set(|s| *s = Settings { replicas: after.replicas, ..settings });
-        }
+        all.replicas = after.replicas;
+        self.set(|s| *s = all);
         if travels && let Some(hash) = hash {
             self.travels(hash);
         }

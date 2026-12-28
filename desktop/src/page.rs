@@ -541,8 +541,8 @@ impl Readest {
     pub fn render_restyled(&mut self, page: Option<Arc<Shot>>) -> AnyElement {
         let r = self.reader.as_mut().expect("an open book");
         r.restyled.take_if(|l| !l.way.now().2 || motion::redux().is_none());
-        let now = self.render_page(page.clone(), false);
-        let (Some(l), Some(page)) = (self.reader.as_ref().and_then(|r| r.restyled.as_ref()), page) else { return now.into_any_element() };
+        let now = self.keeps_middle(page.as_deref(), self.render_page(page.clone(), false));
+        let (Some(l), Some(page)) = (self.reader.as_ref().and_then(|r| r.restyled.as_ref()), page) else { return now };
         let way = l.way;
         if !l.sized {
             let layer = |page: AnyElement| div().absolute().inset_0().child(page);
@@ -550,8 +550,8 @@ impl Readest {
                 let (there, _, moves) = way.now();
                 (Motion { opacity: there, ..Default::default() }, moves)
             };
-            let was = self.render_page(Some(l.from.clone()), true).into_any_element();
-            return div().relative().size_full().child(layer(was)).child(ui::on_its_way(layer(now.into_any_element()), move |_| Rc::new(comes))).into_any_element();
+            let was = self.keeps_middle(Some(&l.from), self.render_page(Some(l.from.clone()), true));
+            return div().relative().size_full().child(layer(was)).child(ui::on_its_way(layer(now), move |_| Rc::new(comes))).into_any_element();
         }
         // It is as large as it was, and where it was, and goes from there.
         let (from, to) = (all_of(&l.from), all_of(&page));
@@ -561,6 +561,19 @@ impl Readest {
             let small = from.width / to.width.max(1.);
             (Motion { scale: small + (1. - small) * there, around: at.origin + middle(&to), by: (middle(&from) - middle(&to)) * (1. - there), opacity: 1. }, moves)
         })).into_any_element()
+    }
+
+    /// What is read is in the middle of its room, and goes only half as far as the page's edge when the sidebar comes, goes or is
+    /// pulled wider: so it does all the way, also as long as it is still laid out for the room there was.
+    fn keeps_middle(&self, page: Option<&Shot>, el: impl IntoElement) -> AnyElement {
+        let r = self.reader.as_ref().expect("an open book");
+        let Some(page) = page.filter(|_| !r.fixed && self.parallel.cell.is_none()) else { return el.into_any_element() };
+        let (own, room) = (page.size.0, self.makes_room.clone());
+        ui::aside(el, move |at, _, _| {
+            let [now, to, wide] = room.get();
+            let by = (f32::from(at.size.width) + (to - now) * wide - own) / 2.;
+            Motion { by: point(px(by.round()), px(0.)), ..Default::default() }
+        }).into_any_element()
     }
 
     /// The page; one that `moves` isn't where the pointer takes it to be.
@@ -781,8 +794,9 @@ impl Readest {
     /// A bubble at each highlight with a note.
     pub fn render_bubbles(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(page) = self.reader.as_ref().filter(|r| r.turning.is_none()).and_then(|r| r.page.as_ref()) else { return Vec::new() };
+        let r = self.reader.as_ref().expect("an open book");
         let bubble = |h: &readest_core::reader::Shown, cx: &mut Context<Self>| {
-            let first = h.rects.first()?;
+            let first = r.zoomed(h.rects.first()?);
             let id = h.id.clone();
             Some(
                 div()
@@ -969,12 +983,15 @@ impl Readest {
         let r = self.reader.as_ref().filter(|r| r.over.is_none() && !(self.slim && r.writing.is_some()))?;
         let shown = r.shown();
         let rects = shown.map(|h| &h.rects).or(r.selection.as_ref().map(|s| &s.rects))?;
-        let (first, last) = (rects.first()?, rects.last()?);
+        // It goes along while the page is made larger or smaller.
+        let [first, last] = &[r.zoomed(rects.first()?), r.zoomed(rects.last()?)];
         let (width, height) = (r.style.width, r.style.height);
         // By the end with more room beside it, 12 px off the text.
         let above = first.y - 12.;
         let below = last.y + last.height + 6.;
-        let up = above > height - below;
+        // As long as that lasts, it stays on its side of the text.
+        let up = r.popup_up.get().filter(|_| r.pinch.as_ref().is_some_and(|p| p.meant)).unwrap_or(above > height - below);
+        r.popup_up.set(Some(up));
         let anchor = if up { first } else { last };
         let middle = (anchor.x + anchor.width / 2.).clamp(16., (width - 16.).max(16.));
         let tools = self.tools();
@@ -1073,7 +1090,7 @@ impl Readest {
             }));
         }
         let triangle = arrow(up, back).left(px(middle - left - 7.));
-        let grows = |popup| ui::moves("popup", ui::How::Tip(middle - left, up), crate::motion::MENU, popup);
+        let grows = |popup| ui::moves(("popup", up as usize), ui::How::Tip(middle - left, up), crate::motion::MENU, popup);
         let popup = div().absolute().left(px(left)).w(px(wide)).flex().flex_col().gap(px(ui::big(7.) + 1.));
         Some(if up {
             grows(popup.bottom(px(height - above)).children(options).child(inside).child(triangle.bottom(px(-6.))))

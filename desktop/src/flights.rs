@@ -6,6 +6,9 @@ use gpui::{AnyElement, Bounds, IntoElement, Motion, Pixels, Point, SharedString,
 use readest_core::{library::Book, section::Rect};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 
+/// In place of its rows: there is no book on the shelf.
+pub const NONE: usize = 1;
+
 /// How long a book that is gone is seen going, in ms.
 const GOES: f32 = 140.;
 /// How long a cover takes to be as large as the window.
@@ -46,7 +49,7 @@ impl Flights {
         let was = std::mem::replace(&mut self.rows, rows);
         let down = std::mem::replace(&mut self.scrolled, scrolled) - scrolled;
         self.covered = covered;
-        if self.rests || motion::still() || !self.seen.values().any(|s| just(s.when, draws())) {
+        if self.rests || motion::still() || was != NONE && !self.seen.values().any(|s| just(s.when, draws())) {
             self.changed = None;
             // While one shelf fades into another both are drawn: neither is the other in a new order, nor is the one that stays.
             if self.rests {

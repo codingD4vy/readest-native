@@ -738,7 +738,7 @@ impl Readest {
         };
         div()
             .id("sidebar")
-            .when(!pinned && !slim, |el| el.curved(20.))
+            .when(!slim && self.side_pins < 1., |el| el.curved(20. * (1. - self.side_pins)))
             .occlude()
             .w(px(wide))
             .map(|el| if slim { el.flex_1().min_h_0().text_size(px(16.)).line_height(px(24.)) } else { el.flex_none().h_full() })
@@ -750,9 +750,10 @@ impl Readest {
             .child(header)
             .child(ui::at_times("search bar", search))
             .when(!short, |el| el.child(card))
-            .child(div().relative().flex_1().min_h_0()
+            // What is in it comes in a bit after it.
+            .child(ui::moves("side inside", ui::How::From(if slim { 0. } else { -0.1 }, 0.), motion::SIDE * 1.3, div().relative().flex_1().min_h_0()
                 // The contents go on under the tabs that float over them; other lists end above.
-                .when(own == Some(Own::Apple) && !results && side.tab != Tab::Contents, |el| el.pb(px(TABS.0 + TABS.1))).when(comes < 1., |el| el.opacity(comes)).child(ui::moves(("side body", results as usize), if results { ui::How::Fades } else { ui::How::Goes }, motion::MENU, body)))
+                .when(own == Some(Own::Apple) && !results && side.tab != Tab::Contents, |el| el.pb(px(TABS.0 + TABS.1))).when(comes < 1., |el| el.opacity(comes)).child(ui::moves(("side body", results as usize), if results { ui::How::Fades } else { ui::How::Goes }, motion::MENU, body))))
             .when(!results && own == Some(Own::Apple), |el| {
                 let clear = gpui::linear_gradient(180., gpui::linear_color_stop(t.base200.opacity(0.), 0.), gpui::linear_color_stop(t.base200, 0.8));
                 el.child(div().absolute().left_0().right_0().bottom_0().h(px(TABS.0 + TABS.1 + 16.)).bg(clear)).child(
@@ -794,10 +795,16 @@ impl Readest {
             }
         };
         let (look, own) = (Look::now(slim), own(&t));
+        // As long as the numbers are a guess they only keep the room for those that come.
+        let counts = r.counted.is_on().then(|| if t.eink { 1. } else { r.counted.show_now() }).unwrap_or(0.);
+        let counting = counts < 1. && r.counted.is_on();
         let lines = list(
             state.clone(),
             cx.processor(move |this, row: usize, window, cx| {
                 let Some(r) = &this.reader else { return div().into_any_element() };
+                if counting {
+                    window.request_animation_frame();
+                }
                 let i = match r.side.listed.get(row) {
                     Some(&Line::Entry(i)) => i,
                     Some(&Line::Pages { depth, from, to }) => {
@@ -815,7 +822,7 @@ impl Readest {
                 let within = r.contents.get(i + 1).is_some_and(|c| c.depth > entry.depth) || owns.contains(&i);
                 if let Some(own) = own {
                     let open = within.then(|| r.side.unfolded.contains(&i));
-                    return slides(i, this.own_row(own, look, i, entry, here, (row == 0, row + 1 == r.side.listed.len()), r.numbers.get(i).copied(), open, 1. / window.scale_factor(), cx));
+                    return slides(i, this.own_row(own, look, i, entry, here, (row == 0, row + 1 == r.side.listed.len()), r.numbers.get(i).copied().map(|n| (n, counts)), open, 1. / window.scale_factor(), cx));
                 }
                 let more = within.then(|| {
                     let open = r.side.unfolded.contains(&i);
@@ -841,7 +848,7 @@ impl Readest {
                 if matches!(look.of, Contents::Chrome | Contents::Firefox) {
                     return slides(i, this.browser_row(look, i, entry, here, more, cx));
                 }
-                let number = |n: Option<u64>| div().flex_none().pl(px(2.)).pr(px(if slim { 0. } else { 4. })).text_xs().line_height(px(16.)).text_color(t.faint(0.5)).children(n.map(|n| n.to_string()));
+                let number = |n: Option<u64>, shows: f32| div().opacity(shows).flex_none().pl(px(2.)).pr(px(if slim { 0. } else { 4. })).text_xs().line_height(px(16.)).text_color(t.faint(0.5)).children(n.map(|n| n.to_string()));
                 let line = div()
                     .id(i)
                     .w_full()
@@ -859,7 +866,7 @@ impl Readest {
                             .when(!slim, |el| el.hover(move |s| s.bg(t.base300.opacity(0.75))))
                             .children(more)
                             .child(div().ml_2().flex_1().min_w_0().mr(px(-3.)).child(crate::ui::said(entry.label.clone())))
-                            .child(number(r.numbers.get(i).copied()))
+                            .child(number(r.numbers.get(i).copied(), counts))
                             .on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Contents(i), cx))),
                     ).into_any_element()))
                     .when(here, |el| {
@@ -875,7 +882,7 @@ impl Readest {
                                 .when(!slim, |el| el.bg(t.base300.opacity(0.65)))
                                 .child(icon("FiBookOpen", 16., color))
                                 .child(div().ml_2().flex_1().child("Current position"))
-                                .child(number(page.map(|p| p.number))),
+                                .child(number(page.map(|p| p.number), 1.)),
                         ).into_any_element()))
                     });
                 line.into_any_element()
@@ -887,7 +894,7 @@ impl Readest {
     /// An entry as the look itself has lists. Apple's: hairlines between the rows, what unfolds one at its end on a phone and at its
     /// beginning on a computer, and a shade behind the picked one. Google's: its segmented list, by its ListTokens.
     #[allow(clippy::too_many_arguments)]
-    fn own_row(&self, own: Own, look: Look, i: usize, entry: &TocItem, here: bool, (first, last): (bool, bool), number: Option<u64>, open: Option<bool>, hair: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn own_row(&self, own: Own, look: Look, i: usize, entry: &TocItem, here: bool, (first, last): (bool, bool), number: Option<(u64, f32)>, open: Option<bool>, hair: f32, cx: &mut Context<Self>) -> AnyElement {
         let (t, slim, large) = (self.theme, self.slim, look.larger);
         let label = SharedString::from(entry.label.clone());
         let depth = entry.depth as f32;
@@ -906,7 +913,7 @@ impl Readest {
         };
         let item = div().id(i).role(gpui::Role::Button).aria_label(label.clone()).relative().w_full().flex().items_center().cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.go(Ask::Contents(i), cx)));
         let name = div().flex_1().min_w_0().child(ui::said(label));
-        let number = div().flex_none().children(number.map(|n| n.to_string()));
+        let number = div().flex_none().opacity(number.map_or(1., |n| n.1)).children(number.map(|n| n.0.to_string()));
         match (own, t.material) {
             (Own::Google, Some(m)) => {
                 // Round at the ends of the list, and all around what is picked or pressed.

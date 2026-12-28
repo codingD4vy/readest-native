@@ -494,13 +494,13 @@ impl Readest {
     /// Something to drag along: where it is held is a part of its width. Let go of, that is set.
     pub fn pull(&self, id: &'static str, room: f32, as_held: fn(f32) -> Held, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let app = cx.entity();
-        div().id(id).role(Role::Slider).absolute().inset_0().cursor_pointer().child(canvas(|_, _, _| (), move |b: Bounds<Pixels>, _, window, _| {
+        div().id(id).role(Role::Slider).absolute().inset_0().cursor_pointer().child(canvas(|b, window, _| window.insert_hitbox(b, gpui::HitboxBehavior::Normal), move |b: Bounds<Pixels>, hit, window, _| {
             let to = move |x: Pixels| ((x - b.origin.x - px(room)) / (b.size.width - px(2. * room))).clamp(0., 1.);
             let (down, moved, up) = (app.clone(), app.clone(), app.clone());
             let kind = std::mem::discriminant(&as_held(0.));
             let holds = move |app: &Entity<Self>, cx: &gpui::App| app.read(cx).held().is_some_and(|h| std::mem::discriminant(&h) == kind);
-            window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
-                if phase.bubble() && e.button == MouseButton::Left && b.contains(&e.position) {
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                if phase.bubble() && e.button == MouseButton::Left && hit.is_hovered(window) {
                     down.update(cx, |this, cx| this.hold(Some(as_held(to(e.position.x))), cx));
                 }
             });

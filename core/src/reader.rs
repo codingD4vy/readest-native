@@ -211,6 +211,8 @@ pub enum Tell<P> {
     Thumb(usize, P),
     /// The page number of each contents entry, and how far through the book chapters start.
     Numbers { contents: Vec<u64>, ticks: Vec<f64> },
+    /// About what these will be, at once: so there is room for them.
+    Guesses(Vec<u64>),
     Page(Box<Page<P>>),
     /// None where the book ends.
     Peek(isize, Option<Box<Page<P>>>),
@@ -704,6 +706,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn run(&mut self, asks: mpsc::Receiver<Ask>) {
+        self.guess_contents();
         let (mut queue, mut last, mut shaped, mut kept) = (VecDeque::new(), Instant::now(), Instant::now() + OPENED, Instant::now());
         loop {
             if let Err(e) = self.hear() {
