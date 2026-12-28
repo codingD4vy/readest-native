@@ -455,7 +455,7 @@ impl Readest {
         };
         let button = can.then(|| {
             div().flex().flex_col().items_center().gap_2()
-                .child(ui::bare_plate(if runs { "Stop" } else { "Update X-Ray" }.into(), t.text, t.base100, &t).id("Update X-Ray").h_8().px_3().gap_2().when(runs, |el| el.child(ui::turning("RiLoader2Line", 14., t.base100, window, &t))).child(if runs { "Stop" } else { "Update X-Ray" })
+                .child(ui::bare_plate(if runs { "Stop" } else { "Update X-Ray" }.into(), t.text, t.base100, &t).id("Update X-Ray").h_8().px_3().gap_2().when(runs, |el| el.child(ui::turning("RiLoader2Line", 14., t.solid, window, &t))).child(if runs { "Stop" } else { "Update X-Ray" })
                     .on_click(cx.listener(move |this, _, _, cx| if runs { this.stop_xray(cx) } else { this.update_xray(false, cx) })))
                 .children(self.xray_notes())
         });

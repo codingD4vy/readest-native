@@ -210,7 +210,7 @@ impl Readest {
         let bar: Vec<_> = shown.iter().map(|&(at, id)| {
             let tool = known(id);
             let label = tool.map_or("Separator", |t| t.label);
-            div().id(("chip", at)).role(Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).size_8().flex().items_center().justify_center().rounded_md().capsule().cursor(gpui::CursorStyle::OpenHand).hover(move |s| s.bg(t.base200))
+            div().id(("chip", at)).role(Role::Button).aria_label(label).tooltip(ui::tip(label, &t)).relative().child(ui::finger()).size_8().flex().items_center().justify_center().rounded_md().capsule().cursor(gpui::CursorStyle::OpenHand).hover(move |s| s.bg(t.base200))
                 .child(match tool { Some(tool) => ui::icon(tool.icon, ui::big(20.), t.text).into_any_element(), None => line().into_any_element() })
                 .on_drag(Chip(Some(at), id.clone()), |chip, _, _, cx| { let chip = chip.clone(); cx.new(|_| chip) })
                 .drag_over::<Chip>(move |s, _, _, _| s.bg(t.base200))
@@ -221,7 +221,7 @@ impl Readest {
                 }))
         }).collect();
         let tray = hidden.into_iter().map(|t| (t.id, t.label, Some(t.icon))).chain([("separator", "Separator", None)]).map(|(id, label, name)| {
-            div().id(id).role(Role::Button).aria_label(label).flex().items_center().gap(px(6.)).rounded_md().border_1().border_color(if t.eink { t.text } else { t.base300 }).bg(t.base100).px(px(10.)).py(px(6.)).text_sm().cursor(gpui::CursorStyle::OpenHand)
+            div().id(id).role(Role::Button).aria_label(label).relative().child(ui::finger()).flex().items_center().gap(px(6.)).rounded_md().border_1().border_color(if t.eink { t.text } else { t.base300 }).bg(t.base100).px(px(10.)).py(px(6.)).text_sm().cursor(gpui::CursorStyle::OpenHand)
                 .child(match name { Some(name) => ui::icon(name, 16., t.text).into_any_element(), None => div().w_4().flex().justify_center().child(line().h_4()).into_any_element() }).child(label)
                 .on_drag(Chip(None, id.into()), |chip, _, _, cx| { let chip = chip.clone(); cx.new(|_| chip) })
                 .on_click(cx.listener(move |this, _, _, cx| this.move_tool(&Chip(None, id.into()), None, cx)))

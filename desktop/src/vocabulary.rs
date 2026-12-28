@@ -6,6 +6,7 @@ use crate::{
     dialogs::Dialog,
     field::{Field, Typed},
     lookup::Over,
+    motion::{PAGE, WAY},
     ui::{self, Fades, Raised, icon},
 };
 use gpui::{Anchor, AnyElement, Context, Div, Entity, Focusable, FontWeight, HighlightStyle, Hsla, Role, SharedString, Stateful, StyledText, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
@@ -106,6 +107,7 @@ impl Readest {
         if self.vocabulary.as_ref().is_some_and(|v| v.over.is_none()) && self.leave_anki() {
             return true;
         }
+        WAY.set(-2.);
         self.vocabulary.as_mut().is_some_and(|v| v.over.take().is_some() || v.hint.take().is_some() || slim && v.chosen.take().is_some())
     }
 
@@ -394,10 +396,12 @@ impl Readest {
         let tabs = [all].iter().chain(&l.langs).map(|(code, name, count)| {
             let (on, code) = (v.filter.lang == *code, code.clone());
             div().id(SharedString::from(format!("lang {code}"))).role(Role::Button).aria_label(name.clone()).h_9().flex_none().px_4().flex().items_center().gap(px(6.)).rounded_full().font_weight(FontWeight::MEDIUM).whitespace_nowrap().cursor_pointer()
-                .map(|el| if on { el.bg(t.base200).lined(&t) } else { el.text_color(t.faint(0.6)).hover(move |s| s.text_color(t.text)) })
+                .map(|el| if on { el.bg(t.base200).lined(&t) } else { el.text_color(t.faint(0.6)).hover(move |s| s.text_color(t.text)) }).fades_in(t, 150.)
                 .child(name.clone()).child(self.word_count(*count))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(v) = &mut this.vocabulary {
+                        let at = |code: &str| v.listed.as_ref().and_then(|l| l.langs.iter().position(|l| l.0 == code)).map_or(0, |i| i + 1);
+                        WAY.set(if at(&code) < at(&v.filter.lang) { -1. } else { 1. });
                         v.filter.lang = code.clone();
                     }
                     cx.notify();
@@ -411,12 +415,14 @@ impl Readest {
         let t = self.theme;
         let look = |el: Stateful<Div>, on: bool| {
             let el = el.h_8().flex_none().flex().items_center().rounded_full().text_sm().whitespace_nowrap().cursor_pointer();
-            if on { el.border_1().border_color(t.text).bg(t.text).text_color(t.solid) } else { el.bg(t.base200).lined(&t).hover(move |s| s.bg(t.base300.opacity(0.6))) }
+            if on { el.border_1().border_color(t.text).bg(t.text).text_color(t.solid) } else { el.bg(t.base200).lined(&t).hover(move |s| s.bg(t.base300.opacity(0.6))) }.fades_in(t, 150.)
         };
         let mut all: Vec<AnyElement> = STATES.iter().zip(l.counts).map(|(&(state, label), count)| {
             look(div().id(label).role(Role::Button).aria_label(label), v.filter.state == state).px(px(14.)).gap(px(6.)).child(label).child(self.word_count(count))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(v) = &mut this.vocabulary {
+                        let at = |state| STATES.iter().position(|s| s.0 == state);
+                        WAY.set(if at(state) < at(v.filter.state) { -1. } else { 1. });
                         v.filter.state = state;
                     }
                     cx.notify();
@@ -425,7 +431,7 @@ impl Readest {
         }).collect();
         let now = l.books.iter().find(|b| b.id == v.book && v.filter.books.is_some());
         let open = self.menu == Some(Menu::Choice("Book".into()));
-        let front: Hsla = if now.is_some() { t.base100 } else { t.text };
+        let front: Hsla = if now.is_some() { t.solid } else { t.text };
         let button = look(div().id("Book").role(Role::ComboBox).aria_label("Book"), now.is_some()).max_w(px(208.)).pl_3().pr(px(6.)).gap_1()
             .child(icon("PiBooks", 16., front)).child(div().min_w_0().truncate().child(now.map_or("All Books".to_owned(), |b| b.label.clone()))).child(icon("MdArrowDropDown", 20., front.opacity(0.6)))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -475,6 +481,7 @@ impl Readest {
                             .child(div().w_full().truncate().text_xs().line_height(px(16.)).opacity(if t.eink { 1. } else { 0.6 }).child(source(e.occurrences.first(), e.seen())))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(v) = &mut this.vocabulary {
+                                    WAY.set(2.);
                                     (v.chosen, v.hint) = (Some(id.clone()), None);
                                 }
                                 cx.notify();
@@ -482,15 +489,21 @@ impl Readest {
                     )
                 }).collect::<Vec<_>>()
             })).track_scroll(&v.list).size_full();
+            // Those of another language, state or book come after one another.
+            let which = SharedString::from(format!("{} {:?} {}", v.filter.lang, v.filter.state, v.book));
             div().relative().h_full().min_h_0().map(|el| if self.slim { el.w_full() } else { el.w(gpui::relative(0.4)).flex_none().border_r_1().border_color(t.faint(0.1)) })
-                .map(|el| if l.words.is_empty() { el.child(div().p_4().text_center().text_sm().opacity(0.6).child("No words match")) } else { el.child(lines).child(ui::scroll_bar("words-bar", ui::Scroll::Area(v.list.0.borrow().base_handle.clone()), ui::Bar::Plain)) })
+                .child(ui::moves(which, ui::How::Leafs, PAGE, div().relative().size_full().map(|el| if l.words.is_empty() { el.child(div().p_4().text_center().text_sm().opacity(0.6).child("No words match")) } else { el.child(lines).child(ui::scroll_bar("words-bar", ui::Scroll::Area(v.list.0.borrow().base_handle.clone()), ui::Bar::Plain)) })))
         });
         let beside = (!self.slim || detail.is_some()).then(|| {
             div().flex_1().min_w_0().min_h_0().h_full().flex().map(|el| match &detail {
-                Some(e) => el.child(self.render_word(v, e, cx)),
+                Some(e) if self.slim => el.child(self.render_word(v, e, cx)),
+                Some(e) => el.child(ui::moves(SharedString::from(format!("seen {}", e.id)), ui::How::Fades, PAGE, self.render_word(v, e, cx))),
                 None => el.items_center().justify_center().text_sm().text_color(t.faint(0.6)).child("Select a word"),
             })
         });
+        // On a phone a word pushes the list out of the way, and back.
+        let page = |name: &'static str, el: Div| if self.slim { ui::moves(name, ui::How::Turns, PAGE, el) } else { el.into_any_element() };
+        let (list, beside) = (list.map(|el| page("list", el)), beside.map(|el| page("word", el)));
         div().flex_1().min_h_0().flex().border_t_1().border_color(t.faint(0.1)).children(list).children(beside)
     }
 
@@ -517,6 +530,7 @@ impl Readest {
             .child(act("LuTrash2", "Delete", 19., t.error()).on_click(cx.listener(move |this, _, _, cx| {
                 let words = lock(&this.library).words.clone();
                 lock(&words).remove(&id);
+                WAY.set(-2.);
                 if let Some(v) = &mut this.vocabulary {
                     (v.chosen, v.hint) = (None, None);
                 }

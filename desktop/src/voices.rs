@@ -184,7 +184,7 @@ impl Readest {
             let badge = v.female.map(|f| div().flex_none().px_2().rounded_full().text_xs().bg(t.base200).child(if f { "Female" } else { "Male" }));
             let under = [Some(v.language), more].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let tried = shelf.tried.as_ref().filter(|p| p.0 == v.id).map(|p| p.1);
-            let ink = if tried.is_some() { t.base100 } else { t.text };
+            let ink = if tried.is_some() { t.solid } else { t.text };
             let sign = match tried {
                 Some(false) => ui::turning("PiSpinner", 20., ink, window, &t),
                 Some(true) => icon("MdStop", 20., ink).into_any_element(),

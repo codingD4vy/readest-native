@@ -165,7 +165,7 @@ impl Readest {
                 cx.notify();
             })), &t);
         }
-        let get = div().id("Download").role(Role::Button).aria_label("Download").flex_none().h_8().px_3().flex().items_center().rounded_lg().capsule().text_sm().font_weight(FontWeight::SEMIBOLD).bg(t.text).text_color(t.base100).cursor_pointer().child("Download")
+        let get = div().id("Download").role(Role::Button).aria_label("Download").flex_none().h_8().px_3().flex().items_center().rounded_lg().capsule().text_sm().font_weight(FontWeight::SEMIBOLD).bg(t.text).text_color(t.solid).cursor_pointer().child("Download")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.fetch_hints(true, true, cx);
                 cx.notify();

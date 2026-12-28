@@ -248,6 +248,8 @@ pub struct Readest {
     /// The settings dialog's last tab, and its style sheet.
     pub tab: settings::Tab,
     pub css: Entity<field::Field>,
+    /// How high that is, and where its corner was taken hold of.
+    css_high: (f32, Option<f32>),
     pub theme_editor: Option<themes::Editor>,
     pub picker: Option<color::Picker>,
     /// A page of the settings behind one of their rows.
@@ -414,7 +416,7 @@ impl Readest {
             account: sync.cloud.account(),
             library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, spot: None, reader: None, parallel, menu: None,
             unfolded: HashMap::new(), dialog: None, details: None, peek: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
-            css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).pale(0.7).lines()),
+            css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).pale(0.7).lines()), css_high: (320., None),
             theme_editor: None,
             update: Default::default(), stats: None, vocabulary: None, xrays: Default::default(),
             total: None,
@@ -979,6 +981,9 @@ impl Readest {
     fn render_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (t, slim) = (self.theme, self.slim);
         let wide = f32::from(Self::room(window).width);
+        // What is waited for is no message: that one goes, and what came of it comes.
+        let waits = (self.toast.is_none() && self.adding == 0).then(|| self.wanted.as_ref()).flatten().filter(|_| motion::redux().is_some());
+        let part = waits.map(|w| self.transfers.iter().find(|x| x.hash == *w && x.failed.is_none()).map_or(0., |x| x.done));
         let said = self.toast.as_mut().map(|t| (t.message.clone(), t.kind, t.fade.show(!t.goes)));
         let adding = || (self.adding > 0).then(|| (format!("Importing {} books…", self.adding).into(), Said::Plain, (1., false)));
         let wanted = || self.wanted.as_ref().map(|_| ("Downloading book…".into(), Said::Plain, (1., false)));
@@ -987,6 +992,8 @@ impl Readest {
             window.request_animation_frame();
         }
         let plain = kind == Said::Plain;
+        // With Animations Redux it comes and goes by itself.
+        let shown = if motion::redux().is_some() { 1. } else { shown };
         let words = div().font_weight(FontWeight::MEDIUM).map(|el| match (plain, slim) {
             (true, _) => el.max_w(px(wide * if slim { 0.6 } else { 0.8 })).truncate(),
             (false, true) => el.min_w(px(wide * 0.6)).max_w(px(wide * 0.8)),
@@ -1025,9 +1032,13 @@ impl Readest {
             .glassy(glass::Kind::Menu, &t)
             .text_size(px(if slim { 16. } else { 14. }))
             .line_height(px(high))
-            .child(div().h(px(high)).flex_none().flex().items_center().child(ui::icon(sign, 20., if t.eink { t.text } else { tone })))
+            .child(div().h(px(high)).flex_none().flex().items_center().child(match part {
+                Some(part) => div().size_5().child(ui::rings("part", part, 2.5, t.text, &t)).into_any_element(),
+                None => ui::icon(sign, 20., if t.eink { t.text } else { tone }).into_any_element(),
+            }))
             .child(words.child(message))
             .children(close);
+        let card = ui::moves(if part.is_some() { "waits" } else if plain { "says" } else { "warns" }, ui::How::Rises(if plain { 1. } else { -1. }), motion::DIALOG, card);
         let place = div().absolute().left_0().right_0().flex();
         Some(match plain {
             false => place.top(px(60.)).map(|el| if slim { el.justify_center() } else { el.pr_4().justify_end() }).child(card),
@@ -1091,6 +1102,12 @@ impl Readest {
             this.theme = Theme::of(&this.settings, this.reader.is_some(), window);
             if this.reader.is_some() {
                 let page = this.render_reader(window, cx).into_any_element();
+                // What a phone's camera covers is of the page, too, as that comes and goes.
+                let i = this.inset;
+                let page = if i == Edges::default() { page } else {
+                    let paper = div().absolute().top(-i.top).right(-i.right).bottom(-i.bottom).left(-i.left).bg(this.theme.page);
+                    div().size_full().relative().child(paper).child(page).into_any_element()
+                };
                 if motion::redux().is_some() { this.out_of_cover(page, out.clone()) } else { page }
             } else if this.browser.is_some() {
                 this.render_browser(window, cx)
@@ -1150,6 +1167,9 @@ impl Readest {
     fn render_dialogs_on(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if motion::redux().is_some() {
             (self.came, self.going) = (None, None);
+            if self.dialog.is_none() {
+                motion::WAY.set(0.);
+            }
             // What is of one kind of dialog is not taken for what is of another.
             let mut kind = std::hash::DefaultHasher::new();
             std::hash::Hash::hash(&std::mem::discriminant(self.dialog.as_ref()?), &mut kind);

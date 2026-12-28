@@ -329,7 +329,7 @@ impl Readest {
                 }
                 cx.notify();
             }))
-            .child(div().w_7().flex_none().flex().items_center().justify_center().cursor(gpui::CursorStyle::OpenHand).child(icon("MdDragIndicator", 16., t.faint(0.35))))
+            .child(div().relative().w_7().flex_none().flex().items_center().justify_center().cursor(gpui::CursorStyle::OpenHand).child(icon("MdDragIndicator", 16., t.faint(0.35))).child(ui::finger()))
             .child(
                 div().flex_1().min_w_0().p_3().flex().flex_col().gap(px(6.)).text_sm()
                     .child(div().pr(px(136.)).font_weight(FontWeight::MEDIUM).when(!on, |el| el.text_color(t.faint(0.6))).child(rule.pattern.clone()))

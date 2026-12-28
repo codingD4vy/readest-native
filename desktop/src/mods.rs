@@ -52,6 +52,10 @@ pub struct Mods {
     pub contents_size: f32,
     /// A zoom keeps the middle of the window where it is, and not what is under the pointer or the fingers.
     pub zoom_center: bool,
+    /// Zooming stops at 100% on its way past it, until it goes on.
+    pub zoom_snaps: bool,
+    /// Two fingers that quickly make a page smaller than 100% bring it back to that.
+    pub zoom_back: bool,
     /// Read Aloud leaves out what isn't the text, and which of it.
     pub clean_aloud: bool,
     pub aloud_furniture: bool,
@@ -219,7 +223,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
+        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -375,6 +379,8 @@ impl Readest {
             self.leads("Read Aloud", if m.clean_aloud { "Only the text" } else { "All there is" }, cx, Sub::Aloud),
             self.leads("Bottom Bar", if m.compact_bar { "Compact" } else { "Readest" }, cx, Sub::Bar),
             self.mod_switch("Zoom Toward the Center", "Not toward your fingers or the pointer", m.zoom_center, cx, |m, on| m.zoom_center = on),
+            self.mod_switch("Snap to 100%", "Zooming stops there; go a little further to pass", m.zoom_snaps, cx, |m, on| m.zoom_snaps = on),
+            self.mod_switch("Quick Pinch to 100%", "Pinch out fast, below 100%, and the page fits again", m.zoom_back, cx, |m, on| m.zoom_back = on),
         ];
         let off = m.hidden.count_ones();
         let tidy = [

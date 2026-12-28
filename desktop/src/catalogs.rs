@@ -166,7 +166,7 @@ impl Readest {
                 }))));
             card().id(("catalog", i)).p_4().gap(px(10.)).cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.6))).fades_in(t, 150.)
                 .child(
-                    div().flex().items_center().gap_2().child(name(c).when(new > 0, |el| el.child(div().flex_none().h_5().px_2().flex().items_center().rounded_full().bg(t.text).text_color(t.base100).text_xs().child(format!("{new} new")))))
+                    div().flex().items_center().gap_2().child(name(c).when(new > 0, |el| el.child(div().flex_none().h_5().px_2().flex().items_center().rounded_full().bg(t.text).text_color(t.solid).text_xs().child(format!("{new} new")))))
                     .child(
                         div().relative().occlude().mr(px(-6.))
                             .child(ui::button("IoEllipsisVertical", 16., "Catalog actions", &t).size_7().on_click(cx.listener(move |this, _, _, cx| {

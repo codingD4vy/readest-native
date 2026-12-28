@@ -8,7 +8,7 @@ use crate::{
     field::{Field, Typed},
     find::AllBooks,
     carry::{Carry, Places},
-    motion::{EASE, Fade, Glide},
+    motion::{self, EASE, Fade, Glide},
     theme::{self, Theme},
     stream::{Look, On, Row, cover_in, edge, spine},
     ui::{self, Fades, Raised, Scroll, icon, item, rule},
@@ -794,6 +794,7 @@ impl Readest {
             let (this, turned) = (cx.entity().downgrade(), c.by.clone());
             let handle = div()
                 .id("handle")
+                .relative()
                 .h_full()
                 .pl_1()
                 .pr_2()
@@ -802,6 +803,7 @@ impl Readest {
                 .cursor_grab()
                 .tooltip(ui::tip("Drag to reorder", &t))
                 .child(icon("MdDragIndicator", ui::big(16.), t.faint(0.45)))
+                .child(ui::finger())
                 .on_drag(SortLine(c.by.clone(), i), move |line, _, window, cx| {
                     let (by, from, pressed) = (line.0.clone(), line.1, window.mouse_position().y);
                     let _ = this.update(cx, |this, _| this.shelf.sorting = Some(Sorting { by, from, over: from, pressed, moved: 0., lines: Default::default() }));
@@ -1390,11 +1392,20 @@ impl Readest {
             }))
             .children(moving.map(|done| {
                 let shade = div().absolute().inset_0().flex().items_center().justify_center().font_weight(FontWeight::SEMIBOLD);
-                let done = format!("{:.0}%", done * 100.);
+                let says = format!("{:.0}%", done * 100.);
+                // With Animations Redux the shade comes and goes, and a ring fills up around it.
+                if motion::redux().is_some() && !t.eink {
+                    let across = (width * 0.5).clamp(28., 56.);
+                    let ring = div().absolute().inset_0().child(ui::rings(SharedString::from(format!("ring {}", book.hash)), done, 3., gpui::white(), &t));
+                    let ring = div().relative().size(px(across)).flex().items_center().justify_center().text_size(px(across * 0.23)).child(ring).when(across >= 40., |el| el.child(says));
+                    let shade = shade.bg(gpui::hsla(0., 0., 0., 0.5)).text_color(gpui::white()).child(ring);
+                    return ui::moves(SharedString::from(format!("moving {}", book.hash)), ui::How::Fades, motion::DIALOG, shade);
+                }
+                let done = says;
                 match t.eink {
                     true => shade.child(div().px_2().py_1().rounded(px(2.)).lined(&t).bg(t.base100).child(done)),
                     false => shade.bg(gpui::hsla(0., 0., 0., 0.4)).text_color(gpui::white()).child(done),
-                }
+                }.into_any_element()
             }))
             .children(self.render_pick(&[&book.hash], round).filter(|_| !small && width > 40.));
         if own == place {

@@ -246,7 +246,7 @@ impl Readest {
             .child(self.render_flat_cover(&s.book, 80.))
             .child(div().flex_1().min_w_0().child(div().line_clamp(2).text_size(px(18.)).line_height(px(22.5)).font_weight(FontWeight::SEMIBOLD).child(crate::ui::said(s.book.title.clone()))).child(div().mt(px(6.)).truncate().text_color(t.faint(0.6)).child(about)));
         let wide = |label: SharedString, name: &'static str, main: bool| {
-            let front = if main { t.base100 } else { t.text };
+            let front = if main { t.solid } else { t.text };
             div().id(label.clone()).role(gpui::Role::Button).aria_label(label.clone()).w_full().h_12().rounded(px(16.)).flex().items_center().justify_center().gap_2().font_weight(FontWeight::SEMIBOLD).bg(if main { t.primary } else { t.base200 }).lined(&t).text_color(front).cursor_pointer().hover(|s| s.opacity(0.9)).fades(t).child(icon(name, 20., front)).child(label)
         };
         let error = s.error.clone().map(|e| div().text_xs().text_color(t.error()).child(e));

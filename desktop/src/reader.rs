@@ -48,11 +48,32 @@ const PACE: f32 = 5.;
 
 pub type Shot = Page<Arc<RenderImage>>;
 
+/// The bookmark's button as it is pressed: it fills with a bounce while a ring goes out from it, or drops off.
+fn pops_in(pops: motion::Spring, marked: bool, t: &Theme) -> Vec<AnyElement> {
+    let red = crate::theme::hsla(0xf44336);
+    let middle = || div().absolute().inset_0().flex().items_center().justify_center();
+    let fill = ui::on_its_way(middle().child(ui::icon("RiBookmarkFill", ui::big(18.), t.text)), move |b| Rc::new(move || {
+        let (at, _, moves) = pops.now();
+        let around = b.center();
+        (match marked {
+            true => gpui::Motion { scale: at.max(0.), around, opacity: (3. * at).clamp(0., 1.), ..Default::default() },
+            false => gpui::Motion { scale: 1. - 0.3 * at, around, by: gpui::point(px(0.), px(9. * at)), opacity: (1. - at).clamp(0., 1.), ..Default::default() },
+        }, moves)
+    }));
+    let ring = marked.then(|| ui::on_its_way(middle().child(div().size_8().rounded_full().border_2().border_color(red)), move |b| Rc::new(move || {
+        let (at, _, moves) = pops.now();
+        (gpui::Motion { scale: 0.4 + 0.8 * at.clamp(0., 1.), around: b.center(), opacity: (0.8 * (1. - at)).clamp(0., 1.), ..Default::default() }, moves)
+    })));
+    ring.map(IntoElement::into_any_element).into_iter().chain([fill.into_any_element()]).collect()
+}
+
 /// What `Back` and `Forward` lead to: contents entries.
 struct Way {
     from: Option<usize>,
     to: Option<usize>,
     forward: bool,
+    /// How wide its words are, which changes with them.
+    wide: Rc<Cell<Option<motion::Spring>>>,
     _until: Task<()>,
 }
 
@@ -166,6 +187,8 @@ pub struct Reader {
     _clock: Task<()>,
     /// The way back from a jump, and then on again, offered for a while.
     way: Option<Way>,
+    /// The bookmark in the header, since it was pressed.
+    pops: Option<motion::Spring>,
     /// One page gives way to another.
     pub turning: Option<Turning>,
     /// A finger slides over the page; and pulled it down for a bookmark.
@@ -319,7 +342,7 @@ impl Reader {
         Ok(Self {
             book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, goes_through: false, waits: None, counted: Fade::eased(200., false), popup_up: Cell::default(), restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
-            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), next: None, cover_goes: None, inked: 0, refreshes: None, solo: None, viewer: None, file: None, rules, _news: news,
+            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, pops: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), next: None, cover_goes: None, inked: 0, refreshes: None, solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -653,12 +676,19 @@ impl Readest {
                     r.turning = Some(Turning::new(from, page.turned > 0));
                 }
                 let here = r.page.as_ref().map(|p| (p.contents, p.number));
+                // A bookmark that was just set or taken away, and not one of another page.
+                if motion::redux().is_some() && here == Some((page.contents, page.number)) && r.page.as_ref().is_some_and(|p| p.bookmarked != page.bookmarked) {
+                    let mut pops = motion::Spring::at(0.);
+                    pops.aim(1., motion::DIALOG, if page.bookmarked { 0.45 } else { 1. });
+                    r.pops = Some(pops);
+                }
                 if here != Some((page.contents, page.number)) {
                     let (all, numbers) = (r.contents.clone(), r.numbers.clone());
                     r.side.turned(page.contents, here.is_none_or(|h| h.0 != page.contents), page.number, &all, &numbers);
                 }
                 if page.jumps > r.page.as_ref().map_or(0, |p| p.jumps) && let Some(from) = page.back {
-                    r.way = Some(Way { from, to: page.contents, forward: false, _until: Self::soon(cx) });
+                    let wide = r.way.take().map(|w| w.wide).unwrap_or_default();
+                    r.way = Some(Way { from, to: page.contents, forward: false, wide, _until: Self::soon(cx) });
                 }
                 if !page.reached.is_empty() {
                     r.reached = Some(cx.spawn(async move |this, cx| {
@@ -1822,7 +1852,8 @@ impl Readest {
                     .when(!self.settings.is_side_bar_visible && !self.slim, |el| el.child(self.side_button(cx).occlude()))
                     .when(!self.slim, |el| el.child(act("VscLibrary", 18., "Go to Library").on_click(cx.listener(|this, _, window, cx| this.leave_book(true, window, cx)))))
                     .child(
-                        act(if marked { "RiBookmarkFill" } else { "RiBookmarkLine" }, 18., if marked { "Remove Bookmark" } else { "Add Bookmark" })
+                        act(if marked && r.pops.is_none() { "RiBookmarkFill" } else { "RiBookmarkLine" }, 18., if marked { "Remove Bookmark" } else { "Add Bookmark" })
+                            .when_some(r.pops, |el, pops| el.relative().children(pops_in(pops, marked, &t)))
                             .on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark))),
                     )
                     .when(self.settings.show_instant_draw_button, |el| el.child(act("PiScribbleLoop", 18., "Instant Draw").on_click(cx.listener(|this, _, _, cx| this.toggle_drawing(cx)))))
@@ -2320,7 +2351,29 @@ impl Readest {
             }
             cx.notify();
         });
-        Some(
+        let moves = motion::redux().is_some();
+        // The words push each other out, and what is around them goes along with how long they are.
+        let most = (f32::from(self.room.width) - 130.).clamp(80., 420.);
+        let words = div().relative().flex_none().max_w(px(most)).truncate().child(label);
+        let words = if moves {
+            let (wide, said) = (way.wide.clone(), way.wide.get().map(|w| w.now().0));
+            let words = words.child(gpui::canvas(move |b, window, _| {
+                let to = f32::from(b.size.width);
+                let mut w = wide.get().unwrap_or(motion::Spring::at(to));
+                if (w.to - to).abs() > 0.5 {
+                    w.aim(to, motion::MENU, 1.);
+                }
+                if w.now().2 || wide.replace(Some(w)).is_none() {
+                    window.request_animation_frame();
+                }
+            }, |_, _, _, _| ()).absolute().inset_0());
+            let words = ui::moves(("way", way.forward as usize), ui::How::Beside(if way.forward { 1. } else { -1. }), motion::PAGE, words);
+            div().flex().when_some(said, |el, w| el.w(px(w))).child(words)
+        } else {
+            words
+        };
+        Some(ui::moves(
+            "way back pill", ui::How::Rises(1.), motion::DIALOG,
             div().absolute().left_0().right_0().bottom(px(line + 56.).max(px(if self.phone && r.shown.is_on() { crate::slim::BAR + 24. } else { 0. }))).flex().justify_center().px_4().child(
                 div()
                     .occlude()
@@ -2334,10 +2387,10 @@ impl Readest {
                     .font_weight(FontWeight::SEMIBOLD)
                     .raised(&t, Styled::shadow_lg)
                     .glassy(Kind::Bar, &t)
-                    .child(div().id("way back").pl_5().pr_3().h_full().flex().items_center().max_w(px(420.)).truncate().cursor_pointer().child(label).on_click(go))
+                    .child(div().id("way back").pl_5().pr_3().h_full().flex().items_center().cursor_pointer().child(words).on_click(go))
                     .child(ui::mute_button("MdClose", 18., "Close".into(), &t).ml(px(6.)).size_8().flex_none().rounded_full().hover(move |s| s.bg(t.base300)).on_click(close)),
             ),
-        )
+        ))
     }
 
     pub fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {

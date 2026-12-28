@@ -3,7 +3,9 @@
 use crate::{
     glass::Glassy, Menu, Readest,
     dialogs::{Dialog, language},
-    lock, theme,
+    lock,
+    motion::{PAGE, WAY},
+    theme,
     ui::{self, Fades, Raised, heading, icon, row},
 };
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, PathBuilder, Role, SharedString, Stateful, Window, canvas, div, point, prelude::*, px, relative};
@@ -54,6 +56,22 @@ pub struct Showing {
     selecting: bool,
     checked: HashSet<String>,
     asked: Option<Asked>,
+}
+
+impl Page {
+    /// How far in it is.
+    fn deep(&self) -> u8 {
+        match self {
+            Self::All => 0,
+            Self::Calendar | Self::Books | Self::Speed => 1,
+            Self::Book(_) => 2,
+        }
+    }
+}
+
+/// What is turned through on a page, a week or a year of it: one comes after the other.
+fn leaf(name: &str, at: impl std::fmt::Display, el: Div) -> AnyElement {
+    ui::moves(SharedString::from(format!("{name} {at}")), ui::How::Leafs, PAGE, el)
 }
 
 /// What a page of the dialog has beside its cards.
@@ -178,6 +196,7 @@ impl Readest {
 
     fn stats_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if let Some(s) = &mut self.stats {
+            WAY.set(if page.deep() < s.page.deep() { -2. } else { 2. });
             (s.page, s.selecting) = (page.clone(), false);
             s.checked.clear();
             if let Page::Book(b) = &page {
@@ -241,9 +260,9 @@ impl Readest {
         let deep = s.page != Page::All;
         let bar = div().h_12().flex_none().px_3().flex().items_center()
             .child(div().size_6().when(deep, |el| {
-                el.child(ui::round("MdArrowBackIosNew", 24., 14., "Back", &t).on_click(cx.listener(|this, _, _, cx| {
+                el.child(ui::moves("to the last", ui::How::Fades, PAGE, ui::round("MdArrowBackIosNew", 24., 14., "Back", &t).on_click(cx.listener(|this, _, _, cx| {
                     this.stats_back(cx);
-                })))
+                }))))
             }))
             .child(div().flex_1().text_center().font_weight(FontWeight::BOLD).child("Reading Statistics"))
             .child(ui::round("MdClose", 24., 16., "Close", &t).on_click(cx.listener(|this, _, window, cx| {
@@ -251,15 +270,17 @@ impl Readest {
                 cx.notify();
             })));
         if self.slim {
-            let body = ui::scrolls(div().my_2().flex_1().min_h_0(), div().id(SharedString::from(id)).size_full().px_4().child(body));
+            let id = SharedString::from(id);
+            let body = ui::moves(id.clone(), ui::How::Turns, PAGE, ui::scrolls(div().my_2().flex_1().min_h_0(), div().id(id).size_full().px_4().child(body)));
             let head = self.sheet_head("Reading Statistics", 1., cx).when(deep, |el| {
                 // Over the way out, there is one page to go back first.
-                el.child(div().absolute().left_2().bg(t.base100).child(self.sheet_back("Back", 32., cx, |this, _, cx| { this.stats_back(cx); })))
+                el.child(ui::moves("to the last", ui::How::Fades, PAGE, div().absolute().left_2().bg(t.base100).child(self.sheet_back("Back", 32., cx, |this, _, cx| { this.stats_back(cx); }))))
             });
             return self.sheet_dialog(1., t.base100, div().relative().flex_1().min_h_0().flex().flex_col().child(head).child(body).children(asked), cx);
         }
-        let inside = div().id(SharedString::from(id)).px_6().child(body);
-        let inside = ui::dialog_box(560., &t).relative().h(px(high)).child(bar).child(ui::scrolls(div().flex_1(), inside)).children(asked);
+        let id = SharedString::from(id);
+        let inside = div().id(id.clone()).px_6().child(body);
+        let inside = ui::dialog_box(560., &t).relative().h(px(high)).child(bar).child(ui::moves(id, ui::How::Turns, PAGE, ui::scrolls(div().flex_1(), inside))).children(asked);
         self.placed(1., self.shade(cx), inside)
     }
 
@@ -287,7 +308,10 @@ impl Readest {
         let turn = |name: &'static str, tip: &'static str, to: Option<Date>, cx: &mut Context<Self>| {
             let el = ui::button(name, 20., tip, &t).rounded_full().size_8().p_0();
             match to {
-                Some(to) => self.on_stats(el, cx, move |s| go(s, to)),
+                Some(to) => self.on_stats(el, cx, move |s| {
+                    WAY.set(if name == "MdChevronLeft" { -1. } else { 1. });
+                    go(s, to)
+                }),
                 None => el.opacity(0.3).cursor_default(),
             }
         };
@@ -302,7 +326,10 @@ impl Readest {
             let on = range == now;
             let el = div().id(label).role(Role::RadioButton).aria_label(label).flex_1().flex().justify_center().rounded_md().capsule().px_3().py_1().text_sm().font_weight(FontWeight::MEDIUM).child(label)
                 .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) }).fades_in(t, 150.);
-            self.on_stats(ui::joined(el, (i, 3), on, &t), cx, move |s| if !on { set(s, range) })
+            self.on_stats(ui::joined(el, (i, 3), on, &t), cx, move |s| if !on {
+                WAY.set(if range == Range::Week || now == Range::Year { -1. } else { 1. });
+                set(s, range)
+            })
         }))
     }
 
@@ -398,12 +425,12 @@ impl Readest {
         div().flex().flex_col().gap_4()
             .child(self.stats_ranges(range, cx, |s, r| s.chart = (r, today(), None)))
             .child(self.stats_turn(months_of(range, start), (start > first).then(|| range.from(start, -1)), (!current).then_some(end), names, cx, |s, to| (s.chart.1, s.chart.2) = (to, None)))
-            .child(div().child(div().text_size(px(24.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD).child(time(big))).child(div().text_size(px(11.9)).text_color(t.faint(0.7)).child(small)))
+            .child(leaf("read", format!("{range:?} {start}"), div().flex().flex_col().gap_4().child(div().child(div().text_size(px(24.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD).child(time(big))).child(div().text_size(px(11.9)).text_color(t.faint(0.7)).child(small)))
             .child(
                 div()
                     .child(div().h_32().flex().items_end().gap(px(gap)).border_b_1().border_color(t.base300).children(bars))
                     .child(div().mt_1().flex().gap(px(gap)).text_size(px(10.5)).line_height(px(15.)).text_color(t.faint(0.7)).children(parts.iter().enumerate().map(|(i, p)| div().flex_1().min_w_0().flex().justify_center().whitespace_nowrap().child(under(range, p.0, i))).collect::<Vec<_>>())),
-            )
+            )))
     }
 
     /// A year's days, each as dark as it was read long.
@@ -443,8 +470,7 @@ impl Readest {
         };
         div().flex().flex_col().gap_3()
             .child(self.stats_turn(s.year.to_string(), (s.year > first).then(|| year(s.year - 1)), (s.year < now.year()).then(|| year(s.year + 1)), ["Previous Year", "Next Year"], cx, |s, to| (s.year, s.marked) = (to.year(), None)))
-            .child(half(1, cx))
-            .child(half(7, cx))
+            .child(leaf("map", s.year, div().flex().flex_col().gap_3().child(half(1, cx)).child(half(7, cx))))
             .child(
                 div().flex().items_center().justify_between().gap_2().text_size(px(11.9)).text_color(t.faint(0.7)).child(div().min_w_0().truncate().child(says)).child(
                     div().flex_none().flex().items_center().gap_1().text_size(px(10.1)).child("Less").children(shades.map(|c| div().size(px(10.)).rounded(px(2.)).bg(c))).child("More"),
@@ -571,7 +597,7 @@ impl Readest {
         div().flex().flex_col().gap_4()
             .child(self.stats_ranges(range, cx, |s, r| s.pace = (r, today(), None)))
             .child(self.stats_turn(months_of(range, start), (start > first).then(|| range.from(start, -1)), (end <= now).then_some(end), names, cx, |s, to| (s.pace.1, s.pace.2) = (to, None)))
-            .child(
+            .child(leaf("pace", format!("{range:?} {start}"), div().flex().flex_col().gap_4().child(
                 div().flex().rounded_lg().border_1().border_color(if eink { t.text } else { t.base200 })
                     .child(div().flex_1().p_3().flex().flex_col().justify_between().gap_1().child(small("Average Speed")).child(div().flex().items_end().gap_1().child(big(average.map_or("—".into(), number))).when(average.is_some(), |el| el.child(small(unit(&of.unit)).pb(px(5.))))))
                     .child(div().flex_1().p_3().border_l_1().border_color(t.base200).flex().flex_col().justify_between().gap_1().child(small("Change from Previous Period")).child(big(percent(by)))),
@@ -599,7 +625,7 @@ impl Readest {
                     .child(div().font_weight(FontWeight::MEDIUM).child(named_part(range, parts[i].0)))
                     .child(two("Average Speed", pace(Some(v), &of.unit)))
                     .child(two("Measured Reading Time", long((read.ms / 60_000.).round().max(1.) as u64)))
-            }))
+            }))))
     }
 
     fn stats_calendar(&self, s: &Showing, f: &Figures, cx: &mut Context<Self>) -> AnyElement {
@@ -619,7 +645,9 @@ impl Readest {
             let Some(s) = &mut this.stats else { return };
             let month = to.first_of_month();
             s.day = to;
-            if std::mem::replace(&mut s.month, month) != month {
+            let was = std::mem::replace(&mut s.month, month);
+            if was != month {
+                WAY.set(if month < was { -1. } else { 1. });
                 this.stats_changed(cx);
             }
             cx.notify();
@@ -664,7 +692,7 @@ impl Readest {
             .child(
                 div().p_1()
                     .child(div().mb_2().flex().gap_1().text_xs().text_color(t.faint(0.7)).children(["S", "M", "T", "W", "T", "F", "S"].map(|d| div().w(px(cell)).flex().justify_center().child(d))))
-                    .child(div().flex().flex_col().gap_1().children(weeks)),
+                    .child(leaf("month", s.month, div().flex().flex_col().gap_1().children(weeks))),
             )
             .child(
                 div().border_t_1().border_color(t.base200).pt_3()

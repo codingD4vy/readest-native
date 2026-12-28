@@ -243,7 +243,7 @@ impl Readest {
             div().mb_5().flex().items_center().justify_center().gap_4().children(["Files", "Align", "Review"].into_iter().enumerate().map(|(i, name)| {
                 let on = i < n;
                 div().flex().items_center().gap_2()
-                    .child(div().size_6().rounded_full().flex().items_center().justify_center().text_xs().font_weight(FontWeight::SEMIBOLD).map(|el| if on { el.bg(t.text).text_color(t.base100) } else { el.bg(t.base200).text_color(t.faint(0.6)) }).child((i + 1).to_string()))
+                    .child(div().size_6().rounded_full().flex().items_center().justify_center().text_xs().font_weight(FontWeight::SEMIBOLD).map(|el| if on { el.bg(t.text).text_color(t.solid) } else { el.bg(t.base200).text_color(t.faint(0.6)) }).child((i + 1).to_string()))
                     .child(div().text_sm().text_color(if on { t.text } else { t.faint(0.6) }).child(name))
             }))
         };

@@ -11,6 +11,7 @@ pub mod chinese;
 pub mod chat;
 pub mod cloud;
 pub mod dictionary;
+pub mod css;
 mod dom;
 pub mod edits;
 pub mod epub;

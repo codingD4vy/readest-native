@@ -167,6 +167,8 @@ pub fn busy_plate(label: &'static str, words: bool, back: Hsla, front: Hsla, t: 
 }
 
 pub fn bare_plate(label: SharedString, back: Hsla, front: Hsla, t: &Theme) -> Stateful<Div> {
+    // The page's own color is clear on glass, where words of it would not be seen.
+    let front = if front == t.base100 { t.solid } else { front };
     // A color says nothing on ink.
     let (back, front) = if !t.eink || back == t.base200 { (back, front) } else { (t.text, t.solid) };
     div()
@@ -390,6 +392,25 @@ impl RenderOnce for Grows {
     }
 }
 
+/// A ring that is full so far, in the ink of what it is on. It goes there in a moment.
+#[derive(IntoElement)]
+pub struct Rings(ElementId, f32, f32, Theme);
+
+pub fn rings(id: impl Into<ElementId>, part: f32, wide: f32, ink: Hsla, t: &Theme) -> Rings {
+    Rings(id.into(), part, wide, Theme { primary: ink, text: ink, ..*t })
+}
+
+impl RenderOnce for Rings {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let glide = window.use_keyed_state(self.0, cx, |_, _| Glide::at(self.1));
+        let (part, moves) = glide.update(cx, |g, _| g.go(self.1, if self.3.eink { 0. } else { 300. }, TAILWIND));
+        if moves {
+            window.request_animation_frame();
+        }
+        div().relative().size_full().child(crate::player::ring(part, self.2, &self.3))
+    }
+}
+
 /// Words to press.
 pub fn link(label: impl Into<SharedString>, color: Hsla) -> Stateful<Div> {
     let label = label.into();
@@ -526,7 +547,7 @@ pub fn pane(el: Div, t: &Theme) -> Div {
 
 /// The mark of a line that is on. With Animations Redux it is put there, and goes, while one looks.
 #[derive(IntoElement)]
-struct Check(bool, Hsla);
+pub struct Check(pub bool, pub Hsla);
 
 /// What was elsewhere when it was drawn last goes from there, with Animations Redux.
 fn goes_to(id: impl Into<ElementId>, to: f32, window: &mut Window, cx: &mut App) -> Spring {
@@ -606,6 +627,21 @@ impl RenderOnce for Hangs {
             (gpui::Motion { by: point(px(0.), b.size.height * (down - 1.)), ..Default::default() }, moves)
         })))
         .map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
+    }
+}
+
+/// What is this high now: with Animations Redux it gets there bit by bit.
+#[derive(IntoElement)]
+pub struct Tall(pub SharedString, pub f32, pub Box<dyn FnOnce(Div) -> AnyElement>);
+
+impl RenderOnce for Tall {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (high, _, moves) = goes_to(ElementId::Name(self.0), self.1, window, cx).now();
+        if moves {
+            window.request_animation_frame();
+        }
+        // It is as high as it is itself, once it is there.
+        self.2(div().when(moves, |el| el.h(px(high))))
     }
 }
 
@@ -1045,13 +1081,16 @@ fn goes_on(phase: TouchPhase, position: Point<Pixels>, window: &mut Window, cx: 
     }
     let button = MouseButton::Left;
     // What the system takes the finger away from isn't dropped anywhere.
-    let position = if phase == TouchPhase::Cancelled && cx.has_active_drag() { point(px(-1.), px(-1.)) } else { position };
+    let nowhere = point(px(-1.), px(-1.));
+    let position = if phase == TouchPhase::Cancelled && cx.has_active_drag() { nowhere } else { position };
     if phase != TouchPhase::Ended {
         // Nor is what it pressed: it is as if the mouse had been let go of elsewhere.
         let presses = phase != TouchPhase::Cancelled || cx.has_active_drag();
         as_mouse(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: presses.then_some(button), ..Default::default() }), window, cx);
     }
     if phase != TouchPhase::Moved {
+        // Nor is it a click: such a touch comes before each one that follows a swipe, to end what may still roll on.
+        let position = if phase == TouchPhase::Cancelled { nowhere } else { position };
         as_mouse(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }), window, cx);
         window.defer(cx, |window, _| window.leave_mouse());
     }
@@ -1670,6 +1709,10 @@ pub enum How {
     Rises(f32),
     /// As one page after the other.
     Turns,
+    /// As one part of a page after the other, which never pushes.
+    Leafs,
+    /// From the right, faintly, and back to there; or the left, for -1.
+    Beside(f32),
     /// Out of a tip this far along its lower edge, or its upper one.
     Tip(f32, bool),
     /// The same of its right edge, or its left one.
@@ -1690,13 +1733,15 @@ impl How {
             Self::Goes if !goes => all,
             Self::Fades | Self::Goes => gpui::Motion { opacity: there, ..all },
             Self::Rises(y) => gpui::Motion { by: point(px(0.), b.size.height * (y * off)), scale: 1. - 0.06 * off, around: b.center(), opacity: (1.5 * there).min(1.), ..all },
+            Self::Beside(x) => gpui::Motion { by: point(px(24. * x * off), px(0.)), opacity: there, ..all },
             Self::From(x, y) => gpui::Motion { by: point(b.size.width * (x * off), b.size.height * (y * off)), ..all },
             // What leads further pushes its way in: both are whole, side by side.
             Self::Turns if motion::WAY.get().abs() > 1. => {
                 gpui::Motion { by: point(b.size.width * (off * motion::WAY.get().signum() * if goes { -1. } else { 1. }), px(0.)), ..all }
             }
-            Self::Turns => {
-                let (way, shows) = (motion::WAY.get(), if goes { 2. * there - 1. } else { 1.25 * there - 0.25 });
+            Self::Turns | Self::Leafs => {
+                // Neither way when it has only just opened.
+                let (way, shows) = (motion::WAY.get().clamp(-1., 1.), if goes { 2. * there - 1. } else { 1.25 * there - 0.25 });
                 gpui::Motion { by: point(px(28. * off * if goes { -way } else { way }), px(0.)), opacity: shows.clamp(0., 1.), ..all }
             }
         }

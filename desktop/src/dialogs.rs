@@ -7,7 +7,7 @@ use crate::{
     theme,
     ui::{self, icon},
 };
-use gpui::{AnyElement, Context, Div, FontWeight, Window, div, prelude::*, px, relative};
+use gpui::{AnyElement, Context, Div, FontWeight, Window, div, prelude::*, px};
 use readest_core::{
     library::{Book, lock},
     sync::Do,
@@ -517,7 +517,7 @@ impl Readest {
                 (None, true, false) => div().child("Downloaded"),
                 (None, false, up) => div().flex().gap_1().child(if up { "Uploading" } else { "Downloading" }).child(format!("{:.0}%", x.done * 100.)),
             };
-            let bar = (state(x) == 1).then(|| div().mt_1().h(px(6.)).rounded_full().overflow_hidden().bg(t.base300).child(div().h_full().w(relative(x.done)).bg(t.primary)).into_any_element());
+            let bar = (state(x) == 1).then(|| div().mt_1().h(px(6.)).rounded_full().overflow_hidden().bg(t.base300).child(ui::grows(gpui::SharedString::from(format!("part {}", x.hash)), x.done, if crate::motion::redux().is_some() { 300. } else { 0. }, div().h_full().bg(t.primary), &t)).into_any_element());
             let (hash, up) = (x.hash.clone(), x.up);
             let again = x.failed.is_some().then(|| ui::button("MdRefresh", 18., "Retry", &t).on_click(cx.listener(move |this, _, _, cx| {
                 this.transfers.retain(|t| t.hash != hash);

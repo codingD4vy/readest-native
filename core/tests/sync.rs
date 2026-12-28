@@ -229,6 +229,13 @@ fn two_devices_keep_the_same_library() {
     let further = on_b.ask(Ask::Turn(3));
     on_b.close();
     eventually("that to be sent", || !lock(&b.library).book(&hash).unwrap().unsynced);
+    // A device that gets the book only now knows the place before it is opened.
+    let c = Device::new("c", &server);
+    c.sign_in();
+    eventually("the shelf", || lock(&c.library).book(&hash).is_some());
+    c.sync.ask(Do::Download(hash.clone()));
+    c.until("the download", |n| matches!(n, News::Downloaded(_)).then_some(()));
+    assert_eq!(c.open(&hash).page().number, further.number);
     let on_a = a.open(&hash);
     assert_eq!(on_a.page().number, left.number);
     on_a.until("the place further on", |t| matches!(t, Tell::Synced).then_some(()));

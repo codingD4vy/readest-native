@@ -218,7 +218,8 @@ impl Readest {
         let t = self.theme;
         let slim = self.slim;
         let (pinned, tab) = (self.settings.is_notebook_pinned && !slim, self.settings.notebook_active_tab.clone());
-        let wide = if slim { f32::from(Self::room(window).width) } else { self.notebook_width(window) };
+        // A sheet of glass is a little in from the edges.
+        let wide = if slim { f32::from(Self::room(window).width) - if crate::glass::glass(crate::glass::Kind::Menu, &t).is_some() { 16. } else { 0. } } else { self.notebook_width(window) };
         let (words, names, chat) = (tab == "dictionary", tab == crate::xray::TAB, tab == crate::chat::TAB);
         let (title, picture) = if words { ("Dictionary", "LuBookA") } else if names { ("X-Ray", "LuScanSearch") } else if chat { ("AI", "LuSparkles") } else { ("Notebook", "RiQuillPenLine") };
         let more = if chat { self.chat_buttons(cx) } else { names.then(|| self.xray_menu(window, cx)).flatten() };
@@ -257,7 +258,7 @@ impl Readest {
             }))
             .child(ui::finger());
         let back = if t.eink { t.base100 } else { t.base200 };
-        let panel = div().id("notebook").when(!pinned && !slim, |el| el.curved(20.)).occlude().w(px(wide)).flex().flex_col().relative().bg(back).text_color(t.text).text_sm()
+        let panel = div().id("notebook").when(!pinned && !slim, |el| el.curved(20.)).occlude().map(|el| if slim { el.w_full() } else { el.w(px(wide)).bg(back) }).flex().flex_col().relative().text_color(t.text).text_sm()
             .map(|el| if slim { el.flex_1().min_h_0() } else { el.flex_none().h_full().when(t.eink, |el| el.border_l_1().border_color(t.text)) })
             .children(self.textured(theme::written(back), cx)).child(header).child(body).child(tabs).when(!slim, |el| el.child(edge));
         Some(if slim {

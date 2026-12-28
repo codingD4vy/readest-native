@@ -42,6 +42,8 @@ pub enum Do {
     Opened(String, mpsc::Sender<Ask>),
     /// An open book, now: its window is back in front, or the reader asked.
     Book(String),
+    /// The place in a book that is on its way here, so that it opens there. It says when it is known.
+    Place(String, mpsc::Sender<()>),
     Closed(String),
     /// The place or notes in the open book changed, or a row on the shelf.
     Changed,
@@ -548,6 +550,11 @@ impl Worker {
                 self.open.iter_mut().filter(|o| o.hash == hash).for_each(|o| o.asked = None);
                 let synced = self.open_book(&hash);
                 self.settle(synced, false);
+            }
+            Do::Place(hash, known) => {
+                let synced = self.open_book(&hash);
+                self.settle(synced, false);
+                let _ = known.send(());
             }
             Do::Closed(hash) => {
                 self.open.retain(|o| o.hash != hash);
@@ -1281,6 +1288,11 @@ impl Transfers {
                 tell(Some(done));
             }
         };
+        // Meanwhile it is asked where another device is in it.
+        let (says, place) = mpsc::channel();
+        if !up {
+            let _ = self.asks.send(Do::Place(hash.to_owned(), says));
+        }
         tell(Some(0.0));
         let mut moved = if up { self.cloud.upload_book(&book, &dir, &progress) } else { self.cloud.download_book(&book, &dir, &progress) };
         flow::told(CLOUD, !up, What::Books, Some(&book.title), &moved.as_ref().map(|_| ()).map_err(|e| e.to_string()));
@@ -1300,6 +1312,10 @@ impl Transfers {
                     Err(e) => eprintln!("{}: {e}", kind.name()),
                 }
             }
+        }
+        // Mostly that is known long before the book is here; a slow answer isn't waited for.
+        if !up && moved.is_ok() {
+            let _ = place.recv_timeout(Duration::from_secs(2));
         }
         if moved.is_ok() {
             lock(&self.library).update(hash, |b| {

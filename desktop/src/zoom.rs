@@ -1,21 +1,62 @@
 //! A PDF's pages go larger and smaller with two fingers, or with Ctrl and the wheel: as they were drawn until that is
 //! over, and made anew then. Steps glide, as in Readest: see its useIframeEvents.ts and `pinchZoom` of foliate-js.
 
-use crate::{Readest, motion::{self, EASE_OUT, Moment, curve, part}, reader::{Reader, Shot}};
+use crate::{Readest, motion::{self, EASE_OUT, Moment, Spring, curve, part}, reader::{Reader, Shot}};
 use gpui::{Context, PinchEvent, Task, TouchPhase, Window};
 use readest_core::{reader::Ask, section::Rect};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a step glides, in ms.
 const GLIDE: f32 = 150.;
 /// Notches of a wheel come slower than what a touchpad sends: until then another may follow.
 const NOTCH_SETTLES: Duration = Duration::from_millis(300);
 const SETTLES: Duration = Duration::from_millis(120);
+/// A pinch that takes no longer is a quick one.
+const QUICK: Duration = Duration::from_millis(400);
+/// How near to 100% a zoom is caught, and how far it has to go to be free again; as logarithms.
+const CATCHES: f32 = 0.07;
+const FREES: f32 = 0.13;
 
 type Point = (f32, f32);
 
+/// How a step goes to its end.
+#[derive(Clone, Copy)]
+enum Glide {
+    Eases(Moment),
+    /// Into its place at 100%, with a bounce, or out of it.
+    Springs(Spring),
+}
+
+impl Glide {
+    fn springs(held: f32) -> Self {
+        let mut s = Spring::at(0.);
+        s.aim(1., 260., held);
+        Self::Springs(s)
+    }
+
+    /// How much of it is done, and whether it goes on.
+    fn now(&self) -> (f32, bool) {
+        match self {
+            Self::Eases(since) => {
+                let t = part(*since, 0., GLIDE);
+                (curve(EASE_OUT, t), t < 1.)
+            }
+            Self::Springs(s) => {
+                let (at, _, moves) = s.now();
+                (at, moves)
+            }
+        }
+    }
+}
+
 pub struct Pinch {
     ratio: f32,
+    /// Where the fingers have it, which may be elsewhere while 100% holds it.
+    fingers: f32,
+    begun: Instant,
+    /// Whether it is held there; and it isn't caught before it was away from there.
+    snapped: bool,
+    armed: bool,
     /// What was under the fingers at first, or the pointer, and where that is to be.
     from: Point,
     to: Point,
@@ -27,7 +68,7 @@ pub struct Pinch {
     /// In a strip there are more pages, down or sideways.
     strip: Option<bool>,
     /// Where they were seen as the last step was made, and when.
-    glides: Option<([f32; 3], Moment)>,
+    glides: Option<([f32; 3], Glide)>,
     /// How far it was when the pages were asked for in another size, which aren't there yet.
     asked: Option<(f32, Point)>,
     settles: Option<Task<()>>,
@@ -56,7 +97,7 @@ impl Stretched {
 
 impl Pinch {
     fn new(shot: &Shot, view: Point, at: Point, sideways: bool) -> Self {
-        Self { ratio: 1., from: at, to: at, meant: false, pages: crate::page::all_of(shot), view, strip: shot.strip.map(|_| sideways), glides: None, asked: None, settles: None }
+        Self { ratio: 1., fingers: 1., begun: Instant::now(), snapped: false, armed: false, from: at, to: at, meant: false, pages: crate::page::all_of(shot), view, strip: shot.strip.map(|_| sideways), glides: None, asked: None, settles: None }
     }
 
     /// What was at the first point stays under the second, as far as the pages can go there. Those that aren't larger
@@ -73,9 +114,8 @@ impl Pinch {
     pub fn now(&self) -> Stretched {
         let (end, from) = (self.end(), (self.pages.x, self.pages.y));
         let Some((was, since)) = &self.glides else { return Stretched { from, to: end, glides: false } };
-        let t = part(*since, 0., GLIDE);
-        let k = curve(EASE_OUT, t);
-        Stretched { from, to: std::array::from_fn(|i| was[i] + (end[i] - was[i]) * k), glides: t < 1. }
+        let (k, glides) = since.now();
+        Stretched { from, to: std::array::from_fn(|i| was[i] + (end[i] - was[i]) * k), glides }
     }
 
     /// So much larger again, with what is there staying where it is.
@@ -83,7 +123,37 @@ impl Pinch {
         let was = self.now().to;
         self.ratio *= by;
         self.to = (at.0 + by * (self.to.0 - at.0), at.1 + by * (self.to.1 - at.1));
-        self.glides = glides.then(|| (was, Moment::now()));
+        self.glides = glides.then(|| (was, Glide::Eases(Moment::now())));
+    }
+
+    /// Fingers are there again before the last ones' zoom was over: it goes on from where it is.
+    fn taken(&mut self, at: Point) {
+        self.from = (self.from.0 + (at.0 - self.to.0) / self.ratio, self.from.1 + (at.1 - self.to.1) / self.ratio);
+        (self.to, self.fingers, self.begun, self.settles) = (at, self.ratio, Instant::now(), None);
+    }
+
+    /// To this size at once, or with a spring that is held back so much.
+    fn goes_to(&mut self, ratio: f32, held: Option<f32>) {
+        let was = self.now().to;
+        self.ratio = ratio;
+        self.glides = held.map(|held| (was, Glide::springs(held)));
+    }
+
+    /// The size for where the fingers are, of a page that is made this large: 100% holds on to it. True once it was caught.
+    fn snaps(&mut self, zoom: f32, moves: bool) -> bool {
+        let off = (zoom * self.fingers).ln().abs();
+        self.armed |= off > FREES;
+        if self.snapped && off > FREES {
+            self.snapped = false;
+            self.goes_to(self.fingers, moves.then_some(1.));
+        } else if !self.snapped && self.armed && off < CATCHES {
+            (self.snapped, self.armed) = (true, false);
+            self.goes_to(1. / zoom, moves.then_some(0.55));
+            return true;
+        } else if !self.snapped {
+            self.ratio = self.fingers;
+        }
+        false
     }
 
     /// The pages are there in the size that was asked for. False if nothing was done since: then they are all there is.
@@ -91,6 +161,7 @@ impl Pinch {
         let Some((ratio, to)) = self.asked.take().filter(|a| a.0 != self.ratio) else { return false };
         (self.from, self.pages) = (to, crate::page::all_of(shot));
         self.ratio /= ratio;
+        self.fingers /= ratio;
         if let Some((was, _)) = &mut self.glides {
             was[2] /= ratio;
         }
@@ -138,22 +209,49 @@ impl Readest {
         }
         let Some(at) = self.reader.as_ref().map(|r| r.at(e.position)) else { return };
         let at = self.zooms_at(at);
+        let (mods, moves) = (crate::mods::mods(), motion::redux().is_some());
         let Some(r) = self.reader.as_mut().filter(|r| r.fixed && r.drawing.is_none()) else { return };
         let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
         if e.phase == TouchPhase::Started {
             r.stretch = None;
-            r.begins_pinch(at);
+            match r.pinch.as_mut().filter(|p| p.meant && p.asked.is_none()) {
+                Some(p) => p.taken(at),
+                None => r.begins_pinch(at),
+            }
         }
         let Some(p) = &mut r.pinch else { return };
-        p.ratio *= 1. + e.delta;
+        p.fingers *= 1. + e.delta;
         if p.meant {
-            (p.ratio, p.to) = (p.ratio.clamp(0.5 / zoom, 5. / zoom), at);
-        } else if (p.ratio - 1.).abs() > 0.08 {
-            (p.ratio, p.from, p.to, p.meant) = (1., at, at, true);
+            (p.fingers, p.to) = (p.fingers.clamp(0.5 / zoom, 5. / zoom), at);
+            if !mods.zoom_snaps {
+                p.ratio = p.fingers;
+            } else if p.snaps(zoom, moves) {
+                crate::device::ask("buzz", "light");
+            }
+        } else if (p.fingers - 1.).abs() > 0.08 {
+            (p.fingers, p.from, p.to, p.meant) = (1., at, at, true);
             let _ = r.asks.send(Ask::Spread(true));
         }
         if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-            self.zoom_ends(e.phase == TouchPhase::Ended);
+            let ended = e.phase == TouchPhase::Ended;
+            if ended && p.meant && mods.zoom_back && zoom * p.ratio < 0.995 && p.begun.elapsed() < QUICK {
+                p.goes_to(1. / zoom, moves.then_some(0.6));
+            }
+            if ended && p.meant && p.now().glides {
+                // The page is made anew once it is at rest.
+                p.settles = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(NOTCH_SETTLES).await;
+                    while this.update(cx, |this, _| this.reader.as_ref().and_then(|r| r.pinch.as_ref()).is_some_and(|p| p.now().glides)).unwrap_or(false) {
+                        cx.background_executor().timer(Duration::from_millis(16)).await;
+                    }
+                    let _ = this.update(cx, |this, cx| {
+                        this.zoom_ends(true);
+                        cx.notify();
+                    });
+                }));
+            } else {
+                self.zoom_ends(ended);
+            }
         }
         cx.notify();
     }
@@ -182,7 +280,10 @@ impl Readest {
         let Some(r) = self.reader.as_mut().filter(|r| r.fixed && r.drawing.is_none() && r.page.is_some()) else { return false };
         let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
         let now = r.zoom();
-        let by = (now * by).clamp(0.5, 5.) / now;
+        let to = (now * by).clamp(0.5, 5.);
+        // A step past 100% ends there, and the next one goes on.
+        let caught = crate::mods::mods().zoom_snaps && (now - 1.) * (to - 1.) < 0. && (now - 1.).abs() > 0.005;
+        let by = if caught { 1. } else { to } / now;
         if r.pinch.is_none() {
             if by == 1. {
                 return true;
@@ -195,6 +296,10 @@ impl Readest {
         p.meant = true;
         p.step(by, at, glides);
         p.ratio = p.ratio.clamp(0.5 / zoom, 5. / zoom);
+        p.fingers = p.ratio;
+        if caught && glides && motion::redux().is_some() && let Some((_, glide)) = &mut p.glides {
+            *glide = Glide::springs(0.55);
+        }
         p.settles = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(if notch { NOTCH_SETTLES } else { SETTLES }).await;
             let _ = this.update(cx, |this, cx| {
@@ -234,9 +339,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_zoom_is_caught_at_100_percent_and_goes_on() {
+        let pages = Rect { x: 0., y: 0., width: 600., height: 600. };
+        let mut p = Pinch { ratio: 1., fingers: 1., begun: Instant::now(), snapped: false, armed: false, from: (0., 0.), to: (0., 0.), meant: true, pages, view: (600., 600.), strip: None, glides: None, asked: None, settles: None };
+        // The page is made at 200%, so 100% is half of that.
+        let mut at = |fingers: f32| { p.fingers = fingers; (p.snaps(2., false), p.ratio) };
+        assert_eq!([at(0.8), at(0.52), at(0.49), at(0.45), at(0.4)], [(false, 0.8), (true, 0.5), (false, 0.5), (false, 0.5), (false, 0.4)]);
+        // One that begins there isn't held.
+        p.fingers = 1.;
+        (p.snapped, p.armed) = (false, false);
+        assert_eq!((p.snaps(1., false), p.fingers = 1.05, p.snaps(1., false), p.ratio), (false, (), false, 1.05));
+    }
+
+    #[test]
     fn what_is_under_the_pointer_stays_there() {
         let pages = Rect { x: 0., y: 0., width: 600., height: 600. };
-        let mut p = Pinch { ratio: 1., from: (150., 90.), to: (150., 90.), meant: true, pages, view: (600., 600.), strip: None, glides: None, asked: None, settles: None };
+        let mut p = Pinch { ratio: 1., fingers: 1., begun: Instant::now(), snapped: false, armed: false, from: (150., 90.), to: (150., 90.), meant: true, pages, view: (600., 600.), strip: None, glides: None, asked: None, settles: None };
         let seen = |p: &Pinch, x: f32, y: f32| { let mut r = Rect { x, y, width: 0., height: 0. }; p.now().place(&mut r); (r.x, r.y) };
         p.step(2., (150., 90.), false);
         assert_eq!(seen(&p, 150., 90.), (150., 90.));

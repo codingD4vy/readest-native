@@ -4,6 +4,7 @@ use crate::{
     Readest,
     dialogs::Dialog,
     field::{Field, Typed},
+    motion::{PAGE, WAY},
     theme::{self, Theme},
     ui::{self, big, icon},
 };
@@ -81,13 +82,13 @@ pub fn cell(id: impl Into<SharedString>, name: &'static str, label: impl Into<Sh
     div().id(id.into()).min_w_0().flex_1().p_2().flex().items_center().gap_2().rounded_md().cursor_pointer().hover(move |s| s.bg(hover))
         .child(icon(name, size, t.text))
         .child(div().flex_1().min_w_0().truncate().when(!ui::slim(), |el| el.text_size(px(14.)).line_height(px(20.))).child(label.into()))
-        .children(mark.map(|n| icon(n, size, t.blue())))
+        .children(mark.filter(|n| *n != "MdCheck").map(|n| icon(n, size, t.blue()))).child(ui::Check(mark == Some("MdCheck"), t.blue()))
 }
 
 impl Readest {
     /// A box in the middle of the window with only its title over it. Esc or a press beside it closes it.
-    /// The `list` in it scrolls, between what is above it and the buttons.
-    pub fn plain_box(&self, title: &'static str, body: Div, list: Vec<AnyElement>, sure: Stateful<Div>, cx: &mut Context<Self>) -> AnyElement {
+    /// The `list` in it scrolls, between what is above it and the buttons; that of another `page` pushes it out of the way.
+    pub fn plain_box(&self, title: &'static str, page: &str, body: Div, list: Vec<AnyElement>, sure: Stateful<Div>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let wide = (f32::from(self.room.width) * if self.slim { 0.95 } else { 0.7 }).clamp(256., 440.);
         let high = px(self.tall * 0.85);
@@ -97,10 +98,16 @@ impl Readest {
                 cx.notify();
             })))
             .child(sure);
+        let id = SharedString::from(format!("{title} {page}"));
+        // As high as its lines are, with 8 px between.
+        let tall = list.len().div_ceil(2) as f32 * if self.slim { 48. } else { 44. } - 8.;
+        let listed = (!list.is_empty()).then(|| ui::Tall("list".into(), tall, Box::new(move |around| {
+            ui::moves(id.clone(), ui::How::Turns, PAGE, ui::scrolls(around.mt_4(), div().id(id).child(cells(list))))
+        })));
         let inside = div().max_h(high).p_6().flex().flex_col().text_size(px(16.)).line_height(px(24.))
             .child(div().flex_none().text_center().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child(title))
             .child(body.flex_none())
-            .when(!list.is_empty(), |el| el.child(ui::scrolls(div().mt_4(), div().id(title).child(cells(list))))).child(foot);
+            .children(listed).child(foot);
         self.shade(cx).flex().items_center().justify_center()
             .child(ui::springs(crate::motion::DIALOG, ui::dialog_box(wide, &t).max_h(high).when(!t.eink, |el| el.shadow_xl()).child(inside)))
             .into_any_element()
@@ -173,6 +180,7 @@ impl Readest {
             g.all.insert(0, name.clone());
         }
         if !parent(&name).is_empty() {
+            WAY.set(2.);
             g.path = parent(&name).into();
         }
         (g.group, g.naming) = (Some(name), None);
@@ -221,6 +229,7 @@ impl Readest {
         let goes = |el: Div, id: String, to: String, cx: &mut Context<Self>| {
             el.id(SharedString::from(id)).role(Role::Button).px_2().py_1().rounded(px(4.)).cursor_pointer().hover(move |s| s.bg(t.base300)).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(g) = this.groups() {
+                    WAY.set(if to.len() < g.path.len() { -2. } else { 2. });
                     g.path = to.clone();
                 }
                 cx.notify();
@@ -266,7 +275,7 @@ impl Readest {
             Some(group) => el.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.put_in_group(Some(group.clone()), window, cx))),
             None => el.opacity(0.5),
         });
-        self.plain_box("Group Books", div().child(can).children(naming).children(way), shown, sure, cx)
+        self.plain_box("Group Books", &g.path, div().child(can).child(ui::at_times("naming", naming)).child(ui::at_times("way", way)), shown, sure, cx)
     }
 }
 

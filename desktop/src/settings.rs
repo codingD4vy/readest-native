@@ -323,6 +323,8 @@ impl Readest {
             }));
         let list = open.then(|| {
             let count = options.len();
+            // Lines of one height, for a finger on a phone; so what is long is cut.
+            let high = if self.slim { 40. } else { 32. };
             let lines = uniform_list(
                 "options",
                 count,
@@ -331,13 +333,13 @@ impl Readest {
                         .map(|i| {
                             let ((value, label), set) = (options[i].clone(), set.clone());
                             let line = this.choose(label, value == now, cx, move |this, _, cx| set(this, value.to_string(), cx));
-                            line.w_full().h_8().py_0()
+                            line.w_full().h(px(high)).py_0().truncate()
                         })
                         .collect::<Vec<_>>()
                 }),
             );
-            let height = 32. * count.min(9) as f32;
-            ui::drop_down(Anchor::TopRight, ui::menu(&t).w(px(260.)).child(lines.h(px(height))))
+            let height = high * count.min(9) as f32;
+            ui::drop_down(Anchor::TopRight, ui::menu(&t).w(px(if self.slim { 320. } else { 260. })).child(lines.h(px(height))))
         });
         div().relative().child(button).children(list)
     }
@@ -536,34 +538,60 @@ impl Readest {
     fn custom_tab(&self, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
         let changed = self.css.read(cx).text() != self.settings.user_stylesheet;
+        let wrong = readest_core::css::wrong(self.css.read(cx).text());
         let apply = div()
             .id("apply")
             .role(gpui::Role::Button)
             .aria_label("Apply")
             .absolute()
             .bottom_2()
-            .right_4()
+            .right_5()
             .h_8()
             .px_3()
             .flex()
             .items_center()
             .rounded_md().capsule()
             .bg(t.base200)
-            .hover({
-                let over = t.base300;
-                move |s| s.bg(over)
-            }).fades_in(t, 150.)
-            .cursor_pointer()
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .child("Apply")
-            .on_click(cx.listener(|this, _, _, cx| {
-                let css = this.css.read(cx).text().to_owned();
-                this.set(|s| s.user_stylesheet = css);
-                cx.notify();
-            }));
+            .map(|el| if wrong.is_some() {
+                el.opacity(0.5)
+            } else {
+                let over = t.base300;
+                el.hover(move |s| s.bg(over)).fades_in(t, 150.).cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                    let css = readest_core::css::formatted(this.css.read(cx).text());
+                    this.css.update(cx, |f, cx| f.set(css.clone(), cx));
+                    this.set(|s| s.user_stylesheet = css);
+                    cx.notify();
+                }))
+            });
+        // The corner of a browser's text area, by which it is made higher or lower.
+        let (this, high, ink, most) = (cx.entity(), self.css_high.0, t.faint(0.5), f32::from(self.room.height).max(200.));
+        let grip = gpui::canvas(|b, window, _| window.insert_hitbox(b, gpui::HitboxBehavior::Normal), move |b, hitbox, window, cx| {
+            for far in [4., 9.] {
+                let mut line = gpui::PathBuilder::stroke(px(1.));
+                let end = b.bottom_right() - gpui::point(px(6.), px(6.));
+                line.move_to(end - gpui::point(px(far), px(0.)));
+                line.line_to(end - gpui::point(px(0.), px(far)));
+                if let Ok(line) = line.build() {
+                    window.paint_path(line, ink);
+                }
+            }
+            window.set_cursor_style(gpui::CursorStyle::ResizeUpDown, &hitbox);
+            ui::follow("css grip", hitbox, window, cx, move |p, done, _, cx| {
+                this.update(cx, |this, cx| {
+                    let off = f32::from(p.y - b.bottom());
+                    let from = *this.css_high.1.get_or_insert(off);
+                    this.css_high = ((high + off - from).clamp(96., most), Some(from).filter(|_| !done));
+                    cx.notify();
+                });
+            });
+        });
+        let edge = if wrong.is_some() { t.error().opacity(0.6) } else if t.eink { t.text } else { t.base200 };
         div().child(heading("Custom Content CSS", t).mt_0()).child(
-            div().relative().h(px(200.)).p_4().rounded(px(16.)).bg(t.base100).border_1().border_color(if t.eink { t.text } else { t.base200 }).child(self.css.clone()).when(changed, |el| el.child(apply)),
-        )
+            div().relative().h(px(high)).p_4().rounded(px(16.)).bg(t.base100).border_1().border_color(edge).child(self.css.clone()).when(changed, |el| el.child(apply))
+                .child(grip.absolute().bottom_0().right_0().size(px(24.))),
+        ).children(wrong.map(|wrong| div().mt_1().pl_4().text_sm().text_color(t.error()).child(wrong)))
     }
 }

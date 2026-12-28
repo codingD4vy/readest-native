@@ -271,7 +271,7 @@ impl Readest {
         });
         let badge = (!l.badge.is_empty()).then(|| div().flex_none().h_5().px(px(10.)).flex().items_center().rounded_full().text_xs().line_height(px(18.)).bg(t.base200).child(l.badge));
         let name = div().flex().items_center().gap_2()
-            .child(div().id("handle").h_7().w_5().flex_none().flex().items_center().justify_center().cursor(gpui::CursorStyle::OpenHand).child(icon("MdDragIndicator", 16., t.faint(0.6))))
+            .child(div().id("handle").relative().h_7().w_5().flex_none().flex().items_center().justify_center().cursor(gpui::CursorStyle::OpenHand).child(icon("MdDragIndicator", 16., t.faint(0.6))).child(ui::finger()))
             .child(div().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).when(l.dead, |el| el.text_color(t.faint(0.6))).child(l.name.clone()))
                 .when(l.dead && [dictionary::CONTEXT, dictionary::XRAY].contains(&&*l.id), |el| {
                     let ink = theme::hsla(theme::WARNING[0]);
