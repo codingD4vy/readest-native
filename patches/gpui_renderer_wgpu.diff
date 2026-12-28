@@ -797,7 +797,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
          let texture_list = &mut self.storage[kind];
          let index = texture_list.free_list.pop();
          let generation = self.next_texture_generation;
-@@ -526,35 +694,90 @@
+@@ -526,35 +694,93 @@
              let Some(texture) = self.storage.get(id) else {
                  continue;
              };
@@ -831,6 +831,9 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
      }
  }
  
++/// It may be drawn to, though nobody does: a texture that is only written in part at first is cleared before, and wgpu clears
++/// one that is only copied to by many copies of zeros. For these Adreno's driver takes memory many times as large as all of it:
++/// for a page 200 MB and 50 to 100 ms, and for 60 MB more than a phone has.
 +fn make_texture(device: &wgpu::Device, size: Size<DevicePixels>, format: wgpu::TextureFormat) -> (wgpu::Texture, wgpu::TextureView) {
 +    let texture = device.create_texture(&wgpu::TextureDescriptor {
 +        label: Some("atlas"),
@@ -839,7 +842,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 +        sample_count: 1,
 +        dimension: wgpu::TextureDimension::D2,
 +        format,
-+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
++        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
 +        view_formats: &[],
 +        texture_binding_view_dimension: None,
 +    });
@@ -913,7 +916,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  #[derive(Default)]
  struct WgpuAtlasStorage {
      monochrome_textures: AtlasTextureList<WgpuAtlasTexture>,
-@@ -637,14 +860,6 @@
+@@ -637,14 +863,6 @@
          Some(tile)
      }
  
