@@ -359,8 +359,11 @@ impl Render for Lifted {
             Item::Book(b) => app.cover(b, width, true, look),
             Item::Group { books, .. } => {
                 let (across, down) = ((width - 12.) / 2., (width * COVER - 12.) / 2.);
-                let covers = books.iter().take(4).map(|b| div().w(px(across)).h(px(down)).rounded(px(2.)).overflow_hidden().child(app.face(b, (across, down), 2., look)));
-                div().size_full().p_1().flex().flex_wrap().gap_1().bg(t.base200).children(covers).into_any_element()
+                let covers = books.iter().take(4).enumerate().map(|(i, b)| {
+                    let at = div().absolute().left(px(4. + (across + 4.) * (i % 2) as f32)).top(px(4. + (down + 4.) * (i / 2) as f32));
+                    at.w(px(across)).h(px(down)).rounded(px(2.)).overflow_hidden().child(app.face(b, (across, down), 2., look))
+                });
+                div().relative().size_full().bg(t.base200).children(covers).into_any_element()
             }
         };
         let shadow = |y: f32, blur: f32, dark: f32| gpui::BoxShadow { color: gpui::hsla(0., 0., 0., dark), offset: point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(0.), inset: false };

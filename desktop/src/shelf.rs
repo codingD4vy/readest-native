@@ -1412,16 +1412,17 @@ impl Readest {
             .relative()
             .w(px(width))
             .h(px(width * COVER))
-            .p_2()
             .rounded(px(4.))
             .overflow_hidden()
             .bg(t.base100)
             .when_some(t.material.filter(|_| crate::material::library(&t)), |el, m| el.rounded(px(16.)).bg(m.card))
             .raised(&t, Styled::shadow_md)
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .children(books.iter().take(4).map(|b| self.cover_at(b, (small, (width * COVER - 20.) / 2.), true, Look { inside: true, own: false, ..look })))
+            // Each in its place: in a row that wraps, a pixel lost to rounding would have two of them under each other.
+            .children(books.iter().take(4).enumerate().map(|(i, b)| {
+                let high = (width * COVER - 20.) / 2.;
+                let at = div().absolute().left(px(8. + (small + 4.) * (i % 2) as f32)).top(px(8. + (high + 4.) * (i / 2) as f32));
+                at.child(self.cover_at(b, (small, high), true, Look { inside: true, own: false, ..look }))
+            }))
             .children(self.render_pick(&all, if crate::material::library(&t) { 16. } else { 4. }))
             .into_any_element()
     }

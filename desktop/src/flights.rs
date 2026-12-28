@@ -99,9 +99,9 @@ impl Flights {
 
     /// How one is seen that belongs here, and whether that changes still.
     /// `waits`: its cover isn't there yet.
-    fn row(&mut self, key: &SharedString, at: Bounds<Pixels>, scrolled: f32, waits: bool) -> (Motion, bool) {
+    fn row(&mut self, key: &SharedString, at: Bounds<Pixels>, scrolled: (f32, f32), waits: bool) -> (Motion, bool) {
         let (middle, wide) = (at.center(), f32::from(at.size.width).max(1.));
-        let to = [f32::from(middle.x), f32::from(middle.y) - scrolled, wide];
+        let to = [f32::from(middle.x) - scrolled.0, f32::from(middle.y) - scrolled.1, wide];
         let fresh = self.changed.is_some_and(|c| c.0.past() < 0.001);
         let known = self.seen.get(key).is_some_and(|s| just(s.when, draws()));
         if !known {
@@ -257,14 +257,15 @@ impl Shelf {
     }
 }
 
-pub fn flies(flights: &Rc<RefCell<Flights>>, key: String, scroll: gpui::ScrollHandle, el: AnyElement) -> AnyElement {
+/// Within what scrolls down, and maybe within a row of it that scrolls across.
+pub fn flies(flights: &Rc<RefCell<Flights>>, key: String, (down, across): (gpui::ScrollHandle, Option<gpui::ScrollHandle>), el: AnyElement) -> AnyElement {
     let (then, key) = (flights.clone(), SharedString::from(key));
     let (flights, own) = (flights.clone(), key.clone());
     ui::on_its_way(el, move |at| {
-        let scrolled = f32::from(scroll.offset().y);
+        let scrolled = (across.map_or(0., |a| f32::from(a.offset().x)), f32::from(down.offset().y));
         let seen = flights.borrow_mut().row(&own, at, scrolled, crate::covers::WAITS.get());
         let (middle, wide) = (at.center(), f32::from(at.size.width).max(1.));
-        let to = [f32::from(middle.x), f32::from(middle.y) - scrolled, wide];
+        let to = [f32::from(middle.x) - scrolled.0, f32::from(middle.y) - scrolled.1, wide];
         // Until it is there nothing is drawn anew for it.
         Rc::new(move || if seen.1 { flights.borrow().seen.get(&own).map_or((seen.0, false), |s| s.now(to)) } else { seen })
     }).leaves(key.clone(), move || then.borrow().leaves(&key)).into_any_element()
@@ -348,35 +349,35 @@ mod tests {
         f.first = Some(Moment::now());
         (0..20).for_each(|_| tick());
         f.begin(1, 0., false);
-        assert_eq!((f.row(&a, at(0., 0.), 0., false).0.opacity, f.row(&b, at(100., 0.), 0., false).1), (1., false));
+        assert_eq!((f.row(&a, at(0., 0.), (0., 0.), false).0.opacity, f.row(&b, at(100., 0.), (0., 0.), false).1), (1., false));
         // Scrolled: it is where it is.
         tick();
         f.begin(1, -50., false);
-        assert_eq!(f.row(&a, at(0., -50.), -50., false).0.by, point(px(0.), px(0.)));
+        assert_eq!(f.row(&a, at(0., -50.), (0., -50.), false).0.by, point(px(0.), px(0.)));
         assert!(f.leaves(&b).is_none(), "it was only scrolled away");
-        f.row(&b, at(100., -50.), -50., false);
+        f.row(&b, at(100., -50.), (0., -50.), false);
         // Another order, back at the top: it is still seen where it was, and on its way.
         tick();
         f.begin(2, 0., false);
-        let (seen, moves) = f.row(&a, at(100., 0.), 0., false);
+        let (seen, moves) = f.row(&a, at(100., 0.), (0., 0.), false);
         assert!(moves && (f32::from(seen.by.x) + 100.).abs() < 1. && (f32::from(seen.by.y) + 50.).abs() < 1., "{seen:?}");
-        assert!(f.row(&c, at(0., 0.), 0., false).0.opacity < 0.1 && f.leaves(&b).is_some(), "one comes, one goes");
+        assert!(f.row(&c, at(0., 0.), (0., 0.), false).0.opacity < 0.1 && f.leaves(&b).is_some(), "one comes, one goes");
         for _ in 0..100 {
             tick();
             f.begin(2, 0., false);
-            f.row(&a, at(100., 0.), 0., false);
+            f.row(&a, at(100., 0.), (0., 0.), false);
         }
         let rests = (Motion { around: at(100., 0.).center(), ..Default::default() }, false);
-        assert_eq!((f.row(&a, at(100., 0.), 0., false), f.leaves(&b)), (rests, None));
+        assert_eq!((f.row(&a, at(100., 0.), (0., 0.), false), f.leaves(&b)), (rests, None));
         // Into a group: both shelves are there for a while, one of them scrolled far down, and nothing moves when only one is left.
         for resting in [true, true, false, false] {
             tick();
             f.rests = resting;
             f.begin(3, 0., false);
-            assert_eq!(f.row(&a, at(100., 0.), 0., false), rests);
+            assert_eq!(f.row(&a, at(100., 0.), (0., 0.), false), rests);
             if resting {
                 f.begin(2, -900., false);
-                f.row(&b, at(0., -400.), -900., false);
+                f.row(&b, at(0., -400.), (0., -900.), false);
             }
             assert!(f.leaves(&b).is_none());
         }
@@ -399,21 +400,21 @@ mod tests {
         f.begin(NONE, 0., false);
         tick(500);
         f.begin(5, 0., false);
-        assert!([&a, &b, &c].iter().all(|k| f.row(k, at, 0., **k == c) .0.opacity < 0.01));
+        assert!([&a, &b, &c].iter().all(|k| f.row(k, at, (0., 0.), **k == c) .0.opacity < 0.01));
         tick(60);
         f.begin(5, 0., false);
-        let [first, second, third] = [&a, &b, &c].map(|k| f.row(k, at, 0., *k == c).0.opacity);
+        let [first, second, third] = [&a, &b, &c].map(|k| f.row(k, at, (0., 0.), *k == c).0.opacity);
         assert!(first > second && second > 0. && third < 0.01, "{first} {second} {third}");
         // Its cover comes.
         tick(8);
-        f.row(&c, at, 0., false);
+        f.row(&c, at, (0., 0.), false);
         tick(80);
-        let seen = f.row(&c, at, 0., false);
+        let seen = f.row(&c, at, (0., 0.), false);
         assert!(seen.1 && seen.0.opacity > 0.3 && f32::from(seen.0.by.y) > 0.);
         // Scrolled to later: one with its cover is there, one without comes with it, or after a while alone.
         tick(900);
         let (d, e) = (SharedString::from("d"), SharedString::from("e"));
-        assert_eq!((f.row(&d, at, 0., false).0.opacity, f.row(&e, at, 0., true).0.opacity), (1., 0.));
+        assert_eq!((f.row(&d, at, (0., 0.), false).0.opacity, f.row(&e, at, (0., 0.), true).0.opacity), (1., 0.));
         tick(700);
         assert!(f.seen[&e].now([50., 75., 100.]).0.opacity > 0.9);
     }

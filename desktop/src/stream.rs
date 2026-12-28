@@ -271,12 +271,12 @@ impl Readest {
         // ponytail: a shelf in an order by hand has its own way to move what is put down (`Standing`), and moves nothing else.
         let flights = if inert { None } else { self.shelf.fly(rows.as_ptr() as usize, f32::from(scroll.offset().y), self.menu.is_some() || self.dialog.is_some()) };
         let flies = |s: &Section, i: usize, el: AnyElement| match flights.as_ref().filter(|_| !s.by_hand) {
-            Some(f) => crate::flights::flies(f, format!("{}/{}/{}", self.shelf.opened(), s.shelf.id, item_id(&s.items[i], &s.group_by)), scroll.clone(), el),
+            Some(f) => crate::flights::flies(f, format!("{}/{}/{}", self.shelf.opened(), s.shelf.id, item_id(&s.items[i], &s.group_by)), (scroll.clone(), None), el),
             None => el,
         };
         // What isn't a book comes and goes with them.
         let with = |s: &Section, what: &str, el: AnyElement| match flights.as_ref().filter(|_| !s.by_hand) {
-            Some(f) => crate::flights::flies(f, format!("{}/{}/{what}", self.shelf.opened(), s.shelf.id), scroll.clone(), el),
+            Some(f) => crate::flights::flies(f, format!("{}/{}/{what}", self.shelf.opened(), s.shelf.id), (scroll.clone(), None), el),
             None => el,
         };
         let seen = rows.iter().filter(|r| r.top + r.height > at - above && r.top < at + high + below);
@@ -291,7 +291,7 @@ impl Readest {
                     let name = div().px(px(edge())).pt(px(if slim() { 8. } else { 16. })).truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(name);
                     with(s, "its name", name.into_any_element())
                 }
-                Line::Carousel => self.render_carousel(s, on, cell, row.height, cx).into_any_element(),
+                Line::Carousel => self.render_carousel(s, on, cell, row.height, flights.as_ref().filter(|_| !s.by_hand).map(|f| (f, scroll)), cx).into_any_element(),
                 Line::Tiles(range, add) => {
                     let tiles: Vec<_> = range.clone().map(|i| flies(s, i, self.render_cell(s, i, on, Some(cell), cx))).collect();
                     div().pl(px(side())).flex().children(tiles).when(*add, |el| el.child(with(s, "add", self.render_add_tile(cell, cx).into_any_element()))).into_any_element()
@@ -328,7 +328,7 @@ impl Readest {
         }))
     }
 
-    fn render_carousel(&self, s: &Section, on: On, cell: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_carousel(&self, s: &Section, on: On, cell: f32, height: f32, flights: Option<(&std::rc::Rc<std::cell::RefCell<crate::flights::Flights>>, &ScrollHandle)>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let scroll = self.shelf.along(if on.inert { "preview" } else { on.shelf });
         let (count, across) = (s.items.len(), f32::from(scroll.bounds().size.width));
@@ -344,7 +344,14 @@ impl Readest {
         let least = if first == 0 { 0. } else { cell * (first + 1) as f32 };
         let far = if end == count { most } else { cell * end.saturating_sub(1) as f32 - across };
         scroll.is_enough((scroll.is_rolling() && least <= at && at <= far && far - least > 1.).then(|| (point(px(-far), px(0.)), point(px(-least), px(0.)))));
-        let tiles: Vec<_> = (first..end).map(|i| div().absolute().top_0().left(px(cell * i as f32)).child(self.render_cell(s, i, on, Some(cell), cx))).collect();
+        let tiles: Vec<_> = (first..end).map(|i| {
+            let tile = self.render_cell(s, i, on, Some(cell), cx);
+            let tile = match flights {
+                Some((f, down)) => crate::flights::flies(f, format!("{}/{}/{}", self.shelf.opened(), s.shelf.id, item_id(&s.items[i], &s.group_by)), (down.clone(), Some(scroll.clone())), tile),
+                None => tile,
+            };
+            div().absolute().top_0().left(px(cell * i as f32)).child(tile)
+        }).collect();
         let step = |forward: bool, by: f32, scroll: &ScrollHandle| {
             let scroll = scroll.clone();
             cx.listener(move |_, _, _, cx| {
