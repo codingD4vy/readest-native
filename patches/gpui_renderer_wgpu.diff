@@ -524,22 +524,12 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  };
  use gpui_util::collections::FxHashMap;
  use parking_lot::Mutex;
-@@ -46,6 +46,94 @@
+@@ -46,6 +46,69 @@
      stopped: bool,
  }
  
 +/// How many pictures as large as the window are kept for the next ones.
-+const SPARES: usize = 6;
-+/// How many are there before they are needed. A phone's driver takes 50 to 80 ms for each new one, at the first thing sent
-+/// to it, for which who draws has to wait: so many are in use as pages scroll by there.
-+#[cfg(not(target_family = "wasm"))]
-+const MADE: usize = if cfg!(target_os = "android") { SPARES } else { 2 };
-+/// A picture may be so many times smaller than what it is put in.
-+#[cfg(not(target_family = "wasm"))]
-+const LOOSE: i64 = if cfg!(target_os = "android") { 4 } else { 2 };
-+/// Nothing moves if nothing was drawn for as long.
-+#[cfg(not(target_family = "wasm"))]
-+const STILL: Duration = Duration::from_millis(150);
++const SPARES: usize = 4;
 +/// How many bytes go to the graphics card at once.
 +#[cfg(not(target_family = "wasm"))]
 +const STAGED: usize = 4 << 20;
@@ -549,37 +539,22 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 +#[cfg(not(target_family = "wasm"))]
 +#[derive(Default)]
 +struct Ready {
-+    window: Size<DevicePixels>,
-+    /// How large they are: as the window, or as pages that are zoomed a little.
 +    size: Size<DevicePixels>,
 +    textures: Vec<(wgpu::Texture, wgpu::TextureView)>,
 +    staging: Arc<Mutex<Option<Staging>>>,
 +    begun: bool,
-+    /// There is a thread that makes some.
-+    fills: bool,
-+    drawn: Option<std::time::Instant>,
-+    atlas: std::sync::Weak<WgpuAtlas>,
 +}
 +
 +#[cfg(not(target_family = "wasm"))]
 +impl Ready {
 +    /// Whether a picture is nearly as large as one of these.
 +    fn suits(&self, size: Size<DevicePixels>) -> bool {
-+        size.width <= self.size.width && size.height <= self.size.height && Self::area(size) * LOOSE >= Self::area(self.size) && Self::area(size) > 0
++        size.width <= self.size.width && size.height <= self.size.height && Self::area(size) * 2 >= Self::area(self.size) && Self::area(size) > 0
 +    }
 +
 +    /// Whether all of it is worth its room: not of a chapter that scrolls, of which only some lines are seen.
 +    fn allows(&self, size: Size<DevicePixels>) -> bool {
-+        Self::area(size) * 2 <= Self::area(self.window) * 3
-+    }
-+
-+    /// Pages that are a little larger get theirs from here too, from now on.
-+    fn grows(&mut self, size: Size<DevicePixels>) {
-+        let larger = self.size.max(&size);
-+        if larger != self.size && self.allows(larger) {
-+            self.size = larger;
-+            self.textures.clear();
-+        }
++        Self::area(size) * 2 <= Self::area(self.size) * 3
 +    }
 +
 +    fn area(size: Size<DevicePixels>) -> i64 {
@@ -619,7 +594,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  pub struct WgpuAtlas {
      state: Mutex<AtlasState<WgpuAtlasTextures>>,
      glyphs_invalidated: AtlasInvalidationFlag,
-@@ -74,6 +162,8 @@
+@@ -74,6 +137,8 @@
      dropped_textures: bool,
      dropped_texture_count: u64,
      #[cfg(not(target_family = "wasm"))]
@@ -628,7 +603,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
      reclaim_poll: Arc<Mutex<ReclaimPollState>>,
  }
  
-@@ -101,6 +191,8 @@
+@@ -101,6 +166,8 @@
              dropped_textures: false,
              dropped_texture_count: 0,
              #[cfg(not(target_family = "wasm"))]
@@ -637,76 +612,38 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
              reclaim_poll: Arc::new(Mutex::new(ReclaimPollState::default())),
          });
          let glyphs_invalidated = state.glyphs_invalidated_flag();
-@@ -119,7 +211,12 @@
-     }
- 
-     pub fn before_frame(&self) {
--        self.state.lock().backend.flush_uploads();
-+        let mut lock = self.state.lock();
-+        #[cfg(not(target_family = "wasm"))]
-+        {
-+            lock.backend.ready.drawn = Some(std::time::Instant::now());
-+        }
-+        lock.backend.flush_uploads();
-     }
- 
-     pub fn take_dropped_textures(&self) -> bool {
-@@ -242,6 +339,68 @@
+@@ -242,6 +309,44 @@
          })
      }
  
-+    /// The window is so large, and so are the pictures that will come. They are made on a thread of their own, the first two soon.
++    /// The window is so large, and so are the pictures that will come. The first two are made soon, on a thread of their own.
 +    #[cfg(not(target_family = "wasm"))]
 +    pub fn prepare(self: &Arc<Self>, window: Size<DevicePixels>) {
 +        // A picture has its edge around it once more.
 +        let size = window.map(|side| DevicePixels(side.0 + 2));
-+        {
++        let (device, queue, format, staging) = {
 +            let mut lock = self.state.lock();
-+            let ready = &mut lock.backend.ready;
-+            if ready.window == size || size.width.0 <= 0 || size.height.0 <= 0 {
++            let atlas = &mut lock.backend;
++            if atlas.ready.size == size || size.width.0 <= 0 || size.height.0 <= 0 {
 +                return;
 +            }
-+            (ready.window, ready.size) = (size, size);
-+            ready.textures.clear();
-+            ready.atlas = Arc::downgrade(self);
-+        }
-+        self.fill();
-+    }
-+
-+    /// Makes pictures for later while nothing moves, until there are enough.
-+    #[cfg(not(target_family = "wasm"))]
-+    fn fill(&self) {
-+        let (atlas, mut soon) = {
-+            let mut lock = self.state.lock();
-+            let ready = &mut lock.backend.ready;
-+            if ready.atlas.strong_count() == 0 || std::mem::replace(&mut ready.fills, true) {
++            atlas.ready.size = size;
++            atlas.ready.textures.clear();
++            if std::mem::replace(&mut atlas.ready.begun, true) {
 +                return;
 +            }
-+            (ready.atlas.clone(), if std::mem::replace(&mut ready.begun, true) { 0u8 } else { 2 })
++            (Arc::clone(&atlas.device), Arc::clone(&atlas.queue), atlas.color_texture_format, Arc::clone(&atlas.ready.staging))
 +        };
-+        let make = move || loop {
++        let atlas = Arc::downgrade(self);
++        let make = move || for _ in 0..2 {
 +            // A window may get another size as it opens, and has enough to do until it is there.
-+            std::thread::sleep(STILL);
-+            let Some(this) = atlas.upgrade() else { return };
-+            let (device, queue, format, staging, size) = {
-+                let mut lock = this.state.lock();
-+                let backend = &mut lock.backend;
-+                if backend.has_enough() {
-+                    backend.ready.fills = false;
-+                    return;
-+                }
-+                if soon == 0 && backend.ready.drawn.is_some_and(|d| d.elapsed() < STILL) {
-+                    continue;
-+                }
-+                (Arc::clone(&backend.device), Arc::clone(&backend.queue), backend.color_texture_format, Arc::clone(&backend.ready.staging), backend.ready.size)
-+            };
-+            drop(this);
-+            soon = soon.saturating_sub(1);
++            std::thread::sleep(Duration::from_millis(150));
++            let Some(size) = atlas.upgrade().map(|a| a.state.lock().backend.ready.size) else { return };
 +            let made = make_texture(&device, size, format);
 +            // Nothing of it is cleared later, then.
 +            write_whole(&device, &queue, &staging, &made.0, format, size, &vec![0; size.width.0 as usize * size.height.0 as usize * 4]);
-+            let Some(this) = atlas.upgrade() else { return };
-+            let mut lock = this.state.lock();
++            let Some(atlas) = atlas.upgrade() else { return };
++            let mut lock = atlas.state.lock();
 +            let ready = &mut lock.backend.ready;
 +            if Arc::ptr_eq(&ready.staging, &staging) && ready.size == size && ready.textures.len() < SPARES {
 +                ready.textures.push(made);
@@ -720,7 +657,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
      /// Clears all cached textures and tiles, forcing them to be recreated.
      /// Use this for incremental recovery when the device is still valid.
      pub fn clear(&self) {
-@@ -264,6 +423,7 @@
+@@ -264,6 +369,7 @@
              textures.dropped_textures = false;
              #[cfg(not(target_family = "wasm"))]
              {
@@ -728,7 +665,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
                  textures.reclaim_poll.lock().stopped = true;
                  textures.reclaim_poll = Arc::new(Mutex::new(ReclaimPollState::default()));
              }
-@@ -339,6 +499,76 @@
+@@ -339,6 +445,71 @@
      fn take_glyphs_invalidated(&self) -> bool {
          self.glyphs_invalidated.take()
      }
@@ -753,14 +690,9 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 +            if kind != AtlasTextureKind::Polychrome || !suits && !atlas.ready.allows(size) || size.width.0.max(size.height.0) as u32 > atlas.max_texture_size {
 +                return None;
 +            }
-+            if !suits {
-+                atlas.ready.grows(size);
-+            }
-+            let suits = suits || atlas.ready.suits(size);
 +            let spare = if suits { atlas.ready.textures.pop() } else { None };
 +            (Arc::clone(&atlas.device), Arc::clone(&atlas.queue), atlas.color_texture_format, if suits { atlas.ready.size } else { size }, spare, Arc::clone(&atlas.ready.staging))
 +        };
-+        self.fill();
 +        // Whoever draws needs the lock for each letter: it isn't held for what takes long.
 +        let made = spare.unwrap_or_else(|| gpui::marked("makes a texture for a page", || make_texture(&device, room, format)));
 +        write_whole(&device, &queue, &staging, &made.0, format, size, &build());
@@ -805,7 +737,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  }
  
  impl AtlasBackend for WgpuAtlasTextures {
-@@ -364,11 +594,20 @@
+@@ -364,11 +535,20 @@
  
          if let Some(mut texture) = texture_slot.take() {
              self.pending_uploads.remove(&(id, tile.tile_id.0));
@@ -827,7 +759,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
                  self.storage[id.kind]
                      .free_list
                      .push(texture.id.index as usize);
-@@ -440,6 +679,12 @@
+@@ -440,6 +620,12 @@
              AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
              AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
          };
@@ -840,7 +772,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
          let bytes_per_pixel = match format {
              wgpu::TextureFormat::R8Unorm => 1usize,
              _ => 4usize,
-@@ -448,24 +693,6 @@
+@@ -448,24 +634,6 @@
              .saturating_mul(size.height.0 as usize)
              .saturating_mul(bytes_per_pixel);
  
@@ -865,7 +797,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
          let texture_list = &mut self.storage[kind];
          let index = texture_list.free_list.pop();
          let generation = self.next_texture_generation;
-@@ -526,35 +753,90 @@
+@@ -526,35 +694,90 @@
              let Some(texture) = self.storage.get(id) else {
                  continue;
              };
@@ -981,24 +913,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  #[derive(Default)]
  struct WgpuAtlasStorage {
      monochrome_textures: AtlasTextureList<WgpuAtlasTexture>,
-@@ -583,6 +865,16 @@
-     }
- }
- 
-+#[cfg(not(target_family = "wasm"))]
-+impl WgpuAtlasTextures {
-+    /// Whether there is a picture for the next page, and as many as pages need that scroll by.
-+    fn has_enough(&self) -> bool {
-+        let size = self.ready.size;
-+        let used = self.storage.polychrome_textures.textures.iter().flatten().filter(|t| t.dedicated && (t.texture.width(), t.texture.height()) == (size.width.0 as u32, size.height.0 as u32)).count();
-+        !self.ready.textures.is_empty() && self.ready.textures.len() + used >= MADE
-+    }
-+}
-+
- impl WgpuAtlasStorage {
-     fn get(&self, id: AtlasTextureId) -> Option<&WgpuAtlasTexture> {
-         self[id.kind]
-@@ -637,14 +929,6 @@
+@@ -637,14 +860,6 @@
          Some(tile)
      }
  
