@@ -3205,7 +3205,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 Some(k) => places[k],
                 None => self.place_beyond(&here, at),
             };
-            let there = self.parts(at, &place, if k < here.len() || self.flows() { 400.0 } else { 0.0 });
+            let there = self.parts(at, &place, if k < here.len() || self.flows() { 200.0 } else { 0.0 });
             if k < here.len() || self.flows() || there.first().is_some_and(|p| p.0 == at) {
                 parts.extend(there.into_iter().map(|(key, rect)| (key, rect, place)));
             }
