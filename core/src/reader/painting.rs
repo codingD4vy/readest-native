@@ -140,6 +140,10 @@ impl<P> Painting<P> {
         !self.busy.is_empty() || self.laying.is_some() || self.finding || self.thumbs
     }
 
+    pub fn paints(&self) -> bool {
+        !self.busy.is_empty()
+    }
+
     pub fn make_thumb(&mut self, page: usize, file: PathBuf) {
         self.thumbs = self.jobs.send(Job::Thumb(page, file)).is_ok();
     }

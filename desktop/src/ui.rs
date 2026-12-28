@@ -1836,6 +1836,8 @@ pub struct Aside {
     by: By,
     /// How it is seen going once it isn't there.
     leaves: Option<(ElementId, gpui::Leaves)>,
+    /// A cover in it isn't there yet.
+    waits: bool,
 }
 
 enum By {
@@ -1846,12 +1848,12 @@ enum By {
 }
 
 pub fn aside(child: impl IntoElement, by: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> gpui::Motion + 'static) -> Aside {
-    Aside { child: child.into_any_element(), by: By::Once(Box::new(by)), leaves: None }
+    Aside { child: child.into_any_element(), by: By::Once(Box::new(by)), leaves: None, waits: false }
 }
 
 /// The same for what goes its way without being drawn anew.
 pub fn on_its_way(child: impl IntoElement, by: impl FnOnce(Bounds<Pixels>) -> gpui::Moving + 'static) -> Aside {
-    Aside { child: child.into_any_element(), by: By::Moves(Box::new(|at, _, _| by(at))), leaves: None }
+    Aside { child: child.into_any_element(), by: By::Moves(Box::new(|at, _, _| by(at))), leaves: None, waits: false }
 }
 
 impl Aside {
@@ -1874,7 +1876,10 @@ impl Element for Aside {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
+        let others = crate::covers::WAITS.replace(false);
+        let id = self.child.request_layout(window, cx);
+        self.waits = crate::covers::WAITS.replace(others || crate::covers::WAITS.get());
+        (id, ())
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
@@ -1882,6 +1887,7 @@ impl Element for Aside {
     }
 
     fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        crate::covers::WAITS.set(self.waits);
         let by = std::mem::replace(&mut self.by, By::Once(Box::new(|_, _, _| gpui::Motion::default())));
         let (motion, moving) = match by {
             By::Once(by) => (by(at, window, cx), None),
@@ -2035,7 +2041,7 @@ impl Track {
                 (gpui::Motion { by: point(px(now - to), px(0.)), ..Default::default() }, moves)
             })
         };
-        Aside { child: child.into_any_element(), by: By::Moves(Box::new(by)), leaves: None }.into_any_element()
+        Aside { child: child.into_any_element(), by: By::Moves(Box::new(by)), leaves: None, waits: false }.into_any_element()
     }
 }
 

@@ -935,6 +935,18 @@ fn whoever_hurries_through_a_pdf_gets_the_page_they_stop_at() {
     let there = ui.until(|t| if let Tell::Page(p) = t && p.number == 12 && p.tiles.iter().all(|t| t.image.width > 1) { Some(p) } else { None });
     assert!(!there.tiles.is_empty());
     println!("{} given up", reader::given_up() - before);
+    // Zoomed into, what of the next page is about to be seen is painted before it is.
+    ui.0.send(Ask::Zoom(2.0, None)).unwrap();
+    ui.0.send(Ask::Number(5)).unwrap();
+    ui.0.send(Ask::Scroll(0.0, 700.0)).unwrap();
+    ui.until(|t| if let Tell::Page(p) = t && p.number == 5 { Some(()) } else { None });
+    std::thread::sleep(Duration::from_millis(1500));
+    while ui.1.try_recv().is_ok() {}
+    ui.0.send(Ask::Scroll(0.0, 300.0)).unwrap();
+    let both = ui.until(|t| if let Tell::Page(p) = t { Some(p) } else { None });
+    assert!(both.tiles.iter().all(|t| t.image.width > 1), "nothing of it is blank");
+    let ends: Vec<_> = both.tiles.iter().map(|t| t.rect.y).filter(|y| (0.0..800.0).contains(y)).collect();
+    assert!(both.tiles.len() > 2 && !ends.is_empty(), "the next page is seen: {:?}", both.tiles.iter().map(|t| t.rect).collect::<Vec<_>>());
     ui.close();
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_file(file).unwrap();

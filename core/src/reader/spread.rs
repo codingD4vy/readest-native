@@ -79,8 +79,11 @@ impl<P: Clone> Reader<'_, P> {
 
     /// Has the next of it painted.
     pub(super) fn paint_beyond(&mut self) {
-        let wanted = std::mem::take(&mut self.wide.wanted);
-        self.order(&wanted);
-        self.wide.wanted = wanted;
+        // One at a time: whoever draws has to go on doing so while the fingers move.
+        if self.painting.paints() {
+            return;
+        }
+        let next = self.wide.wanted.iter().find(|w| !self.pictures.contains_key(&w.0)).copied();
+        self.order(next.as_slice());
     }
 }

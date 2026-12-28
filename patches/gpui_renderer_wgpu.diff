@@ -545,7 +545,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 +    /// Whether all of it is worth its room: not of a chapter that scrolls, of which only some lines are seen.
 +    fn allows(&self, size: Size<DevicePixels>) -> bool {
 +        let area = |s: Size<DevicePixels>| i64::from(s.width.0) * i64::from(s.height.0);
-+        area(size) > 0 && area(size) * 2 <= area(self.window) * 3
++        area(size) > 0 && area(size) * 2 <= area(self.window) * 5
 +    }
 +}
 +

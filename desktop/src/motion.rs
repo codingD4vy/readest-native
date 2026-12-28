@@ -175,6 +175,12 @@ impl Spring {
         *self = Self { from, speed, to, since: Moment::now(), stiff: 6600. / lasts.max(1.) * redux().unwrap_or(1.), held };
     }
 
+    /// It only sets out after so many ms.
+    pub fn later(mut self, by: f32) -> Self {
+        self.since.0 += Duration::from_secs_f32(by.max(0.) / 1000.);
+        self
+    }
+
     /// The same for what has a place or a size, which goes too far a little where all is expressive: by the damping and
     /// stiffness of Material's `ExpressiveMotionTokens`, fast, default or slow.
     pub fn send(&mut self, to: f32, lasts: f32) {

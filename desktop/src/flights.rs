@@ -11,6 +11,9 @@ pub const NONE: usize = 1;
 
 /// How long a book that is gone is seen going, in ms.
 const GOES: f32 = 140.;
+/// How long a book waits for its cover before it comes in without it, and how long after the one before it, in ms.
+const WAITS: f32 = 400.;
+const APART: f32 = 22.;
 /// How long a cover takes to be as large as the window.
 const GROWS: f32 = 420.;
 
@@ -23,6 +26,19 @@ struct Seen {
     y: Spring,
     wide: Spring,
     there: Spring,
+    /// Until its cover is there it isn't seen.
+    waits: bool,
+    /// Which of those it is that the library began with.
+    turn: Option<usize>,
+}
+
+impl Seen {
+    /// How it is seen now that belongs there, and whether that changes still.
+    fn now(&self, [x, y, wide]: [f32; 3]) -> (Motion, bool) {
+        let [(at_x, _, a), (at_y, _, b), (w, _, c), (there, _, d)] = [self.x.now(), self.y.now(), self.wide.now(), self.there.now()];
+        let up = 12. * (1. - there);
+        (Motion { by: point(px(at_x - x), px(at_y - y + up)), scale: w / wide * (0.9 + 0.1 * there), around: self.middle, opacity: there.min(1.), ..Default::default() }, a || b || c || d)
+    }
 }
 
 #[derive(Default)]
@@ -32,10 +48,25 @@ pub struct Flights {
     rows: usize,
     scrolled: f32,
     changed: Option<(Moment, u32)>,
+    /// When there were books for the first time, and how many have come in since.
+    first: Option<Moment>,
+    came: usize,
     /// Something is over the shelf, on which what goes would be seen.
     covered: bool,
     /// The whole shelf comes or goes: nothing on it moves.
     pub rests: bool,
+}
+
+/// From nothing to where it is, after so many ms.
+fn comes(after: f32) -> Spring {
+    let mut there = Spring::at(0.);
+    there.aim(1., motion::TAB, 1.);
+    there.later(after)
+}
+
+/// When the so manieth of the first books sets out, in ms.
+fn apart(turn: usize) -> f32 {
+    turn as f32 * APART / motion::redux().unwrap_or(1.)
 }
 
 /// Whether that was drawn just before, by the count of now.
@@ -49,6 +80,9 @@ impl Flights {
         let was = std::mem::replace(&mut self.rows, rows);
         let down = std::mem::replace(&mut self.scrolled, scrolled) - scrolled;
         self.covered = covered;
+        if rows != NONE {
+            self.first.get_or_insert_with(Moment::now);
+        }
         if self.rests || motion::still() || was != NONE && !self.seen.values().any(|s| just(s.when, draws())) {
             self.changed = None;
             // While one shelf fades into another both are drawn: neither is the other in a new order, nor is the one that stays.
@@ -64,26 +98,35 @@ impl Flights {
     }
 
     /// How one is seen that belongs here, and whether that changes still.
-    fn row(&mut self, key: &SharedString, at: Bounds<Pixels>, scrolled: f32) -> (Motion, bool) {
+    /// `waits`: its cover isn't there yet.
+    fn row(&mut self, key: &SharedString, at: Bounds<Pixels>, scrolled: f32, waits: bool) -> (Motion, bool) {
         let (middle, wide) = (at.center(), f32::from(at.size.width).max(1.));
         let to = [f32::from(middle.x), f32::from(middle.y) - scrolled, wide];
         let fresh = self.changed.is_some_and(|c| c.0.past() < 0.001);
         let known = self.seen.get(key).is_some_and(|s| just(s.when, draws()));
         if !known {
-            let mut there = Spring::at(if fresh { 0. } else { 1. });
-            if fresh {
-                there.aim(1., motion::TAB, 1.);
-            }
-            self.seen.insert(key.clone(), Seen { when: draws(), middle, x: Spring::at(to[0]), y: Spring::at(to[1]), wide: Spring::at(to[2]), there });
+            // The library's first books come in one after the other; and any whose cover would only appear later, with that.
+            let turn = (!self.rests && self.first.is_some_and(|f| f.past() < 0.1)).then_some(self.came);
+            self.came += turn.is_some() as usize;
+            let there = match (waits, turn) {
+                (true, _) => comes(WAITS),
+                (_, Some(n)) => comes(apart(n)),
+                _ if fresh => comes(0.),
+                _ => Spring::at(1.),
+            };
+            self.seen.insert(key.clone(), Seen { when: draws(), middle, x: Spring::at(to[0]), y: Spring::at(to[1]), wide: Spring::at(to[2]), there, waits, turn });
         }
+        let first = self.first.map_or(0., |f| f.past() * 1000.);
         let s = self.seen.get_mut(key).expect("it is there now");
         (s.when, s.middle) = (draws(), middle);
+        if s.waits && !waits {
+            (s.waits, s.there) = (false, comes(s.turn.map_or(0., |n| apart(n) - first)));
+        }
         for (spring, to) in [&mut s.x, &mut s.y, &mut s.wide].into_iter().zip(to) {
             // A window that is pulled larger takes its books along; one that comes to another row or column flies there.
             if (to - spring.to).abs() > 12. && !self.rests { spring.send(to, motion::TAB) } else { spring.shift(to - spring.to) }
         }
-        let [(x, _, a), (y, _, b), (w, _, c), (there, _, d)] = [s.x.now(), s.y.now(), s.wide.now(), s.there.now()];
-        (Motion { by: point(px(x - to[0]), px(y - to[1])), scale: w / wide * (0.9 + 0.1 * there), around: middle, opacity: there.min(1.), ..Default::default() }, a || b || c || d)
+        s.now(to)
     }
 
     /// How one is seen that isn't on the shelf any more, but not one that was only scrolled away.
@@ -217,12 +260,13 @@ impl Shelf {
 pub fn flies(flights: &Rc<RefCell<Flights>>, key: String, scroll: gpui::ScrollHandle, el: AnyElement) -> AnyElement {
     let (then, key) = (flights.clone(), SharedString::from(key));
     let (flights, own) = (flights.clone(), key.clone());
-    ui::aside(el, move |at, window, _| {
-        let (seen, moves) = flights.borrow_mut().row(&own, at, f32::from(scroll.offset().y));
-        if moves {
-            window.request_animation_frame();
-        }
-        seen
+    ui::on_its_way(el, move |at| {
+        let scrolled = f32::from(scroll.offset().y);
+        let seen = flights.borrow_mut().row(&own, at, scrolled, crate::covers::WAITS.get());
+        let (middle, wide) = (at.center(), f32::from(at.size.width).max(1.));
+        let to = [f32::from(middle.x), f32::from(middle.y) - scrolled, wide];
+        // Until it is there nothing is drawn anew for it.
+        Rc::new(move || if seen.1 { flights.borrow().seen.get(&own).map_or((seen.0, false), |s| s.now(to)) } else { seen })
     }).leaves(key.clone(), move || then.borrow().leaves(&key)).into_any_element()
 }
 
@@ -300,39 +344,77 @@ mod tests {
         let mut f = Flights::default();
         let at = |x: f32, y: f32| bounds(point(px(x), px(y)), size(px(100.), px(150.)));
         let (a, b, c) = (SharedString::from("a"), SharedString::from("b"), SharedString::from("c"));
-        tick();
+        // The library was there before.
+        f.first = Some(Moment::now());
+        (0..20).for_each(|_| tick());
         f.begin(1, 0., false);
-        assert_eq!((f.row(&a, at(0., 0.), 0.).0.opacity, f.row(&b, at(100., 0.), 0.).1), (1., false));
+        assert_eq!((f.row(&a, at(0., 0.), 0., false).0.opacity, f.row(&b, at(100., 0.), 0., false).1), (1., false));
         // Scrolled: it is where it is.
         tick();
         f.begin(1, -50., false);
-        assert_eq!(f.row(&a, at(0., -50.), -50.).0.by, point(px(0.), px(0.)));
+        assert_eq!(f.row(&a, at(0., -50.), -50., false).0.by, point(px(0.), px(0.)));
         assert!(f.leaves(&b).is_none(), "it was only scrolled away");
-        f.row(&b, at(100., -50.), -50.);
+        f.row(&b, at(100., -50.), -50., false);
         // Another order, back at the top: it is still seen where it was, and on its way.
         tick();
         f.begin(2, 0., false);
-        let (seen, moves) = f.row(&a, at(100., 0.), 0.);
+        let (seen, moves) = f.row(&a, at(100., 0.), 0., false);
         assert!(moves && (f32::from(seen.by.x) + 100.).abs() < 1. && (f32::from(seen.by.y) + 50.).abs() < 1., "{seen:?}");
-        assert!(f.row(&c, at(0., 0.), 0.).0.opacity < 0.1 && f.leaves(&b).is_some(), "one comes, one goes");
+        assert!(f.row(&c, at(0., 0.), 0., false).0.opacity < 0.1 && f.leaves(&b).is_some(), "one comes, one goes");
         for _ in 0..100 {
             tick();
             f.begin(2, 0., false);
-            f.row(&a, at(100., 0.), 0.);
+            f.row(&a, at(100., 0.), 0., false);
         }
         let rests = (Motion { around: at(100., 0.).center(), ..Default::default() }, false);
-        assert_eq!((f.row(&a, at(100., 0.), 0.), f.leaves(&b)), (rests, None));
+        assert_eq!((f.row(&a, at(100., 0.), 0., false), f.leaves(&b)), (rests, None));
         // Into a group: both shelves are there for a while, one of them scrolled far down, and nothing moves when only one is left.
         for resting in [true, true, false, false] {
             tick();
             f.rests = resting;
             f.begin(3, 0., false);
-            assert_eq!(f.row(&a, at(100., 0.), 0.), rests);
+            assert_eq!(f.row(&a, at(100., 0.), 0., false), rests);
             if resting {
                 f.begin(2, -900., false);
-                f.row(&b, at(0., -400.), -900.);
+                f.row(&b, at(0., -400.), -900., false);
             }
             assert!(f.leaves(&b).is_none());
         }
+    }
+
+    #[test]
+    fn books_come_in_one_after_the_other_and_with_their_covers() {
+        let mut now = Instant::now();
+        // The clock takes no long steps.
+        let mut tick = |ms: u64| {
+            (0..ms / 4).for_each(|_| { now += Duration::from_millis(4); motion::tick(now) });
+            motion::draw(now);
+        };
+        motion::go_by(Some(1.), false);
+        motion::go_by(Some(1.), false);
+        let at = bounds(point(px(0.), px(0.)), size(px(100.), px(150.)));
+        let (a, b, c) = (SharedString::from("a"), SharedString::from("b"), SharedString::from("c"));
+        let mut f = Flights::default();
+        tick(8);
+        f.begin(NONE, 0., false);
+        tick(500);
+        f.begin(5, 0., false);
+        assert!([&a, &b, &c].iter().all(|k| f.row(k, at, 0., **k == c) .0.opacity < 0.01));
+        tick(60);
+        f.begin(5, 0., false);
+        let [first, second, third] = [&a, &b, &c].map(|k| f.row(k, at, 0., *k == c).0.opacity);
+        assert!(first > second && second > 0. && third < 0.01, "{first} {second} {third}");
+        // Its cover comes.
+        tick(8);
+        f.row(&c, at, 0., false);
+        tick(80);
+        let seen = f.row(&c, at, 0., false);
+        assert!(seen.1 && seen.0.opacity > 0.3 && f32::from(seen.0.by.y) > 0.);
+        // Scrolled to later: one with its cover is there, one without comes with it, or after a while alone.
+        tick(900);
+        let (d, e) = (SharedString::from("d"), SharedString::from("e"));
+        assert_eq!((f.row(&d, at, 0., false).0.opacity, f.row(&e, at, 0., true).0.opacity), (1., 0.));
+        tick(700);
+        assert!(f.seen[&e].now([50., 75., 100.]).0.opacity > 0.9);
     }
 }

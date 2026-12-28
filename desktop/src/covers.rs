@@ -3,7 +3,7 @@
 //! seen longest ago are let go of.
 
 use gpui::{App, Asset, ImageCacheError, Img, RenderImage, Window, img};
-use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, collections::HashMap, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
 
 /// So many are kept: about 150 MB of them on a phone.
 // ponytail: counted, not weighed; by their bytes should a window ever show very large ones
@@ -133,6 +133,8 @@ pub fn rolls(does: bool) {
 
 thread_local! {
     static KEPT: RefCell<Kept> = Default::default();
+    /// Whether what was laid out last has a cover that isn't there yet, for whoever has that come in.
+    pub static WAITS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Lets go of what a book's cover was, wherever it is shown.
@@ -150,49 +152,57 @@ pub fn forget(path: &Path, cx: &mut App) {
 pub fn picture(path: &Path, wide: f32, high: f32) -> Img {
     let path = path.to_owned();
     img(move |window: &mut Window, cx: &mut App| {
-        let size = |v: f32| (v * window.scale_factor()).ceil().max(1.) as u32;
-        let of = Sized { path: path.clone(), wide: size(wide), high: size(high) };
-        let frame = window.frame_time();
-        let settled = KEPT.with_borrow_mut(|kept| kept.stays(&of, frame));
-        if !settled && let Some(picture) = meanwhile(&of, frame, window, cx) {
-            return Some(Ok(picture));
-        }
-        let rolls = KEPT.with_borrow(|kept| kept.rolls);
-        let there = if rolls { cx.fetch_asset::<Cover>(&of) } else { window.use_asset::<Cover>(&of, cx) };
-        if rolls && there.is_none() {
-            looks_again(ROLLING, frame, window, cx);
-        }
-        let old = KEPT.with_borrow_mut(|kept| {
-            if kept.frame.replace(frame) != Some(frame) {
-                kept.new = 0;
-            }
-            let drawn = kept.all.get(&of).is_some_and(|k| k.1);
-            let waits = matches!(there, Some(Some(_))) && !drawn;
-            let goes = waits && kept.new >= PER_FRAME;
-            kept.new += (waits && !goes) as usize;
-            kept.all.insert(of.clone(), (frame, drawn || waits && !goes));
-            if drawn || waits && !goes {
-                kept.last.insert(of.path.clone(), of.clone());
-            }
-            if goes {
-                return None;
-            }
-            if kept.all.len() <= MOST {
-                return Some(Vec::new());
-            }
-            // What this frame shows stays, however much that is.
-            Some(kept.oldest(MOST / 8, Some(frame)))
-        });
-        let Some(old) = old else {
-            if rolls { looks_again(ROLLING, frame, window, cx) } else { window.request_animation_frame() }
-            return meanwhile(&of, frame, window, cx).map(Ok);
-        };
-        let_go(old, Some(window), cx);
-        match there {
-            None => meanwhile(&of, frame, window, cx).map(Ok),
-            Some(p) => Some(p.ok_or_else(|| ImageCacheError::Asset("no picture".into()))),
-        }
+        let picture = drawn(&path, wide, high, window, cx);
+        WAITS.set(WAITS.get() || picture.is_none());
+        picture
     })
+}
+
+type Drawn = Option<Result<Arc<RenderImage>, ImageCacheError>>;
+
+fn drawn(path: &Path, wide: f32, high: f32, window: &mut Window, cx: &mut App) -> Drawn {
+    let size = |v: f32| (v * window.scale_factor()).ceil().max(1.) as u32;
+    let of = Sized { path: path.to_owned(), wide: size(wide), high: size(high) };
+    let frame = window.frame_time();
+    let settled = KEPT.with_borrow_mut(|kept| kept.stays(&of, frame));
+    if !settled && let Some(picture) = meanwhile(&of, frame, window, cx) {
+        return Some(Ok(picture));
+    }
+    let rolls = KEPT.with_borrow(|kept| kept.rolls);
+    let there = if rolls { cx.fetch_asset::<Cover>(&of) } else { window.use_asset::<Cover>(&of, cx) };
+    if rolls && there.is_none() {
+        looks_again(ROLLING, frame, window, cx);
+    }
+    let old = KEPT.with_borrow_mut(|kept| {
+        if kept.frame.replace(frame) != Some(frame) {
+            kept.new = 0;
+        }
+        let drawn = kept.all.get(&of).is_some_and(|k| k.1);
+        let waits = matches!(there, Some(Some(_))) && !drawn;
+        let goes = waits && kept.new >= PER_FRAME;
+        kept.new += (waits && !goes) as usize;
+        kept.all.insert(of.clone(), (frame, drawn || waits && !goes));
+        if drawn || waits && !goes {
+            kept.last.insert(of.path.clone(), of.clone());
+        }
+        if goes {
+            return None;
+        }
+        if kept.all.len() <= MOST {
+            return Some(Vec::new());
+        }
+        // What this frame shows stays, however much that is.
+        Some(kept.oldest(MOST / 8, Some(frame)))
+    });
+    let Some(old) = old else {
+        if rolls { looks_again(ROLLING, frame, window, cx) } else { window.request_animation_frame() }
+        return meanwhile(&of, frame, window, cx).map(Ok);
+    };
+    let_go(old, Some(window), cx);
+    match there {
+        None => meanwhile(&of, frame, window, cx).map(Ok),
+        Some(p) => Some(p.ok_or_else(|| ImageCacheError::Asset("no picture".into()))),
+    }
 }
 
 #[test]

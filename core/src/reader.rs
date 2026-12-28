@@ -2122,6 +2122,18 @@ impl<'a, P: Clone> Reader<'a, P> {
         }).collect()
     }
 
+    /// Where a page of a strip is that isn't on the screen: beyond its last or before its first.
+    fn place_beyond(&self, screen: &[At], at: At) -> (Rect, f32) {
+        let (Doc::Pdf { .. }, Some(first), Some(last)) = (&self.doc, screen.first(), screen.last()) else { return self.places(&[at])[0] };
+        // ponytail: a page between them counts as another like it.
+        let between = at.0.abs_diff(if at > *last { last.0 } else { first.0 }).max(1) as f32;
+        let pair = if at > *last { [*last, at] } else { [at, *first] };
+        let (alone, both) = (self.places(screen), self.places(&pair));
+        let (known, other) = if at > *last { (alone[screen.len() - 1].0, 1) } else { (alone[0].0, 0) };
+        let (was, (rect, scale)) = (both[1 - other].0, both[other]);
+        (Rect { x: known.x + (rect.x - was.x) * between, y: known.y + (rect.y - was.y) * between, ..rect }, scale)
+    }
+
     /// Moves back to where there is something to see.
     fn keep_over(&mut self) -> Result<()> {
         if self.flows() {
@@ -2971,7 +2983,11 @@ impl<'a, P: Clone> Reader<'a, P> {
     /// its parts within `near` px of the window. A page's parts are numbered from 1.
     fn parts(&self, at: At, place: &(Rect, f32), near: f32) -> Vec<(At, Rect)> {
         let (seen, s) = (self.cropped(at, place), &self.style);
-        if matches!(self.doc, Doc::Epub(_)) || seen.width * seen.height <= 2.5 * (s.width * s.height).max(500_000.0) {
+        // One that is zoomed into would come with its neighbors, each as large: of those only what is about to be seen is worth
+        // the time and the memory.
+        let window = s.width * s.height;
+        let most = if self.zoom > 1.01 { 1.5 * window } else { 2.5 * window.max(500_000.0) };
+        if matches!(self.doc, Doc::Epub(_)) || seen.width * seen.height <= most {
             return vec![(at, seen)];
         }
         let cells = |from: f32, size: f32, room: f32| {
@@ -3187,11 +3203,10 @@ impl<'a, P: Clone> Reader<'a, P> {
             let places = self.places(&screen);
             let place = match screen.iter().position(|a| *a == at) {
                 Some(k) => places[k],
-                // Next on the strip: only its size counts.
-                None => self.places(&[at])[0],
+                None => self.place_beyond(&here, at),
             };
-            let there = self.parts(at, &place, if k < here.len() { 400.0 } else { 0.0 });
-            if k < here.len() || there.first().is_some_and(|p| p.0 == at) {
+            let there = self.parts(at, &place, if k < here.len() || self.flows() { 400.0 } else { 0.0 });
+            if k < here.len() || self.flows() || there.first().is_some_and(|p| p.0 == at) {
                 parts.extend(there.into_iter().map(|(key, rect)| (key, rect, place)));
             }
         }
