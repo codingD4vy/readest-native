@@ -46,6 +46,14 @@ jobs:
       - if: runner.os == 'Windows'
         run: cargo test --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && cargo build --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && mkdir -p "target/$PROFILE" && cp target/explorer/release/readest_thumbnail.dll "target/$PROFILE/"
       - run: cargo build --profile "$PROFILE" --locked -p readest-native
+      # Whether it starts at all is seen by starting it; Linux has no screen here.
+      - if: runner.os != 'Linux'
+        run: bash .github/start.sh "target/$PROFILE/readest-native"
+      - if: runner.os != 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: started-on-${{ runner.os }}
+          path: started*.png
       - if: runner.os == 'macOS'
         run: desktop/mac/pack.sh "$PROFILE" && rm "target/$PROFILE/readest-native" "target/$PROFILE/readest-browser"
       - uses: actions/upload-artifact@v4

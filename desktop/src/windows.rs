@@ -9,7 +9,7 @@ use readest_core::{
 };
 use std::{
     collections::HashMap,
-    fs::{File, OpenOptions},
+    fs::{File, OpenOptions, TryLockError},
     io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
@@ -201,7 +201,7 @@ fn open(book: Option<String>, files: Vec<PathBuf>, cx: &mut App) {
     cx.spawn(async move |cx| {
         if let Err(e) = window.await {
             eprintln!("Can't open a window: {e}");
-            cx.update(|cx| if cx.windows().is_empty() { std::process::exit(1) });
+            cx.update(|cx| if cx.windows().is_empty() { crate::give_up(&format!("Can't open a window: {e}")) });
         }
     })
     .detach();
@@ -289,11 +289,17 @@ impl First {
     pub fn or_tell(dir: &Path, files: &[PathBuf]) -> Result<Option<Self>, String> {
         let failed = |e: std::io::Error| format!("Can't use {}: {e}", dir.display());
         std::fs::create_dir_all(dir).map_err(failed)?;
-        let lock = OpenOptions::new().create(true).append(true).open(dir.join("lock")).map_err(failed)?;
+        // To be read, too: Windows locks no file that is open to be added to only.
+        let lock = OpenOptions::new().create(true).read(true).append(true).open(dir.join("lock")).map_err(failed)?;
         let at = dir.join("instance");
         // The other may be starting still, or on its way out: then this one is next.
         for _ in 0..80 {
-            if lock.try_lock().is_ok() {
+            let locked = match lock.try_lock() {
+                Ok(()) => true,
+                Err(TryLockError::WouldBlock) => false,
+                Err(TryLockError::Error(e)) => return Err(failed(e)),
+            };
+            if locked {
                 let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(failed)?;
                 // Only who may read this folder can ask for anything.
                 let word = uuid::Uuid::new_v4().to_string();
@@ -336,6 +342,17 @@ impl First {
             let _ = (&from).write_all(b"k");
         }
     }
+}
+
+#[test]
+fn a_library_is_for_one_app_at_a_time() {
+    let dir = std::env::temp_dir().join(format!("readest-first-{}", std::process::id()));
+    let first = First::or_tell(&dir, &[]).unwrap().expect("nobody else is there");
+    let (sender, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || first.listen(move |files| sender.send(files).is_ok()));
+    assert!(First::or_tell(&dir, &["/a.epub".into()]).unwrap().is_none());
+    assert_eq!(told.recv().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Keeps a window over all others, or no longer.

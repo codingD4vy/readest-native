@@ -1455,6 +1455,19 @@ impl Render for Readest {
     }
 }
 
+/// The app can't start, or go on, and says why: on Windows nobody sees what is only printed.
+pub fn give_up(why: &str) -> ! {
+    eprintln!("{why}");
+    #[cfg(windows)]
+    if std::env::var_os("CI").is_none() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        // SAFETY: both texts end with a zero, and are there until it returns.
+        unsafe { MessageBoxW(std::ptr::null_mut(), wide(why).as_ptr(), wide("Readest Native").as_ptr(), MB_OK | MB_ICONERROR) };
+    }
+    std::process::exit(1)
+}
+
 /// Opens the library that is in a folder, and these books, with what draws on this system.
 pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
     // Where desktops say which language the reader's is.
@@ -1466,10 +1479,17 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
     unsafe { std::env::set_var("LANG", sys_locale::get_locale().unwrap_or_default()) };
     times::asked();
     // A library that can't be read is left as it is, and this says why.
-    let give_up = |e: String| -> ! {
-        eprintln!("{e}");
-        std::process::exit(1)
-    };
+    let give_up = |e: String| -> ! { crate::give_up(&e) };
+    #[cfg(windows)]
+    {
+        let usual = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |p| {
+            usual(p);
+            if std::thread::current().name() == Some("main") {
+                crate::give_up(&format!("Readest Native has to close: {p}"));
+            }
+        }));
+    }
     let dir = dir.unwrap_or_else(|| give_up("This system names no folder for app data".into()));
     readest_core::flow::begin(&dir);
     let Some(first) = windows::First::or_tell(&dir, &files).unwrap_or_else(|e| give_up(e)) else { return };
