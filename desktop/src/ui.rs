@@ -1488,7 +1488,10 @@ impl Readest {
         let turned = self.unfolded.get(key).map_or(0., |f| f[1].show_now());
         // It goes round and down a bit.
         let arrow = gpui::Transformation::rotate(gpui::percentage(turned / 2.)).with_translation(point(px(0.), px(turned * 2. - 1.)));
-        item(label, icon, &self.theme)
+        match self.face.as_ref().filter(|_| key == "account") {
+            Some(face) => item_with(label, Some(gpui::img(face.clone()).size_full().rounded_full().object_fit(gpui::ObjectFit::Cover)), &self.theme),
+            None => item(label, icon, &self.theme),
+        }
             .py(px(py))
             .pr(px(10.))
             .child(self::icon("MenuArrow", 10., self.theme.text).with_transformation(arrow))

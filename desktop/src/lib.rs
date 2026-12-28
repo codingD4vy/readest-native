@@ -226,6 +226,8 @@ pub struct Readest {
     pub settings: Settings,
     pub theme: Theme,
     pub account: Option<Account>,
+    /// Their picture.
+    face: Option<PathBuf>,
     pub syncing: bool,
     pub transfers: Vec<Transfer>,
     /// Opened as soon as it is downloaded.
@@ -413,7 +415,7 @@ impl Readest {
             here: true,
             theme: Theme::of(&settings, false, window),
             shelf,
-            account: sync.cloud.account(),
+            account: sync.cloud.account(), face: None,
             library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, spot: None, reader: None, parallel, menu: None,
             unfolded: HashMap::new(), dialog: None, details: None, peek: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).pale(0.7).lines()), css_high: (320., None),
@@ -465,6 +467,7 @@ impl Readest {
             None => {}
         }
         this.add(files, true, window, cx);
+        this.look_for_face(cx);
         // It starts in the book.
         this.pass = None;
         if locked {
@@ -543,6 +546,19 @@ impl Readest {
         cx.notify();
     }
 
+    fn look_for_face(&mut self, cx: &mut Context<Self>) {
+        let (cloud, dir) = (self.sync.cloud.clone(), lock(&self.library).dir().to_owned());
+        let face = cx.background_spawn(async move { cloud.face(&dir) });
+        cx.spawn(async move |this, cx| {
+            let face = face.await;
+            let _ = this.update(cx, |this, cx| if this.face != face {
+                this.face = face;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn news(&mut self, news: News, window: &mut Window, cx: &mut Context<Self>) {
         let title = |this: &Self, hash: &str| lock(&this.library).book(hash).map(|b| b.title.clone()).unwrap_or_default();
         match news {
@@ -552,6 +568,7 @@ impl Readest {
                     self.say("Signed in. Your library is syncing.", false, cx);
                 }
                 self.account = account;
+                self.look_for_face(cx);
                 self.know_served(false, cx);
                 // Signing out starts the sync over: what the settings say of it changed.
                 self.reset();
@@ -580,7 +597,10 @@ impl Readest {
                 self.keep_series(cx);
             }
             News::Cover(hash) => self.shelf.cover(&self.library, hash, cx),
-            News::Synced(_) => self.reset(),
+            News::Synced(_) => {
+                self.reset();
+                self.look_for_face(cx);
+            }
             News::Transfer { hash, done } => match self.transfers.iter_mut().find(|t| t.hash == hash && t.failed.is_none()) {
                 Some(t) => {
                     t.done = done.unwrap_or(1.);

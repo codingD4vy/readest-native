@@ -202,16 +202,21 @@ diff -ruN gpui/src/elements/div.rs gpui/src/elements/div.rs
              let overflow = style.overflow;
              let allow_concurrent_scroll = style.allow_concurrent_scroll;
              let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
-@@ -3502,7 +3555,7 @@
+@@ -3502,7 +3555,12 @@
                      }
                      scroll_offset.y += delta_y;
                      scroll_offset.x += delta_x;
 -                    if *scroll_offset != old_scroll_offset {
++                    // One that has nowhere to go stays where it is, and has nothing drawn anew.
++                    if let Some(most) = tracked.as_ref().map(|at| at.max_offset()) {
++                        scroll_offset.x = scroll_offset.x.clamp(-most.x, px(0.));
++                        scroll_offset.y = scroll_offset.y.clamp(-most.y, px(0.));
++                    }
 +                    if *scroll_offset != old_scroll_offset && !tracked.as_ref().is_some_and(|at| window.rolled(at, *scroll_offset)) {
                          cx.notify(current_view);
                      }
                  }
-@@ -3631,6 +3684,7 @@
+@@ -3631,6 +3689,7 @@
          }
  
          if let Some(element_state) = element_state {
@@ -219,7 +224,7 @@ diff -ruN gpui/src/elements/div.rs gpui/src/elements/div.rs
              let clicked_state = element_state
                  .clicked_state
                  .get_or_insert_with(Default::default)
-@@ -3646,11 +3700,55 @@
+@@ -3646,11 +3705,55 @@
              {
                  style.refine(active_style)
              }
@@ -275,7 +280,7 @@ diff -ruN gpui/src/elements/div.rs gpui/src/elements/div.rs
      pub(crate) fn write_a11y_info(&self, node: &mut accesskit::Node) {
          if let Some(id) = &self.aria.author_id {
              node.set_author_id(id.to_string());
-@@ -3746,6 +3844,7 @@
+@@ -3746,6 +3849,7 @@
      pub(crate) pending_keyboard_down: Option<Rc<RefCell<Option<u64>>>>,
      pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
      ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
@@ -283,7 +288,7 @@ diff -ruN gpui/src/elements/div.rs gpui/src/elements/div.rs
      pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
      /// The bounds of the element's hitbox in the latest prepaint, used to check whether a pending
      /// or visible tooltip is still hovered after the element has moved.
-@@ -4355,6 +4454,8 @@
+@@ -4355,6 +4459,8 @@
      scroll_to_bottom: bool,
      overflow: Point<Overflow>,
      active_item: Option<ScrollActiveItem>,
@@ -292,7 +297,7 @@ diff -ruN gpui/src/elements/div.rs gpui/src/elements/div.rs
  }
  
  #[derive(Default, Debug, Clone, Copy)]
-@@ -4393,6 +4494,28 @@
+@@ -4393,6 +4499,28 @@
          *self.0.borrow().offset.borrow()
      }
  

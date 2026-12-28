@@ -89,7 +89,7 @@ pub enum Contents {
     Themed,
 }
 
-const CONTENTS: [(Contents, &str); 4] = [(Contents::Readest, "Readest"), (Contents::Chrome, "Chrome"), (Contents::Firefox, "Firefox"), (Contents::Themed, "As the Look")];
+const CONTENTS: [(Contents, &str); 4] = [(Contents::Themed, "Theme"), (Contents::Readest, "Readest"), (Contents::Chrome, "Chrome"), (Contents::Firefox, "Firefox")];
 
 /// What it does to hold the button that was pulled to the next page, or the one before.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -223,7 +223,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
+        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -451,7 +451,7 @@ impl Readest {
                     .when(cfg!(feature = "report"), |el| el.child(ui::card([self.mod_switch("Timing Report", "Open a book, and what took how long is copied, to paste where you report that it lags. Nothing of the book is in it", m.timing_report, cx, |m, on| m.timing_report = on)], t)))
             }
             Sub::Contents => page("Contents", cx).child(ui::card([
-                ui::noted("Contents Style", "As the Look: Apple’s own with Liquid Glass, Google’s own with Material 3 Expressive", self.value(true, "Contents Style", named(&CONTENTS, m.contents), CONTENTS.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                ui::noted("Contents Style", "Theme: Apple’s own with Liquid Glass, Google’s own with Material 3 Expressive, or else Readest’s", self.value(true, "Contents Style", named(&CONTENTS, m.contents), CONTENTS.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
                     this.change_mods(|m| m.contents = CONTENTS.iter().find(|s| s.1 == name).map_or(Contents::Readest, |s| s.0), cx);
                 }), t),
                 ui::row("Contents Text Size", self.stepped("Contents Text Size", div().min_w(px(44.)).mr_3().flex().flex_row_reverse().child("%"), m.contents_size, 5., (70., 160.), cx, |this, to, cx| this.change_mods(|m| m.contents_size = to, cx))),

@@ -65,6 +65,8 @@ pub struct Account {
     pub id: String,
     pub email: String,
     pub name: Option<String>,
+    /// The address of their picture.
+    picture: Option<String>,
     access_token: String,
     refresh_token: String,
     /// Seconds since 1970.
@@ -213,6 +215,21 @@ impl Cloud {
         *self.account.lock().unwrap() = account;
     }
 
+    /// The reader's own picture, if the account has one. It is fetched once and kept in the library's folder.
+    pub fn face(&self, dir: &Path) -> Option<PathBuf> {
+        let from = self.account()?.picture.filter(|p| p.starts_with("https://"))?;
+        let mut name = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&from, &mut name);
+        let path = dir.join("Cache").join(format!("avatar-{:016x}", std::hash::Hasher::finish(&name)));
+        if !path.exists() {
+            // Without the sign-in: that is nobody's but Readest's.
+            let bytes = crate::web::agent(false).get(&from).call().ok()?.body_mut().with_config().limit(4 << 20).read_to_vec().ok()?;
+            crate::picture(&bytes)?;
+            crate::library::store_text(&path, &bytes).ok()?;
+        }
+        Some(path)
+    }
+
     /// Asks the sign-in service, by the first of its hosts that answers.
     fn auth(&self, path: &str, token: Option<&str>, body: &Value) -> Answer<Value> {
         let mut last = Error::Offline;
@@ -245,6 +262,7 @@ impl Cloud {
             id: text(&user["id"]),
             email: text(&user["email"]),
             name: ["full_name", "name"].iter().find_map(|k| meta[k].as_str()).map(str::to_owned),
+            picture: ["picture", "avatar_url"].iter().find_map(|k| meta[k].as_str()).map(str::to_owned),
             access_token: text(&session["access_token"]),
             refresh_token: text(&session["refresh_token"]),
             expires_at: session["expires_at"].as_u64().unwrap_or(now() / 1000 + session["expires_in"].as_u64().unwrap_or(3600)),

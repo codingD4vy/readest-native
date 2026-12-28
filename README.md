@@ -11,6 +11,17 @@ Readest without a browser, in Rust: its library, reader, settings and sync, for 
 | `mobile/` | What is Android's own: its activity, the service that reads aloud, the widgets for the home screen, and the script that makes the APK |
 | `patches/`, `vendor.sh` | Patches to Blitz, Stylo, Taffy, Parley, GPUI, its renderer, gpui-mobile, cosmic-text and vello_common |
 
+## Download
+
+The files are on the [releases page](https://github.com/codingD4vy/readest-native/releases/latest), and the app tells when there is a newer one.
+
+| | |
+| --- | --- |
+| Android 8 or later, 64-bit ARM | the `.apk`: open it on the phone, and let the browser install apps when it asks |
+| Windows 10 or 11 | the `-windows.zip`: unpack all of it into one folder and start `readest-native.exe`. Nobody signs it, so Windows may warn: More info, Run anyway |
+| Linux (x86-64, glibc 2.35 or later) | the `-linux.tar.gz`: unpack it and start `readest-native`. `readest-browser`, for books from the web, needs WebKitGTK 4.1 |
+| Macs with an Apple chip | the `-mac.zip`. It was never tried by hand and nobody signs it: the first time, allow it in System Settings, Privacy & Security, Open Anyway |
+
 ## Build
 
 ```sh
@@ -22,7 +33,7 @@ cargo test --release
 
 Linux needs `libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev libudev-dev`, and `libwebkit2gtk-4.1-dev` for the browser. On Windows `explorer/` builds `readest_thumbnail.dll`, which shows covers in File Explorer once that is turned on in Settings, Behavior; it goes next to the app, too. A Windows release must be built on Windows, and one for Macs on a Mac; `.github/workflows/build.yml` makes all three. The Mac app (for Apple chips) is new and was never tried by hand; it is signed by nobody, so a Mac opens it only after System Settings, Privacy & Security, Open Anyway.
 
-For Android, `bash mobile/apk.sh aarch64` makes an APK. It has two widgets, a shelf and the book that is read now. It needs the Android SDK and NDK; `.github/workflows/android.yml` shows how. The Android app is not released yet.
+For Android, `bash mobile/apk.sh aarch64` makes an APK. It has two widgets, a shelf and the book that is read now. It needs the Android SDK and NDK; `.github/workflows/android.yml` shows how.
 
 `cargo build --profile quick` is much faster to build and nearly as fast to run.
 
@@ -140,7 +151,7 @@ Settings, Mods has what Readest doesn't: all of it is off until you turn it on, 
 
 - Interface Size: menus, dialogs, the sidebar and the library from 70 to 160 %. The text of books keeps its size.
 - Features: turn off what you don't use, from Read Aloud to Statistics; its buttons, menu lines, shortcuts and settings go away, and without page thumbnails none are drawn. The sidebar can stay away from books that have no contents. “Invert Image In Dark Mode” can be put beside “Apply Theme Colors”, in the open book's menu.
-- Contents: the list in the sidebar as Chrome's or Firefox's beside a PDF, by their own stylesheets, or as the look itself has such lists: Apple's with Liquid Glass (on a phone a solid sheet, with its buttons and tabs of glass over it), Google's segmented list with Material 3 Expressive; with lines for each level and between entries, and its text from 70 to 160 %.
+- Contents: the list in the sidebar as Readest's, as Chrome's or Firefox's beside a PDF, by their own stylesheets, or, unless you choose one of these, as the theme itself has such lists: Apple's with Liquid Glass (on a phone a solid sheet, with its buttons and tabs of glass over it), Google's segmented list with Material 3 Expressive; with lines for each level and between entries, and its text from 70 to 160 %.
 - Compact Bottom Bar: on a phone the buttons under the page stand closer together, and with Liquid Glass or Material the bar is no wider than they are.
 - Clean Read Aloud: page numbers, the headers and footers that come again on each page, the small numbers of notes, those in brackets like [12] and the footnotes aren't read, each as you choose, and a sentence that goes over to the next page is read whole. A PDF doesn't say what is what: it is told by where a line stands, how large it is, and what the four pages before and after have in the same place. In EPUBs it goes by what the book says of its parts, and finds the page numbers and headers that were left between paragraphs.
 - Read Aloud's player as the book's cover: it floats in the page's corner and goes to its place in the bar when that comes, with a ring around it for the chapter. It can float in the middle of the left or right edge instead. Tap it for the whole player, pull it left or right for a sentence, keep it there for a paragraph, hold it (or use the right button) for the button that ends it, or swipe up to that. The player can have such a button, too.
