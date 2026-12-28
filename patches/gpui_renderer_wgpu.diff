@@ -524,7 +524,13 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  };
  use gpui_util::collections::FxHashMap;
  use parking_lot::Mutex;
-@@ -46,6 +46,56 @@
+@@ -43,9 +43,62 @@
+ struct ReclaimPollState {
+     running: bool,
+     pending: Option<Arc<AtomicBool>>,
++    /// Textures that nothing is on any more. A phone's driver takes a while to let go of a large one, for which who draws
++    /// would wait: they end here, once the frames are done that they were in.
++    gone: Vec<Box<dyn Send>>,
      stopped: bool,
  }
  
@@ -581,25 +587,122 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  pub struct WgpuAtlas {
      state: Mutex<AtlasState<WgpuAtlasTextures>>,
      glyphs_invalidated: AtlasInvalidationFlag,
-@@ -74,6 +124,8 @@
+@@ -74,7 +127,11 @@
      dropped_textures: bool,
      dropped_texture_count: u64,
      #[cfg(not(target_family = "wasm"))]
 +    ready: Ready,
 +    #[cfg(not(target_family = "wasm"))]
      reclaim_poll: Arc<Mutex<ReclaimPollState>>,
++    #[cfg(not(target_family = "wasm"))]
++    gone: Vec<Box<dyn Send>>,
  }
  
-@@ -101,6 +153,8 @@
+ pub struct WgpuTextureInfo {
+@@ -101,7 +158,11 @@
              dropped_textures: false,
              dropped_texture_count: 0,
              #[cfg(not(target_family = "wasm"))]
 +            ready: Ready::default(),
 +            #[cfg(not(target_family = "wasm"))]
              reclaim_poll: Arc::new(Mutex::new(ReclaimPollState::default())),
++            #[cfg(not(target_family = "wasm"))]
++            gone: Vec::new(),
          });
          let glyphs_invalidated = state.glyphs_invalidated_flag();
-@@ -242,6 +296,12 @@
+         WgpuAtlas {
+@@ -122,21 +183,32 @@
+         self.state.lock().backend.flush_uploads();
+     }
+ 
++    /// Bind groups of textures that are no longer there: each of them keeps its texture, so they go the same way.
++    #[cfg(not(target_family = "wasm"))]
++    pub fn let_go(&self, bind_groups: Vec<wgpu::BindGroup>) {
++        let backend = &mut self.state.lock().backend;
++        for bind_group in bind_groups {
++            backend.gone.push(Box::new(bind_group));
++            backend.dropped_textures = true;
++        }
++    }
++
+     pub fn take_dropped_textures(&self) -> bool {
+         std::mem::take(&mut self.state.lock().backend.dropped_textures)
+     }
+ 
+     #[cfg(not(target_family = "wasm"))]
+     pub fn schedule_reclaim_poll(&self) {
+-        let (device, queue, reclaim_poll) = {
+-            let lock = self.state.lock();
++        let (device, queue, reclaim_poll, gone) = {
++            let mut lock = self.state.lock();
+             (
+                 Arc::clone(&lock.backend.device),
+                 Arc::clone(&lock.backend.queue),
+                 Arc::clone(&lock.backend.reclaim_poll),
++                std::mem::take(&mut lock.backend.gone),
+             )
+         };
+-        Self::schedule_reclaim_poll_with(device, queue, reclaim_poll);
++        Self::schedule_reclaim_poll_with(device, queue, reclaim_poll, gone);
+     }
+ 
+     #[cfg(not(target_family = "wasm"))]
+@@ -144,6 +216,7 @@
+         device: Arc<wgpu::Device>,
+         queue: Arc<wgpu::Queue>,
+         reclaim_poll: Arc<Mutex<ReclaimPollState>>,
++        gone: Vec<Box<dyn Send>>,
+     ) {
+         let done = Arc::new(AtomicBool::new(false));
+         queue.on_submitted_work_done({
+@@ -158,6 +231,7 @@
+             return;
+         }
+         state.pending = Some(done);
++        state.gone.extend(gone);
+         if state.running {
+             return;
+         }
+@@ -170,7 +244,7 @@
+                 let reclaim_poll = Arc::clone(&reclaim_poll);
+                 move || {
+                     loop {
+-                        let mut target_done = {
++                        let (mut target_done, mut gone) = {
+                             let mut state = reclaim_poll.lock();
+                             if state.stopped {
+                                 state.running = false;
+@@ -180,7 +254,7 @@
+                                 state.running = false;
+                                 break;
+                             };
+-                            done
++                            (done, std::mem::take(&mut state.gone))
+                         };
+                         let mut delay_ms = 16u64;
+                         loop {
+@@ -208,6 +282,7 @@
+                                     }
+                                     if let Some(newer_done) = state.pending.take() {
+                                         target_done = newer_done;
++                                        gone.append(&mut state.gone);
+                                         delay_ms = 16;
+                                     } else {
+                                         delay_ms = (delay_ms * 2).min(250);
+@@ -220,6 +295,12 @@
+                                 }
+                             }
+                         }
++                        if !gone.is_empty() {
++                            gpui::marked("lets go of pictures", || {
++                                drop(gone);
++                                let _ = device.poll(wgpu::PollType::Poll);
++                            });
++                        }
+                     }
+                 }
+             })
+@@ -242,6 +323,12 @@
          })
      }
  
@@ -612,7 +715,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
      /// Clears all cached textures and tiles, forcing them to be recreated.
      /// Use this for incremental recovery when the device is still valid.
      pub fn clear(&self) {
-@@ -264,6 +324,7 @@
+@@ -264,6 +351,7 @@
              textures.dropped_textures = false;
              #[cfg(not(target_family = "wasm"))]
              {
@@ -620,7 +723,51 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
                  textures.reclaim_poll.lock().stopped = true;
                  textures.reclaim_poll = Arc::new(Mutex::new(ReclaimPollState::default()));
              }
-@@ -339,6 +400,69 @@
+@@ -291,18 +379,15 @@
+                     Arc::clone(&lock.backend.device),
+                     Arc::clone(&lock.backend.queue),
+                     Arc::clone(&lock.backend.reclaim_poll),
++                    std::mem::take(&mut lock.backend.gone),
+                 )
+             })
+         };
+         #[cfg(target_family = "wasm")]
+         self.state.lock().remove(key);
+         #[cfg(not(target_family = "wasm"))]
+-        if let Some((device, queue, reclaim_poll)) = reclaim_targets {
+-            match device.poll(wgpu::PollType::Poll) {
+-                Ok(wgpu::PollStatus::QueueEmpty) => {}
+-                Ok(_) => Self::schedule_reclaim_poll_with(device, queue, reclaim_poll),
+-                Err(error) => log::debug!("wgpu atlas remove poll skipped: {error}"),
+-            }
++        if let Some((device, queue, reclaim_poll, gone)) = reclaim_targets {
++            Self::schedule_reclaim_poll_with(device, queue, reclaim_poll, gone);
+         }
+     }
+ 
+@@ -317,18 +402,15 @@
+                     Arc::clone(&lock.backend.device),
+                     Arc::clone(&lock.backend.queue),
+                     Arc::clone(&lock.backend.reclaim_poll),
++                    std::mem::take(&mut lock.backend.gone),
+                 )
+             })
+         };
+         #[cfg(target_family = "wasm")]
+         self.state.lock().remove_where(predicate);
+         #[cfg(not(target_family = "wasm"))]
+-        if let Some((device, queue, reclaim_poll)) = reclaim_targets {
+-            match device.poll(wgpu::PollType::Poll) {
+-                Ok(wgpu::PollStatus::QueueEmpty) => {}
+-                Ok(_) => Self::schedule_reclaim_poll_with(device, queue, reclaim_poll),
+-                Err(error) => log::debug!("wgpu atlas remove_where poll skipped: {error}"),
+-            }
++        if let Some((device, queue, reclaim_poll, gone)) = reclaim_targets {
++            Self::schedule_reclaim_poll_with(device, queue, reclaim_poll, gone);
+         }
+     }
+ 
+@@ -339,6 +421,69 @@
      fn take_glyphs_invalidated(&self) -> bool {
          self.glyphs_invalidated.take()
      }
@@ -690,7 +837,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  }
  
  impl AtlasBackend for WgpuAtlasTextures {
-@@ -364,7 +488,10 @@
+@@ -364,7 +509,10 @@
  
          if let Some(mut texture) = texture_slot.take() {
              self.pending_uploads.remove(&(id, tile.tile_id.0));
@@ -702,7 +849,16 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
              texture.decrement_ref_count();
              if texture.is_unreferenced() {
                  self.dropped_textures = true;
-@@ -440,6 +567,12 @@
+@@ -372,6 +520,8 @@
+                 self.storage[id.kind]
+                     .free_list
+                     .push(texture.id.index as usize);
++                #[cfg(not(target_family = "wasm"))]
++                self.gone.push(Box::new(texture));
+             } else {
+                 *texture_slot = Some(texture);
+             }
+@@ -440,6 +590,12 @@
              AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
              AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
          };
@@ -715,7 +871,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
          let bytes_per_pixel = match format {
              wgpu::TextureFormat::R8Unorm => 1usize,
              _ => 4usize,
-@@ -448,24 +581,6 @@
+@@ -448,24 +604,6 @@
              .saturating_mul(size.height.0 as usize)
              .saturating_mul(bytes_per_pixel);
  
@@ -740,7 +896,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
          let texture_list = &mut self.storage[kind];
          let index = texture_list.free_list.pop();
          let generation = self.next_texture_generation;
-@@ -526,35 +641,93 @@
+@@ -526,35 +664,93 @@
              let Some(texture) = self.storage.get(id) else {
                  continue;
              };
@@ -859,7 +1015,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  #[derive(Default)]
  struct WgpuAtlasStorage {
      monochrome_textures: AtlasTextureList<WgpuAtlasTexture>,
-@@ -637,14 +810,6 @@
+@@ -637,14 +833,6 @@
          Some(tile)
      }
  
@@ -1963,6 +2119,35 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          })
      }
  
+@@ -1689,9 +2365,26 @@
+             }
+         }
+ 
+-        self.resources_mut()
++        let unused: Vec<(AtlasTextureId, CachedTextureBindGroup)> = self
++            .resources_mut()
+             .atlas_texture_bind_groups
+-            .retain(|texture_id, _| texture_ids.contains(texture_id));
++            .extract_if(|texture_id, _| !texture_ids.contains(texture_id))
++            .collect();
++        #[cfg(not(target_family = "wasm"))]
++        {
++            let gone = unused
++                .into_iter()
++                .filter(|(texture_id, unused)| {
++                    self.atlas
++                        .get_texture_info(*texture_id)
++                        .is_none_or(|texture| texture.generation != unused.texture_generation)
++                })
++                .map(|(_, unused)| unused.bind_group)
++                .collect();
++            self.atlas.let_go(gone);
++        }
++        #[cfg(target_family = "wasm")]
++        drop(unused);
+ 
+         for texture_id in texture_ids {
+             let Some(texture_info) = self.atlas.get_texture_info(texture_id) else {
 diff -ruN gpui_renderer_wgpu/src/leaf.wgsl gpui_renderer_wgpu/src/leaf.wgsl
 --- gpui_renderer_wgpu/src/leaf.wgsl	1970-01-01 00:00:00.000000000 +0000
 +++ gpui_renderer_wgpu/src/leaf.wgsl

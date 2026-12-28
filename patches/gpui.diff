@@ -3049,7 +3049,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
                  let scale_factor = self.scale_factor;
                  self.sprite_atlas.remove_where(&mut |key| match key {
                      AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
-@@ -4291,8 +4617,17 @@
+@@ -4291,13 +4617,21 @@
          let previous_focus_path = self.rendered_frame.focus_path();
          let previous_window_active = self.rendered_frame.window_active;
          mem::swap(&mut self.rendered_frame, &mut self.next_frame);
@@ -3066,9 +3066,17 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
 +            .set(if self.moves() { Some(Duration::ZERO) } else { self.rendered_frame.scene.animation_frame_interval() });
 +        (self.is_moved, self.is_fresh) = (false, true);
          self.next_frame.clear();
-         self.image_atlas_cache.finish_frame(
-             self.sprite_atlas.as_ref(),
-@@ -4390,7 +4725,7 @@
+-        self.image_atlas_cache.finish_frame(
+-            self.sprite_atlas.as_ref(),
+-            &self.rendered_frame.painted_images,
+-        );
++        crate::marked("puts pictures away", || {
++            self.image_atlas_cache.finish_frame(self.sprite_atlas.as_ref(), &self.rendered_frame.painted_images)
++        });
+         let current_focus_path = self.rendered_frame.focus_path();
+         let current_window_active = self.rendered_frame.window_active;
+         let mut focus_before_listeners = self.focus;
+@@ -4390,7 +4724,7 @@
          let _foreground_turn = profiler::journal::foreground_turn();
          #[cfg(feature = "profiler")]
          let present_start = Instant::now();
@@ -3077,7 +3085,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
          #[cfg(feature = "profiler")]
          self.window_profiler.record_present(
              present_start,
-@@ -4455,6 +4790,7 @@
+@@ -4455,6 +4789,7 @@
      fn draw_roots(&mut self, cx: &mut App) {
          self.invalidator.set_phase(DrawPhase::Prepaint);
          self.tooltip_bounds.take();
@@ -3085,7 +3093,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
  
          self.a11y.sync_active_flag();
          if self.a11y.is_active() {
-@@ -4535,6 +4871,11 @@
+@@ -4535,6 +4870,11 @@
          self.paint_inspector(inspector_element, cx);
  
          self.paint_deferred_draws(cx);
@@ -3097,7 +3105,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
  
          if let Some(mut prompt_element) = prompt_element {
              prompt_element.paint(self, cx);
-@@ -4543,6 +4884,9 @@
+@@ -4543,6 +4883,9 @@
          } else if let Some(mut tooltip_element) = tooltip_element {
              tooltip_element.paint(self, cx);
          }
@@ -3107,7 +3115,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
  
          #[cfg(any(feature = "inspector", debug_assertions))]
          self.paint_inspector_hitbox(cx);
-@@ -4697,6 +5041,7 @@
+@@ -4697,6 +5040,7 @@
                      )
                  };
                  self.next_frame.dispatch_tree.set_active_node(parent_node);
@@ -3115,7 +3123,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
  
                  let prepaint_start = self.prepaint_index();
                  if let Some(mut element) = element {
-@@ -4732,6 +5077,7 @@
+@@ -4732,6 +5076,7 @@
  
              self.element_id_stack.clear();
              self.text_style_stack.clear();
@@ -3123,7 +3131,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              round_start = round_end;
          }
      }
-@@ -4756,6 +5102,7 @@
+@@ -4756,6 +5101,7 @@
                  .set_active_node(deferred_draw.parent_node);
  
              let paint_start = self.paint_index();
@@ -3131,7 +3139,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              let content_mask = deferred_draw.content_mask;
              if let Some(element) = deferred_draw.element.as_mut() {
                  let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
-@@ -4775,6 +5122,7 @@
+@@ -4775,6 +5121,7 @@
              deferred_draw.paint_range = paint_start..paint_end;
          }
          self.next_frame.deferred_draws = deferred_draws;
@@ -3139,7 +3147,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
          self.element_id_stack.clear();
      }
  
-@@ -4840,6 +5188,7 @@
+@@ -4840,6 +5187,7 @@
                      rem_size: deferred_draw.rem_size,
                      priority: deferred_draw.priority,
                      element: None,
@@ -3147,7 +3155,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
                      absolute_offset: deferred_draw.absolute_offset,
                      prepaint_range: deferred_draw.prepaint_range.clone(),
                      paint_range: deferred_draw.paint_range.clone(),
-@@ -4957,6 +5306,17 @@
+@@ -4957,6 +5305,17 @@
      /// during the paint phase of element drawing.
      pub fn set_tooltip(&mut self, tooltip: AnyTooltip) -> TooltipId {
          self.invalidator.debug_assert_prepaint();
@@ -3165,7 +3173,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
          let id = TooltipId(post_inc(&mut self.next_tooltip_id.0));
          self.next_frame
              .tooltip_requests
-@@ -4986,6 +5346,34 @@
+@@ -4986,6 +5345,34 @@
          }
      }
  
@@ -3200,7 +3208,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
      /// Updates the global element offset relative to the current offset. This is used to implement
      /// scrolling. This method should only be called during the prepaint phase of element drawing.
      pub fn with_element_offset<R>(
-@@ -5036,6 +5424,121 @@
+@@ -5036,6 +5423,121 @@
          result
      }
  
@@ -3322,7 +3330,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
      /// Perform prepaint on child elements in a "retryable" manner, so that any side effects
      /// of prepaints can be discarded before prepainting again. This is used to support autoscroll
      /// where we need to prepaint children to detect the autoscroll bounds, then adjust the
-@@ -5328,6 +5831,7 @@
+@@ -5328,6 +5830,7 @@
              rem_size: self.rem_size(),
              priority,
              element: Some(element),
@@ -3330,7 +3338,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              absolute_offset,
              prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
              paint_range: PaintIndex::default()..PaintIndex::default(),
-@@ -5377,7 +5881,8 @@
+@@ -5377,7 +5880,8 @@
              if shape_bounds.is_empty() {
                  continue;
              }
@@ -3340,7 +3348,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
                  blur_radius,
-@@ -5426,7 +5931,7 @@
+@@ -5426,7 +5930,7 @@
              };
              self.next_frame.scene.insert_primitive(Shadow {
                  order: 0,
@@ -3349,7 +3357,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
                  bounds: element_bounds,
                  content_mask,
                  corner_radii: element_corner_radii,
-@@ -5609,6 +6114,9 @@
+@@ -5609,6 +6113,9 @@
          let content_mask = self.content_mask();
          let opacity = self.element_opacity();
          let color: Background = color.into();
@@ -3359,7 +3367,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
          self.next_frame.scene.insert_primitive(PaintedPath::new(
              path,
              scale_factor,
-@@ -5850,6 +6358,11 @@
+@@ -5850,6 +6357,11 @@
  
          let element_opacity = self.element_opacity();
          let bounds = self.snap_bounds(bounds);
@@ -3371,7 +3379,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
  
          let params = RenderSvgParams {
              path,
-@@ -5938,6 +6451,24 @@
+@@ -5938,6 +6450,24 @@
              frame_index,
          };
          let frame_size = data.size(frame_index);
@@ -3396,7 +3404,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
          let tile_bytes = (frame_size.width.0.max(0) as usize)
              .saturating_mul(frame_size.height.0.max(0) as usize)
              .saturating_mul(4);
-@@ -6028,6 +6559,115 @@
+@@ -6028,6 +6558,115 @@
          Ok(())
      }
  
@@ -3512,7 +3520,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
      /// Paint a surface into the scene for the next frame at the current z-index.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -6047,10 +6687,63 @@
+@@ -6047,10 +6686,63 @@
              order: 0,
              bounds,
              content_mask,
@@ -3576,7 +3584,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
      /// Removes an image from the sprite atlas.
      pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
          self.image_atlas_cache.request_drop(
-@@ -6287,13 +6980,17 @@
+@@ -6287,13 +6979,17 @@
          let content_mask = self.content_mask();
          let id = self.next_hitbox_id;
          self.next_hitbox_id = self.next_hitbox_id.next();
@@ -3597,7 +3605,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
          hitbox
      }
  
-@@ -6386,6 +7083,7 @@
+@@ -6386,6 +7082,7 @@
          self.invalidator.debug_assert_paint();
  
          if focus_handle.is_focused(self) {
@@ -3605,7 +3613,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              let cx = self.to_async(cx);
              self.next_frame.input_handlers.push(Some(
                  PlatformInputHandler::new(cx, Box::new(input_handler)).with_focus(focus_handle.id),
-@@ -6446,11 +7144,17 @@
+@@ -6446,11 +7143,17 @@
      ) {
          self.invalidator.debug_assert_paint();
  
@@ -3626,7 +3634,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              },
          )));
      }
-@@ -6620,6 +7324,10 @@
+@@ -6620,6 +7323,10 @@
              self.refresh();
          }
  
@@ -3637,7 +3645,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
          // Handlers may set this to false by calling `stop_propagation`.
          cx.propagate_event = true;
          // Handlers may set this to true by calling `prevent_default`.
-@@ -6820,6 +7528,13 @@
+@@ -6820,6 +7527,13 @@
          self.touch_prediction_enabled = enabled;
      }
  
@@ -3651,7 +3659,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
      /// Runs the portable gesture recognizer over a raw touch event and
      /// dispatches whatever it resolves (scroll steps, synthesized taps)
      /// through the ordinary mouse-event path.
-@@ -6828,6 +7543,16 @@
+@@ -6828,6 +7542,16 @@
          if !self.touch_prediction_enabled {
              event.predicted_position = None;
          }
@@ -3668,7 +3676,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
          let recognized_gestures = self.touch_gestures.handle_event(&event);
          if event.phase == crate::TouchPhase::Started
              && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
-@@ -6867,7 +7592,13 @@
+@@ -6867,7 +7591,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -3682,7 +3690,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +7606,7 @@
+@@ -6875,6 +7605,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -3690,7 +3698,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +7647,24 @@
+@@ -6915,6 +7646,24 @@
          }
      }
  
@@ -3715,7 +3723,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
-@@ -6940,7 +7690,7 @@
+@@ -6940,7 +7689,7 @@
  
      fn schedule_touch_momentum_tick(&mut self) {
          self.on_next_frame(|window, cx| {
@@ -3724,7 +3732,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
                  window.dispatch_recognized_touch_gesture(gesture, cx);
              }
              if window.touch_gestures.has_momentum() {
-@@ -12431,3 +13181,92 @@
+@@ -12431,3 +13180,92 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }
