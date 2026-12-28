@@ -524,7 +524,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  };
  use gpui_util::collections::FxHashMap;
  use parking_lot::Mutex;
-@@ -46,6 +46,61 @@
+@@ -46,6 +46,69 @@
      stopped: bool,
  }
  
@@ -549,8 +549,16 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 +impl Ready {
 +    /// Whether a picture is nearly as large as one of these.
 +    fn suits(&self, size: Size<DevicePixels>) -> bool {
-+        let area = |s: Size<DevicePixels>| i64::from(s.width.0) * i64::from(s.height.0);
-+        size.width <= self.size.width && size.height <= self.size.height && area(size) * 2 >= area(self.size) && area(size) > 0
++        size.width <= self.size.width && size.height <= self.size.height && Self::area(size) * 2 >= Self::area(self.size) && Self::area(size) > 0
++    }
++
++    /// Whether all of it is worth its room: not of a chapter that scrolls, of which only some lines are seen.
++    fn allows(&self, size: Size<DevicePixels>) -> bool {
++        Self::area(size) * 2 <= Self::area(self.size) * 3
++    }
++
++    fn area(size: Size<DevicePixels>) -> i64 {
++        i64::from(size.width.0) * i64::from(size.height.0)
 +    }
 +}
 +
@@ -586,7 +594,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  pub struct WgpuAtlas {
      state: Mutex<AtlasState<WgpuAtlasTextures>>,
      glyphs_invalidated: AtlasInvalidationFlag,
-@@ -74,6 +129,8 @@
+@@ -74,6 +137,8 @@
      dropped_textures: bool,
      dropped_texture_count: u64,
      #[cfg(not(target_family = "wasm"))]
@@ -595,7 +603,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
      reclaim_poll: Arc<Mutex<ReclaimPollState>>,
  }
  
-@@ -101,6 +158,8 @@
+@@ -101,6 +166,8 @@
              dropped_textures: false,
              dropped_texture_count: 0,
              #[cfg(not(target_family = "wasm"))]
@@ -604,13 +612,15 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
              reclaim_poll: Arc::new(Mutex::new(ReclaimPollState::default())),
          });
          let glyphs_invalidated = state.glyphs_invalidated_flag();
-@@ -242,6 +301,42 @@
+@@ -242,6 +309,44 @@
          })
      }
  
 +    /// The window is so large, and so are the pictures that will come. The first two are made soon, on a thread of their own.
 +    #[cfg(not(target_family = "wasm"))]
-+    pub fn prepare(self: &Arc<Self>, size: Size<DevicePixels>) {
++    pub fn prepare(self: &Arc<Self>, window: Size<DevicePixels>) {
++        // A picture has its edge around it once more.
++        let size = window.map(|side| DevicePixels(side.0 + 2));
 +        let (device, queue, format, staging) = {
 +            let mut lock = self.state.lock();
 +            let atlas = &mut lock.backend;
@@ -631,7 +641,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 +            let Some(size) = atlas.upgrade().map(|a| a.state.lock().backend.ready.size) else { return };
 +            let made = make_texture(&device, size, format);
 +            // Nothing of it is cleared later, then.
-+            write_whole(&device, &queue, &staging, &made.0, format, Bounds { origin: Point::default(), size }, &vec![0; size.width.0 as usize * size.height.0 as usize * 4]);
++            write_whole(&device, &queue, &staging, &made.0, format, size, &vec![0; size.width.0 as usize * size.height.0 as usize * 4]);
 +            let Some(atlas) = atlas.upgrade() else { return };
 +            let mut lock = atlas.state.lock();
 +            let ready = &mut lock.backend.ready;
@@ -647,7 +657,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
      /// Clears all cached textures and tiles, forcing them to be recreated.
      /// Use this for incremental recovery when the device is still valid.
      pub fn clear(&self) {
-@@ -264,6 +359,7 @@
+@@ -264,6 +369,7 @@
              textures.dropped_textures = false;
              #[cfg(not(target_family = "wasm"))]
              {
@@ -655,7 +665,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
                  textures.reclaim_poll.lock().stopped = true;
                  textures.reclaim_poll = Arc::new(Mutex::new(ReclaimPollState::default()));
              }
-@@ -339,6 +435,58 @@
+@@ -339,6 +445,71 @@
      fn take_glyphs_invalidated(&self) -> bool {
          self.glyphs_invalidated.take()
      }
@@ -668,38 +678,51 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 +
 +#[cfg(not(target_family = "wasm"))]
 +impl AtlasUploads for WgpuAtlas {
++    fn upload_whole(&self, parts: &[(AtlasKey, Bounds<DevicePixels>)], size: Size<DevicePixels>, build: &mut dyn FnMut() -> Vec<u8>) -> Option<(AtlasTextureId, Vec<usize>)> {
++        let kind = parts.first()?.0.texture_kind();
++        let (device, queue, format, room, spare, staging) = {
++            let mut lock = self.state.lock();
++            if parts.iter().any(|p| lock.has(&p.0)) {
++                return None;
++            }
++            let atlas = lock.backend();
++            let suits = atlas.ready.suits(size);
++            if kind != AtlasTextureKind::Polychrome || !suits && !atlas.ready.allows(size) || size.width.0.max(size.height.0) as u32 > atlas.max_texture_size {
++                return None;
++            }
++            let spare = if suits { atlas.ready.textures.pop() } else { None };
++            (Arc::clone(&atlas.device), Arc::clone(&atlas.queue), atlas.color_texture_format, if suits { atlas.ready.size } else { size }, spare, Arc::clone(&atlas.ready.staging))
++        };
++        // Whoever draws needs the lock for each letter: it isn't held for what takes long.
++        let made = spare.unwrap_or_else(|| gpui::marked("makes a texture for a page", || make_texture(&device, room, format)));
++        write_whole(&device, &queue, &staging, &made.0, format, size, &build());
++        let mut lock = self.state.lock();
++        let atlas = lock.backend();
++        // The graphics card is another one meanwhile.
++        if !Arc::ptr_eq(&atlas.device, &device) {
++            return None;
++        }
++        let texture = atlas.push_made(made, room, kind, true, true);
++        let tile = texture.allocate(size)?;
++        // It is there for as long as one of them is.
++        texture.live_atlas_keys = parts.len() as u32;
++        let known = parts.iter().enumerate().filter(|(_, (key, bounds))| lock.adopt(key.clone(), AtlasTile { bounds: *bounds, ..tile })).map(|p| p.0).collect();
++        Some((tile.texture_id, known))
++    }
++
 +    fn upload(&self, key: AtlasKey, size: Size<DevicePixels>, build: &mut dyn FnMut() -> Vec<u8>) -> Option<AtlasTextureId> {
-+        let kind = key.texture_kind();
-+        let (device, color, large, room, spare, staging) = {
++        let (tile, texture, format, generation, queue) = {
 +            let mut lock = self.state.lock();
 +            if lock.has(&key) {
 +                return None;
 +            }
 +            let atlas = lock.backend();
-+            let large = is_dedicated_size(size) && kind != AtlasTextureKind::Monochrome && size.width.0.min(size.height.0) > 0 && size.width.0.max(size.height.0) as u32 <= atlas.max_texture_size;
-+            let suits = large && atlas.ready.suits(size);
-+            let spare = if suits { atlas.ready.textures.pop() } else { None };
-+            (Arc::clone(&atlas.device), atlas.color_texture_format, large, if suits { atlas.ready.size } else { size }, spare, Arc::clone(&atlas.ready.staging))
-+        };
-+        // Whoever draws needs the lock for each letter: a large texture is made before it is taken.
-+        let made = large.then(|| spare.unwrap_or_else(|| make_texture(&device, room, color)));
-+        let (tile, texture, format, generation, queue) = {
-+            let mut lock = self.state.lock();
-+            let atlas = lock.backend();
-+            let tile = match made {
-+                Some(made) => atlas.push_made(made, room, kind, true, true).allocate(size)?,
-+                None => atlas.allocate(size, kind, true)?,
-+            };
++            let tile = atlas.allocate(size, key.texture_kind(), true)?;
 +            let texture = atlas.storage.get(tile.texture_id)?;
 +            (tile, texture.texture.clone(), texture.format, texture.generation, Arc::clone(&atlas.queue))
 +        };
 +        // Nobody waits for the lock while the pixels are copied, and nobody finds them before they are there.
-+        let pixels = build();
-+        if large {
-+            write_whole(&device, &queue, &staging, &texture, format, tile.bounds, &pixels);
-+        } else {
-+            write_tile(&queue, &texture, format, tile.bounds, &swizzle_upload_data(&pixels, format));
-+        }
++        write_tile(&queue, &texture, format, tile.bounds, &swizzle_upload_data(&build(), format));
 +        let mut lock = self.state.lock();
 +        // It was cleared meanwhile.
 +        if lock.backend().storage.get(tile.texture_id).is_none_or(|t| t.generation != generation) {
@@ -714,7 +737,16 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  }
  
  impl AtlasBackend for WgpuAtlasTextures {
-@@ -369,6 +517,12 @@
+@@ -364,11 +535,20 @@
+ 
+         if let Some(mut texture) = texture_slot.take() {
+             self.pending_uploads.remove(&(id, tile.tile_id.0));
+-            texture.allocator.deallocate(tile.tile_id.into());
++            // One of its own has one place, which all parts of a picture share.
++            if !texture.dedicated {
++                texture.allocator.deallocate(tile.tile_id.into());
++            }
+             texture.decrement_ref_count();
              if texture.is_unreferenced() {
                  self.dropped_textures = true;
                  self.dropped_texture_count = self.dropped_texture_count.wrapping_add(1);
@@ -727,7 +759,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
                  self.storage[id.kind]
                      .free_list
                      .push(texture.id.index as usize);
-@@ -440,6 +594,12 @@
+@@ -440,6 +620,12 @@
              AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
              AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
          };
@@ -740,7 +772,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
          let bytes_per_pixel = match format {
              wgpu::TextureFormat::R8Unorm => 1usize,
              _ => 4usize,
-@@ -448,24 +608,6 @@
+@@ -448,24 +634,6 @@
              .saturating_mul(size.height.0 as usize)
              .saturating_mul(bytes_per_pixel);
  
@@ -765,16 +797,12 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
          let texture_list = &mut self.storage[kind];
          let index = texture_list.free_list.pop();
          let generation = self.next_texture_generation;
-@@ -526,35 +668,98 @@
+@@ -526,35 +694,90 @@
              let Some(texture) = self.storage.get(id) else {
                  continue;
              };
 -            let bytes_per_pixel = texture.bytes_per_pixel();
-+            write_tile(&self.queue, &texture.texture, texture.format, upload.bounds, &upload.data);
-+        }
-+    }
-+}
- 
+-
 -            self.queue.write_texture(
 -                wgpu::TexelCopyTextureInfo {
 -                    texture: &texture.texture,
@@ -798,6 +826,11 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 -                    depth_or_array_layers: 1,
 -                },
 -            );
++            write_tile(&self.queue, &texture.texture, texture.format, upload.bounds, &upload.data);
+         }
+     }
+ }
+ 
 +fn make_texture(device: &wgpu::Device, size: Size<DevicePixels>, format: wgpu::TextureFormat) -> (wgpu::Texture, wgpu::TextureView) {
 +    let texture = device.create_texture(&wgpu::TextureDescriptor {
 +        label: Some("atlas"),
@@ -814,50 +847,42 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
 +    (texture, view)
 +}
 +
-+/// Fills a part of a texture by a buffer that is there for that. `write_texture` holds the queue for as long as it copies, and who draws waits for that.
++/// Fills a texture from its left top by a buffer that is there for that. `write_texture` holds the queue for as long as it copies, and who draws waits for that.
 +#[cfg(not(target_family = "wasm"))]
-+fn write_whole(device: &wgpu::Device, queue: &wgpu::Queue, staging: &Mutex<Option<Staging>>, texture: &wgpu::Texture, format: wgpu::TextureFormat, bounds: Bounds<DevicePixels>, pixels: &[u8]) {
-+    let (across, rows) = (bounds.size.width.0 as usize * 4, bounds.size.height.0 as usize);
-+    let (left, top) = (bounds.origin.x.0 as u32, bounds.origin.y.0 as u32);
-+    // Where the texture goes on, its edge does, too: at any size but its own the picture is seen with half of what is beside it.
-+    let more = (usize::from(texture.width() as usize > left as usize + across / 4), usize::from(texture.height() as usize > top as usize + rows));
-+    let row = (across + more.0 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
-+    if pixels.len() < across * rows || row > STAGED {
++fn write_whole(device: &wgpu::Device, queue: &wgpu::Queue, staging: &Mutex<Option<Staging>>, texture: &wgpu::Texture, format: wgpu::TextureFormat, size: Size<DevicePixels>, pixels: &[u8]) {
++    let (across, rows) = (size.width.0 as usize * 4, size.height.0 as usize);
++    let row = across.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
++    if row > STAGED {
 +        return;
 +    }
 +    let mut staging = staging.lock();
-+    let (mut from, all) = (0, rows + more.1);
-+    while from < all {
-+        let count = (STAGED / row).min(all - from);
-+        if !staging.as_ref().is_some_and(|s| s.comes_back(device)) {
++    let mut from = 0;
++    while from < rows {
++        let count = (STAGED / row).min(rows - from);
++        if !staging.as_ref().is_some_and(|s| gpui::marked("waits for the last part of a page", || s.comes_back(device))) {
 +            *staging = Some(Staging::new(device));
 +        }
 +        let Staging { buffer, mapped } = staging.as_ref().expect("a buffer");
-+        if let Ok(mut to) = buffer.slice(..).get_mapped_range_mut() {
-+            for i in 0..count {
-+                let at = (from + i).min(rows - 1) * across;
-+                let line = swizzle_upload_data(&pixels[at..at + across], format);
-+                to.slice(i * row..i * row + across).copy_from_slice(&line);
-+                if more.0 > 0 {
-+                    to.slice(i * row + across..i * row + across + 4).copy_from_slice(&line[across - 4..]);
-+                }
++        gpui::marked("copies a part of a page", || if let Ok(mut to) = buffer.slice(..).get_mapped_range_mut() {
++            for (i, line) in pixels[from * across..].chunks_exact(across).take(count).enumerate() {
++                to.slice(i * row..i * row + across).copy_from_slice(&swizzle_upload_data(line, format));
 +            }
-         }
++        });
 +        mapped.store(false, Ordering::Release);
 +        buffer.unmap();
 +        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("picture") });
 +        encoder.copy_buffer_to_texture(
 +            wgpu::TexelCopyBufferInfo { buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: None } },
-+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: left, y: top + from as u32, z: 0 }, aspect: wgpu::TextureAspect::All },
-+            wgpu::Extent3d { width: (across / 4 + more.0) as u32, height: count as u32, depth_or_array_layers: 1 },
++            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: from as u32, z: 0 }, aspect: wgpu::TextureAspect::All },
++            wgpu::Extent3d { width: size.width.0 as u32, height: count as u32, depth_or_array_layers: 1 },
 +        );
-+        queue.submit([encoder.finish()]);
++        gpui::marked("sends a part of a page", || queue.submit([encoder.finish()]));
 +        let mapped = Arc::clone(mapped);
 +        buffer.slice(..).map_async(wgpu::MapMode::Write, move |done| mapped.store(done.is_ok(), Ordering::Release));
 +        from += count;
-     }
- }
- 
++    }
++}
++
 +fn write_tile(queue: &wgpu::Queue, texture: &wgpu::Texture, format: wgpu::TextureFormat, bounds: Bounds<DevicePixels>, data: &[u8]) {
 +    let bytes_per_pixel = if format == wgpu::TextureFormat::R8Unorm { 1 } else { 4 };
 +    queue.write_texture(
@@ -888,7 +913,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
  #[derive(Default)]
  struct WgpuAtlasStorage {
      monochrome_textures: AtlasTextureList<WgpuAtlasTexture>,
-@@ -637,14 +842,6 @@
+@@ -637,14 +860,6 @@
          Some(tile)
      }
  
@@ -946,7 +971,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      /// Read by the headless renderer to create its render target.
      #[cfg(all(
          not(target_family = "wasm"),
-@@ -234,6 +242,282 @@
+@@ -234,6 +242,289 @@
      max_texture_size: u32,
  }
  
@@ -1118,6 +1143,13 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +    }
 +}
 +
++#[cfg(not(target_family = "wasm"))]
++use gpui::marked;
++#[cfg(target_family = "wasm")]
++fn marked<T>(_: &str, does: impl FnOnce() -> T) -> T {
++    does()
++}
++
 +impl GlassKit {
 +    const HALVES: usize = 4;
 +
@@ -1161,7 +1193,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +
 +    fn new(resources: &WgpuResources, format: wgpu::TextureFormat, coming: &mut Option<std::thread::JoinHandle<[wgpu::RenderPipeline; 6]>>) -> Self {
 +        let (device, layouts) = (&resources.device, &resources.bind_group_layouts);
-+        let made = coming.take().and_then(|c| c.join().ok());
++        let made = marked("waits for what glass is drawn by", || coming.take().and_then(|c| c.join().ok()));
 +        let [glass, halve, blur_x, blur_y, present, over] = made.unwrap_or_else(|| Self::pipelines(device, [&layouts.globals, &layouts.instances, &layouts.texture], format, resources.pipelines.premultiplied_alpha));
 +        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("no glasses"), size: std::mem::size_of::<GlassInstance>() as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
 +        let nothing = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("no glasses"), layout: &layouts.instances, entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }] });
@@ -1229,7 +1261,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  /// GPU resources of a windowed renderer. A surface is only ever configured against the
  /// device that owns `core`, so it cannot outlive it: there is no surface-only state.
  enum RendererState {
-@@ -506,6 +790,8 @@
+@@ -506,6 +797,8 @@
          let alpha_mode = surface_config.alpha_mode;
          let max_texture_size = context.device.limits().max_texture_dimension_2d;
          let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
@@ -1238,7 +1270,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  
          Ok(Self {
              context: gpu_context,
-@@ -1024,6 +1310,8 @@
+@@ -1024,6 +1317,8 @@
          if let RendererState::Ready { surface, core } = &self.state {
              surface.configure(&core.resources.device, &self.surface_config);
          }
@@ -1247,19 +1279,34 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      }
  
      pub fn set_subpixel_layout(&mut self, is_bgr: bool) {
-@@ -1160,9 +1448,9 @@
+@@ -1130,7 +1425,7 @@
+             self.failed_frame_count = 0;
+         }
+ 
+-        let frame = match surface.get_current_texture() {
++        let frame = match marked("waits for a frame to draw on", || surface.get_current_texture()) {
+             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                 // Textures must be destroyed before the surface can be reconfigured.
+@@ -1160,14 +1455,14 @@
          let frame_view = frame
              .texture
              .create_view(&wgpu::TextureViewDescriptor::default());
 -        if let Err(error) =
-+        if let Err(error) = core.keep_last(scene, size).and_then(|_| core.keep_leaves(scene, size)).and_then(|_| {
++        if let Err(error) = marked("draws a frame", || core.keep_last(scene, size).and_then(|_| core.keep_leaves(scene, size)).and_then(|_| {
              core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
 -        {
-+        }) {
++        })) {
              log::error!("{error:#}");
              return false;
          }
-@@ -1276,6 +1564,8 @@
+ 
+-        core.resources.queue.present(frame);
++        marked("shows a frame", || core.resources.queue.present(frame));
+         #[cfg(not(target_family = "wasm"))]
+         if core.atlas.take_dropped_textures() {
+             core.atlas.schedule_reclaim_poll();
+@@ -1276,6 +1571,8 @@
              ],
          });
          let max_texture_size = device.limits().max_texture_dimension_2d;
@@ -1268,7 +1315,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  
          Self {
              resources: WgpuResources {
-@@ -1301,6 +1591,10 @@
+@@ -1301,6 +1598,10 @@
              transient_attachments: context.supports_transient_attachments(),
              adapter_info: context.adapter.get_info(),
              depth_texture: None,
@@ -1279,7 +1326,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
              #[cfg(all(
                  not(target_family = "wasm"),
                  any(test, feature = "bench-support", feature = "test-support")
-@@ -1319,6 +1613,7 @@
+@@ -1319,6 +1620,7 @@
          surface_format: wgpu::TextureFormat,
          alpha_mode: wgpu::CompositeAlphaMode,
      ) {
@@ -1287,7 +1334,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          self.resources.pipelines = Self::create_pipelines(
              &self.resources.device,
              &self.resources.bind_group_layouts,
-@@ -1327,6 +1622,8 @@
+@@ -1327,6 +1629,8 @@
              self.dual_source_blending,
              self.uses_texture_instance_data,
          );
@@ -1296,7 +1343,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      }
  
      fn resources_mut(&mut self) -> &mut WgpuResources {
-@@ -1383,7 +1680,7 @@
+@@ -1383,7 +1687,7 @@
          mut queries: Option<&mut (dyn FrameQueries + 'static)>,
      ) -> Result<()> {
          let mut instance_offset = 0;
@@ -1305,7 +1352,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
              .write_instances(scene, &mut instance_offset)
              .with_context(|| {
                  format!(
-@@ -1397,6 +1694,7 @@
+@@ -1397,6 +1701,7 @@
                      scene.polychrome_sprites.len(),
                  )
              })?;
@@ -1313,7 +1360,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          let depth_scale = quad_depth_scale(scene.quads.len());
          let globals = GlobalParams {
              viewport_size: [size.width.0 as f32, size.height.0 as f32],
-@@ -1405,7 +1703,7 @@
+@@ -1405,7 +1710,7 @@
              depth_scale,
              quad_count: scene.quads.len() as u32,
              premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
@@ -1322,7 +1369,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          };
          self.resources().queue.write_buffer(
              &self.resources().globals_buffer,
-@@ -1413,6 +1711,43 @@
+@@ -1413,6 +1718,43 @@
              bytemuck::bytes_of(&globals),
          );
          self.prepare_texture_bind_groups(scene);
@@ -1366,7 +1413,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          self.ensure_depth_texture(size);
          let depth_view = &self
              .depth_texture
-@@ -1431,14 +1766,50 @@
+@@ -1431,14 +1773,50 @@
                      label: Some("main_encoder"),
                  });
  
@@ -1423,7 +1470,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                      resolve_target: None,
                      ops: wgpu::Operations {
                          load: wgpu::LoadOp::Clear(clear_color),
-@@ -1447,7 +1818,7 @@
+@@ -1447,7 +1825,7 @@
                      depth_slice: None,
                  })],
                  depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1432,7 +1479,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                      depth_ops: Some(wgpu::Operations {
                          load: wgpu::LoadOp::Clear(0.0),
                          store: wgpu::StoreOp::Discard,
-@@ -1455,116 +1826,113 @@
+@@ -1455,126 +1833,423 @@
                      stencil_ops: None,
                  }),
                  ..Default::default()
@@ -1650,16 +1697,18 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                  queries.pass_ending(&mut pass);
              }
          }
-@@ -1572,9 +1940,309 @@
-         self.resources()
+ 
+-        self.resources()
++        marked("sends what was drawn", || self.resources()
              .queue
-             .submit(std::iter::once(encoder.finish()));
+-            .submit(std::iter::once(encoder.finish()));
++            .submit(std::iter::once(encoder.finish())));
 +        if kit.is_some() {
 +            self.glass = kit;
 +        }
-         Ok(())
-     }
- 
++        Ok(())
++    }
++
 +    /// Paints what is seen over a scene, once; and forgets it when it isn't any more.
 +    fn keep_last(&mut self, scene: &Scene, size: Size<DevicePixels>) -> Result<()> {
 +        let kept = self.glass.as_ref().and_then(|kit| kit.kept.as_ref());
@@ -1675,9 +1724,9 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +        let sheet = GlassKit::sheet(&self.resources, self.surface_format, size, 0);
 +        self.render_frame(was, &sheet.view, size, wgpu::Color::TRANSPARENT, None)?;
 +        self.glass.get_or_insert_with(|| GlassKit::new(&self.resources, self.surface_format, &mut self.glass_comes)).kept = Some((was.clone(), sheet));
-+        Ok(())
-+    }
-+
+         Ok(())
+     }
+ 
 +    /// Whether a quad is a shade over the whole window.
 +    fn is_veil(scene: &Scene, quad: usize, size: Size<DevicePixels>) -> bool {
 +        let q = &scene.quads[quad];
@@ -1960,7 +2009,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
          let width = size.width.0 as u32;
          let height = size.height.0 as u32;
-@@ -1648,6 +2316,7 @@
+@@ -1648,6 +2323,7 @@
                  instance_offset,
                  &scene.polychrome_sprites,
              )?,

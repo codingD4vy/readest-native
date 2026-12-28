@@ -186,6 +186,7 @@ impl Readest {
         }
         profiler::set_trace_enabled(true);
         let (frames, began, book) = (profiler::FrameTimingCollector::new(), Instant::now(), book.clone());
+        let _ = gpui::MARKS.set(|what, from| readest_core::timeline::did(format_args!("{what}"), from));
         readest_core::timeline::begin(began, true);
         cx.spawn_in(window, async move |this, cx| {
             let text = account("open", frames, (began, Duration::ZERO), Duration::from_millis(2500), true, cx).await;
