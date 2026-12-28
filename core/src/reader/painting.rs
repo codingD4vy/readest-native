@@ -294,6 +294,19 @@ impl<P: Clone> Reader<'_, P> {
         self.painting.broken.clear();
     }
 
+    /// The pages are to be painted larger or smaller. What is under them stays, and becomes one that is as large as the window.
+    pub(super) fn paint_larger(&mut self) {
+        let (old, fits) = (std::mem::take(&mut self.pictures), self.fixed() && (0.7..1.1).contains(&self.zoom));
+        self.paint_anew();
+        for (key, picture) in old {
+            if spread::is_under(key) {
+                self.pictures.insert(key, picture);
+            } else if fits && key.1 < 2 {
+                self.pictures.entry(spread::under(key)).or_insert(picture);
+            }
+        }
+    }
+
     /// Paper alone, for a page that is still to come.
     pub(super) fn blank(&self) -> Painted<P> {
         let image = Image { width: 1, height: 1, opaque: false, pixels: vec![0; 4] };

@@ -358,9 +358,10 @@ impl Marks {
 fn behind(tile: &Tile<Arc<RenderImage>>, r: &Rect) -> Option<u32> {
     let size = tile.image.size(0);
     let (width, height) = (i32::from(size.width) as usize, i32::from(size.height) as usize);
-    let (pixels, scale) = (tile.image.as_bytes(0)?, width as f32 / tile.rect.width);
+    let all = tile.of.as_ref().unwrap_or(&tile.rect);
+    let (pixels, scale) = (tile.image.as_bytes(0)?, width as f32 / all.width);
     let at = |v: f32, most: usize| ((v * scale).max(0.) as usize).min(most);
-    let (x, y) = (r.x - tile.rect.x, r.y - tile.rect.y);
+    let (x, y) = (r.x - all.x, r.y - all.y);
     let mut found: HashMap<[u8; 4], usize> = HashMap::new();
     for y in (at(y, height)..at(y + r.height, height)).step_by(3) {
         for x in (at(x, width)..at(x + r.width, width)).step_by(5) {

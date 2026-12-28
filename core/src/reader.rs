@@ -375,6 +375,8 @@ pub struct Tile<P> {
 /// Where a picture has a background of its own, of a PDF's page or a box in a chapter. What is
 /// marked is under the letters, but over such a background, or it wouldn't be seen.
 struct Covered {
+    /// How wide the picture is at its own size, CSS px.
+    wide: f32,
     columns: usize,
     /// CSS px between the spots looked at.
     step: f32,
@@ -387,7 +389,7 @@ impl Covered {
         let (width, height) = (image.width as usize, image.height as usize);
         let spot = |x: usize, y: usize| image.pixels[(y * width + x) * 4 + 3] == 255;
         let spots = (0..height).step_by(STEP).flat_map(|y| (0..width).step_by(STEP).map(move |x| spot(x, y))).collect();
-        Self { columns: width.div_ceil(STEP), step: STEP as f32 * rect_width / width.max(1) as f32, spots }
+        Self { wide: rect_width, columns: width.div_ceil(STEP), step: STEP as f32 * rect_width / width.max(1) as f32, spots }
     }
 }
 
@@ -501,8 +503,8 @@ const BETWEEN_PAGES: f32 = 8.0;
 pub const NOTEBOOK: &str = "notebook";
 /// The id, and the style, of the names that are underlined.
 pub const NAMED: &str = "xray-name";
-/// How large the parts are that a page zoomed far in is painted in, CSS px.
-const PART: f32 = 640.0;
+/// How large the parts are that a page zoomed far in is painted in, pixels: as Google's viewer for Android has them.
+const PART: f32 = 800.0;
 /// From the last scroll to noting the place.
 const SETTLED: Duration = Duration::from_millis(250);
 /// A strip that is scrolled without a rest has its place noted every so often: an app that is ended meanwhile tells nobody.
@@ -965,8 +967,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let by = zoom / self.zoom;
                 let screen = self.screen(self.at)?;
                 let corner = self.places(&screen).first().map(|p| self.cropped(screen[0], p));
+                self.paint_larger();
                 (self.zoom, self.wide) = (zoom, Default::default());
-                self.paint_anew();
                 self.over.1 *= by;
                 if let (Some([(x, y), to]), Some(corner)) = (held, corner) {
                     self.over.0 = by * (x - corner.x) - to.0;
@@ -2990,17 +2992,19 @@ impl<'a, P: Clone> Reader<'a, P> {
         if matches!(self.doc, Doc::Epub(_)) || seen.width * seen.height <= most {
             return vec![(at, seen)];
         }
+        // On whole pixels, so that they meet.
+        let one = PART / s.scale;
         let cells = |from: f32, size: f32, room: f32| {
-            let first = ((-near - from) / PART).floor().max(0.0) as usize;
-            let end = ((room + near - from).min(size) / PART).ceil().max(0.0) as usize;
+            let first = ((-near - from) / one).floor().max(0.0) as usize;
+            let end = ((room + near - from).min(size) / one).ceil().max(0.0) as usize;
             first..end
         };
-        let columns = (seen.width / PART).ceil() as usize;
+        let columns = (seen.width / one).ceil() as usize;
         let across = cells(seen.x, seen.width, s.width);
         cells(seen.y, seen.height, s.height).flat_map(|row| across.clone().map(move |column| (row, column))).map(|(row, column)| {
-            let (x, y) = (column as f32 * PART, row as f32 * PART);
+            let (x, y) = (column as f32 * one, row as f32 * one);
             // The parts of a second half are others.
-            ((at.0, 2 + at.1 * 100_000 + row * columns + column), Rect { x: seen.x + x, y: seen.y + y, width: PART.min(seen.width - x), height: PART.min(seen.height - y) })
+            ((at.0, 2 + at.1 * 100_000 + row * columns + column), Rect { x: seen.x + x, y: seen.y + y, width: one.min(seen.width - x), height: one.min(seen.height - y) })
         }).collect()
     }
 
@@ -3062,10 +3066,15 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.at = screen[0];
         let places = self.places(&screen);
         let mut tiles = Vec::new();
-        let parts: Vec<Piece> = screen.iter().zip(&places).flat_map(|(&at, place)| self.parts(at, place, 0.0).into_iter().map(|(key, rect)| (key, rect, *place))).collect();
+        let (whose, parts): (Vec<At>, Vec<Piece>) = screen.iter().zip(&places).flat_map(|(&at, place)| self.parts(at, place, 0.0).into_iter().map(move |(key, rect)| (at, (key, rect, *place)))).unzip();
         for (k, (key, rect, place)) in parts.iter().enumerate() {
             // The next ones, too, while this one is waited for.
             self.order(&parts[k..]);
+            if self.painting.passes && !self.pictures.contains_key(key) && let Some(tile) = self.beneath(whose[k], *rect, place) {
+                self.painting.missing = true;
+                tiles.push(tile);
+                continue;
+            }
             let (image, covered, paper) = self.painted(*key, rect, place)?;
             tiles.push(Tile { image, covered, paper, rect: *rect, ratio: 1.0, of: None });
         }
@@ -3195,9 +3204,9 @@ impl<'a, P: Clone> Reader<'a, P> {
                 around.extend(self.screen(at).unwrap_or_default());
             }
         }
-        // Of a page zoomed far in, what is about the window; and nothing of the others, whose place
-        // isn't known yet.
-        let mut parts: Vec<Piece> = Vec::new();
+        // Of a page zoomed far in, what is seen; then the small pictures, then what is about the window; and nothing of the
+        // others, whose place isn't known yet.
+        let (mut parts, mut next): (Vec<Piece>, Vec<Piece>) = Default::default();
         for (k, &at) in around.iter().enumerate() {
             let screen = if k < here.len() || self.flows() { here.clone() } else { self.screen(at).unwrap_or_default() };
             let places = self.places(&screen);
@@ -3205,11 +3214,18 @@ impl<'a, P: Clone> Reader<'a, P> {
                 Some(k) => places[k],
                 None => self.place_beyond(&here, at),
             };
-            let there = self.parts(at, &place, if k < here.len() || self.flows() { 200.0 } else { 0.0 });
+            let there = self.parts(at, &place, if k < here.len() || self.flows() { self.border() } else { 0.0 });
+            if k < here.len() {
+                parts.extend(self.parts(at, &place, 0.0).into_iter().map(|(key, rect)| (key, rect, place)));
+            }
             if k < here.len() || self.flows() || there.first().is_some_and(|p| p.0 == at) {
-                parts.extend(there.into_iter().map(|(key, rect)| (key, rect, place)));
+                next.extend(there.into_iter().map(|(key, rect)| (key, rect, place)));
             }
         }
+        if parts.iter().any(|p| !here.contains(&p.0)) {
+            parts.extend(self.all_under().unwrap_or_default());
+        }
+        parts.append(&mut next);
         self.pictures.retain(|key, _| parts.iter().any(|p| p.0 == *key));
         self.give_up(|key| parts.iter().any(|p| p.0 == *key));
         let i = self.at.0;

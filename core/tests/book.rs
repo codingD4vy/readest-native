@@ -2151,12 +2151,14 @@ fn fingers_that_zoom_find_all_of_the_pages_around() {
     }
     assert_eq!((wide.tiles.len(), wide.tiles[0].rect), (2, page.tiles[0].rect));
     assert!((ui.ask(Ask::Spread(false)).tiles.len(), wide.number) == (1, page.number));
-    // Of one zoomed far in only parts are painted at that size, and the rest from a small picture of it.
+    // Of one zoomed far in only parts are painted at that size, and the rest from a small picture of it, which is there before
+    // the fingers are: with them nothing has to be painted, and what there is to draw are a few pictures.
     let near = ui.ask(Ask::Zoom(4.0, None));
-    let mut wide = ui.ask(Ask::Spread(true));
-    while !there(&wide) {
-        wide = ui.page();
-    }
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    ui.0.send(Ask::Spread(true)).unwrap();
+    let wide = ui.until(|t| if let Tell::Page(p) = t { Some(*p) } else { None });
+    let sharp = wide.tiles.iter().filter(|t| t.of.is_none()).count();
+    assert!(there(&wide) && wide.tiles.len() < 20 && (1..=4).contains(&sharp), "{} tiles, {sharp} sharp", wide.tiles.len());
     let sum = |page: &Page<Arc<Image>>| page.tiles.iter().map(|t| t.rect.width * t.rect.height).sum::<f32>();
     assert!(high(&wide) > 2.0 * high(&near) && sum(&wide) > 4.0 * sum(&near), "{} {}", high(&wide), high(&near));
     assert!(wide.tiles.iter().any(|t| t.of.is_some()) && wide.tiles.iter().any(|t| t.of.is_none()));
