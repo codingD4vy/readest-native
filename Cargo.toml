@@ -2,7 +2,7 @@
 # GPUI 0.3 needs Rust 1.98 or later.
 members = ["core", "desktop", "mobile"]
 # Patched Blitz, Stylo and Taffy (vendor.sh), each its own workspace.
-exclude = ["vendor", "explorer", "browser"]
+exclude = ["vendor", "explorer", "browser", "windows-renderer"]
 resolver = "3"
 
 [patch."https://github.com/servo/stylo"]
@@ -28,6 +28,8 @@ gpui = { path = "vendor/gpui" }
 vello_common = { path = "vendor/vello_common" }
 cosmic-text = { path = "vendor/cosmic-text" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# On Windows, too: glass and all else is drawn as on Linux.
+gpui_renderer_d3d11 = { path = "windows-renderer" }
 hayro-interpret = { path = "vendor/hayro-interpret" }
 
 [patch."https://github.com/itsbalamurali/gpui-mobile"]

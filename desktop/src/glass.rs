@@ -21,8 +21,8 @@ pub enum Kind {
 }
 
 /// Whether the renderer can draw it. Where not, it is a color that lets through what is behind.
-/// ponytail: Direct3D and Metal have no such shader yet; one goes into each of those renderers.
-pub const DRAWN: bool = !cfg!(any(windows, target_os = "macos"));
+/// ponytail: GPUI's Metal renderer has no such shader. Ours could take its place there as well (windows-renderer).
+pub const DRAWN: bool = !cfg!(target_os = "macos");
 
 /// How far edges bend what is behind (the least, and as much more with all of it), how wide they are, the most of its
 /// height they take, how far colors go apart, how bright highlights are.

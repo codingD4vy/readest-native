@@ -36,7 +36,7 @@ Under **Settings → Mods**. They stay on the device and don't sync.
 
 ### Looks
 
-- **Liquid Glass**: bars, menus and sheets bend, blur and light what is behind them, while what you read stays solid. Tint and blur are adjustable. On Windows and Macs the glass is only see-through.
+- **Liquid Glass**: bars, menus and sheets bend, blur and light what is behind them, while what you read stays solid. Tint and blur are adjustable. On Macs the glass is only see-through.
 - **Material 3 Expressive**: Material You colors from your wallpaper, the book's cover or the theme, with floating toolbars, connected buttons and shapes that react to a press.
 - **Interface Size**: menus and the library from 70 to 160 %, without changing the book's text.
 
@@ -109,6 +109,7 @@ cargo test --release
 | `core/` | Everything but the interface: books, page layout and painting, positions, search, the library, sync |
 | `desktop/` | The interface, on every system |
 | `mobile/` | Android's own parts: the activity, the Read Aloud service, the home screen widgets, the APK script |
+| `windows-renderer/` | Has Windows draw with the renderer of the other systems, so that it has the glass, too |
 | `browser/`, `explorer/` | The program for books from the web, and the covers in File Explorer |
 | `patches/`, `vendor.sh` | Patches to Blitz, Stylo, Taffy, Parley, GPUI and others |
 

@@ -1,0 +1,22 @@
+# Stands in for GPUI's own renderer for Windows (Cargo.toml's [patch]), by its name and with what gpui_platform_windows uses of it.
+[package]
+name = "gpui_renderer_d3d11"
+version = "0.3.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[features]
+test-support = ["gpui/test-support", "dep:image"]
+
+[lib]
+doctest = false
+
+[target.'cfg(windows)'.dependencies]
+anyhow = "1"
+gpui = { version = "=0.3.0", default-features = false }
+gpui_renderer_wgpu = "=0.3.0"
+image = { version = "0.25", default-features = false, optional = true }
+log = "0.4"
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
