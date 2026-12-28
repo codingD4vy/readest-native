@@ -353,7 +353,7 @@ impl<'a> Painter<'a> {
             let width = usize::from(across);
             // Photos stay as they are; a picture as large as half the page is a scan of it.
             let to = f64::from(scale);
-            let on_it: Vec<_> = on_it.into_iter().map(|r| ((r + kurbo::Vec2::new(part.x.into(), part.y.into())).scale_from_origin(1.0 / to))).collect();
+            let on_it: Vec<_> = on_it.into_iter().map(|r| (r + kurbo::Vec2::new(part.x.into(), part.y.into())).scale_from_origin(1.0 / to)).collect();
             let keep = kept(&on_it, scale, self.pdf.size(page), part);
             let rows = |r: &[usize; 4]| { let [x0, y0, x1, y1] = *r; (y0..y1).map(move |y| (y * width + x0) * 4..(y * width + x1) * 4) };
             let photos: Vec<Vec<u8>> = keep.iter().map(|r| rows(r).flat_map(|row| pixels[row].to_vec()).collect()).collect();
