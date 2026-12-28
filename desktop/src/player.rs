@@ -44,6 +44,8 @@ enum Does {
     Nothing,
     /// One on, or back: a sentence, or once it was held a paragraph. Not before it is far enough.
     Skips { on: bool, far: bool, long: bool },
+    /// Pulled down: it pauses, or plays again. Not before it is far enough.
+    Pauses(bool),
     /// The button that ends it is there; and the finger on it.
     Ends(bool),
 }
@@ -68,6 +70,8 @@ pub struct Beat {
     grip: Option<Grip>,
     /// Where the cover is after it was let go of.
     slides: Spring,
+    /// That is up, and not aside.
+    falls: bool,
     /// How much the button over it says that this is it.
     strong: Cell<Spring>,
     /// Where there is room for it in the bar.
@@ -77,7 +81,7 @@ pub struct Beat {
 impl Default for Beat {
     fn default() -> Self {
         let still = Spring::at(0.);
-        Self { plays: still, nudge: (still, false, false), place: still, from: None, grip: None, slides: still, strong: Cell::new(still), slot: Rc::default() }
+        Self { plays: still, nudge: (still, false, false), place: still, from: None, grip: None, slides: still, falls: false, strong: Cell::new(still), slot: Rc::default() }
     }
 }
 
@@ -398,7 +402,8 @@ impl Readest {
             None => div().size_full().rounded_full().bg(t.base300).flex().items_center().justify_center().child(icon("MdMenuBook", small * 0.55, t.faint(0.6))).into_any_element(),
         };
         let held = beat.grip.is_some();
-        let by = beat.grip.as_ref().map_or_else(|| beat.slides.now().0, |g| if matches!(g.does, Does::Skips { .. }) { gives(g.by.x.into()) } else { 0. });
+        let by = beat.grip.as_ref().map_or_else(|| beat.slides.now().0, |g| match g.does { Does::Skips { .. } => gives(g.by.x.into()), Does::Pauses(_) => gives(g.by.y.into()).max(0.), _ => 0. });
+        let falls = beat.grip.as_ref().map_or(beat.falls, |g| matches!(g.does, Does::Pauses(_)));
         let app = cx.entity().downgrade();
         let hears = canvas(|b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal), move |_, area, window, _| {
             let (down, moved, up) = (app.clone(), app.clone(), app);
@@ -431,7 +436,7 @@ impl Readest {
         let large = if held { 0.92 } else { 1. };
         Some(div().id("read aloud cover").role(Role::Button).aria_label("Open Read Aloud player").occlude().relative().flex_none().size(px(across)).cursor(CursorStyle::PointingHand)
             .when(self.dialog.is_none() && !held, |el| el.tooltip(ui::tip("Open Read Aloud player", &t)))
-            .child(ui::aside(face, move |at, _, _| gpui::Motion { by: point(px(by), px(0.)), scale: large, around: at.center(), ..Default::default() }))
+            .child(ui::aside(face, move |at, _, _| gpui::Motion { by: if falls { point(px(0.), px(by)) } else { point(px(by), px(0.)) }, scale: large, around: at.center(), ..Default::default() }))
             .child(div().absolute().inset(px(-6.)).child(hears.size_full()).child(ui::finger()))
             .children(self.cover_says(cx)))
     }
@@ -446,6 +451,7 @@ impl Readest {
                 let name = match (on, long) { (true, false) => "MdKeyboardArrowRight", (false, false) => "MdKeyboardArrowLeft", (true, true) => "MdKeyboardDoubleArrowRight", (false, true) => "MdKeyboardDoubleArrowLeft" };
                 (name, says, far, Some(on))
             }
+            Some(Does::Pauses(far)) => if self.reader.as_ref()?.listening.heard.as_ref()?.playing { ("MdPause", "Pause", far, Some(false)) } else { ("MdPlayArrow", "Play", far, Some(false)) },
             _ if self.menu == Some(Menu::Ends) => ("MdStop", STOP, false, None),
             _ => return None,
         };
@@ -510,9 +516,13 @@ impl Readest {
         let (x, y) = (f32::from(grip.by.x), f32::from(grip.by.y));
         // Beside the page's edge there isn't as much room to pull it.
         let aside = ASIDE.min(0.6 * f32::from(if x < 0. { grip.from.x - page.left() } else { page.right() - grip.from.x }));
+        // Nor under it, where it lies in the bar at the screen's foot.
+        let below = ASIDE.min(0.6 * f32::from(page.bottom() - grip.from.y).max(20.));
         let was = grip.does;
         grip.does = match was {
             Does::Opens | Does::Nothing if mods().cover_swipes && x.abs() > 8. && x.abs() > y.abs() => Does::Skips { on: x > 0., far: x.abs() > aside, long: false },
+            Does::Opens | Does::Nothing if mods().cover_swipes && y > 8. => Does::Pauses(y > below),
+            Does::Pauses(_) => Does::Pauses(y > below),
             Does::Opens if x.hypot(y) > 8. => Does::Nothing,
             Does::Skips { long, on, .. } => {
                 // It has to be brought back before it skips again.
@@ -531,7 +541,7 @@ impl Readest {
                     grip._rests = rests;
                 }
             }
-            if matches!(now, Does::Ends(true) | Does::Skips { far: true, long: false, .. }) {
+            if matches!(now, Does::Ends(true) | Does::Pauses(true) | Does::Skips { far: true, long: false, .. }) {
                 crate::device::ask("buzz", "light");
             }
         }
@@ -551,7 +561,16 @@ impl Readest {
                     self.aloud(Aloud::Stop);
                 }
             }
+            Does::Pauses(far) => {
+                beat.falls = true;
+                beat.slides = Spring::at(if still { 0. } else { gives(grip.by.y.into()).max(0.) });
+                beat.slides.aim(0., motion::TAB, 0.6);
+                if far {
+                    self.aloud(Aloud::Toggle);
+                }
+            }
             Does::Skips { on, far, long } => {
+                beat.falls = false;
                 beat.slides = Spring::at(if still { 0. } else { gives(grip.by.x.into()) });
                 beat.slides.aim(0., motion::TAB, 0.6);
                 if far && !long {

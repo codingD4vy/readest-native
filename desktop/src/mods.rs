@@ -480,7 +480,7 @@ impl Readest {
                         this.change_mods(|m| m.cover_place = PLACES.iter().find(|s| s.1 == name).map_or(Place::Corner, |s| s.0), cx);
                     })));
                     player.push(self.mod_switch("Progress Ring", "How far the chapter is, around the cover", m.cover_ring, cx, |m, on| m.cover_ring = on));
-                    player.push(self.mod_switch("Swipe to Skip", "Left or right by a sentence; hold it there for a paragraph", m.cover_swipes, cx, |m, on| m.cover_swipes = on));
+                    player.push(self.mod_switch("Swipe to Skip or Pause", "Left or right by a sentence, held there by a paragraph; down to pause or play", m.cover_swipes, cx, |m, on| m.cover_swipes = on));
                 }
                 player.push(self.mod_switch("Stop Button in the Player", "", m.player_end, cx, |m, on| m.player_end = on));
                 let page = page("Read Aloud", cx).child(ui::card(player, t)).child(ui::heading("Text", t)).child(ui::card([clean], t)).child(says("It counts from the next time you start it."));

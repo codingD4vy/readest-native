@@ -50,7 +50,7 @@ Both follow the system's reduced motion setting, and are off on E-Ink.
 ### Reading
 
 - **Clean Read Aloud**: skips page numbers, running headers, footnotes and citation marks, even in PDFs, and reads a sentence whole when it crosses a page.
-- **Read Aloud as a cover**: a small floating player with a ring for the chapter. Swipe it to skip.
+- **Read Aloud as a cover**: a small floating player with a ring for the chapter. Swipe it sideways to skip, down to pause.
 - **Snap to 100%** and **Quick Pinch to 100%**: zoom catches at full width, and a quick pinch takes you back to it.
 - **Swipe the bottom bar**: change themes or turn pages by swiping a button.
 - **Contents Style**: the table of contents as your theme, Readest, Chrome or Firefox has it.
