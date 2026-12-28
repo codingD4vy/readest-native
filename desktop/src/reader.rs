@@ -753,6 +753,7 @@ impl Readest {
                     cx.background_executor().timer(Duration::from_secs(2)).await;
                     let _ = this.update(cx, |this, cx| if this.reader.is_some() && this.pass.is_none() {
                         this.shelf.arrange(&this.library, &this.settings, cx);
+                        crate::covers::reads(cx);
                     });
                 }));
                 self.sync.ask(Do::Changed);

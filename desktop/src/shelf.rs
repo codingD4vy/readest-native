@@ -407,7 +407,7 @@ impl Readest {
             self.end_sorting();
         }
         self.carry_on(window, cx);
-        self.shelf.arrange(&self.library, &self.settings, cx);
+        readest_core::timed!(self.shelf.arrange(&self.library, &self.settings, cx), "puts the shelf in order");
         let pinned = self.pins_details(window, cx);
         crate::times::arrived();
         window.on_next_frame(|_, _| crate::times::shown());
@@ -1432,7 +1432,7 @@ impl Readest {
         if let Some((sections, by, rows)) = &*self.shelf.rows.borrow() && Arc::ptr_eq(sections, &self.shelf.sections) && *by == of {
             return rows.clone();
         }
-        let rows = Rc::new(self.rows(&self.shelf.sections, (cell, columns), !crate::material::library(&self.theme), window));
+        let rows = Rc::new(readest_core::timed!(self.rows(&self.shelf.sections, (cell, columns), !crate::material::library(&self.theme), window), "makes the shelf's rows"));
         *self.shelf.rows.borrow_mut() = Some((self.shelf.sections.clone(), of, rows.clone()));
         rows
     }

@@ -8,6 +8,8 @@ use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, sync::Arc,
 /// So many are kept: about 150 MB of them on a phone.
 // ponytail: counted, not weighed; by their bytes should a window ever show very large ones
 const MOST: usize = 300;
+/// And so many while a book is read, for the way back: as many as a few screens show.
+const WHILE_READING: usize = 40;
 /// So many new ones a frame has the time for.
 const PER_FRAME: usize = 3;
 /// While the shelf rolls, those that came are looked for only so often: each time all of it is drawn anew.
@@ -62,6 +64,17 @@ struct Kept {
 }
 
 impl Kept {
+    /// Takes out so many that were seen longest ago, but none of this frame.
+    fn oldest(&mut self, many: usize, but: Option<Instant>) -> Vec<Sized> {
+        let mut by_age: Vec<_> = self.all.iter().map(|(of, k)| (k.0, of.clone())).collect();
+        by_age.sort_unstable_by_key(|k| k.0);
+        by_age.truncate(many);
+        by_age.retain(|k| Some(k.0) != but && self.all.remove(&k.1).is_some());
+        let Self { all, last, .. } = self;
+        last.retain(|_, of| all.contains_key(of));
+        by_age.into_iter().map(|k| k.1).collect()
+    }
+
     /// Whether a size is wanted for long enough now.
     fn stays(&mut self, of: &Sized, frame: Instant) -> bool {
         if self.all.contains_key(of) {
@@ -76,6 +89,21 @@ impl Kept {
         }
         stays
     }
+}
+
+fn let_go(old: Vec<Sized>, mut window: Option<&mut Window>, cx: &mut App) {
+    for of in old {
+        if let Some(Some(picture)) = cx.fetch_asset::<Cover>(&of) {
+            cx.drop_image(picture, window.as_deref_mut());
+        }
+        cx.remove_asset::<Cover>(&of);
+    }
+}
+
+/// A book is read: the covers of all that was seen of the library would be most of the memory the app has.
+pub fn reads(cx: &mut App) {
+    let old = KEPT.with_borrow_mut(|kept| kept.oldest(kept.all.len().saturating_sub(WHILE_READING), None));
+    let_go(old, None, cx);
 }
 
 /// What there is of a cover, as long as there is none of the size that is wanted.
@@ -152,25 +180,14 @@ pub fn picture(path: &Path, wide: f32, high: f32) -> Img {
             if kept.all.len() <= MOST {
                 return Some(Vec::new());
             }
-            let mut by_age: Vec<_> = kept.all.iter().map(|(of, k)| (k.0, of.clone())).collect();
-            by_age.sort_unstable_by_key(|k| k.0);
-            by_age.truncate(MOST / 8);
             // What this frame shows stays, however much that is.
-            by_age.retain(|k| k.0 != frame && kept.all.remove(&k.1).is_some());
-            let Kept { all, last, .. } = kept;
-            last.retain(|_, of| all.contains_key(of));
-            Some(by_age)
+            Some(kept.oldest(MOST / 8, Some(frame)))
         });
         let Some(old) = old else {
             if rolls { looks_again(ROLLING, frame, window, cx) } else { window.request_animation_frame() }
             return meanwhile(&of, frame, window, cx).map(Ok);
         };
-        for (_, of) in old {
-            if let Some(Some(picture)) = cx.fetch_asset::<Cover>(&of) {
-                cx.drop_image(picture, Some(window));
-            }
-            cx.remove_asset::<Cover>(&of);
-        }
+        let_go(old, Some(window), cx);
         match there {
             None => meanwhile(&of, frame, window, cx).map(Ok),
             Some(p) => Some(p.ok_or_else(|| ImageCacheError::Asset("no picture".into()))),
