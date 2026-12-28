@@ -3,11 +3,18 @@
 
 use super::*;
 use crate::{library::lock, section::Drawn};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, atomic::Ordering::Relaxed};
 
 /// How many are painted at once: more than three pages are hardly seen together, and small devices
 /// have other things to do. Each painter keeps the letters of a PDF it has painted, up to about 10 MB.
 static PAINTERS: LazyLock<usize> = LazyLock::new(|| thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 3));
+
+/// How many pages were given up while they were painted, for reports.
+static GIVEN_UP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn given_up() -> usize {
+    GIVEN_UP.load(Relaxed)
+}
 
 enum What {
     /// Of a PDF, with pixels to a point of the page.
@@ -17,7 +24,7 @@ enum What {
 
 enum Job {
     /// With pixels to a point of the screen.
-    Paint { key: At, made: u32, screen: f32, what: What },
+    Paint { key: At, made: u32, screen: f32, what: What, stop: pdf::Stop },
     LayOut { book: Arc<Book>, chapter: usize, made: u32, style: Box<PageStyle>, fonts: FontContext },
     Contents(Arc<Book>),
     Thumb(usize, PathBuf),
@@ -27,7 +34,8 @@ enum Job {
 
 /// For which place, and by which look.
 enum Done<P> {
-    Picture(At, u32, Painted<P>),
+    /// None: it was given up.
+    Picture(At, u32, Option<Painted<P>>),
     /// None: it can't be laid out.
     Chapter(usize, u32, Option<Box<Section>>),
     /// Where the entries of the contents are.
@@ -40,7 +48,7 @@ pub(super) struct Painting<P> {
     done: mpsc::Receiver<Done<P>>,
     /// What is being painted, and by which look: no more than there are painters, so that what shows
     /// by then comes next.
-    busy: Vec<(At, u32)>,
+    busy: Vec<(At, u32, pdf::Stop)>,
     /// The chapter that is being laid out: one at a time, so that pages go on being painted.
     laying: Option<(usize, u32)>,
     /// Chapters that can't be.
@@ -69,7 +77,8 @@ impl<P: Clone + Send + 'static> Painting<P> {
             loop {
                 let Ok(job) = lock(&to_do).recv() else { break };
                 let done = match job {
-                    Job::Paint { key, made, screen, what } => {
+                    Job::Paint { key, made, .. } if matches!(&job, Job::Paint { stop, .. } if stop.load(Relaxed)) => Done::Picture(key, made, None),
+                    Job::Paint { key, made, screen, what, stop } => {
                         let (image, paper) = match what {
                             What::Tile(drawn) => {
                                 let image = crate::timed!(drawn.paint(), "paints {key:?}");
@@ -77,7 +86,14 @@ impl<P: Clone + Send + 'static> Painting<P> {
                                 (image, paper)
                             }
                             What::Page { scale, part, look, comic } => {
-                                let mut image = crate::timed!(painter.as_mut().expect("a PDF").paint(key.0, scale, Some(part), &look), "paints page {key:?}, {} x {}", part.width, part.height);
+                                let painted = crate::timed!(painter.as_mut().expect("a PDF").paint_until(key.0, scale, Some(part), &look, Some(&stop)), "paints page {key:?}, {} x {}", part.width, part.height);
+                                let Some(mut image) = painted else {
+                                    GIVEN_UP.fetch_add(1, Relaxed);
+                                    if did.send(Done::Picture(key, made, None)).is_err() {
+                                        break;
+                                    }
+                                    continue;
+                                };
                                 let paper = paper(&look);
                                 if !comic {
                                     crate::timed!(take_out_paper(&mut image, paper), "takes out paper of {key:?}");
@@ -86,7 +102,7 @@ impl<P: Clone + Send + 'static> Painting<P> {
                             }
                         };
                         let covered = crate::timed!(Arc::new(Covered::of(&image, image.width as f32 / screen)), "finds what is covered on {key:?}");
-                        Done::Picture(key, made, (crate::timed!(picture(image), "makes a picture of {key:?}"), covered, paper))
+                        Done::Picture(key, made, Some((crate::timed!(picture(image), "makes a picture of {key:?}"), covered, paper)))
                     }
                     Job::LayOut { book, chapter, made, style, fonts } => {
                         let lay_out = || Section::load(&book, chapter, &style, &fonts).map(Box::new);
@@ -152,8 +168,7 @@ impl<P: Clone> Reader<'_, P> {
             if painting.busy.len() == *PAINTERS {
                 break;
             }
-            let this = (*key, painting.made);
-            if self.pictures.contains_key(key) || painting.busy.contains(&this) {
+            if self.pictures.contains_key(key) || painting.busy.iter().any(|b| (b.0, b.1) == (*key, painting.made)) {
                 continue;
             }
             let what = match &self.doc {
@@ -171,8 +186,18 @@ impl<P: Clone> Reader<'_, P> {
                     What::Page { scale: place.1 * screen, part, look: look.clone(), comic }
                 }
             };
-            if painting.jobs.send(Job::Paint { key: *key, made: painting.made, screen, what }).is_ok() {
-                painting.busy.push(this);
+            let stop = pdf::Stop::default();
+            if painting.jobs.send(Job::Paint { key: *key, made: painting.made, screen, what, stop: stop.clone() }).is_ok() {
+                painting.busy.push((*key, painting.made, stop));
+            }
+        }
+    }
+
+    /// What is being painted and isn't `wanted` any more makes room for what is: a hard page can take a second.
+    pub(super) fn give_up(&self, wanted: impl Fn(&At) -> bool) {
+        for (key, made, stop) in &self.painting.busy {
+            if *made != self.painting.made || !wanted(key) {
+                stop.store(true, Relaxed);
             }
         }
     }
@@ -227,8 +252,8 @@ impl<P: Clone> Reader<'_, P> {
         };
         match done {
             Done::Picture(key, made, picture) => {
-                painting.busy.retain(|b| *b != (key, made));
-                if made == painting.made {
+                painting.busy.retain(|b| (b.0, b.1) != (key, made));
+                if let Some(picture) = picture && made == painting.made {
                     self.pictures.insert(key, picture);
                 }
             }
@@ -261,6 +286,7 @@ impl<P: Clone> Reader<'_, P> {
     pub(super) fn paint_anew(&mut self) {
         self.pictures.clear();
         self.painting.made += 1;
+        self.give_up(|_| false);
         self.painting.broken.clear();
     }
 

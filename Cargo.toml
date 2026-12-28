@@ -28,6 +28,7 @@ gpui = { path = "vendor/gpui" }
 vello_common = { path = "vendor/vello_common" }
 cosmic-text = { path = "vendor/cosmic-text" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+hayro-interpret = { path = "vendor/hayro-interpret" }
 
 [patch."https://github.com/itsbalamurali/gpui-mobile"]
 gpui-mobile = { path = "vendor/gpui-mobile" }

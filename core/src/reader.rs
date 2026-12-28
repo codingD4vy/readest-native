@@ -43,6 +43,8 @@ mod thumbs;
 mod timed;
 mod translated;
 mod upright;
+
+pub use painting::given_up;
 pub use alone::{Alone, Flash, Flashes, From as FlashFrom};
 pub use aloud::{Aloud, Heard, Timer, Voicing};
 pub use ink::{NARROWEST, Picked, Unfolded, Width};
@@ -3010,6 +3012,8 @@ impl<'a, P: Clone> Reader<'a, P> {
         if !self.fixed() {
             self.section(key.0)?;
         }
+        // Whoever jumps far doesn't wait for what was painted there before.
+        self.give_up(|k| k.0.abs_diff(key.0) <= 3);
         loop {
             self.order(&[(key, *rect, *place)]);
             self.collect(true)?;
@@ -3192,6 +3196,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             }
         }
         self.pictures.retain(|key, _| parts.iter().any(|p| p.0 == *key));
+        self.give_up(|key| parts.iter().any(|p| p.0 == *key));
         let i = self.at.0;
         self.forget_chapters(|k| k.abs_diff(i) <= 1 || (from..=to).contains(&k));
         self.marks.retain(|&k, _| k.abs_diff(i) <= 1 || around.iter().any(|a| a.0 == k));

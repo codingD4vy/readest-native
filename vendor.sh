@@ -40,4 +40,8 @@ tar xzf "$T/cosmic.crate" -C "$T"; mkdir vendor/cosmic-text; for f in src Cargo.
 curl -sSfL https://static.crates.io/crates/gpui_renderer_wgpu/gpui_renderer_wgpu-0.3.0.crate -o "$T/wgpu.crate"
 echo "4e18c61ed6fc8c58788a14d847138a601f80e35298c7a51c03e5063624ab1a60  $T/wgpu.crate" | sha256sum -c --quiet -
 tar xzf "$T/wgpu.crate" -C "$T"; mkdir vendor/gpui_renderer_wgpu; for f in src Cargo.toml LICENSE-APACHE; do cp -R "$T/gpui_renderer_wgpu-0.3.0/$f" vendor/gpui_renderer_wgpu/; done
-for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu blitz-vertical}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+# What reads a PDF's pages for Hayro: a page that nobody wants any more is given up, and a scan is decoded once for all parts of it.
+curl -sSfL https://static.crates.io/crates/hayro-interpret/hayro-interpret-0.10.0.crate -o "$T/hayro.crate"
+echo "dfbe7770c59913e595be4ac3b3b05b1330d3dd9a36506f79aa38f6d42bf87d5b  $T/hayro.crate" | sha256sum -c --quiet -
+tar xzf "$T/hayro.crate" -C "$T"; mkdir vendor/hayro-interpret; for f in src assets Cargo.toml README.md LICENSE-APACHE LICENSE-MIT; do cp -R "$T/hayro-interpret-0.10.0/$f" vendor/hayro-interpret/; done
+for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu blitz-vertical hayro-interpret}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

@@ -10,7 +10,7 @@ use hayro::{
     RenderCache, RenderSettings,
     hayro_interpret::{
         BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image as PdfImage, ImageDrawProps, InterpreterCache,
-        InterpreterSettings, SoftMask, font::{Glyph, GlyphRun}, hayro_cmap::{BfString, WritingMode}, interpret_page, util::{RectExt, TransformExt},
+        InterpreterSettings, SoftMask, font::{Glyph, GlyphRun}, hayro_cmap::{BfString, WritingMode}, hold, interpret_page, util::{RectExt, TransformExt},
     },
     hayro_syntax::{
         self, DecryptionError, LoadPdfError,
@@ -21,7 +21,7 @@ use hayro::{
     render_into,
     vello_cpu::{self, Pixmap, RenderContext, color::AlphaColor},
 };
-use std::{cmp::Ordering, collections::{HashMap, HashSet}, fs::File, ops::Range, path::Path, sync::Arc};
+use std::{cmp::Ordering, collections::{HashMap, HashSet}, fs::File, ops::Range, path::Path, sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}}};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub mod furniture;
@@ -32,16 +32,24 @@ pub use text::{By, Last, Text};
 /// Lines and curves on a page, and what of the window they are seen in.
 pub type Shape = (Rect, BezPath);
 
-/// A part of a page on white.
-fn drawn<'a>(page: &'a Page<'a>, cache: &RenderCache<'a>, scale: f32, part: Part) -> Pixmap {
+/// Raised once nobody wants a page any more that is being painted.
+pub type Stop = Arc<AtomicBool>;
+
+/// A part of a page on white. None if it was given up.
+fn drawn<'a>(page: &'a Page<'a>, cache: &RenderCache<'a>, scale: f32, part: Part, stop: Option<&Stop>) -> Option<Pixmap> {
     let mut context = RenderContext::new(part.width.max(1), part.height.max(1));
     let place = Affine::translate((-f64::from(part.x), -f64::from(part.y))) * Affine::scale(scale.into()) * page.initial_transform(true).to_kurbo();
+    hold::stops_by(stop.cloned());
     render_into(page, cache, &InterpreterSettings::default(), &RenderSettings { hinting: false, ..RenderSettings::default() }, &mut context, place);
+    hold::stops_by(None);
+    if stop.is_some_and(|s| s.load(Relaxed)) {
+        return None;
+    }
     context.flush();
     let mut pixels = Pixmap::new(context.width(), context.height());
     let settings = vello_cpu::RasterizerSettings { target_init: vello_cpu::TargetInit::Clear(AlphaColor::WHITE), ..Default::default() };
     context.render_with(&mut pixels, &mut vello_cpu::Resources::default(), settings);
-    pixels
+    Some(pixels)
 }
 
 /// Contents deeper or longer than any real ones are a loop.
@@ -51,6 +59,8 @@ const MAX_ENTRIES: usize = 20_000;
 /// A book of pages of a fixed size: a PDF, or a comic.
 pub struct Pdf {
     file: Pages,
+    /// Another one for each that was opened.
+    id: u64,
     pub toc: Vec<TocItem>,
 }
 
@@ -87,9 +97,11 @@ pub fn info(path: &Path) -> Result<Info> {
 
 impl Pdf {
     pub fn open(path: &Path) -> Result<Self> {
+        static OPENED: AtomicU64 = AtomicU64::new(0);
+        let id = OPENED.fetch_add(1, Relaxed);
         if formats::format(path)? == "CBZ" {
             let mut comic = Comic::open(path)?;
-            return Ok(Self { toc: std::mem::take(&mut comic.toc), file: Pages::Comic(comic) });
+            return Ok(Self { toc: std::mem::take(&mut comic.toc), file: Pages::Comic(comic), id });
         }
         let cant = |e: std::io::Error| format!("Can't open {}: {e}", path.display());
         let file = File::open(path).map_err(cant)?;
@@ -103,7 +115,7 @@ impl Pdf {
             return Err("This PDF has no pages".into());
         }
         let toc = Contents::new(&file).read();
-        Ok(Self { file: Pages::Pdf(Box::new(file)), toc })
+        Ok(Self { file: Pages::Pdf(Box::new(file)), toc, id })
     }
 
     pub fn pages(&self) -> usize {
@@ -146,14 +158,14 @@ impl Pdf {
         }
     }
 
-    /// A part of a page on white: its width and height, and its pixels.
-    fn pixels<'a>(&'a self, page: usize, cache: &RenderCache<'a>, scale: f32, part: Part) -> (u16, u16, Vec<u8>) {
+    /// A part of a page on white: its width and height, and its pixels. None if it was given up.
+    fn pixels<'a>(&'a self, page: usize, cache: &RenderCache<'a>, scale: f32, part: Part, stop: Option<&Stop>) -> Option<(u16, u16, Vec<u8>)> {
         match &self.file {
             Pages::Pdf(file) => {
-                let painted = drawn(&file.pages()[page], cache, scale, part);
-                (painted.width(), painted.height(), painted.take_rgba8(vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied))
+                let painted = drawn(&file.pages()[page], cache, scale, part, stop)?;
+                Some((painted.width(), painted.height(), painted.take_rgba8(vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied)))
             }
-            Pages::Comic(comic) => (part.width.max(1), part.height.max(1), comic.paint(page, scale, part)),
+            Pages::Comic(comic) => Some((part.width.max(1), part.height.max(1), comic.paint(page, scale, part))),
         }
     }
 
@@ -163,7 +175,7 @@ impl Pdf {
         let whole = Rect { x: 0.0, y: 0.0, width, height };
         let scale = LONG_EDGE / width.max(height);
         let part = Part { x: 0, y: 0, width: (width * scale) as u16, height: (height * scale) as u16 };
-        let small = self.pixels(page, &RenderCache::new(), scale, part).2;
+        let Some((_, _, small)) = self.pixels(page, &RenderCache::new(), scale, part, None) else { return whole };
         let Some([left, top, right, bottom]) = margins(&small, part.width.into(), part.height.into()) else { return whole };
         // A pixel of margin stays, and at least a quarter of the page.
         let inset = |pixels: usize| pixels.saturating_sub(2) as f32 / scale;
@@ -187,7 +199,8 @@ impl Pdf {
         reader.text
     }
 
-    /// Where a page's pictures are, in points.
+    /// Where a page's pictures are, in points: what is noted down as it is painted, found on its own.
+    #[cfg(test)]
     fn pictures(&self, page: usize) -> Vec<kurbo::Rect> {
         let Some((_, page)) = self.page(page) else { return Vec::new() };
         let (width, height) = page.render_dimensions();
@@ -218,6 +231,11 @@ impl Pdf {
             contents.page_of(&a).map(|page| Link::Book(page.to_string(), None))
         })
     }
+}
+
+/// How many bytes of decoded pictures are kept, for reports.
+pub fn kept_pictures() -> usize {
+    hold::bytes()
 }
 
 /// What a page's pixels are made of its own.
@@ -287,28 +305,56 @@ pub struct Painter<'a> {
     pdf: &'a Pdf,
     cache: RenderCache<'a>,
     painted: usize,
+    /// At how many pixels a point it painted: each has letters of its own.
+    scales: Vec<u32>,
 }
 
 impl<'a> Painter<'a> {
     pub fn new(pdf: &'a Pdf) -> Self {
-        Self { pdf, cache: RenderCache::new(), painted: 0 }
+        Self { pdf, cache: RenderCache::new(), painted: 0, scales: Vec::new() }
     }
 
     /// A page at `scale` pixels a point, or a part of it.
     pub fn paint(&mut self, page: usize, scale: f32, part: Option<Part>, look: &Look) -> Image {
-        // The cache only grows.
+        self.paint_until(page, scale, part, look, None).expect("nobody stops it")
+    }
+
+    /// As above, unless it is given up meanwhile.
+    pub fn paint_until(&mut self, page: usize, scale: f32, part: Option<Part>, look: &Look, stop: Option<&Stop>) -> Option<Image> {
+        // The cache only grows, by a page's fonts and by letters of each size that a zoom went through.
+        const SCALES: usize = 8;
         self.painted += 1;
-        if self.painted % 100 == 0 {
+        if !self.scales.contains(&scale.to_bits()) {
+            self.scales.push(scale.to_bits());
+        }
+        if self.painted % 100 == 0 || self.scales.len() > SCALES {
             self.cache = RenderCache::new();
+            self.scales = vec![scale.to_bits()];
         }
         let (width, height) = self.pdf.size(page);
         let scale = if part.is_some() { scale } else { scale.min(8192.0 / width.max(height)) };
         let part = part.unwrap_or(Part { x: 0, y: 0, width: (width * scale) as u16, height: (height * scale) as u16 });
-        let (across, down, mut pixels) = self.pdf.pixels(page, &self.cache, scale, part);
+        // A page zoomed far in comes in parts, and each has all of its pictures: a scan is a large one.
+        let of_page = f32::from(part.width) * f32::from(part.height) / (width * height * scale * scale);
+        let far_in = of_page < 0.5;
+        hold::keeps(far_in.then_some(self.pdf.id));
+        if !far_in && hold::bytes() > 0 {
+            hold::let_go();
+        }
+        let marks = look.colors.is_some() && !look.invert;
+        if marks {
+            hold::notes_pictures();
+        }
+        let painted = self.pdf.pixels(page, &self.cache, scale, part, stop);
+        hold::keeps(None);
+        let on_it = if marks { hold::pictures() } else { Vec::new() };
+        let (across, down, mut pixels) = painted?;
         if let Some((paper, ink)) = look.colors {
             let width = usize::from(across);
             // Photos stay as they are; a picture as large as half the page is a scan of it.
-            let keep = if look.invert { Vec::new() } else { kept(&self.pdf.pictures(page), scale, self.pdf.size(page), part) };
+            let to = f64::from(scale);
+            let on_it: Vec<_> = on_it.into_iter().map(|r| ((r + kurbo::Vec2::new(part.x.into(), part.y.into())).scale_from_origin(1.0 / to))).collect();
+            let keep = kept(&on_it, scale, self.pdf.size(page), part);
             let rows = |r: &[usize; 4]| { let [x0, y0, x1, y1] = *r; (y0..y1).map(move |y| (y * width + x0) * 4..(y * width + x1) * 4) };
             let photos: Vec<Vec<u8>> = keep.iter().map(|r| rows(r).flat_map(|row| pixels[row].to_vec()).collect()).collect();
             recolor(&mut pixels, paper, ink);
@@ -325,7 +371,13 @@ impl<'a> Painter<'a> {
             let table: Vec<u8> = (0..256).map(|v| ((v as f32 - 127.5) * look.contrast / 100.0 + 127.5).clamp(0.0, 255.0) as u8).collect();
             pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| (0..3).for_each(|i| p[i] = table[usize::from(p[i])]));
         }
-        Image { width: across.into(), height: down.into(), opaque: true, pixels }
+        Some(Image { width: across.into(), height: down.into(), opaque: true, pixels })
+    }
+}
+
+impl Drop for Painter<'_> {
+    fn drop(&mut self) {
+        hold::let_go();
     }
 }
 
@@ -368,9 +420,11 @@ fn recolor(pixels: &mut [u8], paper: [u8; 3], ink: [u8; 3]) {
 }
 
 /// Notes down where a page's pictures are.
+#[cfg(test)]
 #[derive(Default)]
 struct Pictures(Vec<kurbo::Rect>);
 
+#[cfg(test)]
 impl<'a> Device<'a> for Pictures {
     fn draw_image(&mut self, image: PdfImage<'a, '_>, props: ImageDrawProps<'a>) {
         // A stencil is ink, and takes the ink's color.
@@ -524,6 +578,30 @@ fn text_string(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_are_noted_as_a_page_is_painted_and_nobody_needs_to_finish_it() {
+        let pdf = Pdf::open(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/sample-paper.pdf"))).unwrap();
+        let mut found = 0;
+        for page in 0..pdf.pages() {
+            let ((width, height), scale) = (pdf.size(page), 1.5);
+            let part = Part { x: 0, y: 0, width: (width * scale) as u16, height: (height * scale) as u16 };
+            hold::notes_pictures();
+            pdf.pixels(page, &RenderCache::new(), scale, part, None).unwrap();
+            let noted = hold::pictures();
+            let alone = pdf.pictures(page);
+            assert_eq!(noted.len(), alone.len(), "page {page}");
+            for (a, b) in noted.iter().zip(&alone) {
+                let b = b.scale_from_origin(scale.into());
+                assert!((a.x0 - b.x0).abs() + (a.y0 - b.y0).abs() + (a.x1 - b.x1).abs() + (a.y1 - b.y1).abs() < 0.1, "{a:?} {b:?}");
+            }
+            found += noted.len();
+        }
+        assert!(found > 0 || pdf.pages() < 5, "the paper has figures");
+        let stop = Stop::new(AtomicBool::new(true));
+        assert!(Painter::new(&pdf).paint_until(0, 1.0, None, &Look::default(), Some(&stop)).is_none());
+        assert!(Painter::new(&pdf).paint_until(0, 1.0, None, &Look::default(), Some(&Stop::default())).is_some());
+    }
 
     #[test]
     fn a_page_without_its_paper_is_the_same_on_it() {

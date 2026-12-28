@@ -1,0 +1,314 @@
+diff -ruN hayro-interpret/src/font/mod.rs hayro-interpret/src/font/mod.rs
+--- hayro-interpret/src/font/mod.rs
++++ hayro-interpret/src/font/mod.rs
+@@ -108,7 +108,7 @@
+         glyph_transform: Affine,
+         paint: &Paint<'a>,
+     ) {
+-        type3::render_glyph(self, transform, glyph_transform, paint, device);
++        crate::hold::aside(|| type3::render_glyph(self, transform, glyph_transform, paint, device));
+     }
+ 
+     /// Return the Unicode text of the glyph, if it can be determined.
+diff -ruN hayro-interpret/src/hold.rs hayro-interpret/src/hold.rs
+--- hayro-interpret/src/hold.rs
++++ hayro-interpret/src/hold.rs
+@@ -0,0 +1,151 @@
++//! What whoever paints pages has a say in while one is painted: whether it goes on, whether large pictures are kept once
++//! they are decoded, and where they were on the page.
++
++use kurbo::Rect;
++use std::any::Any;
++use std::cell::{Cell, RefCell};
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
++
++/// How many bytes of decoded pictures are kept, of all threads.
++const MOST: usize = 64 << 20;
++
++/// By the document, the picture, and the size it was decoded for.
++type Key = (u64, u128, Option<(u32, u32)>, bool);
++
++struct Kept {
++    key: Key,
++    made: Arc<OnceLock<Option<Arc<dyn Any + Send + Sync>>>>,
++    bytes: usize,
++}
++
++/// The one that was used last is the last.
++static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
++
++thread_local! {
++    static STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
++    static SEEN: RefCell<Option<Vec<Rect>>> = const { RefCell::new(None) };
++    static KEEPS: Cell<Option<u64>> = const { Cell::new(None) };
++}
++
++fn kept() -> MutexGuard<'static, Vec<Kept>> {
++    KEPT.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// From now on this thread gives up a page once this is true.
++pub fn stops_by(flag: Option<Arc<AtomicBool>>) {
++    STOP.set(flag);
++}
++
++pub(crate) fn stopped() -> bool {
++    STOP.with_borrow(|s| s.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)))
++}
++
++/// From now on the places of raster images are noted down.
++pub fn notes_pictures() {
++    SEEN.set(Some(Vec::new()));
++}
++
++/// Where they were, in the pixels of what was painted; and no more of it.
++pub fn pictures() -> Vec<Rect> {
++    SEEN.take().unwrap_or_default()
++}
++
++pub(crate) fn saw(rect: Rect) {
++    SEEN.with_borrow_mut(|s| {
++        if let Some(s) = s {
++            s.push(rect);
++        }
++    });
++}
++
++/// What is in patterns, masks and letters is no picture of the page.
++pub(crate) fn aside<T>(does: impl FnOnce() -> T) -> T {
++    let seen = SEEN.take();
++    let out = does();
++    SEEN.set(seen);
++    out
++}
++
++/// Whether pictures that this thread decodes are kept, and for which document.
++pub fn keeps(document: Option<u64>) {
++    KEEPS.set(document);
++}
++
++/// Lets go of all that is kept.
++pub fn let_go() {
++    kept().clear();
++}
++
++/// How many bytes are kept.
++pub fn bytes() -> usize {
++    kept().iter().map(|k| k.bytes).sum()
++}
++
++/// A picture that may be there already. Who else wants it meanwhile waits for it, instead of decoding it once more.
++pub(crate) fn decoded<T: Clone + Send + Sync + 'static>(
++    picture: impl FnOnce() -> u128,
++    size: Option<(u32, u32)>,
++    mask: bool,
++    bytes: impl FnOnce(&T) -> usize,
++    decode: impl FnOnce() -> Option<T>,
++) -> Option<T> {
++    let Some(document) = KEEPS.get() else {
++        return decode();
++    };
++    let key = (document, picture(), size, mask);
++    let made = {
++        let mut all = kept();
++        let found = match all.iter().position(|k| k.key == key) {
++            Some(i) => all.remove(i),
++            None => Kept { key, made: Arc::new(OnceLock::new()), bytes: 0 },
++        };
++        let made = found.made.clone();
++        all.push(found);
++        made
++    };
++    let there = made.get_or_init(|| decode().map(|d| Arc::new(d) as Arc<dyn Any + Send + Sync>)).clone();
++    let there = there?.downcast::<T>().ok()?;
++    let size = bytes(&there);
++    let mut all = kept();
++    if let Some(k) = all.iter_mut().find(|k| k.key == key) {
++        k.bytes = size;
++    }
++    if size > MOST {
++        all.retain(|k| k.key != key);
++    }
++    while all.iter().map(|k| k.bytes).sum::<usize>() > MOST {
++        all.remove(0);
++    }
++    drop(all);
++    Some(Arc::try_unwrap(there).unwrap_or_else(|t| (*t).clone()))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_picture_is_decoded_once_and_only_so_much_is_kept() {
++        let times = Cell::new(0);
++        let get = |id: u128, len: usize| {
++            decoded(|| id, None, false, Vec::len, || {
++                times.set(times.get() + 1);
++                Some(vec![id as u8; len])
++            })
++        };
++        get(1, 10);
++        get(1, 10);
++        assert_eq!(times.get(), 2, "nothing is kept if nobody asked for that");
++        keeps(Some(7));
++        assert_eq!(get(1, 10), Some(vec![1; 10]));
++        assert_eq!(get(1, 10), Some(vec![1; 10]));
++        assert_eq!((times.get(), bytes()), (3, 10));
++        get(2, MOST - 5);
++        assert_eq!(bytes(), MOST - 5, "the older one goes");
++        get(3, MOST + 1);
++        assert_eq!(bytes(), MOST - 5, "one that is too large isn't kept");
++        let_go();
++        assert_eq!(bytes(), 0);
++    }
++}
+diff -ruN hayro-interpret/src/interpret/mod.rs hayro-interpret/src/interpret/mod.rs
+--- hayro-interpret/src/interpret/mod.rs
++++ hayro-interpret/src/interpret/mod.rs
+@@ -15,7 +15,7 @@
+ use bitflags::bitflags;
+ use hayro_syntax::content::TypedIter;
+ use hayro_syntax::content::ops::TypedInstruction;
+-use hayro_syntax::object::dict::keys::{ANNOTS, AP, AS, F, N, OC, RECT};
++use hayro_syntax::object::dict::keys::{ANNOTS, AP, AS, CONTENTS, F, N, OC, RECT};
+ use hayro_syntax::object::{Array, Dict, Name, Object, Rect, Stream, dict_or_stream};
+ use hayro_syntax::page::{Page, Resources};
+ use kurbo::{Affine, Point, Shape};
+@@ -103,7 +103,9 @@
+     let render_content = context.settings.render_content;
+ 
+     if render_content.contains(RenderContent::PAGE) {
+-        interpret(page.typed_operations(), resources, context, device);
++        // Unpacked for this once: the page would keep it for as long as the document is open.
++        let contents = contents(page).unwrap_or_default();
++        interpret(TypedIter::new(&contents), resources, context, device);
+     }
+ 
+     if render_content.contains(RenderContent::ANNOTATIONS)
+@@ -115,6 +117,19 @@
+     }
+ }
+ 
++fn contents(page: &Page<'_>) -> Option<Vec<u8>> {
++    let one = |s: Stream<'_>| s.decoded_data().ok().map(|d| d.into_owned());
++    if let Some(stream) = page.raw().get::<Stream<'_>>(CONTENTS) {
++        return one(stream);
++    }
++    let mut all = Vec::new();
++    for stream in page.raw().get::<Array<'_>>(CONTENTS)?.filter_iter::<Stream<'_>>().filter_map(one) {
++        all.extend(stream);
++        all.push(b' ');
++    }
++    Some(all)
++}
++
+ fn interpret_annotation<'a>(
+     annot: &Dict<'a>,
+     resources: &Resources<'a>,
+@@ -190,6 +205,9 @@
+     context.save_state();
+ 
+     while let Some(op) = ops.next() {
++        if crate::hold::stopped() {
++            break;
++        }
+         match op {
+             TypedInstruction::SaveState(_) => context.save_state(),
+             TypedInstruction::StrokeColorDeviceRgb(s) => {
+diff -ruN hayro-interpret/src/lib.rs hayro-interpret/src/lib.rs
+--- hayro-interpret/src/lib.rs
++++ hayro-interpret/src/lib.rs
+@@ -47,6 +47,7 @@
+ pub mod encode;
+ pub mod font;
+ pub mod gradient;
++pub mod hold;
+ pub mod pattern;
+ pub mod shading;
+ pub mod util;
+diff -ruN hayro-interpret/src/pattern.rs hayro-interpret/src/pattern.rs
+--- hayro-interpret/src/pattern.rs
++++ hayro-interpret/src/pattern.rs
+@@ -238,7 +238,7 @@
+         if let Some(color) = &self.stencil_color {
+             let paint = Paint::Color(color.clone());
+             let mut device = StencilPatternDevice::new(device, paint);
+-            interpret(iter, &self.resources, &mut context, &mut device);
++            crate::hold::aside(|| interpret(iter, &self.resources, &mut context, &mut device));
+         } else {
+             interpret(iter, &self.resources, &mut context, device);
+         }
+diff -ruN hayro-interpret/src/x_object/decode/image.rs hayro-interpret/src/x_object/decode/image.rs
+--- hayro-interpret/src/x_object/decode/image.rs
++++ hayro-interpret/src/x_object/decode/image.rs
+@@ -8,6 +8,7 @@
+ use hayro_syntax::object::dict::keys::*;
+ use smallvec::SmallVec;
+ 
++#[derive(Clone)]
+ pub(crate) struct DecodedImage {
+     pub(crate) image: ImageData,
+     pub(crate) alpha: Option<LumaData>,
+diff -ruN hayro-interpret/src/x_object/decode/mask.rs hayro-interpret/src/x_object/decode/mask.rs
+--- hayro-interpret/src/x_object/decode/mask.rs
++++ hayro-interpret/src/x_object/decode/mask.rs
+@@ -16,6 +16,7 @@
+     lut
+ });
+ 
++#[derive(Clone)]
+ pub(crate) struct DecodedMask {
+     pub(crate) luma: LumaData,
+ }
+diff -ruN hayro-interpret/src/x_object/image.rs hayro-interpret/src/x_object/image.rs
+--- hayro-interpret/src/x_object/image.rs
++++ hayro-interpret/src/x_object/image.rs
+@@ -181,6 +181,9 @@
+             Image::Raster(RasterImage(self.clone()))
+         };
+ 
++        if let Image::Raster(raster) = &image {
++            crate::hold::saw(transform.transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, raster.width().into(), raster.height().into())));
++        }
+         device.draw_image(
+             image,
+             ImageDrawProps {
+@@ -203,7 +206,7 @@
+             return None;
+         }
+ 
+-        decode_mask(self, target_dimension)
++        crate::hold::decoded(|| self.stream.cache_key(), target_dimension, true, |d: &DecodedMask| d.luma.data.len(), || decode_mask(self, target_dimension))
+     }
+ 
+     pub(crate) fn decoded_image(
+@@ -214,7 +217,11 @@
+             return None;
+         }
+ 
+-        decode_image(self, target_dimension)
++        let bytes = |d: &DecodedImage| d.alpha.as_ref().map_or(0, |a| a.data.len()) + match &d.image {
++            crate::ImageData::Rgb(i) => i.data.len(),
++            crate::ImageData::Luma(i) => i.data.len(),
++        };
++        crate::hold::decoded(|| self.stream.cache_key(), target_dimension, false, bytes, || decode_image(self, target_dimension))
+     }
+ 
+     pub(crate) fn width(&self) -> u32 {
+diff -ruN hayro-interpret/src/x_object/soft_mask.rs hayro-interpret/src/x_object/soft_mask.rs
+--- hayro-interpret/src/x_object/soft_mask.rs
++++ hayro-interpret/src/x_object/soft_mask.rs
+@@ -144,9 +144,7 @@
+             state,
+             self.0.nesting_depth,
+         );
+-        self.0
+-            .group
+-            .draw(&self.0.parent_resources, &mut ctx, device);
++        crate::hold::aside(|| self.0.group.draw(&self.0.parent_resources, &mut ctx, device));
+     }
+ 
+     /// Return the underlying mask type.
