@@ -787,12 +787,12 @@ impl Readest {
         {
             // Its own settings come first.
             let mut library = lock(&self.library);
-            let opened = library.open_book(hash);
-            self.settings = library.settings_in(opened.as_ref().ok().map(|o| o.hash.as_str()));
+            let opened = readest_core::timed!(library.open_book(hash), "reads what is known of the book");
+            self.settings = readest_core::timed!(library.settings_in(opened.as_ref().ok().map(|o| o.hash.as_str())), "reads its settings");
         }
         let opened = match self.playing.take_if(|_| plays) {
             Some(reader) => Ok(reader),
-            None => reader::Reader::open(self, book, window, cx),
+            None => readest_core::timed!(reader::Reader::open(self, book, window, cx), "begins to read"),
         };
         self.parallel.aside = None;
         match opened {
@@ -802,12 +802,15 @@ impl Readest {
                 let grows = self.reader.as_ref().and_then(|r| self.shelf.grows(&r.book));
                 self.pass = Some(motion::Pass::out_of(grows));
                 self.go_to_spot();
-                let hash = Some(hash.to_owned());
-                let rests = self.side_rests();
-                self.set(|s| {
-                    s.last_open_book = hash;
-                    s.is_side_bar_visible = rests;
-                });
+                self.settings.is_side_bar_visible = self.side_rests();
+                // That is written down once the cover has become the page: with all settings it takes a phone more than a frame.
+                let hash = hash.to_owned();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(900)).await;
+                    let _ = this.update(cx, |this, _| if this.reader.as_ref().is_some_and(|r| r.book.hash == hash) {
+                        readest_core::timed!(this.set(|s| s.last_open_book = Some(hash)), "writes down which book it is");
+                    });
+                }).detach();
                 self.show_reading();
             }
             Err(e) => {

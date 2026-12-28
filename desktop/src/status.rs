@@ -46,7 +46,16 @@ pub fn battery() -> Option<u32> {
 
 #[cfg(target_os = "android")]
 pub fn battery() -> Option<u32> {
-    crate::device::ask("battery", "").parse().ok().filter(|p| *p <= 100)
+    // It is asked for with each drawing of a page, and takes the phone a part of a frame.
+    thread_local! {
+        static SAID: std::cell::Cell<Option<(std::time::Instant, Option<u32>)>> = const { std::cell::Cell::new(None) };
+    }
+    if let Some((_, percent)) = SAID.get().filter(|s| s.0.elapsed().as_secs() < 60) {
+        return percent;
+    }
+    let percent = crate::device::ask("battery", "").parse().ok().filter(|p| *p <= 100);
+    SAID.set(Some((std::time::Instant::now(), percent)));
+    percent
 }
 
 /// The screen stays on while there is one of these.

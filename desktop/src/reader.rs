@@ -555,8 +555,7 @@ impl Readest {
                 r.side.sort(self.settings.sorted_t_o_c, &contents, &[]);
                 (r.contents, r.fixed, r.sheets, r.printed, r.languages) = (Arc::new(contents), sheets.is_some(), sheets, printed, languages);
                 if crate::mods::mods().no_empty_sidebar {
-                    let rests = self.side_rests();
-                    self.set(|s| s.is_side_bar_visible = rests);
+                    self.settings.is_side_bar_visible = self.side_rests();
                 }
                 self.start_xray(cx);
                 self.save_cover(cx);
