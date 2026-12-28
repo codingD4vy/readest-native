@@ -351,6 +351,7 @@ impl Glide {
 }
 
 /// Something that fades in and out where it is, and turns back halfway if it must.
+#[derive(Clone)]
 pub struct Fade {
     from: f32,
     on: bool,

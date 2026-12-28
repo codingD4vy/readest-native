@@ -83,7 +83,7 @@ impl Flights {
             if (to - spring.to).abs() > 12. && !self.rests { spring.send(to, motion::TAB) } else { spring.shift(to - spring.to) }
         }
         let [(x, _, a), (y, _, b), (w, _, c), (there, _, d)] = [s.x.now(), s.y.now(), s.wide.now(), s.there.now()];
-        (Motion { by: point(px(x - to[0]), px(y - to[1])), scale: w / wide * (0.9 + 0.1 * there), around: middle, opacity: there.min(1.) }, a || b || c || d)
+        (Motion { by: point(px(x - to[0]), px(y - to[1])), scale: w / wide * (0.9 + 0.1 * there), around: middle, opacity: there.min(1.), ..Default::default() }, a || b || c || d)
     }
 
     /// How one is seen that isn't on the shelf any more, but not one that was only scrolled away.
@@ -142,7 +142,7 @@ impl Place {
 /// The page on its way out of a cover: what of it the cover becomes is where that is all the while.
 fn page_in(cover: Bounds<Pixels>, place: Bounds<Pixels>, part: f32) -> Motion {
     let small = cover.size.width / place.size.width;
-    Motion { scale: small + (1. - small) * part, around: place.center(), by: (cover.center() - place.center()) * (1. - part), opacity: ((part - 0.08) / 0.4).clamp(0., 1.) }
+    Motion { scale: small + (1. - small) * part, around: place.center(), by: (cover.center() - place.center()) * (1. - part), opacity: ((part - 0.08) / 0.4).clamp(0., 1.), ..Default::default() }
 }
 
 /// A cover on its way to being the page, and the book in it.
@@ -262,7 +262,7 @@ impl Readest {
             let opacity = 1. - ((part - 0.3) / 0.45).clamp(0., 1.).min(ready.map_or(0., |r| motion::part(r, 0., 160.)));
             // It is laid out in the corner, and seen where the cover on the shelf is.
             let by = cover.center() - at.center() + (place.center() - cover.center()) * part;
-            let seen = Motion { scale: 1. + (place.size.width / cover.size.width - 1.) * part, around: at.center(), by, opacity };
+            let seen = Motion { scale: 1. + (place.size.width / cover.size.width - 1.) * part, around: at.center(), by, opacity, ..Default::default() };
             (seen, moves || ready.is_some_and(|r| motion::part(r, 0., 200.) < 1.))
         })).into_any_element()
     }

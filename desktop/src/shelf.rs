@@ -887,7 +887,7 @@ impl Readest {
                 Some(account) => {
                     let name = account.name.as_deref().and_then(|n| n.split(' ').next()).unwrap_or(&account.email);
                     let label = SharedString::from(format!("Logged in as {name}"));
-                    el.child(self.fold("account", label, "PiUserCircleCheck", 10., cx)).children(self.unfolds("account", |el| {
+                    el.child(self.keeps_wide()).child(self.fold("account", label, "PiUserCircleCheck", 10., cx)).children(self.unfolds("account", |el| {
                         el.child(self.pick_sync(cx, |this, _, _| this.sync.ask(Do::Library)))
                             .child(self.pick("Account", "", cx, |_, _, cx| cx.open_url("https://web.readest.com/user")))
                             .child(self.pick("Sign Out", "", cx, |this, _, cx| {

@@ -239,17 +239,35 @@ impl Readest {
     /// One shelf below the other, in `scroll`.
     pub fn render_stream(&self, id: &'static str, sections: &[Section], rows: &[Row], scroll: &ScrollHandle, (high, cell): (f32, f32), inert: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let at = -f32::from(scroll.offset().y);
-        // More of what comes next than of what goes: the covers have to be read by the time they are in sight.
-        let went = if inert { 0. } else { at - self.shelf.at.replace(at) };
         // Under a header of glass it begins below that, and goes on behind it.
         let low = if inert { 0. } else { self.floats(cx) };
         // A large name comes first where the field to search in is at the other end.
         let named = low > 0. && self.search_is_low();
         let out = if inert { Default::default() } else { self.goes_out(cx) };
         let low = low + if named { 48. } else { 0. } + f32::from(out.top);
+        // The last row has to come clear of the bar over it.
+        let length = low + length(rows) + if self.playing.is_some() && !inert { 64. } else { 0. } + if !inert && (named || crate::material::library(&t)) { 60. } else { 0. } + f32::from(out.bottom);
+        // It goes on to the edges of the screen; and a finger that goes on at an end has it no further than there, not even
+        // until it is laid out: the rows at the other end would be missing for a frame.
+        let high = high + f32::from(out.top + out.bottom);
+        let room = f32::from(scroll.bounds().size.height);
+        if room > 0. {
+            let to = scroll.offset();
+            scroll.set_offset(point(to.x, to.y.clamp(px((room - length).min(0.)), px(0.))));
+        }
+        let at = -f32::from(scroll.offset().y);
+        // More of what comes next than of what goes: the covers have to be read by the time they are in sight.
+        let went = if inert { 0. } else { at - self.shelf.at.replace(at) };
+        let offset = at;
         let at = at - low;
         let (above, below) = if went == 0. { (200., 200.) } else if went > 0. { (0., 600.) } else { (600., 0.) };
+        crate::covers::rolls(!inert && scroll.is_rolling());
+        // Until half of that is gone it is only moved. A header that comes with the first few pixels is drawn, though.
+        if !inert {
+            let from = if low > 0. { 40. } else { 0. };
+            let (least, most) = ((offset - above / 2.).max(from), (offset + below / 2.).min(length - room));
+            scroll.is_enough((scroll.is_rolling() && least <= offset && offset <= most && most - least > 1.).then(|| (point(px(0.), px(-most)), point(px(0.), px(-least)))));
+        }
         // ponytail: a shelf in an order by hand has its own way to move what is put down (`Standing`), and moves nothing else.
         let flights = if inert { None } else { self.shelf.fly(rows.as_ptr() as usize, f32::from(scroll.offset().y), self.menu.is_some() || self.dialog.is_some()) };
         let flies = |s: &Section, i: usize, el: AnyElement| match flights.as_ref().filter(|_| !s.by_hand) {
@@ -304,8 +322,6 @@ impl Readest {
                 Item::Group { books, .. } => &books[..books.len().min(4)],
             }).map(|b| &*b.hash));
         }
-        // The last row has to come clear of the bar over it.
-        let length = low + length(rows) + if self.playing.is_some() && !inert { 64. } else { 0. } + if !inert && (named || crate::material::library(&t)) { 60. } else { 0. } + f32::from(out.bottom);
         let whole = div().id(id).size_full().overflow_y_scroll().track_scroll(scroll);
         (if inert { whole } else { self.carries(whole, cx) }).child(div().relative().w_full().h(px(length)).children(shown).when(named, |el| {
             el.child(div().absolute().top(out.top + px(self.header())).left(px(edge())).h(px(41.)).flex().items_center().text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).child("Library"))
@@ -319,8 +335,15 @@ impl Readest {
         // Not known before it is first shown.
         let most = if across > 0. { (cell * count as f32 - across).max(0.) } else { 0. };
         let at = -f32::from(scroll.offset().x);
-        let first = ((at / cell) as usize).saturating_sub(2).min(count);
-        let end = (((at + across.max(1600.)) / cell) as usize + 3).min(count);
+        let first = ((at / cell) as usize).saturating_sub(4).min(count);
+        let end = (((at + if across > 0. { across } else { crate::ui::wide() }) / cell) as usize + 5).min(count);
+        // Until those come into sight that aren't there, they are only moved.
+        if scroll.is_rolling() {
+            crate::covers::rolls(true);
+        }
+        let least = if first == 0 { 0. } else { cell * (first + 1) as f32 };
+        let far = if end == count { most } else { cell * end.saturating_sub(1) as f32 - across };
+        scroll.is_enough((scroll.is_rolling() && least <= at && at <= far && far - least > 1.).then(|| (point(px(-far), px(0.)), point(px(-least), px(0.)))));
         let tiles: Vec<_> = (first..end).map(|i| div().absolute().top_0().left(px(cell * i as f32)).child(self.render_cell(s, i, on, Some(cell), cx))).collect();
         let step = |forward: bool, by: f32, scroll: &ScrollHandle| {
             let scroll = scroll.clone();

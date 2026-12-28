@@ -9,7 +9,9 @@ use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, sync::Arc,
 // ponytail: counted, not weighed; by their bytes should a window ever show very large ones
 const MOST: usize = 300;
 /// So many new ones a frame has the time for.
-const PER_FRAME: usize = 2;
+const PER_FRAME: usize = 3;
+/// While the shelf rolls, those that came are looked for only so often: each time all of it is drawn anew.
+const ROLLING: Duration = Duration::from_millis(25);
 /// For so long a size has to stay before a picture is made for it, if there is one of another size: a window that is
 /// pulled larger has another one with every frame.
 const SETTLED: Duration = Duration::from_millis(150);
@@ -56,6 +58,7 @@ struct Kept {
     wanted: HashMap<Sized, (Instant, Instant)>,
     /// When it is looked for whether those stay.
     looks: Option<Instant>,
+    rolls: bool,
 }
 
 impl Kept {
@@ -81,14 +84,23 @@ fn meanwhile(of: &Sized, frame: Instant, window: &mut Window, cx: &mut App) -> O
     let picture = cx.fetch_asset::<Cover>(&last)??;
     KEPT.with_borrow_mut(|kept| kept.all.insert(last, (frame, true)));
     // Nothing changes until it is known whether the size stays, so that no frames are drawn for it.
-    if KEPT.with_borrow_mut(|kept| kept.looks.is_none_or(|at| at <= frame).then(|| kept.looks = Some(frame + SETTLED)).is_some()) {
+    looks_again(SETTLED, frame, window, cx);
+    Some(picture)
+}
+
+fn looks_again(after: Duration, frame: Instant, window: &Window, cx: &mut App) {
+    if KEPT.with_borrow_mut(|kept| kept.looks.is_none_or(|at| at <= frame || at > frame + after).then(|| kept.looks = Some(frame + after)).is_some()) {
         let view = window.current_view();
         cx.spawn(async move |cx| {
-            cx.background_executor().timer(SETTLED).await;
+            cx.background_executor().timer(after).await;
             cx.update(|cx| cx.notify(view));
         }).detach();
     }
-    Some(picture)
+}
+
+/// Whether the shelf rolls, or something on it.
+pub fn rolls(does: bool) {
+    KEPT.with_borrow_mut(|kept| kept.rolls = does);
 }
 
 thread_local! {
@@ -117,7 +129,11 @@ pub fn picture(path: &Path, wide: f32, high: f32) -> Img {
         if !settled && let Some(picture) = meanwhile(&of, frame, window, cx) {
             return Some(Ok(picture));
         }
-        let there = window.use_asset::<Cover>(&of, cx);
+        let rolls = KEPT.with_borrow(|kept| kept.rolls);
+        let there = if rolls { cx.fetch_asset::<Cover>(&of) } else { window.use_asset::<Cover>(&of, cx) };
+        if rolls && there.is_none() {
+            looks_again(ROLLING, frame, window, cx);
+        }
         let old = KEPT.with_borrow_mut(|kept| {
             if kept.frame.replace(frame) != Some(frame) {
                 kept.new = 0;
@@ -146,7 +162,7 @@ pub fn picture(path: &Path, wide: f32, high: f32) -> Img {
             Some(by_age)
         });
         let Some(old) = old else {
-            window.request_animation_frame();
+            if rolls { looks_again(ROLLING, frame, window, cx) } else { window.request_animation_frame() }
             return meanwhile(&of, frame, window, cx).map(Ok);
         };
         for (_, of) in old {

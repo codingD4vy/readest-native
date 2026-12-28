@@ -1183,7 +1183,9 @@ fn roll_on(rolling: Entity<Rolling>, scroll: Scroll, window: &Window) {
     window.on_next_frame(move |window, cx| {
         let (by, on) = rolling.update(cx, |r, _| (r.roll.step(), r.roll.rolls()));
         scroll.by(by);
-        window.refresh();
+        if !matches!(&scroll, Scroll::Area(a) if window.rolled(a, a.offset())) {
+            window.refresh();
+        }
         if on {
             roll_on(rolling, scroll, window);
         }
@@ -1245,12 +1247,12 @@ pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, kind: Bar) -> impl I
             let handle = Bounds::new(bar.origin + point(px(2.), px(head + at.clamp(0., most) / most * (track - length))), size(px(6.), px(length)));
             let mouse = window.mouse_position();
             let over = hitbox.is_hovered(window) && bar.contains(&mouse);
-            let ((shown, fades), held, wait) = rolling.update(cx, |r, _| {
+            let ((shown, fades), fade, held, wait) = rolling.update(cx, |r, _| {
                 if r.last.replace(at).is_some_and(|last| (last - at).abs() > 0.5) || r.held.is_some() || over && r.fade.show_now() > 0. {
                     r.used = Some(Instant::now());
                 }
                 let on = r.used.is_some_and(|u| u.elapsed() < BAR);
-                (r.fade.show(on), r.held.is_some(), on && !std::mem::replace(&mut r.waits, on))
+                (r.fade.show(on), r.fade.clone(), r.held.is_some(), on && !std::mem::replace(&mut r.waits, on))
             });
             if wait {
                 let rolling = rolling.downgrade();
@@ -1264,12 +1266,16 @@ pub fn scroll_bar(id: impl Into<ElementId>, scroll: Scroll, kind: Bar) -> impl I
                     })
                     .detach();
             }
-            if fades {
-                window.request_animation_frame();
-            }
-            if shown > 0. && kind != Bar::Unseen {
+            if (shown > 0. || fades) && kind != Bar::Unseen {
                 let strong = if held { 0.66 } else if over && handle.contains(&mouse) { 0.55 } else { 0.44 };
-                window.paint_quad(fill(handle, hsla(0., 0., 0., strong * shown)).corner_radii(px(3.)));
+                let scroll = scroll.clone();
+                let moving = move || {
+                    let (opacity, fades) = fade.now();
+                    let (to, rolls) = (scroll.place().0, matches!(&scroll, Scroll::Area(a) if a.is_rolling()));
+                    let by = point(px(0.), px((to.clamp(0., most) - at.clamp(0., most)) / most * (track - length)));
+                    (gpui::Motion { by, opacity, ..Default::default() }, fades || rolls)
+                };
+                window.with_moving(Rc::new(moving), |window| window.paint_quad(fill(handle, hsla(0., 0., 0., strong)).corner_radii(px(3.))));
             }
 
             let (rolls, to) = (rolling.clone(), scroll.clone());
@@ -1377,6 +1383,9 @@ impl RenderOnce for Scrolls {
         let id = self.inside.interactivity().element_id.clone().expect("a Stateful has one");
         let at = self.at;
         let handle = at.unwrap_or_else(|| window.use_keyed_state(ElementId::Name(format!("{id} at").into()), cx, |_, _| ScrollHandle::new()).read(cx).clone());
+        // All of it is laid out: some way up and down it is only moved.
+        let (off, most) = (handle.offset().y, handle.max_offset().y);
+        handle.is_enough((handle.is_rolling() && most > px(1.)).then(|| (point(px(0.), (off - px(400.)).max(-most)), point(px(0.), (off + px(400.)).min(px(0.))))));
         self.around
             .relative()
             .min_h_0()
@@ -1427,9 +1436,12 @@ impl Readest {
             does(this, window, cx);
             cx.notify();
         }));
-        // As wide as the longest it ever says, so that the menu stays as wide while it is open.
-        let longest = item("Synced a few seconds ago", "", &self.theme);
-        div().flex().flex_col().child(line).child(div().h_0().overflow_hidden().invisible().child(longest))
+        div().flex().flex_col().child(line).child(self.keeps_wide())
+    }
+
+    /// As wide as the longest that is ever said of the last sync, so that a menu stays as wide while it is open.
+    pub fn keeps_wide(&self) -> Div {
+        div().h_0().overflow_hidden().invisible().child(item("Synced a few seconds ago", "", &self.theme))
     }
 
     /// A line that opens more lines below it.
@@ -1830,7 +1842,7 @@ enum By {
     /// As far as this says when it is drawn.
     Once(Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> gpui::Motion>),
     /// As this says for each frame, also for those that draw nothing anew.
-    Moves(Box<dyn FnOnce(Bounds<Pixels>) -> gpui::Moving>),
+    Moves(Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> gpui::Moving>),
 }
 
 pub fn aside(child: impl IntoElement, by: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> gpui::Motion + 'static) -> Aside {
@@ -1839,7 +1851,7 @@ pub fn aside(child: impl IntoElement, by: impl FnOnce(Bounds<Pixels>, &mut Windo
 
 /// The same for what goes its way without being drawn anew.
 pub fn on_its_way(child: impl IntoElement, by: impl FnOnce(Bounds<Pixels>) -> gpui::Moving + 'static) -> Aside {
-    Aside { child: child.into_any_element(), by: By::Moves(Box::new(by)), leaves: None }
+    Aside { child: child.into_any_element(), by: By::Moves(Box::new(|at, _, _| by(at))), leaves: None }
 }
 
 impl Aside {
@@ -1873,7 +1885,7 @@ impl Element for Aside {
         let by = std::mem::replace(&mut self.by, By::Once(Box::new(|_, _, _| gpui::Motion::default())));
         let (motion, moving) = match by {
             By::Once(by) => (by(at, window, cx), None),
-            By::Moves(by) => (gpui::Motion::default(), Some(by(at))),
+            By::Moves(by) => (gpui::Motion::default(), Some(by(at, window, cx))),
         };
         let leaves = self.leaves.take().zip(id);
         let paint = |window: &mut Window| match leaves {
@@ -1964,28 +1976,34 @@ impl Track {
             let from = this.base.get();
             let to = [b.origin.x - from.x, b.origin.y - from.y, b.size.width, b.size.height].map(f32::from);
             let state = window.use_keyed_state(id, cx, |_, _| (picked.clone(), to.map(Spring::at)));
-            let (now, moves) = state.update(cx, |(was, s), _| {
+            let springs = state.update(cx, |(was, s), _| {
                 // The same one elsewhere is there at once.
                 if std::mem::replace(was, picked.clone()) == picked {
                     s.iter_mut().zip(to).for_each(|(s, to)| s.shift(to - s.to));
                 } else if motion::redux().is_none() {
                     *s = to.map(Spring::at);
                 }
-                let now = std::array::from_fn::<_, 4, _>(|i| s[i].run(to[i], motion::TAB));
-                (now.map(|n| px(n.0)), now.iter().any(|n| n.1))
+                s.iter_mut().zip(to).for_each(|(s, to)| { s.run(to, motion::TAB); });
+                *s
             });
-            if moves {
-                window.request_animation_frame();
-            }
-            let at = Bounds::new(from + point(now[0], now[1]), size(now[2], now[3]));
-            let at = most.map_or(at, |most| Bounds::centered_at(at.center(), most.min(&at.size)));
-            let round = px(if floats { 999. } else { round }).min(at.size.height / 2.);
-            let far = drop.map_or(0., |_| (now.iter().zip(to).map(|(n, to)| (f32::from(*n) - to).abs()).sum::<f32>() / 24.).min(1.));
-            window.paint_quad(fill(at, color.opacity(1. - 0.7 * far)).corner_radii(round));
-            if let Some(mut drop) = drop.filter(|_| far > 0.01) {
-                drop.alpha = far;
-                let at = at.dilate(px(4. * far));
-                window.paint_glass(at, (at.size.height / 2.).into(), drop);
+            let place = move |at: [f32; 4]| {
+                let at = Bounds::new(from + point(px(at[0]), px(at[1])), size(px(at[2]), px(at[3])));
+                most.map_or(at, |most| Bounds::centered_at(at.center(), most.min(&at.size)))
+            };
+            // It is painted where it goes to, and moved there: for that nothing is drawn anew.
+            let (glassy, rest) = (drop.is_some(), place(to));
+            let moving = move |of_glass: bool| move || {
+                let now = springs.map(|s| s.now());
+                let at = place(now.map(|n| n.0));
+                let far = if glassy { (now.iter().zip(to).map(|(n, to)| (n.0 - to).abs()).sum::<f32>() / 24.).min(1.) } else { 0. };
+                let opacity = if of_glass { far } else { 1. - 0.7 * far };
+                (gpui::Motion { by: at.origin - rest.origin, grow: at.size.width - rest.size.width, opacity, ..Default::default() }, now.iter().any(|n| n.2))
+            };
+            let round = px(if floats { 999. } else { round }).min(rest.size.height / 2.);
+            window.with_moving(Rc::new(moving(false)), |window| window.paint_quad(fill(rest, color).corner_radii(round)));
+            if let Some(drop) = drop.filter(|_| moving(true)().1) {
+                let at = rest.dilate(px(4.));
+                window.with_moving(Rc::new(moving(true)), |window| window.paint_glass(at, (at.size.height / 2.).into(), drop));
             }
         }).absolute().top_0().left_0().size_0().into_any_element())
     }
@@ -2005,15 +2023,19 @@ impl Track {
             return child.into_any_element();
         }
         let (base, id) = (self.base.clone(), id.into());
-        aside(child, move |at, window, cx| {
+        let by = move |at: Bounds<Pixels>, window: &mut Window, cx: &mut App| -> gpui::Moving {
             let to = f32::from(at.origin.x - base.get().x);
             let state = window.use_keyed_state(id, cx, |_, _| Spring::at(to));
-            let (now, moves) = state.update(cx, |s, _| s.go(to, motion::TAB));
-            if moves {
-                window.request_animation_frame();
-            }
-            gpui::Motion { by: point(px(now - to), px(0.)), ..Default::default() }
-        }).into_any_element()
+            let spring = state.update(cx, |s, _| {
+                let _ = s.go(to, motion::TAB);
+                *s
+            });
+            Rc::new(move || {
+                let (now, _, moves) = spring.now();
+                (gpui::Motion { by: point(px(now - to), px(0.)), ..Default::default() }, moves)
+            })
+        };
+        Aside { child: child.into_any_element(), by: By::Moves(Box::new(by)), leaves: None }.into_any_element()
     }
 }
 

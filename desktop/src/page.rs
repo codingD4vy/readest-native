@@ -568,7 +568,7 @@ impl Readest {
             let (there, _, moves) = way.now();
             let middle = |r: &Rect| point(px(r.x + r.width / 2.), px(r.y + r.height / 2.));
             let small = from.width / to.width.max(1.);
-            (Motion { scale: small + (1. - small) * there, around: at.origin + middle(&to), by: (middle(&from) - middle(&to)) * (1. - there), opacity: 1. }, moves)
+            (Motion { scale: small + (1. - small) * there, around: at.origin + middle(&to), by: (middle(&from) - middle(&to)) * (1. - there), ..Default::default() }, moves)
         })).into_any_element()
     }
 

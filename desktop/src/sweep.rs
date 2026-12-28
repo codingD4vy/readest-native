@@ -46,6 +46,10 @@ fn events(line: &str) -> Option<Vec<Vec<PlatformInput>>> {
             let turn = ScrollEvent { position: here, delta: ScrollDelta::Pixels(point(px(0.), px(-at(2)))), modifiers, ..Default::default() };
             (0..at(3).max(1.) as usize).map(|_| vec![PlatformInput::Scroll(turn.clone())]).collect()
         }
+        "swipe" => {
+            let turn = ScrollEvent { position: here, delta: ScrollDelta::Pixels(point(px(-at(2)), px(0.))), ..Default::default() };
+            (0..at(3).max(1.) as usize).map(|_| vec![PlatformInput::Scroll(turn.clone())]).collect()
+        }
         "move" => way(None),
         "drag" => {
             let mut all = vec![vec![moved(here, None), down(here, 1)]];
