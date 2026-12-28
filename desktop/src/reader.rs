@@ -105,6 +105,8 @@ pub struct Reader {
     /// With Animations Redux: the page goes over into the next one, which has other colors or is beside the sidebar; and
     /// how far it is.
     goes_over: bool,
+    /// Its lines break elsewhere then: of two such pages only one is to be seen at a time.
+    goes_through: bool,
     /// The bars come or go in a moment, unless the click has a second.
     waits: Option<Task<()>>,
     /// The page numbers in the contents are more than a guess, and are seen.
@@ -304,7 +306,7 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, waits: None, counted: Fade::eased(200., false), popup_up: Cell::default(), restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
+            book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, goes_through: false, waits: None, counted: Fade::eased(200., false), popup_up: Cell::default(), restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
             bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), next: None, cover_goes: None, inked: 0, refreshes: None, solo: None, viewer: None, file: None, rules, _news: news,
         })
@@ -530,8 +532,9 @@ impl Readest {
     /// Has the window show its new size with the page that fits it, as browsers do, not with the last one: at the
     /// edge that is pulled that would lag behind. A book that takes longer than a few frames is not waited for.
     fn wait_for_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // What is pulled is to go along with the mouse first of all.
-        let in_time = if self.pull.is_some() { IN_TIME / 4 } else { IN_TIME };
+        // What is pulled goes along with the mouse first of all, and what moves begins at once: until there is another, the page
+        // stays in the middle as it is.
+        let in_time = if self.pull.is_some() || self.reader.as_ref().is_some_and(|r| r.goes_over) { Duration::ZERO } else { IN_TIME };
         let Some(r) = &mut self.reader else { return };
         r.resized = Instant::now();
         if !r.prompt {
@@ -630,7 +633,7 @@ impl Readest {
                     }
                 }
                 if std::mem::take(&mut r.goes_over) && let Some(from) = r.page.clone() {
-                    r.restyled = Some(crate::page::Restyled::new(from, &page, r.fixed));
+                    r.restyled = Some(crate::page::Restyled::new(from, &page, r.fixed, r.goes_through));
                 }
                 // One that a finger turned is on its way.
                 if turns && page.turned != 0 && r.turning.is_none() && let Some(from) = r.page.clone() {
@@ -732,6 +735,13 @@ impl Readest {
                 r.book.progress = Some((at, of));
                 lock(&self.library).read(&hash, (at, of), last);
                 self.shelf.stale = true;
+                // Once the page was stayed on the shelf is put in order, unseen: so that needn't be done as the book closes.
+                self.shelf.settles = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    let _ = this.update(cx, |this, cx| if this.reader.is_some() && this.pass.is_none() {
+                        this.shelf.arrange(&this.library, &this.settings, cx);
+                    });
+                }));
                 self.sync.ask(Do::Changed);
                 self.place_moved();
                 self.track_book(crate::trackers::What::Progress, cx);
@@ -1237,6 +1247,8 @@ impl Readest {
         if style != r.style {
             let resized = (style.width, style.height) != (r.style.width, r.style.height);
             let colors = |s: &PageStyle| (s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark, s.settings.scrolled);
+            let inks = |s: &PageStyle| (s.paper, s.ink, s.link, s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark);
+            r.goes_through = resized || style.settings.scrolled != r.style.settings.scrolled || inks(&style) == inks(&r.style);
             r.goes_over = motion::redux().is_some() && same_window && !pulled && (resized || colors(&style) != colors(&r.style) || crate::mods::mods().more_animations);
             r.style = style.clone();
             r.ask(Ask::Style(Box::new(style)));
@@ -1334,7 +1346,7 @@ impl Readest {
                 Some((down, band)) => el.child(div().absolute().top(px(down)).left_0().size_full().children(layers)).children(band),
                 None => el.children(layers),
             })
-            .children(self.render_bubbles(cx))
+            .children(Some(self.render_bubbles(cx)).filter(|b| !b.is_empty()).map(|b| self.goes_with_page(div().absolute().inset_0().children(b))))
             .children(handles)
             .children(self.render_footnote(cx))
             .when(!selecting, |el| el.children(self.render_popup(cx)))
@@ -1395,7 +1407,7 @@ impl Readest {
         let (side, notebook) = (side.map(|el| below(el, true)), notebook.map(|el| below(el, false)));
         let (fixed, over) = if s.is_notebook_pinned && !self.slim { (notebook, None) } else { (None, notebook) };
         let page = ui::makes_room(page, beside, &self.makes_room);
-        div().size_full().relative().flex().bg(t.page).map(|el| {
+        let all = div().size_full().relative().flex().map(|el| {
             // The page comes first, so that it goes out from under the sidebar.
             let el = el.child(div().flex_1().min_w_0().h_full().flex().child(page).children(fixed));
             {
@@ -1431,7 +1443,9 @@ impl Readest {
             }
         })
         .children(edge)
-        .children(over)
+        .children(over);
+        // What moves isn't seen beside the window, which has a shadow there.
+        div().size_full().relative().bg(t.page).child(ui::clipped(all))
     }
 
     /// What of a book lies over all of the window.

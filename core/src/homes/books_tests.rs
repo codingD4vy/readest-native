@@ -87,5 +87,6 @@ fn the_shelf_has_what_the_library_there_has() {
     assert!(get("hills").deleted_at.is_some());
     let mine = get("mine");
     assert!(mine.deleted_at.is_none() && !is_theirs(&mine));
+    drop(library); // still writing until then
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -468,14 +468,26 @@ pub struct Restyled {
     way: Spring,
     /// It is the same page in another size.
     sized: bool,
+    /// One goes before the other comes.
+    through: bool,
 }
 
 impl Restyled {
-    pub fn new(from: Arc<Shot>, to: &Shot, fixed: bool) -> Self {
+    pub fn new(from: Arc<Shot>, to: &Shot, fixed: bool, through: bool) -> Self {
         let sized = fixed && from.size != to.size && from.number == to.number && from.tiles.len() == to.tiles.len() && to.strip.is_none();
         let mut way = Spring::at(0.);
         way.aim(1., if sized { motion::SIDE } else { motion::MENU }, 1.);
-        Self { from, way, sized }
+        Self { from, way, sized, through }
+    }
+
+    /// How much of the one that comes is seen, or of the one that goes.
+    fn shows(&self, new: bool) -> gpui::Moving {
+        let (way, through) = (self.way, self.through);
+        Rc::new(move || {
+            let (there, _, moves) = way.now();
+            let opacity = match (through, new) { (false, true) => there, (false, false) => 1., (_, true) => (there - 0.4) / 0.6, _ => 1. - there / 0.4 };
+            (Motion { opacity: opacity.clamp(0., 1.), ..Default::default() }, moves)
+        })
     }
 }
 
@@ -546,12 +558,9 @@ impl Readest {
         let way = l.way;
         if !l.sized {
             let layer = |page: AnyElement| div().absolute().inset_0().child(page);
-            let comes = move || {
-                let (there, _, moves) = way.now();
-                (Motion { opacity: there, ..Default::default() }, moves)
-            };
+            let (goes, comes) = (l.shows(false), l.shows(true));
             let was = self.keeps_middle(Some(&l.from), self.render_page(Some(l.from.clone()), true));
-            return div().relative().size_full().child(layer(was)).child(ui::on_its_way(layer(now), move |_| Rc::new(comes))).into_any_element();
+            return div().relative().size_full().child(ui::on_its_way(layer(was), move |_| goes)).child(ui::on_its_way(layer(now), move |_| comes)).into_any_element();
         }
         // It is as large as it was, and where it was, and goes from there.
         let (from, to) = (all_of(&l.from), all_of(&page));
@@ -574,6 +583,16 @@ impl Readest {
             let by = (f32::from(at.size.width) + (to - now) * wide - own) / 2.;
             Motion { by: point(px(by.round()), px(0.)), ..Default::default() }
         }).into_any_element()
+    }
+
+    /// Something that lies on the page, and is seen as that is.
+    pub fn goes_with_page(&self, el: impl IntoElement) -> AnyElement {
+        let r = self.reader.as_ref().expect("an open book");
+        let el = self.keeps_middle(r.page.as_deref(), el);
+        match r.restyled.as_ref().filter(|l| !l.sized) {
+            Some(l) => { let comes = l.shows(true); ui::on_its_way(el, move |_| comes).into_any_element() }
+            None => el,
+        }
     }
 
     /// The page; one that `moves` isn't where the pointer takes it to be.

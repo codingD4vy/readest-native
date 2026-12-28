@@ -75,6 +75,8 @@ pub struct Shelf {
     pub sections: Arc<Vec<Section>>,
     /// Set when `items` have to be worked out again.
     pub stale: bool,
+    /// It is put in order in a while.
+    pub settles: Option<gpui::Task<()>>,
     /// The books picked, in select mode.
     pub picked: Option<HashSet<String>>,
     pub covers: Covers,
@@ -156,7 +158,7 @@ impl Shelf {
         cx.subscribe_in(&search, window, |this, _, typed: &Typed, window, cx| this.typed_for_books(typed, window, cx))
         .detach();
         Self {
-            search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, picked: None, covers: Covers::default(), rows: Default::default(), letters: Default::default(), shapes: Default::default(), count: 0, shown: 0,
+            search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, settles: None, picked: None, covers: Covers::default(), rows: Default::default(), letters: Default::default(), shapes: Default::default(), count: 0, shown: 0,
             scroll: ScrollHandle::new(), at: Default::default(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
             pace: Default::default(), timed: false, sorting: None, carry: None, places: Default::default(), flights: Default::default(), faces: Default::default(),
         }
@@ -266,7 +268,7 @@ impl Shelf {
         }
     }
 
-    fn arrange(&mut self, library: &Shared, settings: &Settings, cx: &App) {
+    pub fn arrange(&mut self, library: &Shared, settings: &Settings, cx: &App) {
         if !std::mem::take(&mut self.stale) {
             return;
         }

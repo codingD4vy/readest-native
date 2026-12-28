@@ -1792,6 +1792,38 @@ pub fn pins(there: bool, pinned: bool, window: &mut Window, cx: &mut App) -> f32
     at.clamp(0., 1.)
 }
 
+/// Something of which nothing is seen beside where it is, however far what is in it moves.
+pub fn clipped(el: impl IntoElement) -> AnyElement {
+    Clipped(el.into_any_element()).into_any_element()
+}
+
+struct Clipped(AnyElement);
+
+impl Element for Clipped {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.0.prepaint(window, cx);
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        window.with_clip(at, |window| self.0.paint(window, cx));
+    }
+}
+
 /// Something that is painted this far from where it is.
 pub struct Aside {
     child: AnyElement,

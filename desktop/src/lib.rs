@@ -505,11 +505,13 @@ impl Readest {
             s.is_side_bar_visible = side;
             change(s);
         });
-        self.settings = library.settings_in(hash);
+        let was = std::mem::replace(&mut self.settings, library.settings_in(hash));
+        // To put thousands of books in order takes longer than a frame has: only for what changes that.
+        self.shelf.stale |= self.settings.replicas != was.replicas || self.settings.others(&was).iter().any(|o| o.starts_with("library") || matches!(o.as_str(), "absServers" | "uiLanguage"));
         if unsynced(&library) != before || library.settings().replicas.rows.values().any(|r| r.unsent) {
             self.sync.ask(Do::Changed);
         }
-        (self.shelf.stale, self.changed) = (true, true);
+        self.changed = true;
     }
 
     /// Takes over what else changed them.

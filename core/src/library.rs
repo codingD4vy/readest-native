@@ -606,7 +606,7 @@ macro_rules! settings {
         /// One by one, as writing down and reading all of them takes a phone longer than two frames.
         impl Settings {
             /// The names of those that are others in `than`, but for what is shared by rows.
-            pub(crate) fn others(&self, than: &Self) -> Vec<String> {
+            pub fn others(&self, than: &Self) -> Vec<String> {
                 let mut all = Vec::new();
                 $(if stringify!($name) != "replicas" && self.$name != than.$name { all.push(camel(stringify!($name)).collect()); })*
                 all

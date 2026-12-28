@@ -170,6 +170,8 @@ impl Folds {
 struct Small {
     /// None where they aren't shown.
     of: Option<Sheets>,
+    /// Which entries have some, of which contents.
+    owns: RefCell<(usize, Option<usize>, Rc<HashSet<usize>>)>,
     /// How many are side by side.
     across: usize,
     /// Those that are here, and in which order they came.
@@ -201,6 +203,16 @@ impl Small {
         }
         let ends = starts.keys().skip(1).copied().chain([of.pages]).collect::<Vec<_>>();
         starts.into_iter().zip(ends).map(|((from, i), to)| (i, from..to)).collect()
+    }
+
+    /// Which these are; asked for with each drawing of the contents.
+    fn owns(&self, all: &Arc<Vec<TocItem>>) -> Rc<HashSet<usize>> {
+        let of = (Arc::as_ptr(all) as usize, self.of.map(|of| of.pages));
+        let mut owns = self.owns.borrow_mut();
+        if (owns.0, owns.1) != of {
+            *owns = (of.0, of.1, Rc::new(self.pages(all).into_keys().collect()));
+        }
+        owns.2.clone()
     }
 
     fn rows(&self, pages: Range<usize>, depth: usize) -> impl Iterator<Item = Line> {
@@ -782,7 +794,7 @@ impl Readest {
         let (t, slim) = (self.theme, self.slim);
         let r = self.reader.as_ref().expect("an open book");
         let state = r.side.list.clone();
-        let owns: HashSet<usize> = r.side.small.pages(&r.contents).into_keys().collect();
+        let owns = r.side.small.owns(&r.contents);
         let folds = motion::redux().map(|_| r.side.folds.clone());
         if let Some(folds) = &folds {
             folds.borrow_mut().begin(r.page.as_ref().and_then(|p| p.contents));

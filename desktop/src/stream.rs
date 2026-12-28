@@ -256,6 +256,11 @@ impl Readest {
             Some(f) => crate::flights::flies(f, format!("{}/{}/{}", self.shelf.opened(), s.shelf.id, item_id(&s.items[i], &s.group_by)), scroll.clone(), el),
             None => el,
         };
+        // What isn't a book comes and goes with them.
+        let with = |s: &Section, what: &str, el: AnyElement| match flights.as_ref().filter(|_| !s.by_hand) {
+            Some(f) => crate::flights::flies(f, format!("{}/{}/{what}", self.shelf.opened(), s.shelf.id), scroll.clone(), el),
+            None => el,
+        };
         let seen = rows.iter().filter(|r| r.top + r.height > at - above && r.top < at + high + below);
         let shown: Vec<_> = seen.map(|row| {
             let s = &sections[row.section];
@@ -265,12 +270,13 @@ impl Readest {
                 Line::Rule => div().mx(px(edge())).mt_1().h(px(1.)).bg(t.tint(t.text, 0.1)).into_any_element(),
                 Line::Heading => {
                     let name = s.heading.clone().unwrap_or_default();
-                    div().px(px(edge())).pt(px(if slim() { 8. } else { 16. })).truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(name).into_any_element()
+                    let name = div().px(px(edge())).pt(px(if slim() { 8. } else { 16. })).truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(name);
+                    with(s, "its name", name.into_any_element())
                 }
                 Line::Carousel => self.render_carousel(s, on, cell, row.height, cx).into_any_element(),
                 Line::Tiles(range, add) => {
                     let tiles: Vec<_> = range.clone().map(|i| flies(s, i, self.render_cell(s, i, on, Some(cell), cx))).collect();
-                    div().pl(px(side())).flex().children(tiles).when(*add, |el| el.child(self.render_add_tile(cell, cx))).into_any_element()
+                    div().pl(px(side())).flex().children(tiles).when(*add, |el| el.child(with(s, "add", self.render_add_tile(cell, cx).into_any_element()))).into_any_element()
                 }
                 Line::Stacked(i, column) => {
                     let tile = match i {
