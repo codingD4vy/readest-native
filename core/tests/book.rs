@@ -893,6 +893,53 @@ fn a_book_scrolls_as_one_strip() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A PDF of so many pages, each with a hundred by a hundred grays scanned, and lines that take a while.
+fn slow_pdf(pages: usize) -> String {
+    let lines: String = (0..4000).map(|i| format!("{} {} m {} {} l S\n", i % 600, i % 7, (i * 7) % 600, 800 - i % 9)).collect();
+    let drawn = format!("q 500 0 0 700 50 50 cm /I Do Q\n{lines}");
+    let scan: String = (0..10_000).map(|i| format!("{:02x}", i * 31 % 256)).collect::<String>() + ">";
+    let kids: String = (0..pages).map(|p| format!("{} 0 R ", p + 5)).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        format!("<< /Type /Pages /Count {pages} /Kids [{kids}] >>"),
+        format!("<< /Type /XObject /Subtype /Image /Width 100 /Height 100 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{scan}\nendstream", scan.len()),
+        format!("<< /Length {} >>\nstream\n{drawn}\nendstream", drawn.len()),
+    ];
+    objects.extend((0..pages).map(|_| "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /I 3 0 R >> >> >>".to_owned()));
+    let mut out = "%PDF-1.4\n".to_owned();
+    let at: Vec<usize> = objects.iter().enumerate().map(|(i, o)| { let at = out.len(); out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1); at }).collect();
+    let table = out.len();
+    out += &format!("xref\n0 {}\n0000000000 65535 f \n", at.len() + 1);
+    at.iter().for_each(|a| out += &format!("{a:010} 00000 n \n"));
+    out + &format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n", at.len() + 1)
+}
+
+#[test]
+fn whoever_hurries_through_a_pdf_gets_the_page_they_stop_at() {
+    let file = std::env::temp_dir().join(format!("readest-slow-{}.pdf", std::process::id()));
+    std::fs::write(&file, slow_pdf(40)).unwrap();
+    let mut look = style();
+    look.settings.scrolled = true;
+    (look.settings.apply_theme_to_p_d_f, look.scale) = (true, 2.0);
+    let (ui, dir) = opened(file.to_str().unwrap(), look);
+    assert_eq!(ui.page().numbers, 40);
+    // To and fro, before what was asked for can have been painted; and into it, where it comes in parts.
+    let before = reader::given_up();
+    for n in [40, 3, 30, 1, 25, 39, 24, 2, 20] {
+        ui.0.send(Ask::Number(n)).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        ui.0.send(Ask::Scroll(0.0, 900.0)).unwrap();
+    }
+    ui.0.send(Ask::Zoom(4.0, None)).unwrap();
+    ui.0.send(Ask::Number(12)).unwrap();
+    let there = ui.until(|t| if let Tell::Page(p) = t && p.number == 12 && p.tiles.iter().all(|t| t.image.width > 1) { Some(p) } else { None });
+    assert!(!there.tiles.is_empty());
+    println!("{} given up", reader::given_up() - before);
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_file(file).unwrap();
+}
+
 /// A book of these chapters (their bodies), with a picture 40 px across beside them.
 fn made(chapters: &[&str], css: &str) -> PathBuf {
     made_with(chapters, css, None)
