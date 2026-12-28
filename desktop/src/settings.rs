@@ -77,6 +77,7 @@ pub enum Sub {
     Motion,
     Contents,
     Aloud,
+    Bar,
 }
 
 /// The lines of a list to choose from.

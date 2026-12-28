@@ -382,7 +382,7 @@ impl Reader {
 
     pub fn ask(&self, ask: Ask) {
         // As in Readest: a page that turns is waited for.
-        if self.turning.is_some() && matches!(ask, Ask::Turn(_)) {
+        if self.turning.is_some() && matches!(ask, Ask::Turn(_) | Ask::Pages(_)) {
             return;
         }
         let _ = self.asks.send(ask); // a book that failed to open has said so
@@ -2295,7 +2295,7 @@ impl Readest {
     fn render_way_back(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
         let r = self.reader.as_ref()?;
-        let way = r.way.as_ref().filter(|_| r.slide.is_none())?;
+        let way = r.way.as_ref().filter(|_| r.slide.is_none() && !self.pulls.is_held())?;
         // A chapter's name says nothing when the jump stayed in it.
         let chapter = if way.from == way.to { String::new() } else { r.chapter(if way.forward { way.to } else { way.from }) };
         let label = if way.forward { "Go Forward" } else { "Go Back" };
@@ -2320,7 +2320,7 @@ impl Readest {
             cx.notify();
         });
         Some(
-            div().absolute().left_0().right_0().bottom(px(line + 56.)).flex().justify_center().px_4().child(
+            div().absolute().left_0().right_0().bottom(px(line + 56.).max(px(if self.phone && r.shown.is_on() { crate::slim::BAR + 24. } else { 0. }))).flex().justify_center().px_4().child(
                 div()
                     .occlude()
                     .h_12()

@@ -13,7 +13,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, Bounds, Context, CursorStyle, DispatchPhase, Div, FontWeight, HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    Role, Stateful, Task, anchored, canvas, deferred, div, fill, point, prelude::*, px, size,
+    Role, SharedString, Stateful, Task, anchored, canvas, deferred, div, fill, point, prelude::*, px, size,
 };
 use readest_core::{
     reader::{Aloud, Heard},
@@ -26,9 +26,9 @@ const PLAIN: [&str; 2] = ["MdOutlinePause", "MdPlayArrow"];
 const ON_DISC: [&str; 2] = ["MdPauseCircleFilled", "MdPlayCircleFilled"];
 const STOP: &str = "Stop reading aloud";
 /// So far aside the cover is pulled for a sentence, and up for the end; and how long it is held for more.
-const ASIDE: f32 = 26.;
+pub const ASIDE: f32 = 26.;
 const UP: f32 = 34.;
-const REST: Duration = Duration::from_millis(400);
+pub const REST: Duration = Duration::from_millis(400);
 /// How large the cover is over the page, how far from its edges, and what of the page's foot that takes.
 const OVER: f32 = 44.;
 const EDGE: (f32, f32) = (16., 12.);
@@ -288,8 +288,34 @@ pub fn ring(part: f32, wide: f32, t: &Theme) -> impl IntoElement {
 }
 
 /// How far the cover goes with a finger: less and less.
-fn gives(by: f32) -> f32 {
+pub fn gives(by: f32) -> f32 {
     22. * (1. - (-by.abs() / 34.).exp()) * by.signum()
+}
+
+/// What is behind the words over a finger, and those: `strong` once it is far enough.
+pub fn skip_colors(t: &Theme, strong: bool) -> (Hsla, Hsla) {
+    match &t.material {
+        Some(m) if strong => (m.strong, m.on_strong),
+        Some(m) => (m.menu, t.text),
+        _ => (if t.eink { t.base100 } else { t.base200 }, t.text),
+    }
+}
+
+/// The words over a finger, with a sign before them or `after`.
+pub fn bubble(t: &Theme, sign: &'static str, says: SharedString, after: bool, (back, ink): (Hsla, Hsla), lets_through: bool) -> Stateful<Div> {
+    let sign = icon(sign, 20., ink);
+    div().id("over the cover").occlude().h(px(46.)).px_4().flex().items_center().gap_2().rounded_full().bg(back).text_color(ink).text_sm().font_weight(FontWeight::MEDIUM).whitespace_nowrap().cursor_pointer()
+        .raised(t, Styled::shadow_lg)
+        .map(|el| if !lets_through || glass(Kind::Menu, t).is_none() { el } else { el.glassy(Kind::Menu, t) })
+        .map(|el| if after { el.child(says).child(sign) } else { el.child(sign).child(says) })
+}
+
+/// Has it over what the finger is on. What isn't far enough yet is pale; what is it (`there`) gets a little larger.
+pub fn over_finger(id: &'static str, pill: Stateful<Div>, there: f32, strong: bool) -> impl IntoElement {
+    let seen = if strong { 1. } else { 0.65 + 0.35 * there };
+    let pill = ui::aside(pill, move |b, _, _| gpui::Motion { scale: 1. + 0.08 * there, around: point(b.center().x, b.bottom()), opacity: seen.min(1.), ..Default::default() });
+    let over = ui::moves(id, ui::How::Tip(0., true), motion::MENU, pill);
+    div().absolute().top(px(-4.)).left_1_2().child(deferred(anchored().anchor(Anchor::BottomCenter).snap_to_window_with_margin(px(12.)).child(div().pb(px(12.)).child(over))).with_priority(3))
 }
 
 impl Readest {
@@ -428,27 +454,13 @@ impl Readest {
         beat.strong.set(way);
         let there = if motion::redux().is_some() { there } else { strong as u8 as f32 };
         let ends = skips.is_none();
-        let (back, ink) = match (&t.material, strong) {
-            (Some(m), true) if !ends => (m.strong, m.on_strong),
-            (_, true) if ends => (t.error(), t.base100),
-            (Some(m), _) => (m.menu, t.text),
-            _ => (if t.eink { t.base100 } else { t.base200 }, t.text),
-        };
-        let sign = icon(name, 20., ink);
-        let pill = div().id("over the cover").occlude().h(px(46.)).px_4().flex().items_center().gap_2().rounded_full().bg(back).text_color(ink).text_sm().font_weight(FontWeight::MEDIUM).whitespace_nowrap().cursor_pointer()
-            .raised(&t, Styled::shadow_lg)
-            .map(|el| if strong && ends || glass(Kind::Menu, &t).is_none() { el } else { el.glassy(Kind::Menu, &t) })
-            .map(|el| if skips == Some(true) { el.child(says).child(sign) } else { el.child(sign).child(says) });
-        let pill = pill.on_click(cx.listener(|this, _, _, cx| {
+        let look = if ends && strong { (t.error(), t.base100) } else { skip_colors(&t, strong && !ends) };
+        let pill = bubble(&t, name, says.into(), skips == Some(true), look, !(strong && ends)).on_click(cx.listener(|this, _, _, cx| {
             this.menu = None;
             this.aloud(Aloud::Stop);
             cx.notify();
         }));
-        // What isn't far enough yet is pale; what is it gets a little larger.
-        let seen = if ends { 1. } else { 0.65 + 0.35 * there };
-        let pill = ui::aside(pill, move |b, _, _| gpui::Motion { scale: 1. + 0.08 * there, around: point(b.center().x, b.bottom()), opacity: seen.min(1.), ..Default::default() });
-        let over = ui::moves(if ends { "ends" } else { "skips" }, ui::How::Tip(0., true), motion::MENU, pill);
-        Some(div().absolute().top(px(-4.)).left_1_2().child(deferred(anchored().anchor(Anchor::BottomCenter).snap_to_window_with_margin(px(12.)).child(div().pb(px(12.)).child(over))).with_priority(3)))
+        Some(over_finger(if ends { "ends" } else { "skips" }, pill, there, ends))
     }
 
     /// After a while, what the finger does is another thing.

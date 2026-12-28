@@ -7,7 +7,8 @@ use crate::{
     motion::Fade,
     settings::Tab as Page,
     sidebar::Tab,
-    theme::{self, THEMES, Theme},
+    pulls::Swiped,
+    theme::{self, Theme},
     ui::{self, Fades, Raised, big, icon},
 };
 use gpui::{
@@ -89,6 +90,9 @@ impl Readest {
         };
         let tray = |b: Stateful<Div>, to: Tray, cx: &mut Context<Self>| {
             b.when(floats, |b| b.w(px(if t.material.is_some() { 64. } else { 62. } - if compact { 6. } else { 0. })).h(px(CAPSULE - 10.))).when((floats || t.material.is_some()) && open == Some(to), |b| track.here(b, &t, t.base300)).on_click(cx.listener(move |this, _, _, cx| {
+                if this.pulls.was_pulled() {
+                    return;
+                }
                 this.tray = (this.tray != Some(to)).then_some(to);
                 cx.notify();
             }))
@@ -115,8 +119,14 @@ impl Readest {
                     cx.notify();
                 })).into_any_element()))
             })
-            .child(cell(tray(button("PiSun", 20., "Color", open == Some(Tray::Color)), Tray::Color, cx).into_any_element()))
-            .child(cell(tray(button("RxSlider", 20., "Reading Progress", open == Some(Tray::Progress)), Tray::Progress, cx).into_any_element()))
+            .child(cell({
+                let button = tray(button("PiSun", 20., "Color", open == Some(Tray::Color)), Tray::Color, cx);
+                self.pulls(Swiped::Colors, button, window, cx)
+            }))
+            .child(cell({
+                let button = tray(button("RxSlider", 20., "Reading Progress", open == Some(Tray::Progress)), Tray::Progress, cx);
+                self.pulls(Swiped::Pages, button, window, cx)
+            }))
             .child(cell(tray(button("RiFontFamily", 18., "Font & Layout", open == Some(Tray::Font)), Tray::Font, cx).into_any_element()))
             .child(cell(match self.cover_slot(38., cx) {
                 Some(slot) => div().h(px(32.)).flex().items_center().child(slot).into_any_element(),
@@ -141,8 +151,7 @@ impl Readest {
                 .map(|el| if on { el.child(div().absolute().inset(px(-4.)).rounded(px(12.)).border_2().border_color(t.primary)) } else { el.hover(|s| s.opacity(0.8)) })
         };
         let dark = theme::is_dark(mode, window);
-        let given = THEMES.iter().map(|t| (t.0.to_owned(), t.1.to_owned()));
-        let colors: Vec<_> = given.chain(own.iter().map(|o| (o.name.clone(), o.label.clone()))).map(|(name, label)| {
+        let colors: Vec<_> = self.theme_colors().into_iter().map(|(name, label)| {
             let c = Theme::new(theme::colors(&name, &own), dark);
             choice(label.clone().into(), c.base100, c.text, now == name).text_xs().line_height(px(16.)).font_weight(FontWeight::MEDIUM).child(label).on_click(cx.listener(move |this, _, _, cx| {
                 this.set(|s| s.theme_color = name.clone());

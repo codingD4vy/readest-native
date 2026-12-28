@@ -68,6 +68,10 @@ pub struct Mods {
     pub player_end: bool,
     /// The bar at the bottom of a phone is lower, and of glass or Material no wider than its buttons.
     pub compact_bar: bool,
+    /// Its button for colors is pulled to other themes, and the one for the progress to other pages; and what that does if held.
+    pub color_swipes: bool,
+    pub page_swipes: bool,
+    pub page_holds: Holds,
 }
 
 /// Whose list of contents it is like.
@@ -82,6 +86,19 @@ pub enum Contents {
 }
 
 const CONTENTS: [(Contents, &str); 4] = [(Contents::Readest, "Readest"), (Contents::Chrome, "Chrome"), (Contents::Firefox, "Firefox"), (Contents::Themed, "As the Look")];
+
+/// What it does to hold the button that was pulled to the next page, or the one before.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Holds {
+    Five,
+    Ten,
+    Chapter,
+    /// One page after another, until it is let go of.
+    Goes,
+}
+
+const HOLDS: [(Holds, &str); 4] = [(Holds::Five, "5 Pages"), (Holds::Ten, "10 Pages"), (Holds::Chapter, "A Chapter"), (Holds::Goes, "Keeps Turning")];
 
 /// Where the cover is while the bars aren't seen.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -202,7 +219,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false }
+        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Readest, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -356,7 +373,7 @@ impl Readest {
         let reads = [
             self.leads("Contents", named(&CONTENTS, m.contents), cx, Sub::Contents),
             self.leads("Read Aloud", if m.clean_aloud { "Only the text" } else { "All there is" }, cx, Sub::Aloud),
-            self.mod_switch("Compact Bottom Bar", "On a phone, under the page: its buttons stand closer together", m.compact_bar, cx, |m, on| m.compact_bar = on),
+            self.leads("Bottom Bar", if m.compact_bar { "Compact" } else { "Readest" }, cx, Sub::Bar),
             self.mod_switch("Zoom Toward the Center", "Not toward your fingers or the pointer", m.zoom_center, cx, |m, on| m.zoom_center = on),
         ];
         let off = m.hidden.count_ones();
@@ -435,6 +452,20 @@ impl Readest {
                 self.mod_switch("Indent Lines", "From a chapter down to what is in it", m.contents_guides, cx, |m, on| m.contents_guides = on),
                 self.mod_switch("Lines Between Entries", "", m.contents_borders, cx, |m, on| m.contents_borders = on),
             ], t)),
+            Sub::Bar => {
+                let mut pulls = vec![
+                    self.mod_switch("Swipe the Sun for Themes", "Theme, and light or dark", m.color_swipes, cx, |m, on| m.color_swipes = on),
+                    self.mod_switch("Swipe the Slider for Pages", "By a page, or more if held", m.page_swipes, cx, |m, on| m.page_swipes = on),
+                ];
+                if m.page_swipes {
+                    pulls.push(ui::row("When Held", self.value(true, "When Held", named(&HOLDS, m.page_holds), HOLDS.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                        this.change_mods(|m| m.page_holds = HOLDS.iter().find(|s| s.1 == name).map_or(Holds::Five, |s| s.0), cx);
+                    })));
+                }
+                page("Bottom Bar", cx)
+                    .child(ui::card([self.mod_switch("Compact Bottom Bar", "Its buttons stand closer together", m.compact_bar, cx, |m, on| m.compact_bar = on)], t))
+                    .child(ui::heading("Buttons", t)).child(ui::card(pulls, t)).child(says("The bar under the page on a phone, or in a narrow window. Pull the sun left or right for another theme, and up or down for light, dark or auto. Pull the slider, the button in the middle, left or right for another page, and hold it there to go further."))
+            }
             Sub::Aloud => {
                 let clean = self.mod_switch("Clean Read Aloud", "Whole sentences, from page to page", m.clean_aloud, cx, |m, on| m.clean_aloud = on);
                 let mut player = vec![self.mod_switch("Cover as the Player", "The book’s cover, over the page and in the bottom bar, instead of the card. Tap it for the player; hold it, then tap the button or swipe up, to stop", m.cover_button, cx, |m, on| m.cover_button = on)];

@@ -53,6 +53,8 @@ pub enum Ask {
     Style(Box<PageStyle>),
     /// Screens on (1) or back (-1).
     Turn(isize),
+    /// So many pages on or back, which is no jump. Of a PDF that is scrolled each begins at the window's top.
+    Pages(isize),
     /// The screen after the one shown (1), or before it (-1), for a finger that pulls it into sight.
     Peek(isize),
     /// All highlights go.
@@ -88,6 +90,9 @@ pub enum Ask {
     Section(isize),
     /// A contents entry.
     Contents(usize),
+    /// What comes next is a jump from here; and that was it.
+    Leaves,
+    Jumped,
     /// The reader looks at another window: how long the page takes them is not known.
     LooksAway,
     /// Small pictures of these pages, from 0, which are kept in this folder. Those asked for before are no longer wanted.
@@ -790,7 +795,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         if let Ask::Point(x, y) = ask {
             return self.point(x, y);
         }
-        self.went |= matches!(ask, Ask::Turn(_) | Ask::Scroll(..) | Ask::ScrollTo(_));
+        self.went |= matches!(ask, Ask::Turn(_) | Ask::Pages(_) | Ask::Scroll(..) | Ask::ScrollTo(_));
         if let Ask::Translated(texts, done) = &ask {
             self.translated(texts, *done);
             return Ok(());
@@ -806,7 +811,16 @@ impl<'a, P: Clone> Reader<'a, P> {
         match ask {
             Ask::Style(style) => self.restyle(*style),
             Ask::Turn(by) => self.turn(by),
+            Ask::Pages(by) => self.pages(by),
             Ask::Peek(by) => self.peek(by),
+            Ask::Leaves => {
+                self.remember();
+                return Ok(());
+            }
+            Ask::Jumped => {
+                self.jumps += 1;
+                self.show()
+            }
             Ask::Section(by) => {
                 let (i, before) = self.stand()?;
                 let to = match by {
@@ -1287,6 +1301,7 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// Where the screen `by` on from one starts.
     fn turned(&mut self, at: At, by: isize) -> Result<Option<At>> {
+        let from = at;
         let mut at = at;
         for _ in 0..by.unsigned_abs() {
             let screen = self.screen(at)?;
@@ -1307,7 +1322,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 }
                 Some(to).filter(|to| *to != at)
             };
-            let Some(to) = to else { return Ok(None) };
+            // Of many it goes as far as there are any.
+            let Some(to) = to else { return Ok(Some(at).filter(|at| *at != from)) };
             at = to;
         }
         Ok(Some(at))
@@ -1658,6 +1674,29 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
         let lines = cut.map_or(room, |cut| if forward { cut - top } else { top + room - cut });
         Ok(if lines > room / 2.0 { lines } else { room })
+    }
+
+    fn pages(&mut self, by: isize) -> Result<()> {
+        if self.fixed() && self.flows() {
+            let (i, last) = (self.stand()?.0, self.sections_of_book() - 1);
+            let to = i.saturating_add_signed(by).min(last);
+            if to == i && by > 0 {
+                self.say(Tell::AtEnd);
+            }
+            self.go_to_place(to, None)?;
+            return self.moved();
+        }
+        if by.abs() == 1 || self.flows() {
+            return self.turn(by);
+        }
+        if let Some(to) = self.turned(self.at, by)? {
+            (self.at, self.turned, self.over.1) = (to, by.signum(), 0.0);
+            return self.moved();
+        }
+        if by > 0 {
+            self.say(Tell::AtEnd);
+        }
+        Ok(())
     }
 
     fn turn(&mut self, by: isize) -> Result<()> {

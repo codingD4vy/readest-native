@@ -55,6 +55,7 @@ mod pairing;
 mod palette;
 mod parallel;
 mod player;
+mod pulls;
 mod passing;
 mod proofread;
 mod quote;
@@ -275,6 +276,7 @@ pub struct Readest {
     pub room: Size<Pixels>,
     pub tray: Option<slim::Tray>,
     trays: [motion::Fade; 3],
+    pulls: pulls::Pulls,
     /// The book that is still read aloud after it was left.
     playing: Option<reader::Reader>,
     audiobook: Option<audiobook::Audiobook>,
@@ -427,7 +429,7 @@ impl Readest {
             label: None,
             pull: None,
             side_pins: 0.,
-            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), sheet: Default::default(), playing: None, audiobook: None, podcast: None, pairing: None, abs_libraries: None,
+            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), pulls: Default::default(), sheet: Default::default(), playing: None, audiobook: None, podcast: None, pairing: None, abs_libraries: None,
             pass: None, seen: None,
             came: None,
             going: None,
@@ -898,24 +900,25 @@ impl Readest {
 
     /// Off, light, dark, or as the system is.
     pub fn next_theme_mode(&mut self) {
+        self.turn_theme_mode(true);
+    }
+
+    pub fn mode_beside(&self, on: bool) -> &'static str {
+        let all = ["auto", "light", "dark", "ambient"];
+        let all = &all[..if device::senses_light() { 4 } else { 3 }];
+        let now = self.settings.theme(self.reader.is_some()).0;
+        all[pulls::beside(all, |m| *m == now, on)]
+    }
+
+    pub fn turn_theme_mode(&mut self, on: bool) {
         // Of the shelf alone only where that was set apart.
         let apart = self.reader.is_none() && self.settings.library_theme_mode.is_some();
-        let next = match self.settings.theme(self.reader.is_some()).0 {
-            "auto" => "light",
-            "light" => "dark",
-            "dark" if device::senses_light() => "ambient",
-            _ => "auto",
-        };
+        let next = self.mode_beside(on);
         self.set(|s| if apart { s.library_theme_mode = Some(next.into()) } else { s.theme_mode = next.into() });
     }
 
     pub fn theme_mode(&self) -> (&'static str, &'static str) {
-        match self.settings.theme(self.reader.is_some()).0 {
-            "light" => ("Light Mode", "PiSun"),
-            "dark" => ("Dark Mode", "PiMoon"),
-            "ambient" if device::senses_light() => ("Ambient Mode", "MdOutlineSensors"),
-            _ => ("Auto Mode", "TbSunMoon"),
-        }
+        mode_says(self.settings.theme(self.reader.is_some()).0)
     }
 
     /// What of the window is this app's own frame: its shadow, on Linux.
@@ -1471,4 +1474,14 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
             .detach();
         }
     });
+}
+
+/// What a theme mode is called, and its picture.
+pub fn mode_says(mode: &str) -> (&'static str, &'static str) {
+    match mode {
+        "light" => ("Light Mode", "PiSun"),
+        "dark" => ("Dark Mode", "PiMoon"),
+        "ambient" if device::senses_light() => ("Ambient Mode", "MdOutlineSensors"),
+        _ => ("Auto Mode", "TbSunMoon"),
+    }
 }
