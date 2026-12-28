@@ -12,7 +12,9 @@ const GLIDE: f32 = 150.;
 const NOTCH_SETTLES: Duration = Duration::from_millis(300);
 const SETTLES: Duration = Duration::from_millis(120);
 /// A pinch that takes no longer is a quick one.
-const QUICK: Duration = Duration::from_millis(400);
+const QUICK: Duration = Duration::from_millis(250);
+/// And how near the fingers have to come for it, of how far apart they were: a small one only makes the page smaller.
+const CLOSE: f32 = 0.75;
 /// How near to 100% a zoom is caught, and how far it has to go to be free again; as logarithms.
 const CATCHES: f32 = 0.07;
 const FREES: f32 = 0.13;
@@ -54,6 +56,8 @@ pub struct Pinch {
     /// Where the fingers have it, which may be elsewhere while 100% holds it.
     fingers: f32,
     begun: Instant,
+    /// How far apart they are of what they were at first, wherever the page can go no further.
+    apart: f32,
     /// Whether it is held there; and it isn't caught before it was away from there.
     snapped: bool,
     armed: bool,
@@ -97,7 +101,7 @@ impl Stretched {
 
 impl Pinch {
     fn new(shot: &Shot, view: Point, at: Point, sideways: bool) -> Self {
-        Self { ratio: 1., fingers: 1., begun: Instant::now(), snapped: false, armed: false, from: at, to: at, meant: false, pages: crate::page::all_of(shot), view, strip: shot.strip.map(|_| sideways), glides: None, asked: None, settles: None }
+        Self { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: at, to: at, meant: false, pages: crate::page::all_of(shot), view, strip: shot.strip.map(|_| sideways), glides: None, asked: None, settles: None }
     }
 
     /// What was at the first point stays under the second, as far as the pages can go there. Those that aren't larger
@@ -129,7 +133,7 @@ impl Pinch {
     /// Fingers are there again before the last ones' zoom was over: it goes on from where it is.
     fn taken(&mut self, at: Point) {
         self.from = (self.from.0 + (at.0 - self.to.0) / self.ratio, self.from.1 + (at.1 - self.to.1) / self.ratio);
-        (self.to, self.fingers, self.begun, self.settles) = (at, self.ratio, Instant::now(), None);
+        (self.to, self.fingers, self.begun, self.apart, self.settles) = (at, self.ratio, Instant::now(), 1., None);
     }
 
     /// To this size at once, or with a spring that is held back so much.
@@ -221,6 +225,7 @@ impl Readest {
         }
         let Some(p) = &mut r.pinch else { return };
         p.fingers *= 1. + e.delta;
+        p.apart *= 1. + e.delta;
         if p.meant {
             (p.fingers, p.to) = (p.fingers.clamp(0.5 / zoom, 5. / zoom), at);
             if !mods.zoom_snaps {
@@ -234,7 +239,7 @@ impl Readest {
         }
         if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             let ended = e.phase == TouchPhase::Ended;
-            if ended && p.meant && mods.zoom_back && zoom * p.ratio < 0.995 && p.begun.elapsed() < QUICK {
+            if ended && p.meant && mods.zoom_back && zoom * p.ratio < 0.995 && p.apart < CLOSE && p.begun.elapsed() < QUICK {
                 p.goes_to(1. / zoom, moves.then_some(0.6));
             }
             if ended && p.meant && p.now().glides {
@@ -341,7 +346,7 @@ mod tests {
     #[test]
     fn a_zoom_is_caught_at_100_percent_and_goes_on() {
         let pages = Rect { x: 0., y: 0., width: 600., height: 600. };
-        let mut p = Pinch { ratio: 1., fingers: 1., begun: Instant::now(), snapped: false, armed: false, from: (0., 0.), to: (0., 0.), meant: true, pages, view: (600., 600.), strip: None, glides: None, asked: None, settles: None };
+        let mut p = Pinch { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: (0., 0.), to: (0., 0.), meant: true, pages, view: (600., 600.), strip: None, glides: None, asked: None, settles: None };
         // The page is made at 200%, so 100% is half of that.
         let mut at = |fingers: f32| { p.fingers = fingers; (p.snaps(2., false), p.ratio) };
         assert_eq!([at(0.8), at(0.52), at(0.49), at(0.45), at(0.4)], [(false, 0.8), (true, 0.5), (false, 0.5), (false, 0.5), (false, 0.4)]);
@@ -354,7 +359,7 @@ mod tests {
     #[test]
     fn what_is_under_the_pointer_stays_there() {
         let pages = Rect { x: 0., y: 0., width: 600., height: 600. };
-        let mut p = Pinch { ratio: 1., fingers: 1., begun: Instant::now(), snapped: false, armed: false, from: (150., 90.), to: (150., 90.), meant: true, pages, view: (600., 600.), strip: None, glides: None, asked: None, settles: None };
+        let mut p = Pinch { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: (150., 90.), to: (150., 90.), meant: true, pages, view: (600., 600.), strip: None, glides: None, asked: None, settles: None };
         let seen = |p: &Pinch, x: f32, y: f32| { let mut r = Rect { x, y, width: 0., height: 0. }; p.now().place(&mut r); (r.x, r.y) };
         p.step(2., (150., 90.), false);
         assert_eq!(seen(&p, 150., 90.), (150., 90.));
