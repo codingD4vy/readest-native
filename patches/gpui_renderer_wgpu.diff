@@ -736,8 +736,17 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_atlas.rs gpui_renderer_wgpu/src/wgpu_atlas
          self.live_atlas_keys -= 1;
      }
 diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_renderer.rs
---- gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 14:54:40.343654205 -0800
-+++ gpui_renderer_wgpu/src/wgpu_renderer.rs	2026-12-26 22:46:00.755249663 -0800
+--- gpui_renderer_wgpu/src/wgpu_renderer.rs
++++ gpui_renderer_wgpu/src/wgpu_renderer.rs
+@@ -2,7 +2,7 @@
+ use anyhow::{Context as _, Result};
+ use bytemuck::{Pod, Zeroable};
+ use gpui::{
+-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
++    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, LeafCorner, PaintedPath, PrimitiveBatch, ScaledPixels,
+     Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
+ };
+ use gpui_util::collections::FxHashMap;
 @@ -67,7 +67,8 @@
      depth_scale: f32,
      quad_count: u32,
@@ -748,17 +757,27 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  }
  
  const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-@@ -225,6 +226,9 @@
+@@ -168,6 +169,8 @@
+     monochrome_sprites: InstanceBinding,
+     subpixel_sprites: InstanceBinding,
+     polychrome_sprites: InstanceBinding,
++    /// The corners of all leaves, where there are some.
++    leaves: Option<InstanceBinding>,
+ }
+ 
+ struct WgpuBindGroupLayouts {
+@@ -225,6 +228,10 @@
      transient_attachments: bool,
      adapter_info: wgpu::AdapterInfo,
      depth_texture: Option<DepthTexture>,
 +    /// None until there is glass.
 +    glass: Option<GlassKit>,
++    leaves: LeafKit,
 +    surface_format: wgpu::TextureFormat,
      /// Read by the headless renderer to create its render target.
      #[cfg(all(
          not(target_family = "wasm"),
-@@ -234,6 +238,216 @@
+@@ -234,6 +241,268 @@
      max_texture_size: u32,
  }
  
@@ -849,9 +868,61 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +            PrimitiveBatch::Surfaces(range) => for s in &scene.surfaces[range.clone()] {
 +                self.see(&[s.bounds, s.content_mask.bounds]);
 +                self.see(s.glass.as_slice());
++                if let Some(l) = &s.leaf {
++                    self.see(&l.corners);
++                    self.see(&l.shadow);
++                    self.see(&[Arc::as_ptr(&l.page.scene) as usize, l.back.as_ref().map_or(0, |b| Arc::as_ptr(&b.scene) as usize)]);
++                }
 +            },
 +            PrimitiveBatch::NativeViews(_) => {}
 +        }
++    }
++}
++
++/// What pages that turn are drawn with.
++struct LeafKit {
++    /// It is made beside everything else as the window opens, so that the first page to turn needn't wait for it.
++    coming: Option<std::thread::JoinHandle<wgpu::RenderPipeline>>,
++    pipeline: Option<wgpu::RenderPipeline>,
++    /// The pages, each painted once; and a sheet for the next one.
++    kept: Vec<(Arc<Scene>, Sheet)>,
++    spare: Option<Sheet>,
++}
++
++impl LeafKit {
++    /// What is told of all of a leaf comes before its corners.
++    const HEAD: usize = 2;
++
++    fn new(device: &Arc<wgpu::Device>, layouts: &WgpuBindGroupLayouts, format: wgpu::TextureFormat, premultiplied: bool, can: bool) -> Self {
++        let device = device.clone();
++        let layouts = [&layouts.globals, &layouts.instances, &layouts.texture].map(Clone::clone);
++        let coming = can.then(|| std::thread::spawn(move || {
++            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("leaf"), source: wgpu::ShaderSource::Wgsl(include_str!("leaf.wgsl").into()) });
++            let [globals, instances, texture] = &layouts;
++            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("leaf"), bind_group_layouts: &[Some(globals), Some(instances), Some(texture), Some(texture)], immediate_size: 0 });
++            let blend = if premultiplied { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::ALPHA_BLENDING };
++            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++                label: Some("leaf"),
++                layout: Some(&layout),
++                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_leaf"), buffers: &[], compilation_options: Default::default() },
++                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_leaf"), targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
++                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
++                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
++                multisample: Default::default(),
++                multiview_mask: None,
++                cache: None,
++            })
++        }));
++        Self { coming, pipeline: None, kept: Vec::new(), spare: None }
++    }
++
++    fn sheet(&self, page: &gpui::Apart) -> Option<&Sheet> {
++        self.kept.iter().find(|k| Arc::ptr_eq(&k.0, &page.scene)).map(|k| &k.1)
++    }
++
++    /// Where the corners of a surface begin among those of all.
++    fn begin(scene: &Scene, surface: usize) -> u32 {
++        scene.surfaces[..surface].iter().filter_map(|s| s.leaf.as_ref()).map(|l| (l.corners.len() + Self::HEAD) as u32).sum()
 +    }
 +}
 +
@@ -975,28 +1046,37 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  /// GPU resources of a windowed renderer. A surface is only ever configured against the
  /// device that owns `core`, so it cannot outlive it: there is no surface-only state.
  enum RendererState {
-@@ -1160,9 +1374,9 @@
+@@ -1160,9 +1429,9 @@
          let frame_view = frame
              .texture
              .create_view(&wgpu::TextureViewDescriptor::default());
 -        if let Err(error) =
-+        if let Err(error) = core.keep_last(scene, size).and_then(|_| {
++        if let Err(error) = core.keep_last(scene, size).and_then(|_| core.keep_leaves(scene, size)).and_then(|_| {
              core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
 -        {
 +        }) {
              log::error!("{error:#}");
              return false;
          }
-@@ -1301,6 +1515,8 @@
+@@ -1276,6 +1545,7 @@
+             ],
+         });
+         let max_texture_size = device.limits().max_texture_dimension_2d;
++        let leaves = LeafKit::new(&device, &bind_group_layouts, target_format, pipelines.premultiplied_alpha, !uses_texture_instance_data);
+ 
+         Self {
+             resources: WgpuResources {
+@@ -1301,6 +1571,9 @@
              transient_attachments: context.supports_transient_attachments(),
              adapter_info: context.adapter.get_info(),
              depth_texture: None,
 +            glass: None,
++            leaves,
 +            surface_format: target_format,
              #[cfg(all(
                  not(target_family = "wasm"),
                  any(test, feature = "bench-support", feature = "test-support")
-@@ -1319,6 +1535,7 @@
+@@ -1319,6 +1592,7 @@
          surface_format: wgpu::TextureFormat,
          alpha_mode: wgpu::CompositeAlphaMode,
      ) {
@@ -1004,7 +1084,32 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          self.resources.pipelines = Self::create_pipelines(
              &self.resources.device,
              &self.resources.bind_group_layouts,
-@@ -1405,7 +1622,7 @@
+@@ -1327,6 +1601,7 @@
+             self.dual_source_blending,
+             self.uses_texture_instance_data,
+         );
++        self.leaves = LeafKit::new(&self.resources.device, &self.resources.bind_group_layouts, surface_format, self.resources.pipelines.premultiplied_alpha, !self.uses_texture_instance_data);
+     }
+ 
+     fn resources_mut(&mut self) -> &mut WgpuResources {
+@@ -1383,7 +1658,7 @@
+         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
+     ) -> Result<()> {
+         let mut instance_offset = 0;
+-        let instance_bindings = self
++        let mut instance_bindings = self
+             .write_instances(scene, &mut instance_offset)
+             .with_context(|| {
+                 format!(
+@@ -1397,6 +1672,7 @@
+                     scene.polychrome_sprites.len(),
+                 )
+             })?;
++        instance_bindings.leaves = self.write_leaves(scene, &mut instance_offset, size)?;
+         let depth_scale = quad_depth_scale(scene.quads.len());
+         let globals = GlobalParams {
+             viewport_size: [size.width.0 as f32, size.height.0 as f32],
+@@ -1405,7 +1681,7 @@
              depth_scale,
              quad_count: scene.quads.len() as u32,
              premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
@@ -1013,13 +1118,28 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          };
          self.resources().queue.write_buffer(
              &self.resources().globals_buffer,
-@@ -1413,6 +1630,28 @@
+@@ -1413,6 +1689,43 @@
              bytemuck::bytes_of(&globals),
          );
          self.prepare_texture_bind_groups(scene);
 +        // What is behind a glass is drawn to where it can be read from. The glass and what comes after it are drawn
 +        // over a copy of that in one pass: on a phone each pass takes the whole screen from memory and back.
-+        let mut batches: Vec<_> = scene.batches().collect();
++        // Pages that turn are drawn with the rest, and not as glass that comes right after them.
++        let mut batches: Vec<_> = scene.batches().flat_map(|batch| match batch {
++            PrimitiveBatch::Surfaces(range) => {
++                let mut parts = Vec::new();
++                let mut start = range.start;
++                for i in range.start + 1..range.end {
++                    if scene.surfaces[i].leaf.is_some() != scene.surfaces[i - 1].leaf.is_some() {
++                        parts.push(PrimitiveBatch::Surfaces(start..i));
++                        start = i;
++                    }
++                }
++                parts.push(PrimitiveBatch::Surfaces(start..range.end));
++                parts
++            }
++            batch => vec![batch],
++        }).collect();
 +        let is_glass = |batch: &PrimitiveBatch| matches!(batch, PrimitiveBatch::Surfaces(range) if scene.surfaces[range.clone()].iter().any(|s| s.glass.is_some()));
 +        let has_glass = !self.uses_texture_instance_data && batches.iter().any(is_glass);
 +        // A shade over all that is behind a glass goes over it once that is there: while the shade comes or goes, that
@@ -1042,7 +1162,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          self.ensure_depth_texture(size);
          let depth_view = &self
              .depth_texture
-@@ -1431,14 +1670,50 @@
+@@ -1431,14 +1744,50 @@
                      label: Some("main_encoder"),
                  });
  
@@ -1099,7 +1219,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                      resolve_target: None,
                      ops: wgpu::Operations {
                          load: wgpu::LoadOp::Clear(clear_color),
-@@ -1447,7 +1722,7 @@
+@@ -1447,7 +1796,7 @@
                      depth_slice: None,
                  })],
                  depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1108,7 +1228,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                      depth_ops: Some(wgpu::Operations {
                          load: wgpu::LoadOp::Clear(0.0),
                          store: wgpu::StoreOp::Discard,
-@@ -1455,116 +1730,113 @@
+@@ -1455,116 +1804,113 @@
                      stencil_ops: None,
                  }),
                  ..Default::default()
@@ -1326,7 +1446,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                  queries.pass_ending(&mut pass);
              }
          }
-@@ -1572,9 +1844,248 @@
+@@ -1572,9 +1918,309 @@
          self.resources()
              .queue
              .submit(std::iter::once(encoder.finish()));
@@ -1465,7 +1585,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +                // Surfaces are macOS-only for video playback and are not
 +                // implemented by the WGPU renderer.
 +                // Glass is drawn as the next pass begins.
-+                PrimitiveBatch::Surfaces(_surfaces) => {}
++                PrimitiveBatch::Surfaces(range) => range.for_each(|i| self.draw_leaf(scene, i, instance_bindings, pass)),
 +                // Native views are only composited by the Metal renderer.
 +                PrimitiveBatch::NativeViews(_) => {}
 +            }
@@ -1474,6 +1594,67 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +    }
 +
 +    /// The glasses of a scene, and what they are drawn with.
++    fn draw_leaf(&self, scene: &Scene, surface: usize, bindings: &InstanceBindings, pass: &mut wgpu::RenderPass<'_>) {
++        let (Some(leaf), Some(corners), Some(pipeline)) = (&scene.surfaces[surface].leaf, &bindings.leaves, &self.leaves.pipeline) else { return };
++        let Some(page) = self.leaves.sheet(&leaf.page) else { return };
++        let back = leaf.back.as_ref().and_then(|b| self.leaves.sheet(b)).unwrap_or(page);
++        let head = LeafKit::begin(scene, surface);
++        let first = head + LeafKit::HEAD as u32;
++        pass.set_pipeline(pipeline);
++        pass.set_bind_group(1, &corners.bind_group, &[]);
++        pass.set_bind_group(2, &page.bind_group, &[]);
++        pass.set_bind_group(3, &back.bind_group, &[]);
++        pass.draw(first..first + leaf.corners.len() as u32, head..head + 1);
++    }
++
++    fn write_leaves(&mut self, scene: &Scene, instance_offset: &mut u64, size: Size<DevicePixels>) -> Result<Option<InstanceBinding>> {
++        let (wide, high) = (size.width.0 as f32, size.height.0 as f32);
++        let mut all = Vec::new();
++        for s in scene.surfaces.iter().filter(|_| !self.uses_texture_instance_data) {
++            let Some(leaf) = &s.leaf else { continue };
++            let (b, m, place) = (s.bounds, s.content_mask.bounds.intersect(&s.bounds), leaf.page.place);
++            all.push(LeafCorner {
++                at: [place.origin.x.0 / wide, place.origin.y.0 / high, place.size.width.0 / wide, place.size.height.0 / high],
++                page: leaf.size,
++                shade: f32::from(u8::from(leaf.mirrored)),
++                high: f32::from(u8::from(leaf.back.is_some())),
++                kind: 0.,
++                pad: leaf.shadow,
++            });
++            all.push(LeafCorner { at: [m.origin.x.0, m.origin.y.0, m.right().0, m.bottom().0], ..Default::default() });
++            all.extend(leaf.corners.iter().map(|c| {
++                let [x, y, q, _] = c.at;
++                let (x, y) = ((b.origin.x.0 + x * b.size.width.0) / wide, (b.origin.y.0 + y * b.size.height.0) / high);
++                LeafCorner { at: [(x * 2. - 1.) * q, (1. - y * 2.) * q, 0., q], ..*c }
++            }));
++        }
++        if all.is_empty() { Ok(None) } else { self.write_instance_binding("leaves_bind_group", instance_offset, &all).map(Some) }
++    }
++
++    /// Has the pages of all leaves of a scene painted, each once.
++    fn keep_leaves(&mut self, scene: &Scene, size: Size<DevicePixels>) -> Result<()> {
++        let wanted: Vec<Arc<Scene>> = scene.surfaces.iter().filter_map(|s| s.leaf.as_ref()).flat_map(|l| std::iter::once(&l.page).chain(&l.back)).map(|a| a.scene.clone()).collect();
++        if self.uses_texture_instance_data || wanted.is_empty() && self.leaves.kept.is_empty() {
++            return Ok(());
++        }
++        let fits = |s: &Sheet| (s.texture.width(), s.texture.height()) == (size.width.0 as u32, size.height.0 as u32);
++        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.leaves.kept).into_iter().partition(|k| fits(&k.1) && wanted.iter().any(|w| Arc::ptr_eq(w, &k.0)));
++        self.leaves.kept = kept;
++        self.leaves.spare = self.leaves.spare.take().into_iter().chain(gone.into_iter().map(|k| k.1)).find(fits);
++        if let Some(coming) = self.leaves.coming.take() {
++            self.leaves.pipeline = Some(coming.join().map_err(|_| anyhow::anyhow!("the shader of pages that turn is wrong"))?);
++        }
++        for page in wanted {
++            if self.leaves.kept.iter().any(|k| Arc::ptr_eq(&k.0, &page)) {
++                continue;
++            }
++            let sheet = self.leaves.spare.take().unwrap_or_else(|| GlassKit::sheet(&self.resources, self.surface_format, size, 0));
++            self.render_frame(&page, &sheet.view, size, wgpu::Color::TRANSPARENT, None)?;
++            self.leaves.kept.push((page, sheet));
++        }
++        Ok(())
++    }
++
 +    fn write_glasses<'a>(&mut self, scene: &Scene, batches: impl Iterator<Item = &'a PrimitiveBatch>, veils: &[Option<usize>], instance_offset: &mut u64, size: Size<DevicePixels>) -> Result<InstanceBinding> {
 +        let of = |b: &gpui::Bounds<gpui::ScaledPixels>| [b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0];
 +        // One for each surface, so that these are counted alike, and one for all of the screen behind those of each batch.
@@ -1575,3 +1756,121 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
          let width = size.width.0 as u32;
          let height = size.height.0 as u32;
+@@ -1648,6 +2294,7 @@
+                 instance_offset,
+                 &scene.polychrome_sprites,
+             )?,
++            leaves: None,
+         })
+     }
+ 
+diff -ruN gpui_renderer_wgpu/src/leaf.wgsl gpui_renderer_wgpu/src/leaf.wgsl
+--- gpui_renderer_wgpu/src/leaf.wgsl	1970-01-01 00:00:00.000000000 +0000
++++ gpui_renderer_wgpu/src/leaf.wgsl
+@@ -0,0 +1,106 @@
++// Pages that curl or flip over: the triangles are made by readest-core's `turn`, whose colors these are.
++
++struct GlobalParams {
++    viewport_size: vec2<f32>,
++    path_paint_base: u32,
++    path_curve_base: u32,
++    depth_scale: f32,
++    quad_count: u32,
++    premultiplied_alpha: u32,
++    texel: f32,
++}
++
++// Two of all of a leaf come first. One: where its page is on the sheet; its size in px; whether it is mirrored; whether
++// something is on its back; and its shadow. The other: what it is cut off at.
++struct Corner {
++    at: vec4<f32>,
++    page: vec2<f32>,
++    shade: f32,
++    high: f32,
++    kind: f32,
++    more0: f32,
++    more1: f32,
++    more2: f32,
++}
++
++@group(0) @binding(0) var<uniform> globals: GlobalParams;
++@group(1) @binding(0) var<storage, read> b_corners: array<Corner>;
++@group(2) @binding(0) var t_page: texture_2d<f32>;
++@group(2) @binding(1) var s_page: sampler;
++@group(3) @binding(0) var t_back: texture_2d<f32>;
++@group(3) @binding(1) var s_back: sampler;
++
++struct Varying {
++    @builtin(position) position: vec4<f32>,
++    @location(0) page: vec2<f32>,
++    @location(1) shade: f32,
++    @location(2) high: f32,
++    @location(3) @interpolate(flat) kind: f32,
++    @location(4) @interpolate(flat) head: u32,
++}
++
++@vertex
++fn vs_leaf(@builtin(vertex_index) vertex: u32, @builtin(instance_index) head: u32) -> Varying {
++    let c = b_corners[vertex];
++    return Varying(c.at, c.page, c.shade, c.high, c.kind, head);
++}
++
++// Where a place of the page is on its sheet, not beyond its outermost pixels.
++fn on_sheet(at: vec2<f32>, head: Corner, size: vec2<f32>) -> vec2<f32> {
++    let half = 0.5 / (head.at.zw * size);
++    let inside = clamp(at, half, vec2<f32>(1.0) - half);
++    return head.at.xy + head.at.zw * vec2<f32>(select(inside.x, 1.0 - inside.x, head.shade > 0.5), inside.y);
++}
++
++fn gray(color: vec3<f32>, much: f32) -> vec3<f32> {
++    return mix(color, vec3<f32>(0.5), much);
++}
++
++@fragment
++fn fs_leaf(in: Varying) -> @location(0) vec4<f32> {
++    let head = b_corners[in.head];
++    let cut = b_corners[in.head + 1u].at;
++    let size = vec2<f32>(textureDimensions(t_page));
++    let across = max(fwidth(in.page), vec2<f32>(1e-6));
++    let kind = u32(in.kind + 0.5);
++    let page = textureSampleLevel(t_page, s_page, on_sheet(in.page, head, size), 0.0).rgb;
++    let at = in.position.xy * globals.texel;
++    if (any(at < cut.xy) || any(at > cut.zw)) {
++        discard;
++    }
++    // How far the edge of the paper is, in pixels.
++    let edges = min(in.page, vec2<f32>(1.0) - in.page) / across;
++    var color = vec3<f32>(0.0);
++    var alpha = 1.0;
++    if (kind == 4u) {
++        let away = (in.page.x - head.more0) / max(head.more1, 0.035);
++        alpha = clamp(exp(-away * away * 2.4) * head.more2 + exp(-in.page.x * 44.0) * min(head.more2 * 0.32, 0.07), 0.0, 0.42);
++    } else if (kind >= 2u) {
++        let bent = 1.0 - abs(in.shade);
++        if (kind == 2u) {
++            color = page * (1.0 - min(bent * 0.16, 0.2));
++        } else {
++            color = textureSampleLevel(t_page, s_page, on_sheet(vec2<f32>(2.5) / (head.at.zw * size), head, size), 0.0).rgb * (1.0 - min(bent * 0.215, 0.2));
++        }
++        alpha = clamp((1.0 - in.page.x) / across.x + 0.5, 0.0, 1.0);
++    } else {
++        if (kind == 0u) {
++            color = page;
++        } else if (head.high > 0.5) {
++            color = textureSampleLevel(t_back, s_back, on_sheet(vec2<f32>(1.0 - in.page.x, in.page.y), head, size), 0.0).rgb;
++        } else {
++            // The print shows through the paper.
++            color = gray(page, 0.4);
++        }
++        color = gray(color, in.shade);
++        if (in.high > 10.0) {
++            let near = min(in.page, vec2<f32>(1.0) - in.page) * head.page * 0.5;
++            color = gray(color, 0.4 * clamp(1.0 - min(near.x, near.y), 0.0, 1.0));
++        }
++        alpha = clamp(min(edges.x, edges.y) + 0.5, 0.0, 1.0);
++    }
++    if (globals.premultiplied_alpha != 0u) {
++        return vec4<f32>(color * alpha, alpha);
++    }
++    return vec4<f32>(color, alpha);
++}

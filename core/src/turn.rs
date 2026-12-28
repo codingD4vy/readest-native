@@ -17,8 +17,6 @@
 //! ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-use std::f32::consts::PI;
-
 /// A picture of a page, opaque, four bytes a pixel. Which of them is red doesn't matter here.
 pub struct Sheet {
     pub width: usize,
@@ -109,10 +107,12 @@ fn rows(out: &mut [u8], width: usize, make: impl Fn(usize, &mut [u8]) + Sync) {
 }
 
 const HINGES: usize = 64;
-const ANGLE: f32 = PI / (HINGES + 1) as f32;
+const ANGLE: f64 = PI64 / (HINGES + 1) as f64;
 
 /// A rigid strip of the paper between two hinges, as it is seen: in px, with what is linear over it.
 struct Strip {
+    /// How far each point is, 1 where the page lies, and what it is there: u, v, shade and height.
+    corners: Vec<[f32; 5]>,
     points: Vec<[f32; 2]>,
     /// Of 1/q, u/q, v/q, shade/q and height/q: at x = y = 0, and how each grows across and down.
     planes: [[f32; 3]; 5],
@@ -123,24 +123,26 @@ struct Strip {
 
 /// The strips of a leaf that is turned by `progress`, those that lie higher after the others.
 fn strips(size: (f32, f32), px: (f32, f32), progress: f32, spread: bool) -> Vec<Strip> {
-    let (width, height) = size;
-    let p = progress.clamp(0.0, 1.0);
+    // Two strips meet at the same points, whichever of them these are worked out for.
+    let (width, height) = (f64::from(size.0), f64::from(size.1));
+    let px = (f64::from(px.0), f64::from(px.1));
+    let p = f64::from(progress).clamp(0.0, 1.0);
     let leaf = if spread { width / 2.0 } else { width };
     let origin = width - leaf;
     let bend = 0.7 * leaf * if spread { 1.0 - p * p } else { 1.0 };
     // Held in the middle; Readest leans it as if that were a little off.
     let slope = 0.2 * (1.0 - p);
-    let norm = 1f32.hypot(slope);
+    let norm = 1f64.hypot(slope);
     let (nx, ny) = (1.0 / norm, slope / norm);
     let fold = leaf - (leaf + bend) * p;
-    let step = bend / HINGES as f32 / norm;
-    let distance = |[x, y]: [f32; 2]| (x - fold) * nx + (y - height / 2.0) * ny;
-    let clip = |polygon: &[[f32; 2]], edge: f32, above: bool| {
+    let step = bend / HINGES as f64 / norm;
+    let distance = |[x, y]: [f64; 2]| (x - fold) * nx + (y - height / 2.0) * ny;
+    let clip = |polygon: &[[f64; 2]], edge: f64, above: bool| {
         let mut out = Vec::with_capacity(6);
         for (i, &a) in polygon.iter().enumerate() {
             let b = polygon[(i + 1) % polygon.len()];
             let (da, db) = (distance(a) - edge, distance(b) - edge);
-            let inside = |d: f32| if above { d >= 0.0 } else { d <= 0.0 };
+            let inside = |d: f64| if above { d >= 0.0 } else { d <= 0.0 };
             if inside(da) {
                 out.push(a);
             }
@@ -152,18 +154,18 @@ fn strips(size: (f32, f32), px: (f32, f32), progress: f32, spread: bool) -> Vec<
         out
     };
     // `turns` is how many hinges are before the strip.
-    let strip = |polygon: Vec<[f32; 2]>, turns: usize, lifted: bool| -> Option<Strip> {
-        let made: Vec<([f32; 2], [f32; 5])> = polygon.iter().map(|&[x, y]| {
+    let strip = |polygon: Vec<[f64; 2]>, turns: usize, lifted: bool| -> Option<Strip> {
+        let made: Vec<([f64; 2], [f64; 5])> = polygon.iter().map(|&[x, y]| {
             let (source, s) = (origin + x, distance([x, y]));
             let (mut at, mut z, mut shade) = ([source, y], 0.0, 0.0);
             if lifted {
                 let (away, high) = if step < 1e-6 {
                     (-s, 0.0)
                 } else {
-                    let angle = turns as f32 * ANGLE;
+                    let angle = turns as f64 * ANGLE;
                     let sum = step * (angle / 2.0).sin() / (ANGLE / 2.0).sin();
-                    let rest = s - turns as f32 * step;
-                    let band = (s / step).min(HINGES as f32);
+                    let rest = s - turns as f64 * step;
+                    let band = (s / step).min(HINGES as f64);
                     shade = (0.25 - (0.25 - band / 128.0).abs()).max(0.0);
                     (sum * ((angle - ANGLE) / 2.0).cos() + rest * angle.cos(), sum * ((angle - ANGLE) / 2.0).sin() + rest * angle.sin())
                 };
@@ -191,9 +193,10 @@ fn strips(size: (f32, f32), px: (f32, f32), progress: f32, spread: bool) -> Vec<
             let (ab, ac) = (vb[k] - va[k], vc[k] - va[k]);
             let x = (ab * (c[1] - a[1]) - ac * (b[1] - a[1])) / d;
             let y = (ac * (b[0] - a[0]) - ab * (c[0] - a[0])) / d;
-            *plane = [va[k] - x * a[0] - y * a[1], x, y];
+            *plane = [va[k] - x * a[0] - y * a[1], x, y].map(|v| v as f32);
         }
-        Some(Strip { points: made.iter().map(|m| m.0).collect(), planes, front: d > 0.0, flat: !lifted })
+        let corners = made.iter().map(|&(_, [near, u, v, shade, z])| [1.0, u, v, shade, z].map(|k| (k / near) as f32)).collect();
+        Some(Strip { corners, points: made.iter().map(|m| m.0.map(|v| v as f32)).collect(), planes, front: d > 0.0, flat: !lifted })
     };
     let whole = [[0.0, 0.0], [leaf, 0.0], [leaf, height], [0.0, height]];
     let mut out = Vec::new();
@@ -209,12 +212,32 @@ fn strips(size: (f32, f32), px: (f32, f32), progress: f32, spread: bool) -> Vec<
             out.push(strip(clip(&whole, 0.0, false), 0, false));
             for band in 0..HINGES {
                 // The first of the strips lies as the page does: it only bends at the next hinge.
-                out.push(strip(clip(&clip(&whole, band as f32 * step, true), (band + 1) as f32 * step, false), band, true));
+                out.push(strip(clip(&clip(&whole, band as f64 * step, true), (band + 1) as f64 * step, false), band, true));
             }
-            out.push(strip(clip(&whole, HINGES as f32 * step, true), HINGES, true));
+            out.push(strip(clip(&whole, HINGES as f64 * step, true), HINGES, true));
         }
     }
     out.into_iter().flatten().collect()
+}
+
+/// A corner of the triangles a graphics card draws a leaf with: where it is seen, across and down the page from 0 to 1; how far
+/// away that is; which place of the page it is; how gray, or of a sheet that flips how upright, it is there; how high; and
+/// what: 0 and 1 for the front and the back of a page that curls, 2 and 3 of one that flips, and 4 for its shadow.
+pub type Corner = [f32; 8];
+
+/// The same as `curl` in triangles, the later ones over the others.
+pub fn curled(size: (f32, f32), progress: f32, spread: bool, mirrored: bool) -> Vec<Corner> {
+    let mut out = Vec::with_capacity(1024);
+    for strip in strips(size, size, progress, spread) {
+        let kind = f32::from(u8::from(!strip.front));
+        let corner = |i: usize| {
+            let ([x, y], [q, u, v, shade, high]) = (strip.points[i], strip.corners[i]);
+            let x = x / size.0;
+            [if mirrored { 1.0 - x } else { x }, y / size.1, q, u, v, shade, high, kind]
+        };
+        (1..strip.points.len() - 1).for_each(|i| out.extend([0, i, i + 1].map(corner)));
+    }
+    out
 }
 
 /// A page that curls away, or of a spread its right leaf, on whose back is what is under it: clear
@@ -582,6 +605,27 @@ impl Flip {
         (Seen { points: points.map(|p| p.map(|v| v as f32)), runs, shadow }, far > 0.0 || strength > 0.0)
     }
 
+    /// The same as `draw` in triangles, the later ones over the others; and where the shadow is, how wide, and how strong.
+    pub fn flipped(&self, mirrored: bool) -> (Vec<Corner>, [f32; 3]) {
+        let seen = self.seen().0;
+        let place = |x: f32| if mirrored { 1.0 - x } else { x };
+        let all = |[a, b, c, d]: [Corner; 4]| [a, b, c, c, b, d];
+        let mut parts: Vec<usize> = (0..SEGMENTS).filter(|&k| (seen.points[k + 1][0] - seen.points[k][0]).abs() >= 0.000001).collect();
+        parts.sort_by(|&a, &b| (seen.points[a][1] + seen.points[a + 1][1]).total_cmp(&(seen.points[b][1] + seen.points[b + 1][1])));
+        let shadow = seen.shadow.map(|v| v as f32);
+        let under = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|[x, y]| [place(x), y, 1.0, x, y, 0.0, 0.0, 4.0]);
+        let mut out = if shadow[2] > 0.0 { all(under).to_vec() } else { Vec::new() };
+        for k in parts {
+            let kind = if seen.points[k + 1][0] > seen.points[k][0] { 2.0 } else { 3.0 };
+            out.extend(all([(k, 0.0), (k + 1, 0.0), (k, 1.0), (k + 1, 1.0)].map(|(i, v): (usize, f32)| {
+                let [x, depth, upright] = seen.points[i];
+                let near = nearer(depth.into()) as f32;
+                [place(x), 0.5 + (v - 0.5) * near, 1.0 / near, i as f32 / SEGMENTS as f32, v, upright, 0.0, kind]
+            })));
+        }
+        (out, shadow)
+    }
+
     /// The sheet as it is now, and its shadow: clear where neither is.
     pub fn draw(&self, page: &Sheet) -> Vec<u8> {
         enum Column {
@@ -706,6 +750,36 @@ mod tests {
                 s.points.iter().map(|p| { let at = |k: usize| s.planes[k][0] + s.planes[k][1] * p[0] + s.planes[k][2] * p[1]; at(4) / at(0) })
             }).fold(0.0, f32::max);
             assert!((most - high).abs() < 0.5, "{progress}: {most}, not {high}");
+        }
+
+        // In triangles it is in the same places as in pixels.
+        let on = |corners: &[Corner], x: f32, y: f32| corners.as_chunks::<3>().0.iter().rev().find_map(|t| {
+            let side = |a: &Corner, b: &Corner| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+            let [a, b, c] = [side(&t[1], &t[2]), side(&t[2], &t[0]), side(&t[0], &t[1])];
+            let within = [a, b, c].iter().all(|v| *v >= 0.0) || [a, b, c].iter().all(|v| *v <= 0.0);
+            let (a, b, c) = (a * t[0][2], b * t[1][2], c * t[2][2]);
+            within.then(|| ((a * t[0][3] + b * t[1][3] + c * t[2][3]) / (a + b + c), t[0][7]))
+        });
+        let mut ruler = Sheet::new(200, 100, [0, 0, 0]);
+        ruler.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate().for_each(|(i, p)| p[0] = (i % 200) as u8);
+        let mut flip = Flip::new(false);
+        (0..9).for_each(|_| drop(flip.advance(1.0 / 60.0)));
+        let curls = (curl(&ruler, &ruler, (200.0, 100.0), 0.4, false), curled((200.0, 100.0), 0.4, false, false), [0.0, 1.0]);
+        let flips = (flip.draw(&ruler), flip.flipped(false).0, [2.0, 3.0]);
+        for (pixels, corners, [front, _]) in [curls, flips] {
+            let mut fronts = 0;
+            for x in (3..200).step_by(7) {
+                let p = &pixels[(50 * 200 + x) * 4..][..4];
+                match on(&corners, (x as f32 + 0.5) / 200.0, 0.505) {
+                    Some((u, kind)) if kind == front => {
+                        fronts += 1;
+                        assert!(p[3] == 255 && (u * 200.0 - 0.5 - f32::from(p[0])).abs() < 40.0, "{x}: {u} {p:?}");
+                    }
+                    Some((_, 4.0)) | None => assert!(p[3] < 255, "{x}: {p:?}"),
+                    Some(_) => assert!(p[3] == 255, "{x}: {p:?}"),
+                }
+            }
+            assert!(fronts > 5, "{fronts}");
         }
 
         // Flat it is the page, and turned it is gone.

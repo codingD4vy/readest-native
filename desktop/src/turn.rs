@@ -12,9 +12,9 @@ use readest_core::{
     phone,
     reader::Ask,
     section,
-    turn::{Flip, Sheet, curl, mirror},
+    turn::{Flip, Sheet, curl, curled, mirror},
 };
-use std::{collections::VecDeque, fmt::Write, sync::Arc, time::Instant};
+use std::{cell::OnceCell, collections::VecDeque, fmt::Write, rc::Rc, sync::Arc, time::Instant};
 
 /// Readest's names for them.
 pub const STYLES: [(&str, &str); 4] = [("push", "Push"), ("slide", "Slide"), ("curl", "Page Curl"), ("flip", "Page Flip")];
@@ -38,6 +38,8 @@ pub struct Turning {
     /// The page that moves, and of a spread what is under it, which is on its back.
     sheets: Option<(Sheet, Sheet)>,
     frame: Option<Arc<RenderImage>>,
+    /// The same two as the graphics card has them, painted once.
+    leaves: [Rc<OnceCell<gpui::Apart>>; 2],
 }
 
 enum Goes {
@@ -50,7 +52,7 @@ enum Goes {
 
 impl Turning {
     pub fn new(from: Arc<Shot>, forward: bool) -> Self {
-        Self { from, beside: [None, None], goes: Goes::Alone(forward, None), way: 0., forward, flip: None, sheets: None, frame: None }
+        Self { from, beside: [None, None], goes: Goes::Alone(forward, None), way: 0., forward, flip: None, sheets: None, frame: None, leaves: Default::default() }
     }
 
     /// What a finger is about to pull into sight came.
@@ -481,6 +483,37 @@ impl Readest {
                 let returns = !forward && (flips || phone());
                 let mirrored = rtl != (!forward && !returns);
                 let (moves, under) = if returns { (&to, &from) } else { (&from, &to) };
+                if Window::PAINTS_LEAVES {
+                    let size = (width, self.reader.as_ref()?.style.height);
+                    let (corners, shadow) = match &turn.flip {
+                        Some((flip, _)) => flip.flipped(mirrored),
+                        None => (curled(size, if returns { 1. - turned } else { turned }, to.spread, mirrored), [0.; 3]),
+                    };
+                    let corners = corners.into_iter().map(|[x, y, q, u, v, shade, high, kind]| gpui::LeafCorner { at: [x, y, q, 0.], page: [u, v], shade, high, kind, ..Default::default() }).collect();
+                    let [page, back] = turn.leaves.clone();
+                    let mut once = |of: &Arc<Shot>, kept: &Rc<OnceCell<gpui::Apart>>| kept.get().is_none().then(|| self.leaf(of, cx));
+                    let parts = [once(moves, &page), if to.spread { once(under, &back) } else { None }];
+                    let paper = canvas(
+                        move |b, window, cx| parts.map(|part| part.map(|part| {
+                            let mut part = div().w(b.size.width).h(b.size.height).relative().child(part).into_any_element();
+                            part.prepaint_as_root(b.origin, b.size.into(), window, cx);
+                            part
+                        })),
+                        move |b, parts, window, cx| {
+                            for (part, kept) in parts.into_iter().zip([&page, &back]) {
+                                if let Some(mut part) = part {
+                                    let _ = kept.set(window.paint_apart(b, |window| part.paint(window, cx)));
+                                }
+                            }
+                            if let Some(page) = page.get().cloned() {
+                                window.paint_leaf(b, gpui::Leaf { page, back: back.get().cloned(), corners, size: size.into(), mirrored, shadow });
+                            }
+                        },
+                    );
+                    let layers = vec![self.leaf(under, cx).into_any_element(), paper.absolute().inset_0().into_any_element()];
+                    self.reader.as_mut()?.turning = Some(turn);
+                    return Some(layers);
+                }
                 if turn.sheets.is_none() {
                     let back = if to.spread { self.sheet(under, window, cx) } else { Sheet::new(1, 1, [0; 3]) };
                     let mut sheets = (self.sheet(moves, window, cx), back);
@@ -510,7 +543,7 @@ impl Readest {
             _ => {
                 // Only the pages move: what is around them is the new one's at once.
                 let way = if forward != rtl { -1. } else { 1. };
-                let beside = |shot: &Arc<Shot>, x: f32| div().absolute().top_0().left(whole(x)).size_full().child(self.render_page(Some(shot.clone()), true)).into_any_element();
+                let beside = |shot: &Arc<Shot>, x: f32| div().absolute().top_0().left(whole(x)).size_full().child(self.render_page(Some(shot.clone()), true)).children(Self::bubbles_on(shot)).into_any_element();
                 let mut layers: Vec<_> = self.textured(self.theme.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
                 layers.extend([beside(&from, way * width * turned), beside(&to, way * width * (turned - 1.))]);
                 layers.extend(self.render_around(around, false));
@@ -532,6 +565,7 @@ impl Readest {
             .bg(theme::hsla(self.theme.paper))
             .children(self.textured(self.theme.paper, cx))
             .child(self.render_page(Some(shot.clone()), true))
+            .children(Self::bubbles_on(shot))
             .children(self.render_around(shot, false))
             .when(shot.bookmarked, |el| el.child(crate::page::ribbon()))
     }

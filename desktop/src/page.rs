@@ -771,9 +771,16 @@ impl Readest {
         )
     }
 
+    /// The same on a page that turns, only to be seen.
+    pub fn bubbles_on(shot: &Shot) -> impl Iterator<Item = gpui::Div> {
+        shot.highlights.iter().filter(|h| !h.note.is_empty() && !h.copy).filter_map(|h| h.rects.first()).map(|first| {
+            div().absolute().left(px(first.x + first.width - 10.)).top(px(first.y - 10.)).child(icon("MdComment", 20., theme::hsla(0xfbbf24).opacity(0.9)))
+        })
+    }
+
     /// A bubble at each highlight with a note.
     pub fn render_bubbles(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(page) = self.reader.as_ref().and_then(|r| r.page.as_ref()) else { return Vec::new() };
+        let Some(page) = self.reader.as_ref().filter(|r| r.turning.is_none()).and_then(|r| r.page.as_ref()) else { return Vec::new() };
         let bubble = |h: &readest_core::reader::Shown, cx: &mut Context<Self>| {
             let first = h.rects.first()?;
             let id = h.id.clone();
