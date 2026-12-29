@@ -224,7 +224,10 @@ impl Readest {
             let slider = self.slider("background-opacity", opacity, 0.05, cx, move |this, v| {
                 this.set(|s| if shelf { s.library_background_opacity = Some(v) } else { s.background_opacity = v });
             });
-            let number = div().w_12().text_right().text_color(t.faint(0.7)).child(format!("{:.0}%", opacity * 100.));
+            let shown = div().w_12().h_8().flex().items_center().justify_end().text_color(t.faint(0.7)).child(format!("{:.0}%", opacity * 100.));
+            let number = self.editable_value("Background Opacity", opacity * 100., (0., 100.), shown, cx, move |this, percent, _| {
+                this.set(|s| if shelf { s.library_background_opacity = Some(percent / 100.) } else { s.background_opacity = percent / 100. });
+            });
             card([
                 row("Opacity", div().flex().items_center().gap_2().child(slider).child(number)),
                 self.choice("Size", fit, options([("auto", "Auto"), ("cover", "Cover"), ("contain", "Contain")]), cx, move |s, v| {
@@ -265,7 +268,7 @@ impl Readest {
             if line {
                 self.number_if(on, "Line Thickness", s.reading_ruler_line_thickness, 1., (1., 8.), cx, |s, v| s.reading_ruler_line_thickness = v)
             } else {
-                self.number_if(on, "Lines to Highlight", s.reading_ruler_lines, 1., (1., 6.), cx, |s, v| s.reading_ruler_lines = v)
+                self.number_if(on, "Lines to Highlight", s.reading_ruler_lines, 1., (1., 6.), cx, |s, v| s.reading_ruler_lines = v.round())
             },
             row("Ruler Color", color),
             self.number_if(on, "Opacity", s.reading_ruler_opacity, 0.1, (0.1, 0.9), cx, |s, v| s.reading_ruler_opacity = v),

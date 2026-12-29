@@ -85,6 +85,10 @@ impl Device {
     }
 
     fn open(&self, hash: &str) -> Reading {
+        self.open_at(hash, false)
+    }
+
+    fn open_at(&self, hash: &str, resume: bool) -> Reading {
         let (tell, told) = mpsc::channel();
         let (path, open) = {
             let mut library = lock(&self.library);
@@ -92,8 +96,9 @@ impl Device {
             (library.book_path(&book), library.open_book(hash).unwrap())
         };
         let style = PageStyle { width: 600.0, height: 800.0, scale: 1.0, paper: [255; 3], ink: [0; 3], link: [0, 0, 255], dark: false, settings: Default::default(), vertical: false, beside: false };
+        let at = open.config().reading_time();
         let asks = reader::open(path, open, style, Arc::new, move |t| drop(tell.send(t)));
-        self.sync.ask(Do::Opened(hash.into(), asks.clone()));
+        self.sync.ask(if resume { Do::Resumed(hash.into(), asks.clone(), at) } else { Do::Opened(hash.into(), asks.clone()) });
         Reading { hash: hash.into(), asks, told, library: self.library.clone(), changed: self.sync.sender() }
     }
 }
@@ -115,7 +120,7 @@ impl Reading {
             let Ok(told) = self.told.recv_timeout(end.saturating_duration_since(Instant::now())) else { panic!("waited in vain for {what}") };
             match &told {
                 Tell::Failed(e) => panic!("{e}"),
-                Tell::Moved(at, of, _, _) => {
+                Tell::Moved(at, of, ..) => {
                     lock(&self.library).read(&self.hash, (*at, *of), false);
                     let _ = self.changed.send(Do::Changed);
                 }
@@ -558,4 +563,117 @@ fn two_devices_keep_the_same_library() {
         drop(d);
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// A phone may be offline at task recreation. The next library sync must retry
+/// even when there's nothing waiting to upload. A pending view update must
+/// carry the cloud location, including when that location is further back.
+#[test]
+fn interrupted_session_fetches_the_cloud_before_sending_settings() {
+    use serde_json::{Value, json};
+    use std::{io::{BufRead, BufReader, Read, Write}, net::{TcpListener, TcpStream}};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let dir = std::env::temp_dir().join(format!("readest-resume-{}", uuid::Uuid::new_v4()));
+    let mut library = Library::open(dir.clone()).unwrap();
+    library.set(|s| {
+        s.sync_books = false;
+        s.sync_stats = false;
+        s.sync_categories.insert("vocabulary".into(), false);
+    });
+    let book = library::copy_in(&dir, Path::new(PAPER)).unwrap();
+    let hash = book.hash.clone();
+    library.add(book);
+    library.update(&hash, |b| b.unsynced = false);
+    let book = library.open_book(&hash).unwrap();
+    {
+        let mut c = book.config();
+        c.location = Some(reader::page_cfi(1));
+        c.progress = Some((2., 2.));
+        c.updated_at = 100;
+        c.sync.saw(100);
+    }
+    book.save().unwrap();
+    drop(book);
+    drop(library);
+    std::fs::write(dir.join("server.json"), json!({"api":format!("http://{addr}"), "auth":[], "key":"local"}).to_string()).unwrap();
+    std::fs::write(dir.join("account.json"), json!({"id":"test", "accessToken":"local", "expiresAt":9_000_000_000u64}).to_string()).unwrap();
+    let (get, got) = mpsc::channel();
+    let (post, posted) = mpsc::channel();
+    let remote = json!({"configs":[{"book_hash":hash, "updated_at":200, "location":reader::page_cfi(0), "progress":[1,2]}]});
+    let service = std::thread::spawn(move || {
+        let mut offline = true;
+        for stream in listener.incoming().flatten() {
+            let mut stream = BufReader::new(stream);
+            let mut request = String::new();
+            if stream.read_line(&mut request).unwrap() == 0 { break; }
+            let mut size = 0;
+            loop {
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                if line.trim().is_empty() { break; }
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") { size = v.trim().parse().unwrap(); }
+            }
+            let mut body = vec![0; size];
+            stream.read_exact(&mut body).unwrap();
+            let (status, reply) = if request.contains("type=configs") {
+                get.send(()).unwrap();
+                if std::mem::take(&mut offline) { (503, String::new()) } else { (200, remote.to_string()) }
+            } else {
+                let data: Value = serde_json::from_slice(&body).unwrap_or_default();
+                if let Some(row) = data["configs"].get(0) { post.send(row.clone()).unwrap(); }
+                (200, "{}".to_owned())
+            };
+            write!(stream.get_mut(), "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
+        }
+    });
+    let device = Device::start(dir.clone());
+    device.synced();
+    let open = lock(&device.library).open_book(&hash).unwrap();
+    let reader = device.open_at(&hash, true);
+    assert_eq!(reader.page().number, 2);
+    got.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!open.config().position_to_push());
+    assert!(posted.try_recv().is_err());
+    // A changed setting can have a later row time than the remote turn.
+    {
+        let mut c = open.config();
+        c.sync.turned_at = Some(c.updated_at);
+        c.updated_at = 300;
+        c.sync.view = true;
+    }
+    device.synced();
+    got.recv_timeout(Duration::from_secs(5)).unwrap();
+    reader.until("a newer position earlier in the PDF", |t| matches!(t, Tell::Synced).then_some(()));
+    assert_eq!(reader.page().number, 1);
+    let sent = posted.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(sent["location"], reader::page_cfi(0));
+    assert_eq!(sent["progress"], json!([1., 2.]));
+    assert_eq!(open.config().reading_time(), 200);
+    assert!(!open.config().position_to_push());
+    // A real page turn beats a delayed notification about the older restore.
+    assert_eq!(reader.ask(Ask::Turn(1)).number, 2);
+    reader.asks.send(Ask::RestoreSynced(200)).unwrap();
+    reader.asks.send(Ask::Deselect).unwrap();
+    reader.until("the delayed notification to be ignored", |t| {
+        assert!(!matches!(t, Tell::Synced));
+        matches!(t, Tell::Selection(None)).then_some(())
+    });
+    assert_eq!(open.config().location.as_deref(), Some(reader::page_cfi(1).as_str()));
+    reader.close();
+    device.synced();
+    while got.try_recv().is_ok() {}
+    while posted.try_recv().is_ok() {}
+    // Turning off progress sync also covers the interrupted-session check.
+    lock(&device.library).set(|s| { s.sync_categories.insert("progress".into(), false); });
+    let local = device.open_at(&hash, true);
+    assert_eq!(local.page().number, 2);
+    local.close();
+    device.sync.stop();
+    assert!(got.try_recv().is_err() && posted.try_recv().is_err());
+    drop(device);
+    drop(TcpStream::connect(addr).unwrap());
+    service.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }

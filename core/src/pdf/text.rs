@@ -113,6 +113,8 @@ pub struct Text {
     pub content: String,
     letters: Vec<Letter>,
     pub(super) pieces: Vec<Piece>,
+    /// Printed symbols that selectable text cannot faithfully describe.
+    pub(super) protected: Vec<Point>,
     /// Found when something is selected.
     pub(super) layout: std::cell::OnceCell<super::layout::Layout>,
 }
@@ -524,7 +526,13 @@ pub struct TextReader {
 }
 
 /// What a font is told from others by, and what stands in for its letters.
-type Font = (u64, &'static StandIn);
+type Font = (u64, &'static StandIn, bool);
+
+fn symbol_font(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["dingbat", "wingding", "webding", "symbol", "math", "cmsy", "cmex", "cmmi"]
+        .iter().any(|kind| name.contains(kind))
+}
 
 #[derive(Default)]
 struct Now {
@@ -553,7 +561,7 @@ impl Hasher for First {
 
 impl TextReader {
     pub fn new(page: Affine, view: kurbo::Rect) -> Self {
-        Self { text: Text::default(), page, view, line: 0, last: ([true; 2], 0), end: None, now: Now::default(), open: false, font: (0, &SANS), fonts: HashMap::new(), inks: HashMap::new() }
+        Self { text: Text::default(), page, view, line: 0, last: ([true; 2], 0), end: None, now: Now::default(), open: false, font: (0, &SANS, true), fonts: HashMap::new(), inks: HashMap::new() }
     }
 
     fn remember(&mut self, space: bool) -> bool {
@@ -736,11 +744,12 @@ impl<'a> Device<'a> for TextReader {
                     let data = g.font_data();
                     let mut id = std::hash::DefaultHasher::new();
                     // Two by one name are one font.
-                    data.as_ref().and_then(|d| d.postscript_name.clone()).unwrap_or_else(|| program.finish().to_string()).hash(&mut id);
-                    (id.finish(), if data.as_ref().is_some_and(|d| d.is_monospace) { &MONO } else if data.is_some_and(|d| d.is_serif) { &SERIF } else { &SANS })
+                    let name = data.as_ref().and_then(|d| d.postscript_name.clone()).unwrap_or_else(|| program.finish().to_string());
+                    name.hash(&mut id);
+                    (id.finish(), if data.as_ref().is_some_and(|d| d.is_monospace) { &MONO } else if data.is_some_and(|d| d.is_serif) { &SERIF } else { &SANS }, symbol_font(&name))
                 })
             }
-            _ => (0, &SANS),
+            _ => (0, &SANS, true),
         };
         if font.0 != self.font.0 {
             // A piece ends in the font it was in.
@@ -751,8 +760,15 @@ impl<'a> Device<'a> for TextReader {
             let text = match glyph.as_unicode() {
                 Some(BfString::Char(c)) => c.to_string(),
                 Some(BfString::String(s)) => s,
-                None => continue,
+                None => String::new(),
             };
+            // A PDF can paint a shape while mapping it to a space, control
+            // or ordinary letter. Preserve its position for reflow.
+            let at = props.transform * glyph.transform() * Affine::scale(1000.0);
+            if font.2 || text.is_empty() || text.chars().any(char::is_control)
+                || text.chars().all(char::is_whitespace) && matches!(&**glyph, Glyph::Outline(g) if !g.outline().is_empty()) {
+                self.text.protected.push(self.page * at * Point::new(0.25, 0.35));
+            }
             let text: String = plain(&text).chars().filter(|c| !c.is_control() && !matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')).collect();
             if text.is_empty() {
                 continue;
@@ -763,7 +779,7 @@ impl<'a> Device<'a> for TextReader {
             };
             // Glyphs are 1000 units to the em. One down the page is as high as that.
             let advance = if vertical { 1.0 } else { f64::from(advance.unwrap_or(500.0)) / 1000.0 };
-            let (at, pieces) = (props.transform * glyph.transform() * Affine::scale(1000.0), (self.open, self.text.pieces.len()));
+            let pieces = (self.open, self.text.pieces.len());
             self.letter(&text, at, advance, vertical);
             // The first of a piece, set straight.
             let [a, b, c, d, ..] = (self.page * at).as_coeffs();

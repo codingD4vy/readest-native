@@ -12,6 +12,8 @@ use std::{cell::Cell, path::Path};
 pub struct Mods {
     /// The first start is over (`welcome`).
     pub welcomed: bool,
+    /// Android can reconstruct a task that the OS evicted in the background.
+    pub restore_interrupted_session: bool,
     /// How large everything but the book's own text is.
     pub interface_size: f32,
     pub animations: bool,
@@ -225,7 +227,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { welcomed: false, interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
+        Self { welcomed: false, restore_interrupted_session: true, interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -377,6 +379,8 @@ impl Readest {
         looks.push(self.leads("Motion", if m.animations { "Redux" } else { "Readest" }, cx, Sub::Motion));
         looks.push(ui::noted("Interface Size", "Book text stays the same", size, t));
         let reads = [
+            #[cfg(target_os = "android")]
+            self.mod_switch("Restore Interrupted Session", "Return to your book and position after Android reclaims memory", m.restore_interrupted_session, cx, |m, on| m.restore_interrupted_session = on),
             self.leads("Contents", named(&CONTENTS, m.contents), cx, Sub::Contents),
             self.leads("Read Aloud", if m.clean_aloud { "Only the text" } else { "All there is" }, cx, Sub::Aloud),
             self.leads("Bottom Bar", if m.compact_bar { "Compact" } else { "Readest" }, cx, Sub::Bar),

@@ -52,6 +52,8 @@ pub use media::{Look, Picture, Table};
 pub use note::Popup;
 
 pub enum Ask {
+    /// Prepare this PDF page without moving or modifying the original book.
+    Reflow(u64, usize, Box<PageStyle>),
     Style(Box<PageStyle>),
     /// Screens on (1) or back (-1).
     Turn(isize),
@@ -183,6 +185,9 @@ pub enum Ask {
     Aloud(Aloud),
     /// Another device's place in the book, further on than this one was when it was asked for.
     Synced(Box<Config>),
+    /// The sync thread adopted a newer position while restoring. Only follow
+    /// if this is still the current reading time when the message arrives.
+    RestoreSynced(u64),
     SyncedFraction(f64),
     /// Notes came from the cloud.
     NotesChanged,
@@ -212,6 +217,7 @@ pub enum Under {
 }
 
 pub enum Tell<P> {
+    Reflow(u64, Result<Vec<P>>),
     /// `printed`: it says itself where the pages of the printed book are.
     Opened { contents: Vec<TocItem>, sheets: Option<Sheets>, printed: bool, languages: Vec<String>, narrated: bool, sections: usize },
     /// A page as a small picture.
@@ -274,7 +280,7 @@ pub enum Tell<P> {
     /// The reader moved to this page of so many, or changed a note: there is something to sync.
     /// And the CFI of the first text there.
     /// And whether the last of the book is in sight: of two pages side by side, the first counts.
-    Moved(f64, f64, String, bool),
+    Moved(f64, f64, String, bool, u64),
     /// A page was turned, or a strip scrolled: to so far into this chapter or page, 0 to 1.
     Went(usize, f64),
     /// The book went to where another device was.
@@ -282,8 +288,31 @@ pub enum Tell<P> {
     Failed(String),
 }
 
+/// The visible area of one book. This stays with the interrupted task, outside
+/// its synced reading position. No text, rendered tiles or file paths are kept.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Viewport {
+    section: usize,
+    part: f64,
+    zoom: f32,
+    pan: (f32, f32),
+    size: (f32, f32),
+    // A screen can straddle two pages. The exact leading tile and scroll
+    // offset disambiguate the start of the second from its first visible row.
+    strip: Option<(At, f32)>,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Resume {
+    pub read_at: u64,
+    pub viewport: Option<Viewport>,
+}
+
 #[derive(Clone)]
 pub struct Page<P> {
+    pub viewport: Viewport,
+    /// Reading timestamp of this frame, independent of pending sync messages.
+    pub read_at: u64,
     pub tiles: Vec<Tile<P>>,
     /// As in Readest: 1500 bytes of a book, or this window's pages, or a PDF's page.
     pub number: u64,
@@ -465,6 +494,18 @@ pub fn open<P: Clone + Send + 'static>(
     picture: impl Fn(Image) -> P + Send + Sync + 'static,
     tell: impl Fn(Tell<P>) + Send + 'static,
 ) -> mpsc::Sender<Ask> {
+    open_at(path, open, style, None, picture, tell)
+}
+
+/// As `open`, with a task's local viewport applied before painting the first page.
+pub fn open_at<P: Clone + Send + 'static>(
+    path: PathBuf,
+    open: Open,
+    style: PageStyle,
+    resume: Option<Resume>,
+    picture: impl Fn(Image) -> P + Send + Sync + 'static,
+    tell: impl Fn(Tell<P>) + Send + 'static,
+) -> mpsc::Sender<Ask> {
     let (sender, asks) = mpsc::channel();
     let run = move || {
         let run = || -> Result<()> {
@@ -475,7 +516,7 @@ pub fn open<P: Clone + Send + 'static>(
             };
             thread::scope(|scope| {
                 let painting = painting::Painting::new(scope, pdf.as_ref(), &picture);
-                crate::timed!(Reader::new(doc, path.clone().into(), painting, open, style, &picture, &tell)?, "gets the first page").run(asks);
+                crate::timed!(Reader::new(doc, path.clone().into(), painting, open, style, resume, &picture, &tell)?, "gets the first page").run(asks);
                 Ok(())
             })
         };
@@ -575,6 +616,9 @@ struct Reader<'a, P> {
     doc: Doc<'a>,
     painting: painting::Painting<P>,
     open: Open,
+    // A sync can already have changed the shared config while this reader is
+    // showing the previous page. Advance the displayed timestamp only on seek.
+    read_at: u64,
     unsaved: bool,
     fonts: FontContext,
     style: PageStyle,
@@ -658,21 +702,33 @@ struct Reader<'a, P> {
 }
 
 impl<'a, P: Clone> Reader<'a, P> {
-    fn new(doc: Doc<'a>, file: Arc<PathBuf>, painting: painting::Painting<P>, open: Open, style: PageStyle, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(doc: Doc<'a>, file: Arc<PathBuf>, painting: painting::Painting<P>, open: Open, style: PageStyle, resume: Option<Resume>, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
         tell(Self::opened(&doc, &style));
         let vertical = matches!(&doc, Doc::Epub(book) if crate::timed!(Section::vertical(book, &style, &fonts::of(&style.settings)), "looks which way the lines go"));
         let style = Self::laid(&doc, vertical, style);
         let look = Self::look(&doc, &style);
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
-            doc, file, narrates: false, paired: None, painting, open, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
+            doc, file, narrates: false, paired: None, painting, open, read_at: 0, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), names: Names::default(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
             run: None, moving: false, went: false, aside: None, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), cast: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), beside: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), vertical, picture, tell,
         };
-        let location = reader.open.config().location.clone();
-        let shown = location.map_or(Ok(()), |l| reader.go_to_cfi(&l)).and_then(|()| reader.show());
-        shown?;
+        let (location, read_at) = {
+            let config = reader.open.config();
+            (config.location.clone(), config.reading_time())
+        };
+        reader.read_at = read_at;
+        // Opening a task or using its CFI fallback leaves updated_at untouched.
+        let restored = match resume.filter(|s| s.read_at >= read_at).and_then(|s| s.viewport) {
+            Some(view) => reader.restore_view(view)?,
+            None => false,
+        };
+        if !restored && let Some(location) = location {
+            reader.go_to_cfi(&location)?;
+        }
+        reader.show()?;
         reader.tell_notes();
         Ok(reader)
     }
@@ -813,6 +869,15 @@ impl<'a, P: Clone> Reader<'a, P> {
         let goes_on = run.is_some() && self.run == run;
         self.run = run;
         match ask {
+            Ask::Reflow(id, page, style) => {
+                let result = match &self.doc {
+                    Doc::Pdf { pdf, .. } => pdf::reflow::render(pdf, page, *style)
+                        .map(|tiles| tiles.into_iter().map(self.picture).collect()),
+                    _ => Err("Reflow needs a PDF".into()),
+                };
+                self.say(Tell::Reflow(id, result));
+                Ok(())
+            }
             Ask::Style(style) => self.restyle(*style),
             Ask::Turn(by) => self.turn(by),
             Ask::Pages(by) => self.pages(by),
@@ -1103,6 +1168,27 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::ColorInk(color) => self.color_picked(&color),
             Ask::Aloud(ask) => self.aloud(ask),
             Ask::RemoveInk => self.remove_picked(),
+            Ask::RestoreSynced(at) => {
+                let location = {
+                    let config = self.open.config();
+                    if self.moving || config.reading_time() != at {
+                        return Ok(());
+                    }
+                    config.location.clone()
+                };
+                let Some(location) = location else { return Ok(()) };
+                // The config already points to the cloud position. Keep the
+                // displayed passage in history without recording a page turn.
+                if let Ok(here) = self.here() && here != location && self.back.last() != Some(&here) {
+                    self.back.push(here);
+                    self.forward.clear();
+                }
+                self.go_to_cfi(&location)?;
+                self.read_at = at;
+                self.selected = None;
+                self.say(Tell::Synced);
+                self.show()
+            }
             Ask::Synced(theirs) => {
                 let here = self.open.config().location.clone();
                 let Some(location) = theirs.location.clone().filter(|l| crate::library::is_ahead(l, here.as_deref())) else { return Ok(()) };
@@ -1110,6 +1196,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.remember();
                 self.go_to_cfi(&location)?;
                 self.open.config().go(&theirs);
+                self.read_at = theirs.updated_at;
                 self.unsaved = true;
                 self.selected = None;
                 self.say(Tell::Synced);
@@ -1792,6 +1879,34 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.go_to_part(i, ((fraction - from) / (to - from).max(1e-9)).max(0.0))
     }
 
+    fn restore_view(&mut self, view: Viewport) -> Result<bool> {
+        let same_size = view.size == (self.style.width, self.style.height);
+        if view.section >= self.sections_of_book() || view.strip.is_some() != self.flows()
+            || (!same_size && !self.fixed()) || !(0.0..=1.0).contains(&view.part)
+            || !(0.5..=5.0).contains(&view.zoom) || ![view.pan.0, view.pan.1].into_iter().all(|v| (0.0..=1.0).contains(&v)) {
+            return Ok(false);
+        }
+        if let Some((at, offset)) = view.strip.filter(|_| same_size) {
+            if at.0 >= self.sections_of_book() || at.1 >= self.tiles(at.0)? || !offset.is_finite() || offset < 0.0 {
+                return Ok(false);
+            }
+            self.zoom = view.zoom;
+            self.at = at;
+            self.over.1 = offset.min(self.height_of(at)?);
+        } else {
+            self.zoom = view.zoom;
+            self.go_to_part(view.section, view.part)?;
+        }
+        if self.fixed() {
+            self.over.0 = self.beyond(self.sideways())?.max(0.0) * view.pan.0;
+            if !self.flows() {
+                self.over.1 = self.beyond(true)?.max(0.0) * view.pan.1;
+            }
+        }
+        self.keep_over()?;
+        Ok(true)
+    }
+
     /// So far into a chapter or a page, as `progress` tells it.
     fn go_to_part(&mut self, i: usize, part: f64) -> Result<()> {
         (self.over, self.at) = ((0.0, 0.0), (i, 0));
@@ -1998,6 +2113,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             config.progress = Some(progress);
             config.updated_at = now().max(config.updated_at + 1);
             config.sync.turned_at = None;
+            self.read_at = config.updated_at;
         }
         self.unsaved |= !aside;
         self.tell_place(progress)?;
@@ -2022,7 +2138,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             let shown = *self.screen(self.at)?.last().unwrap();
             self.after(shown, 1)?.is_none()
         };
-        self.say(Tell::Moved(at, of, place, last));
+        self.say(Tell::Moved(at, of, place, last, self.read_at));
         Ok(())
     }
 
@@ -3115,8 +3231,14 @@ impl<'a, P: Clone> Reader<'a, P> {
             }
             None => None,
         };
+        let fraction = |n: f32, of: f32| if of > 0.0 { (n / of).clamp(0.0, 1.0) } else { 0.0 };
+        let viewport = Viewport {
+            section: i, part, zoom: self.zoom, size: (self.style.width, self.style.height),
+            strip: self.flows().then_some((self.at, self.over.1)),
+            pan: (fraction(self.over.0, if self.sideways() { beyond.1 } else { beyond.0 }), fraction(self.over.1, beyond.1)),
+        };
         Ok(Page {
-            selected,
+            viewport, read_at: self.read_at, selected,
             ink, picked, drawn: self.ink.drawn, board: self.board()?, undoes: (self.next_change(false)?.is_some(), self.next_change(true)?.is_some()), tiles, number, numbers, printed, left, progress, found, results, reached, spoken, ahead, columns, wide, back,
             note: self.popup(),
             contents,

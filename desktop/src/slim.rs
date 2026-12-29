@@ -223,7 +223,10 @@ impl Readest {
         let words = |text: &'static str, size: f32| div().text_size(px(size)).line_height(px(if size < 13. { 16. } else if size < 15. { 20. } else { 24. })).child(text).into_any_element();
         let small = || [words("Small", 14.), words("Large", 14.)];
         let picture = |name: &'static str| icon(name, big(20.), on_full(&t)).into_any_element();
-        let letters = Track { label: "Font Size", now: s.default_font_size, from: 8., to: 30., step: 1., high: 44., steps: true, ends: [words("A", 12.), words("A", 16.)], bubble: div().child(s.default_font_size.to_string()).into_any_element() };
+        let font = self.editable_value("Quick Font Size", s.default_font_size, (s.minimum_font_size, 120.),
+            div().size(px(44.)).flex().items_center().justify_center().child(s.default_font_size.to_string()),
+            cx, |this, value, _| this.set(|s| s.default_font_size = value));
+        let letters = Track { label: "Font Size", now: s.default_font_size, from: 8., to: 30., step: 1., high: 44., steps: true, ends: [words("A", 12.), words("A", 16.)], bubble: font };
         let margin = Track { label: "Page Margin", now: (s.margin_top_px / 88. + s.gap_percent / 10.) * 50., from: 0., to: 100., step: 10., high: 44., steps: true, ends: small(), bubble: picture("TbBoxMargin") };
         let lines = Track { label: "Line Spacing", now: s.line_height * 10., from: 8., to: 24., step: 1., high: 44., steps: true, ends: small(), bubble: picture("RxLineHeight") };
         let more = div().id("More Settings").role(Role::Button).aria_label("More Settings").mt(px(-16.)).self_end().h_8().px_2().flex().items_center().gap(px(6.)).rounded_lg().capsule().cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.7))).fades(t)
@@ -280,7 +283,7 @@ impl Readest {
                     window.paint_quad(fill(Bounds::new(b.origin, size((b.size.width - px(high)) * part + px(high), b.size.height)), t.material.map_or(t.base300, |_| t.primary)).corner_radii(round));
                 }
                 // The place of a browser's own thumb, 16 px wide, in whole percents.
-                ui::follow(track.label, hitbox, window, cx, move |p, done, _, cx| {
+                ui::follow_track(track.label, hitbox, track.steps, window, cx, move |p, done, _, cx| {
                     let at = (((p.x - b.origin.x - px(8.)) / (b.size.width - px(16.))).clamp(0., 1.) * 100.).floor();
                     let value = ((from + at / 100. * (to - from)) / step).round() * step;
                     let _ = this.update(cx, |this, cx| {

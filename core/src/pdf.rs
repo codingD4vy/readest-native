@@ -25,6 +25,7 @@ use std::{cmp::Ordering, collections::{HashMap, HashSet}, fs::File, ops::Range, 
 use unicode_segmentation::UnicodeSegmentation;
 
 pub mod furniture;
+pub mod reflow;
 mod layout;
 mod text;
 pub use hayro::kurbo::{PathEl, Point as At};

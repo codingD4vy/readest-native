@@ -365,6 +365,21 @@ impl Synced {
 }
 
 impl Config {
+    /// A view-only update can advance the cloud row's timestamp without a page turn.
+    pub fn reading_time(&self) -> u64 {
+        self.sync.turned_at.unwrap_or(self.updated_at)
+    }
+
+    /// Unlike an ordinary forward jump, an interrupted read can resume
+    /// earlier in the book. Ignore an echo of this device's view-only write.
+    pub(crate) fn take_newer_position(&mut self, theirs: &Config) {
+        if theirs.updated_at > self.reading_time()
+            && !(self.updated_at == theirs.updated_at && self.location == theirs.location)
+            && theirs.location.as_deref().and_then(cfi::section).is_some() {
+            self.go(theirs);
+        }
+    }
+
     pub fn notes_to_push(&self) -> Vec<Note> {
         let is_new = |n: &&Note| self.sync.notes.get(&n.id) != Some(&n.changed_at());
         self.booknotes.iter().filter(is_new).cloned().collect()
@@ -2154,4 +2169,27 @@ fn preferred(identifiers: &[epub::Identifier]) -> Vec<String> {
 /// everywhere, so only where they start counts.
 pub(crate) fn is_ahead(cloud: &str, here: Option<&str>) -> bool {
     here.is_none_or(|here| cfi::compare(&cfi::start(here), &cfi::start(cloud)).is_lt())
+}
+
+#[test]
+fn restored_progress_uses_page_turn_time_even_with_pending_settings() {
+    let position = |page: usize, at| Config {
+        location: Some(crate::reader::page_cfi(page)), progress: Some((page as f64 + 1., 10.)), updated_at: at, ..Default::default()
+    };
+    let mut local = position(4, 100);
+    for stale in [position(7, 90), position(3, 100), Config { updated_at: 101, ..Default::default() }] {
+        local.take_newer_position(&stale);
+        assert_eq!(local, position(4, 100));
+    }
+    local.sync.turned_at = Some(100);
+    local.sync.view = true;
+    local.updated_at = 500;
+    local.take_newer_position(&position(4, 500)); // the local view update echoed back
+    assert_eq!(local.reading_time(), 100);
+    for (page, at) in [(2, 110), (2, 120), (7, 130)] {
+        let remote = position(page, at);
+        local.take_newer_position(&remote);
+        assert_eq!((local.reading_time(), local.progress, &local.location), (at, remote.progress, &remote.location));
+        assert!(local.sync.view);
+    }
 }

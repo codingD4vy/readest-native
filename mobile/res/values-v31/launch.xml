@@ -1,0 +1,6 @@
+<resources>
+    <style name="ReaderLaunch" parent="ReaderLaunchBase">
+        <item name="android:windowSplashScreenBackground">@color/launch_page</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+    </style>
+</resources>

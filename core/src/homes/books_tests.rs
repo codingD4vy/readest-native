@@ -44,6 +44,7 @@ fn an_audiobook_goes_on_where_the_server_has_it() {
     wait(|| sent.lock().unwrap().len() == 2);
     assert_eq!(sent.lock().unwrap()[1]["baseRevision"], 4);
     assert_eq!(said.lock().unwrap().iter().filter(|s| s.contains("/login")).count(), 0, "a site that asks for nothing is not signed in to");
+    drop(library); // Wait for the library writer before removing its directory.
     std::fs::remove_dir_all(dir).unwrap();
 }
 

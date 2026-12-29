@@ -2,7 +2,7 @@
 name: Android
 on:
   push:
-    branches: [android]
+    branches: [android, reflow-preview]
   workflow_dispatch:
 permissions:
   contents: read

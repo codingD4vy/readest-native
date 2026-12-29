@@ -62,7 +62,7 @@ impl Readest {
             },
             self.number("Additional Margin (%)", s.gap_percent, 1., (0., 30.), cx, |s, v| s.gap_percent = v),
             self.number_if(!vertical, "Column Gap (px)", s.column_gap_px, 4., (0., 200.), cx, |s, v| s.column_gap_px = v),
-            self.number("Maximum Number of Columns", s.max_column_count as f32, 1., (1., 4.), cx, |s, v| s.max_column_count = v as usize),
+            self.number("Maximum Number of Columns", s.max_column_count as f32, 1., (1., 4.), cx, |s, v| s.max_column_count = v.round() as usize),
             self.number(if vertical { "Maximum Column Height" } else { "Maximum Column Width" }, s.max_inline_size, 50., (200., 9999.), cx, |s, v| s.max_inline_size = v),
             self.number(if vertical { "Maximum Column Width" } else { "Maximum Column Height" }, s.max_block_size, 50., (400., 9999.), cx, |s, v| s.max_block_size = v),
         ];
@@ -84,7 +84,7 @@ impl Readest {
             self.choice_if(s.show_progress_info, "Reading Progress Style", &s.progress_style, styles, cx, |s, v| s.progress_style = v),
         ];
         if s.progress_style == "reference" && reader.is_none_or(|r| !r.printed) {
-            around.push(self.number_if(s.show_progress_info, "Reference Page Count", s.reference_page_count as f32, 1., (0., 10000.), cx, |s, v| s.reference_page_count = v as u64));
+            around.push(self.number_if(s.show_progress_info, "Reference Page Count", s.reference_page_count as f32, 1., (0., 10000.), cx, |s, v| s.reference_page_count = v.round() as u64));
         }
         around.extend([
             self.toggle_if(foot, "Progress Bar", s.show_sticky_progress_bar, cx, |s, on| s.show_sticky_progress_bar = on),

@@ -300,10 +300,14 @@ fn what_two_devices_did_becomes_one() {
 struct Ui(mpsc::Sender<Ask>, mpsc::Receiver<Tell<Arc<Image>>>);
 
 fn open(shelf: &mut Library, hash: &str, style: PageStyle) -> Ui {
+    reopen(shelf, hash, style, None)
+}
+
+fn reopen(shelf: &mut Library, hash: &str, style: PageStyle, resume: Option<reader::Resume>) -> Ui {
     let (tell, told) = mpsc::channel();
     let path = shelf.book_path(shelf.book(hash).unwrap());
     let open = shelf.open_book(hash).unwrap();
-    Ui(reader::open(path, open, style, Arc::new, move |t| drop(tell.send(t))), told)
+    Ui(reader::open_at(path, open, style, resume, Arc::new, move |t| drop(tell.send(t))), told)
 }
 
 /// Opens a book in a library of its own.
@@ -352,6 +356,88 @@ impl Ui {
     fn close(self) {
         drop(self.0);
         while self.1.recv().is_ok() {} // it saves, then ends
+    }
+}
+
+#[test]
+fn interrupted_task_restores_a_zoomed_pdf_without_writing_a_new_position() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(PAPER)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let mut look = style();
+    look.settings.lock_horizontal_pan = false;
+    let ui = open(&mut shelf, &hash, look.clone());
+    ui.page();
+    ui.ask(Ask::Number(2));
+    ui.ask(Ask::Zoom(2.0, None));
+    let left = ui.ask(Ask::Scroll(81.0, 143.0));
+    assert!(left.aside > 0.0 && left.above > 0.0);
+    ui.close();
+    let opened = shelf.open_book(&hash).unwrap();
+    let before = opened.config().clone();
+    let state = reader::Resume { read_at: before.reading_time(), viewport: Some(left.viewport) };
+    let json = serde_json::to_string(&state).unwrap();
+    let ui = reopen(&mut shelf, &hash, look.clone(), Some(serde_json::from_str(&json).unwrap()));
+    let again = ui.page();
+    assert_eq!((again.number, again.zoom), (2, 2.0));
+    assert!((again.aside - left.aside).abs() < 0.01 && (again.above - left.above).abs() < 0.01);
+    ui.close();
+    assert_eq!(opened.config().updated_at, before.updated_at);
+    // A newer, earlier page wins even when it arrives before the reader thread starts.
+    {
+        let mut config = opened.config();
+        config.location = Some(reader::page_cfi(0));
+        config.updated_at += 1;
+    }
+    let ui = reopen(&mut shelf, &hash, look, Some(state));
+    let newer = ui.page();
+    assert_eq!((newer.number, newer.above, newer.aside), (1, 0.0, 0.0));
+    ui.close();
+    assert_eq!(opened.config().updated_at, before.updated_at + 1);
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn interrupted_task_restores_scroll_across_a_page_boundary_and_an_epub_passage() {
+    for path in [PAPER, ALICE] {
+        let (dir, mut shelf) = library();
+        let book = library::copy_in(&dir, Path::new(path)).unwrap();
+        let hash = book.hash.clone();
+        shelf.add(book);
+        let mut look = style();
+        look.settings.scrolled = true;
+        look.height = 490.0;
+        let ui = open(&mut shelf, &hash, look.clone());
+        let first = ui.page();
+        let by = if path == ALICE {
+            ui.ask(Ask::Contents(5));
+            730.0
+        } else {
+            first.tiles[0].rect.height - 123.0
+        };
+        let left = ui.ask(Ask::Scroll(0.0, by));
+        ui.close();
+        let opened = shelf.open_book(&hash).unwrap();
+        let state = reader::Resume { read_at: opened.config().reading_time(), viewport: Some(left.viewport) };
+        let ui = reopen(&mut shelf, &hash, look.clone(), Some(state));
+        let again = ui.page();
+        assert_eq!(left.number, again.number);
+        assert!((left.tiles[0].rect.y - again.tiles[0].rect.y).abs() < 1.0);
+        ui.close();
+        assert_eq!(opened.config().reading_time(), state.read_at);
+        if path == ALICE {
+            look.width *= 0.7;
+            let ui = reopen(&mut shelf, &hash, look.clone(), Some(state));
+            let resized = ui.page();
+            ui.close();
+            let ui = open(&mut shelf, &hash, look);
+            assert_eq!(resized.progress, ui.page().progress, "a size change uses the persisted CFI");
+            ui.close();
+        }
+        drop(shelf);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 

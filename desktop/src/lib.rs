@@ -60,8 +60,10 @@ mod passing;
 mod proofread;
 mod quote;
 mod reader;
+mod reflow;
 mod roles;
 mod ruler;
+mod session;
 mod settings;
 mod share;
 mod shelf;
@@ -242,6 +244,7 @@ pub struct Readest {
     pub menu: Option<Menu>,
     pub unfolded: HashMap<&'static str, [motion::Fade; 2]>,
     pub dialog: Option<Dialog>,
+    number_input: Option<ui::NumberInput>,
     /// The book whose details are shown, in a dialog or beside the shelf, and whether there is room for them there.
     pub details: Option<details::Details>,
     pub peek: Option<peek::Peek>,
@@ -424,7 +427,7 @@ impl Readest {
             library, sync, settings, focus, syncing: false, transfers: Vec::new(), wanted: None, spot: None, reader: None, parallel, menu: None,
             unfolded: HashMap::new(), dialog: None, details: None, peek: None, can_pin: false, cover: None, toast: None, adding: 0, tab: settings::Tab::Font,
             css: cx.new(|cx| field::Field::new("Enter CSS for book content styling...", cx).pale(0.7).lines()), css_high: (320., None),
-            theme_editor: None,
+            theme_editor: None, number_input: None,
             update: Default::default(), stats: None, vocabulary: None, xrays: Default::default(),
             total: None,
             picker: None,
@@ -466,10 +469,24 @@ impl Readest {
             this.know_served(false, cx);
         }
         let last = || this.settings.last_open_book.clone().filter(|_| this.settings.open_last_books && files.is_empty() && cx.windows().len() < 2);
-        match book.or_else(last) {
-            Some(hash) => this.open_book(&hash, window, cx),
-            None if files.is_empty() => this.here = false,
-            None => {}
+        let launch = if cfg!(target_os = "android") && own && book.is_none() && files.is_empty() {
+            session::launch(&device::ask("restore", ""), mods::mods().restore_interrupted_session)
+        } else {
+            session::Launch::Usual
+        };
+        match launch {
+            session::Launch::Resume(hash, state, preview) => {
+                this.open_book_with_session(&hash, Some(state), window, cx);
+                if let Some(r) = this.reader.as_mut().filter(|r| r.book.hash == hash && r.book.format == "PDF" && r.read_at == state.read_at) {
+                    r.reflow = preview.and_then(reflow::Preview::resume);
+                }
+            }
+            session::Launch::Library => this.here = false,
+            session::Launch::Usual => match book.or_else(last) {
+                Some(hash) => this.open_book(&hash, window, cx),
+                None if files.is_empty() => this.here = false,
+                None => {}
+            },
         }
         this.add(files, true, window, cx);
         this.look_for_face(cx);
@@ -781,6 +798,14 @@ impl Readest {
 
     /// Opens a book, or gets it from the cloud first.
     pub fn open_book(&mut self, hash: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_book_with_session(hash, None, window, cx);
+    }
+
+    fn open_book_with_session(&mut self, hash: &str, resume: Option<readest_core::reader::Resume>, window: &mut Window, cx: &mut Context<Self>) {
+        if resume.is_some() && !session::available(&lock(&self.library), hash) {
+            self.here = false;
+            return;
+        }
         times::asked();
         let Some(book) = lock(&self.library).book(hash).cloned() else { return };
         if !book.can_open() {
@@ -828,7 +853,7 @@ impl Readest {
         }
         let opened = match self.playing.take_if(|_| plays) {
             Some(reader) => Ok(reader),
-            None => readest_core::timed!(reader::Reader::open(self, book, window, cx), "begins to read"),
+            None => readest_core::timed!(reader::Reader::open(self, book, resume, window, cx), "begins to read"),
         };
         self.parallel.aside = None;
         match opened {
@@ -1340,6 +1365,10 @@ impl Render for Readest {
         }
         self.seek_colors(cx);
         self.settle_books(window, cx);
+        #[cfg(target_os = "android")]
+        if self.parallel.first.is_none() {
+            session::remember(self.reader.as_ref(), mods::mods().restore_interrupted_session);
+        }
         self.go_on_fetching(window, cx);
         self.look_for_hints(cx);
         let others = self.parallel.others.clone();
@@ -1477,6 +1506,8 @@ pub fn give_up(why: &str) -> ! {
 
 /// Opens the library that is in a folder, and these books, with what draws on this system.
 pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
+    #[cfg(target_os = "android")]
+    let _ = gpui_mobile::android::window::ON_FIRST_PRESENT.set(|| { device::ask("presented", ""); });
     // Where desktops say which language the reader's is.
     // SAFETY: nothing of ours runs yet that could read it meanwhile.
     #[cfg(target_os = "android")]

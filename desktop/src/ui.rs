@@ -2,7 +2,7 @@
 
 use crate::{Readest, field::Field, glass::{Glassy, Kind, glass}, material::Shaped, motion::{self, BAR, Bezier, EASE, Fade, Glide, Moment, NOTCH, Roll, Spring, TAILWIND, curve}, theme::Theme};
 use gpui::{
-    Anchor, AnyElement, AnyView, App, AvailableSpace, Bounds, BoxShadow, ContentMask, Context, DispatchPhase, Div, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId, FontWeight, HitboxBehavior, Hsla, ListState, LongPressEvent,
+    Anchor, AnyElement, AnyView, App, Focusable, AvailableSpace, Bounds, BoxShadow, ContentMask, Context, DispatchPhase, Div, ElementId, Entity, GlobalElementId, InspectorElementId, LayoutId, FontWeight, HitboxBehavior, Hsla, ListState, LongPressEvent,
     Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
     Stateful, Svg, Toggled, TouchDragEvent, TouchPhase, Window, anchored, canvas, deferred, div, fill, hsla, point, prelude::*, px, size, svg,
 };
@@ -947,25 +947,40 @@ pub fn input(field: &Entity<Field>, t: &Theme) -> Div {
 
 /// Calls back with where the pointer is from a press in here until it lets go, wherever it goes; and whether that was all.
 pub fn follow(id: &'static str, hitbox: Hitbox, window: &mut Window, cx: &mut App, on: impl Fn(gpui::Point<Pixels>, bool, &mut Window, &mut App) + 'static) {
-    let held = window.use_keyed_state(id, cx, |_, _| false);
+    follow_track(id, hitbox, false, window, cx, on)
+}
+
+/// A thumb with its own tap action must not change a fractional value until
+/// the finger actually moves along the track.
+pub fn follow_track(id: &'static str, hitbox: Hitbox, drag_only: bool, window: &mut Window, cx: &mut App, on: impl Fn(gpui::Point<Pixels>, bool, &mut Window, &mut App) + 'static) {
+    let held = window.use_keyed_state(id, cx, |_, _| None::<(Pixels, bool)>);
     let on = std::rc::Rc::new(on);
     let (pressed, down, area) = (held.clone(), on.clone(), hitbox.clone());
     window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && area.is_hovered(window) {
-            pressed.update(cx, |held, _| *held = true);
-            down(e.position, false, window, cx);
+            pressed.update(cx, |held, _| *held = Some((e.position.x, !drag_only)));
+            if !drag_only {
+                down(e.position, false, window, cx);
+            }
         }
     });
     let (pulled, moved) = (held.clone(), on.clone());
     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-        if phase == DispatchPhase::Capture && *pulled.read(cx) {
-            moved(e.position, false, window, cx);
+        if phase != DispatchPhase::Capture { return; }
+        let Some((start, moving)) = *pulled.read(cx) else { return };
+        if !moving {
+            if (e.position.x - start).abs() < px(4.) { return; }
+            pulled.update(cx, |held, _| *held = Some((start, true)));
         }
+        moved(e.position, false, window, cx);
     });
     window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
-        if phase == DispatchPhase::Capture && *held.read(cx) {
-            held.update(cx, |held, _| *held = false);
-            on(e.position, true, window, cx);
+        if phase == DispatchPhase::Capture && held.read(cx).is_some() {
+            let moved = held.update(cx, |held, _| held.take().is_some_and(|(_, moved)| moved));
+            if moved {
+                on(e.position, true, window, cx);
+                if drag_only { cx.stop_propagation(); }
+            }
         }
     });
     takes_fingers(hitbox, window);
@@ -1519,6 +1534,56 @@ impl Readest {
         (part > 0.).then(|| Unfold { lines: lines(div().w_full().flex().flex_col()).into_any_element(), part, high: None })
     }
 
+    /// The same field and selection behavior as direct page entry. The draft
+    /// stays local until submit or blur, so typing a decimal never repaginates.
+    pub fn editable_value(
+        &self, label: &'static str, value: f32, range: (f32, f32), shown: Div, cx: &mut Context<Self>,
+        set: impl Fn(&mut Self, f32, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
+        use crate::field::Typed;
+        if range.0 >= range.1 {
+            return shown.into_any_element();
+        }
+        let key = (label, range);
+        if let Some(input) = self.number_input.as_ref().filter(|edit| edit.key == key) {
+            let field = input.field.clone();
+            return div().id("editing-value").w(px(64.)).h_8().py_1().px_1().rounded_md()
+                .border_1().border_color(self.theme.primary).bg(self.theme.base100).text_color(self.theme.text)
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
+                .child(field).into_any_element();
+        }
+        shown.id("value").role(Role::Button).aria_label(format!("Edit {label}, {value}")).cursor_text()
+            .rounded_md().hover({ let color = self.theme.base200; move |style| style.bg(color) })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let field = cx.new(|cx| {
+                    let mut f = Field::new("", cx);
+                    f.set(decimal(value).to_string(), cx);
+                    f.select_all(cx);
+                    f
+                });
+                cx.subscribe_in(&field, window, |this, field, event: &Typed, window, cx| {
+                    if matches!(event, Typed::Changed) { return; }
+                    if matches!(event, Typed::Escape) {
+                        this.number_input.take_if(|e| e.field == *field);
+                    }
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }).detach();
+                let id = field.entity_id();
+                cx.on_blur(&field.focus_handle(cx), window, move |this, _, cx| {
+                    if let Some(edit) = this.number_input.take_if(|e| e.field.entity_id() == id) {
+                        if let Some(to) = entered(edit.field.read(cx).text(), range).filter(|v| *v != decimal(value)) {
+                            (edit.set)(this, to, cx);
+                        }
+                        cx.notify();
+                    }
+                }).detach();
+                field.focus_handle(cx).focus(window, cx);
+                this.number_input = Some(NumberInput { key, field, set: Box::new(set.clone()) });
+                cx.notify();
+            })).into_any_element()
+    }
+
     /// A number with − and +.
     pub fn stepper(
         &self, label: &'static str, value: f32, step: f32, range: (f32, f32), cx: &mut Context<Self>,
@@ -1532,8 +1597,8 @@ impl Readest {
         set: impl Fn(&mut Self, f32, &mut Context<Self>) + Clone + 'static,
     ) -> Stateful<Div> {
         let t = &self.theme;
-        let places = if step < 0.1 { 100. } else if step < 1. { 10. } else { 1. };
-        let to = move |by: f32| (((value + by) * places).round() / places).clamp(min, max);
+        let to = move |by: f32| decimal(value + by).clamp(min, max);
+        let shown = number.min_w(px(36.)).h_8().flex().items_center().justify_end().child(decimal(value).to_string());
         let turn = |name: &'static str, does: &'static str, by: f32, cx: &mut Context<Self>| {
             let (set, new) = (set.clone(), to(by));
             let on = if by > 0. { value < max } else { value > min };
@@ -1550,7 +1615,7 @@ impl Readest {
             .flex()
             .items_center()
             .gap_2()
-            .child(number.child(((value * places).round() / places).to_string()))
+            .child(self.editable_value(label, value, (min, max), shown, cx, set.clone()))
             .child(turn("FiMinus", "Decrease", -step, cx))
             .child(turn("FiPlus", "Increase", step, cx))
     }
@@ -2405,5 +2470,40 @@ impl Element for Unfold {
         if self.part < 1. {
             window.request_animation_frame();
         }
+    }
+}
+
+type ApplyNumber = Box<dyn Fn(&mut Readest, f32, &mut Context<Readest>)>;
+
+pub struct NumberInput {
+    key: (&'static str, (f32, f32)),
+    field: Entity<Field>,
+    set: ApplyNumber,
+}
+
+fn decimal(n: f32) -> f32 {
+    (n * 100.).round() / 100.
+}
+
+fn entered(text: &str, (min, max): (f32, f32)) -> Option<f32> {
+    let text = text.trim();
+    if min >= max || !text.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'.' | b',')) {
+        return None;
+    }
+    let n = text.replace(',', ".").parse::<f32>().ok()?;
+    n.is_finite().then(|| decimal(n.clamp(min, max)).clamp(min, max))
+}
+
+#[test]
+fn number_entry_uses_the_range_independently_of_the_button_increment() {
+    assert_eq!(entered("17", (0., 144.)), Some(17.));
+    assert_eq!(entered(" 17.5 ", (8., 120.)), Some(17.5));
+    assert_eq!(entered("-0,25", (-4., 8.)), Some(-0.25));
+    assert_eq!(entered(".625", (0., 1.)), Some(0.63));
+    assert_eq!(entered("9999", (100., 900.)), Some(900.));
+    assert_eq!(entered("0", (13.5, 120.)), Some(13.5));
+    assert_eq!(entered("30", (20., 20.)), None);
+    for text in ["", "-", ".", "1e3", "NaN", "inf", "1,2.3", "8px"] {
+        assert_eq!(entered(text, (0., 100.)), None);
     }
 }

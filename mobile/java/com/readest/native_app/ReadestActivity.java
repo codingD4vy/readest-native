@@ -5,6 +5,7 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.hardware.Sensor;
@@ -29,6 +30,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PixelCopy;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.View;
@@ -58,17 +60,41 @@ import java.util.concurrent.LinkedBlockingQueue;
  * are handled as in Readest's NativeBridgePlugin.kt and MainActivity.kt.
  */
 public class ReadestActivity extends GpuiInputActivity {
-    private static ReadestActivity now;
+    private static volatile ReadestActivity now;
     private static volatile boolean takesVolumeKeys;
     private android.net.wifi.WifiManager.MulticastLock hears;
     private int tookKey;
 
     static native void tell(String what, String value);
 
+    // Android retains this small checkpoint with the task. A new task has none.
+    private static final String SESSION = "reader.session";
+    private static native String checkpoint();
+    private volatile String restore;
+    private boolean presented;
+    private Runnable dismissLaunch;
+
+    private static boolean external(Intent intent) {
+        String action = intent == null ? null : intent.getAction();
+        return Intent.ACTION_VIEW.equals(action) || Intent.ACTION_SEND.equals(action)
+                || Intent.ACTION_SEND_MULTIPLE.equals(action);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString(SESSION, checkpoint());
+    }
+
     @Override protected void onCreate(Bundle state) {
+        // A recreated task can still carry the original import intent. Only
+        // a fresh launch or onNewIntent should import that file.
+        restore = state != null ? state.getString(SESSION, "") : external(getIntent()) ? "!external" : "";
         now = this;
-        // Those of earlier times are in the library by now.
-        empty(new File(getCacheDir(), "taken"));
+        // Snapshot the old directories before any new import can arrive.
+        File[] old = new File(getCacheDir(), "taken").listFiles();
+        if (old != null && old.length > 0) new Thread(() -> {
+            for (File file : old) empty(file);
+        }, "clear-imports").start();
         // Older systems leave it to the app where its temporary files go.
         try {
             Os.setenv("TMPDIR", getCacheDir().getPath(), true);
@@ -76,6 +102,7 @@ public class ReadestActivity extends GpuiInputActivity {
             // Then only what makes such files doesn't work.
         }
         super.onCreate(state);
+        if (Build.VERSION.SDK_INT >= 31) getSplashScreen().setOnExitAnimationListener(view -> view.remove());
         Window window = getWindow();
         if (Build.VERSION.SDK_INT >= 28) {
             window.getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -92,12 +119,65 @@ public class ReadestActivity extends GpuiInputActivity {
         if (state == null) taken(getIntent());
     }
 
+    // NativeActivity owns the window surface. A child view in that window
+    // cannot cover it, even on Android 12 with a SplashScreenView.
+    @Override public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (presented || dismissLaunch != null) return;
+        boolean reading = !restore.isEmpty() && !restore.equals("!library");
+        View cover = new LaunchSkeleton(this, reading);
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+        params.token = getWindow().getDecorView().getWindowToken();
+        if (Build.VERSION.SDK_INT >= 30) params.setFitInsetsTypes(0);
+        if (Build.VERSION.SDK_INT >= 28) params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        params.windowAnimations = 0;
+        getWindowManager().addView(cover, params);
+        dismissLaunch = () -> getWindowManager().removeViewImmediate(cover);
+    }
+
+    // Vulkan present queues a buffer. PixelCopy waits on its acquire fence,
+    // so a busy GPU cannot expose the empty surface during that handoff.
+    private void firstBuffer() {
+        if (presented || drawn == null || !drawn.getSurface().isValid()) {
+            finishLaunch();
+            return;
+        }
+        View decor = getWindow().getDecorView();
+        Bitmap pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        try {
+            PixelCopy.request(drawn.getSurface(), pixel, status -> {
+                pixel.recycle();
+                if (status == PixelCopy.ERROR_SOURCE_NO_DATA && !presented && decor.isAttachedToWindow()) {
+                    decor.postOnAnimation(this::firstBuffer);
+                } else {
+                    finishLaunch();
+                }
+            }, new android.os.Handler(getMainLooper()));
+        } catch (IllegalArgumentException e) {
+            pixel.recycle();
+            finishLaunch();
+        }
+    }
+
+    private void finishLaunch() {
+        presented = true;
+        if (dismissLaunch != null) {
+            dismissLaunch.run();
+            dismissLaunch = null;
+        }
+    }
+
     @Override protected void onNewIntent(Intent intent) {
+        if (external(intent)) restore = "!external";
         super.onNewIntent(intent);
         taken(intent);
     }
 
     @Override protected void onDestroy() {
+        finishLaunch();
         super.onDestroy();
         // The native side runs once in a process; the next activity gets a new one. What is read is saved as it is read.
         android.os.Process.killProcess(android.os.Process.myPid());
@@ -455,6 +535,8 @@ public class ReadestActivity extends GpuiInputActivity {
         if (it == null) return "";
         try {
             switch (what) {
+                case "presented": it.runOnUiThread(it::firstBuffer); break;
+                case "restore": return it.restore;
                 case "bars": it.runOnUiThread(() -> it.bars(value.charAt(0) == '1', value.charAt(1) == '1', value.charAt(2) == '1')); break;
                 case "fast": it.runOnUiThread(() -> it.fast(value.equals("1"))); break;
                 case "awake": it.runOnUiThread(() -> it.keep(value.equals("1"))); break;

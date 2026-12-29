@@ -40,6 +40,8 @@ pub enum Do {
     Library,
     /// A book was opened: `Ask`s go to its thread.
     Opened(String, mpsc::Sender<Ask>),
+    /// Android recreated a task. The last argument is the reading time when it started opening.
+    Resumed(String, mpsc::Sender<Ask>, u64),
     /// An open book, now: its window is back in front, or the reader asked.
     Book(String),
     /// The place in a book that is on its way here, so that it opens there. It says when it is known.
@@ -408,6 +410,8 @@ struct OpenBook {
     since: u64,
     /// When its changes elsewhere were last asked for.
     asked: Option<Instant>,
+    /// Until this interrupted session has successfully checked the cloud.
+    resuming: Option<u64>,
 }
 
 struct Worker {
@@ -535,14 +539,8 @@ impl Worker {
                 }
                 (self.tell)(News::Stats);
             }
-            Do::Opened(hash, asks) => {
-                self.open.retain(|o| o.hash != hash);
-                lock(&self.readers).insert(hash.clone(), asks.clone());
-                let _ = self.shares.send(Share::Book(hash.clone()));
-                self.open.push(OpenBook { hash: hash.clone(), asks, since: 0, asked: None });
-                let synced = self.open_book(&hash);
-                self.settle(synced, false);
-            }
+            Do::Opened(hash, asks) => self.opened(hash, asks, None),
+            Do::Resumed(hash, asks, at) => self.opened(hash, asks, Some(at)),
             Do::Folder(kind) => _ = self.shares.send(Share::All(Some(kind))),
             Do::BookData(hash) => _ = self.shares.send(Share::Data(hash)),
             Do::Book(hash) => {
@@ -768,7 +766,11 @@ impl Worker {
         if self.cloud.account().is_none() {
             return Ok(());
         }
-        let unsynced: Vec<Book> = lock(&self.library).rows().iter().filter(|b| b.unsynced).map(|b| (**b).clone()).collect();
+        // A restore attempted offline still needs its first position even
+        // when there's no local change. Use the regular sync retry for both.
+        let unsynced: Vec<Book> = lock(&self.library).rows().iter()
+            .filter(|b| b.unsynced || self.open.iter().any(|o| o.resuming.is_some() && o.hash == b.hash))
+            .map(|b| (**b).clone()).collect();
         for book in unsynced {
             self.book(&book)?;
         }
@@ -1021,6 +1023,15 @@ impl Worker {
         failed
     }
 
+    fn opened(&mut self, hash: String, asks: mpsc::Sender<Ask>, resuming: Option<u64>) {
+        self.open.retain(|o| o.hash != hash);
+        lock(&self.readers).insert(hash.clone(), asks.clone());
+        let _ = self.shares.send(Share::Book(hash.clone()));
+        self.open.push(OpenBook { hash: hash.clone(), asks, since: 0, asked: None, resuming });
+        let synced = self.open_book(&hash);
+        self.settle(synced, false);
+    }
+
     fn open_book(&mut self, hash: &str) -> Answer<()> {
         if self.cloud.account().is_none() {
             return Ok(());
@@ -1044,7 +1055,8 @@ impl Worker {
             }
         };
 
-        let ask = here.is_none_or(|k| self.open[k].asked.is_none_or(|at| at.elapsed() > ASK_AGAIN));
+        let resuming = here.and_then(|k| self.open[k].resuming);
+        let ask = resuming.is_some() || here.is_none_or(|k| self.open[k].asked.is_none_or(|at| at.elapsed() > ASK_AGAIN));
         let (places, notes_too) = {
             let library = lock(&self.library);
             (library.settings().syncs("progress"), library.settings().syncs("note"))
@@ -1053,7 +1065,7 @@ impl Worker {
         positions.retain(|(hash, _)| {
             *hash == book.hash || lock(&self.library).book(hash).is_none_or(|b| b.deleted_at.is_none())
         });
-        let (mut place, mut fraction) = (None, None);
+        let (mut place, mut fraction, mut restored) = (None, None, None);
         // Of this very file, or else of another edition.
         let view = positions.iter().find(|(hash, _)| *hash == book.hash).or(positions.first()).map(|p| p.1.clone());
         if view.is_some_and(|theirs| open.config().merge_view(&theirs)) {
@@ -1063,18 +1075,28 @@ impl Worker {
             let mut config = open.config();
             for (hash, theirs) in positions {
                 if hash == book.hash {
-                    // Seen before: the reader has been there, and is where they are now for a reason.
+                    // The startup library push can run before the restored reader registers.
+                    // Resolve any pending position before acknowledging the remote version
+                    // or advancing the timestamp to upload a view change.
+                    let by_time = resuming.is_some() || (!is_open && book.unsynced);
+                    if by_time {
+                        config.take_newer_position(&theirs);
+                        if resuming.is_some_and(|at| theirs.updated_at > at && config.reading_time() == theirs.updated_at)
+                            && config.location.is_some() && config.location == theirs.location {
+                            restored = Some(theirs.updated_at);
+                        }
+                    }
                     if !config.sync.configs.contains(&theirs.updated_at) {
                         config.sync.saw(theirs.updated_at);
                         if let Some(v) = theirs.rest.get("rsvpPosition").filter(|v| v.is_object()) {
                             config.rest.insert("rsvpPosition".into(), v.clone());
                         }
                         let ahead = |l: &String| library::is_ahead(l, config.location.as_deref());
-                        if theirs.location.as_ref().is_some_and(ahead) {
+                        if !by_time && theirs.location.as_ref().is_some_and(ahead) {
                             place = Some(theirs);
                         }
                     }
-                } else if theirs.updated_at > config.updated_at {
+                } else if resuming.is_none() && theirs.updated_at > config.updated_at {
                     // Another edition: only how far through it is means anything here.
                     let of = |p: Option<(f64, f64)>| p.filter(|p| p.1 > 0.0).map_or(0.0, |p| p.0 / p.1);
                     let far = of(theirs.progress);
@@ -1087,6 +1109,11 @@ impl Worker {
                 config.go(theirs);
             }
         }
+        if let Some(at) = restored {
+            // Don't leave the reader on the stale page if fetching notes fails.
+            tell_reader(Ask::RestoreSynced(at));
+            open.save().map_err(local)?;
+        }
         let since = here.map_or(0, |k| self.open[k].since);
         let (notes, latest) = if ask && notes_too { self.cloud.notes(of, since)? } else { (Vec::new(), 0) };
         let news = open.config().merge_notes(notes);
@@ -1098,7 +1125,7 @@ impl Worker {
             // From here on only what is new, with a day for changes that arrive late.
             open.since = open.since.max(latest.saturating_sub(DAY));
         }
-        if place.is_some() || fraction.is_some() {
+        if restored.is_some() || place.is_some() || fraction.is_some() {
             flow::log(CLOUD, true, What::Progress, Some(&book.title), Ok(1));
         }
         if news {
@@ -1118,7 +1145,7 @@ impl Worker {
         let (notes, position) = {
             let mut config = open.config();
             // The cloud takes only what is later than what it has.
-            if config.sync.view && config.location.is_some() && !(moves && is_open) {
+            if places && config.sync.view && config.location.is_some() && !(moves && is_open) {
                 let turned = config.updated_at;
                 config.sync.turned_at.get_or_insert(turned);
                 config.updated_at = now().max(config.updated_at + 1);
@@ -1166,6 +1193,9 @@ impl Worker {
             let config = open.config();
             places && config.position_to_push() || notes_too && !config.notes_to_push().is_empty()
         };
+        if let Some(k) = here.filter(|_| !left) {
+            self.open[k].resuming = None;
+        }
         lock(&self.library).update(&book.hash, |b| b.unsynced = left);
         if left {
             let _ = self.asks.send(Do::Changed);

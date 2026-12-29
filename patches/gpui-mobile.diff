@@ -482,7 +482,17 @@
      fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
 --- gpui-mobile/src/android/window.rs
 +++ gpui-mobile/src/android/window.rs
-@@ -107,7 +107,7 @@
+@@ -55,6 +55,9 @@
+
+ use super::{AndroidKeyEvent, Bounds, DevicePixels, Pixels, Point, Size, TouchPoint};
+
++/// Optional launch-screen handoff, after the first successful nonempty draw.
++pub static ON_FIRST_PRESENT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
++
+ /// Lightweight, owned window handle for wgpu surface creation.
+ /// Stores the raw ANativeWindow pointer and implements the traits
+ /// required by `WgpuRenderer::new` (`Clone + Debug + Send + Sync + 'static`).
+@@ -107,7 +110,7 @@
  // library fail to `dlopen` on older devices before our own code runs, so we
  // always go through `dlsym`. Keep this dynamic lookup even if `ndk` grows
  // nicer wrappers — reintroducing a static link would crash on pre-API-30.
@@ -491,7 +501,7 @@
      debug_assert_eq!(name.last().copied(), Some(0));
      static LIBANDROID: OnceLock<usize> = OnceLock::new();
      let handle = *LIBANDROID.get_or_init(|| {
-@@ -184,7 +184,8 @@
+@@ -184,7 +187,8 @@
  fn request_high_frame_rate(window: &NativeWindow) {
      let target_hz = match super::jni::query_display_refresh_rates() {
          Some((active_hz, max_hz)) if max_hz.is_finite() && max_hz > 0.0 => {
@@ -501,7 +511,23 @@
              log::info!(
                  "Display refresh rate: active={active_hz:.2} Hz, max_supported={max_hz:.2} Hz"
              );
-@@ -1700,8 +1701,10 @@
+@@ -811,7 +815,14 @@
+             }
+         };
+
+-        renderer.draw(scene);
++        static PRESENTED: std::sync::Once = std::sync::Once::new();
++        if renderer.draw(scene) {
++            PRESENTED.call_once(|| {
++                if let Some(ready) = ON_FIRST_PRESENT.get() {
++                    ready();
++                }
++            });
++        }
+
+         // Put the renderer back.
+         let mut state = self.state.lock();
+@@ -1700,8 +1711,10 @@
                      id,
                      phase,
                      position: gpui::point(gpui::px(touch.x / scale), gpui::px(touch.y / scale)),
@@ -514,7 +540,7 @@
                  };
                  let pointer_phase = match phase {
                      gpui::TouchPhase::Started => crate::pinch::PointerPhase::Down,
-@@ -1741,6 +1744,7 @@
+@@ -1741,6 +1754,7 @@
                      }
                  }
                  fling_guard.relay(event, &mut next_touch_id, |event| {
@@ -522,7 +548,7 @@
                      cb(gpui::PlatformInput::Touch(event));
                  });
                  if let Some(input) = pinch_step {
-@@ -2351,6 +2355,9 @@
+@@ -2351,6 +2365,9 @@
              x: 100.0,
              y: 200.0,
              action: 0,
@@ -530,9 +556,9 @@
 +            drawn: None,
 +            force: None,
          });
- 
+
          let pts = received.lock();
-@@ -2462,6 +2469,9 @@
+@@ -2462,6 +2479,9 @@
              x: 100.,
              y,
              action,
@@ -541,8 +567,8 @@
 +            force: None,
          });
      }
- 
-@@ -2518,6 +2528,9 @@
+
+@@ -2518,6 +2538,9 @@
              x: 120.,
              y: 220.,
              action: 0,

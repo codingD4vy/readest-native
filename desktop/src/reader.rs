@@ -98,6 +98,8 @@ const IN_TIME: Duration = Duration::from_millis(30);
 
 pub struct Reader {
     pub book: Book,
+    pub read_at: u64,
+    pub reflow: Option<crate::reflow::Preview>,
     /// The book is open twice, and this is the second: its place isn't kept.
     pub aside: bool,
     pub path: PathBuf,
@@ -262,7 +264,7 @@ pub fn picture(image: Image) -> Arc<RenderImage> {
 }
 
 impl Reader {
-    pub fn open(app: &Readest, book: Book, window: &mut Window, cx: &mut Context<Readest>) -> Result<Self, String> {
+    pub fn open(app: &Readest, book: Book, resume: Option<reader::Resume>, window: &mut Window, cx: &mut Context<Readest>) -> Result<Self, String> {
         let (path, open, rules) = {
             let mut library = lock(&app.library);
             (library.book_path(&book), library.open_book(&book.hash)?, library.rules(&book.hash))
@@ -308,7 +310,8 @@ impl Reader {
             }
             made
         };
-        let asks = reader::open(path.clone(), open, style.clone(), made, told_of);
+        let read_at = open.config().reading_time();
+        let asks = reader::open_at(path.clone(), open, style.clone(), resume, made, told_of);
         let (usual, stats, hash) = (asks.clone(), lock(&app.library).stats.clone(), book.hash.clone());
         cx.background_spawn(async move {
             let seconds = lock(&stats).usual_page(&hash);
@@ -318,7 +321,10 @@ impl Reader {
         let aside = app.parallel.aside.is_some();
         match app.parallel.aside.clone() {
             Some(place) => drop(asks.send(Ask::Aside(Some(place).filter(|p| !p.is_empty())))),
-            None => app.sync.ask(Do::Opened(book.hash.clone(), asks.clone())),
+            None => app.sync.ask(match resume {
+                Some(_) => Do::Resumed(book.hash.clone(), asks.clone(), read_at),
+                None => Do::Opened(book.hash.clone(), asks.clone()),
+            }),
         }
         let (teller, all) = (book.hash.clone(), told.clone());
         let news = cx.spawn_in(window, async move |this, cx| {
@@ -340,7 +346,7 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, goes_through: false, waits: None, counted: Fade::eased(200., false), popup_up: Cell::default(), restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
+            book, read_at, reflow: None, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, goes_through: false, waits: None, counted: Fade::eased(200., false), popup_up: Cell::default(), restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
             bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, pops: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), next: None, cover_goes: None, inked: 0, refreshes: None, solo: None, viewer: None, file: None, rules, _news: news,
         })
@@ -648,6 +654,11 @@ impl Readest {
                     turn.found(by, page.map(|p| Arc::from(*p)));
                 }
             }
+            Tell::Reflow(id, tiles) => {
+                if let Some(view) = &mut r.reflow {
+                    view.accept(id, tiles);
+                }
+            }
             Tell::Page(page) => {
                 crate::times::arrived();
                 if r.page.as_ref().is_none_or(|p| p.zoom != page.zoom) && r.pinch.as_mut().is_some_and(|p| !p.goes_on(&page)) {
@@ -717,6 +728,7 @@ impl Readest {
                 if page.size == (r.style.width, r.style.height) {
                     r.prompt = r.resized.elapsed() < IN_TIME;
                 }
+                r.read_at = page.read_at;
                 r.page = Some(Arc::from(page));
                 if r.chosen.is_some() && r.shown().is_none() {
                     (r.chosen, r.reading, r.writing) = (None, false, None);
@@ -768,7 +780,8 @@ impl Readest {
                 }
             }
             Tell::Went(section, part) => self.went(section, part, cx),
-            Tell::Moved(at, of, place, last) => {
+            Tell::Moved(at, of, place, last, read_at) => {
+                r.read_at = read_at;
                 r.place = place;
                 if r.aside {
                     self.xray_moved(cx);
@@ -793,7 +806,12 @@ impl Readest {
                 self.xray_moved(cx);
                 self.next_leaves();
             }
-            Tell::Synced => self.hint("Reading Progress Synced", cx),
+            Tell::Synced => {
+                if let Some(view) = &mut r.reflow {
+                    view.synced();
+                }
+                self.hint("Reading Progress Synced", cx);
+            }
             tell @ (Tell::Alone { .. } | Tell::Flashes { .. } | Tell::Flashed(_)) => self.solo_told(tell, cx),
             tell @ (Tell::KoWhere(..) | Tell::KoRemote { .. }) => self.linked(tell, cx),
             Tell::Failed(e) => {
@@ -1506,6 +1524,7 @@ impl Readest {
         overs.extend(self.render_solo(window, cx).map(ui::turned));
         overs.extend(self.render_viewer(window, cx));
         overs.extend(self.render_picture_menu(cx));
+        overs.extend(self.render_reflow(window, cx));
         overs
     }
 
@@ -1969,6 +1988,9 @@ impl Readest {
         ui::menu(&t)
             .bg(t.on_glass(Kind::Menu).base200)
             .when(!self.slim, |el| el.min_w(px(266.)))
+            .when(r.fixed && r.book.format == "PDF" && r.page.is_some(), |el| {
+                el.child(self.pick("Reflow (Preview)", "FiBookOpen", cx, |this, _, _| this.preview_page()))
+            })
             .when(r.fixed, |el| {
                 el.child(
                     div()
