@@ -78,7 +78,7 @@ impl Ruler {
 impl Readest {
     /// Turns the page, once the ruler has been over all of it.
     pub fn turn(&mut self, by: isize) {
-        if !self.move_ruler(by > 0) {
+        if !self.turn_reflow(by) && !self.move_ruler(by > 0) {
             self.ask(readest_core::reader::Ask::Turn(by));
         }
     }

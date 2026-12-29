@@ -140,7 +140,7 @@ impl Gathered {
 
     /// Takes the hyphen off the end of a word that goes on. False if there is none.
     fn unhyphened(&mut self, rest: &str) -> bool {
-        let cut = self.text.ends_with(['-', '\u{ad}', '\u{2010}']) && rest.trim_start().starts_with(char::is_lowercase);
+        let cut = crate::pdf::continues_word(&self.text, rest);
         if cut {
             self.text.pop();
         }

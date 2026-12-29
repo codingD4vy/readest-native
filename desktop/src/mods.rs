@@ -1,7 +1,7 @@
 //! What Readest can't do: all of it is off until the reader wants it, and what they want stays on this device, as
 //! Readest's servers know nothing of it.
 
-use crate::{Readest, motion, settings::{Sub, Tab}, theme::Theme, ui, windows};
+use crate::{Readest, motion, reflow::{MATH, NOTES}, settings::{Sub, Tab}, theme::Theme, ui, windows};
 use gpui::{AnyElement, App, Context, Div, Window, div, prelude::*, px};
 use readest_core::{library::{Settings, lock}, speech::skips::Skips};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,8 @@ pub struct Mods {
     pub welcomed: bool,
     /// Android can reconstruct a task that the OS evicted in the background.
     pub restore_interrupted_session: bool,
+    /// Device defaults for books without their own reflow choices.
+    pub reflow: readest_core::pdf::reflow::Options,
     /// How large everything but the book's own text is.
     pub interface_size: f32,
     pub animations: bool,
@@ -227,7 +229,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { welcomed: false, restore_interrupted_session: true, interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
+        Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -388,6 +390,18 @@ impl Readest {
             self.mod_switch("Snap to 100%", "Zooming stops there; go a little further to pass", m.zoom_snaps, cx, |m, on| m.zoom_snaps = on),
             self.mod_switch("Quick Pinch to 100%", "Pinch out fast, below 100%, and the page fits again", m.zoom_back, cx, |m, on| m.zoom_back = on),
         ];
+        let reflow = [
+            ui::row("Math", self.value(true, "Reflow Math", named(&MATH, m.reflow.math), MATH.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                if let Some((math, _)) = MATH.iter().find(|s| s.1 == name) {
+                    this.change_mods(|m| m.reflow.math = *math, cx);
+                }
+            })),
+            ui::row("Footnotes", self.value(true, "Reflow Footnotes", named(&NOTES, m.reflow.notes), NOTES.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                if let Some((notes, _)) = NOTES.iter().find(|s| s.1 == name) {
+                    this.change_mods(|m| m.reflow.notes = *notes, cx);
+                }
+            })),
+        ];
         let off = m.hidden.count_ones();
         let tidy = [
             self.leads("Features", if off == 0 { "All shown".to_owned() } else { format!("{off} hidden") }, cx, Sub::Features),
@@ -399,6 +413,7 @@ impl Readest {
             .child(ui::card([ui::noted("Essentials", "The best ones to start with", start, t)], t))
             .child(ui::heading("Look", t)).child(ui::card(looks, t))
             .child(ui::heading("Reading", t)).child(ui::card(reads, t))
+            .child(ui::heading("PDF Reflow Defaults", t)).child(ui::card(reflow, t))
             .child(ui::heading("Declutter", t)).child(ui::card(tidy, t))
     }
 

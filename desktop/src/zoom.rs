@@ -319,7 +319,7 @@ impl Readest {
     /// Larger by so many steps of a tenth, or 0 for as large as it is at first.
     pub fn larger(&mut self, by: i32, cx: &mut Context<Self>) {
         let Some(r) = &self.reader else { return };
-        if r.fixed {
+        if r.fixed && r.reflow.is_none() {
             let now = r.zoom();
             let zoom = (if by == 0 { 1. } else { ((now + 0.1 * by as f32) * 10.).round() / 10. }).clamp(0.5, 5.);
             // With Animations Redux it glides there, too.

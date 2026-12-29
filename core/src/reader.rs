@@ -53,7 +53,7 @@ pub use note::Popup;
 
 pub enum Ask {
     /// Prepare this PDF page without moving or modifying the original book.
-    Reflow(u64, usize, Box<PageStyle>),
+    Reflow(u64, usize, Box<PageStyle>, pdf::reflow::Options),
     Style(Box<PageStyle>),
     /// Screens on (1) or back (-1).
     Turn(isize),
@@ -217,7 +217,7 @@ pub enum Under {
 }
 
 pub enum Tell<P> {
-    Reflow(u64, Result<Vec<P>>),
+    Reflow(u64, Result<pdf::reflow::Page<P>>),
     /// `printed`: it says itself where the pages of the printed book are.
     Opened { contents: Vec<TocItem>, sheets: Option<Sheets>, printed: bool, languages: Vec<String>, narrated: bool, sections: usize },
     /// A page as a small picture.
@@ -869,10 +869,10 @@ impl<'a, P: Clone> Reader<'a, P> {
         let goes_on = run.is_some() && self.run == run;
         self.run = run;
         match ask {
-            Ask::Reflow(id, page, style) => {
-                let result = match &self.doc {
-                    Doc::Pdf { pdf, .. } => pdf::reflow::render(pdf, page, *style)
-                        .map(|tiles| tiles.into_iter().map(self.picture).collect()),
+            Ask::Reflow(id, page, style, options) => {
+                let result = match &mut self.doc {
+                    Doc::Pdf { pdf, texts } => pdf::reflow::render_cached(pdf, page, *style, texts, options)
+                        .map(|p| pdf::reflow::Page { tiles: p.tiles.into_iter().map(self.picture).collect(), links: p.links }),
                     _ => Err("Reflow needs a PDF".into()),
                 };
                 self.say(Tell::Reflow(id, result));
@@ -1644,15 +1644,21 @@ impl<'a, P: Clone> Reader<'a, P> {
         let (top, room) = self.window();
         let screen = self.screen(self.at)?;
         let places = self.places(&screen);
-        let starts: Vec<f32> = screen.iter().zip(&places).map(|(at, p)| self.along(&self.cropped(*at, p)).0).collect();
-        let k = starts.iter().rposition(|s| *s <= top + room / 2.0).unwrap_or(0);
+        let spans: Vec<_> = screen.iter().zip(&places).map(|(at, p)| self.along(&self.cropped(*at, p))).collect();
+        let middle = top + room / 2.0;
+        let k = if self.fixed() && !self.whole_pages() {
+            // Readest assigns a gap under the midpoint to the page after it.
+            spans.iter().position(|(start, size)| start + size > middle).unwrap_or(screen.len() - 1)
+        } else {
+            spans.iter().rposition(|(start, _)| *start <= middle).unwrap_or(0)
+        };
         let (i, tile) = screen[k];
         let above = match tile {
             0 => 0.0,
             _ if matches!(self.doc, Doc::Epub(_)) => self.section(i)?.strip().1 * tile as f32,
             _ => self.height_of((i, 0))?,
         };
-        Ok((i, (above + top - starts[k]).max(0.0)))
+        Ok((i, (above + top - spans[k].0).max(0.0)))
     }
 
     /// The chapter or page the reader is at, and how much of it is before what is seen, 0 to 1.

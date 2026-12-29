@@ -831,7 +831,7 @@ impl Readest {
     }
 
     /// A click on the page itself: the sides turn it, the middle shows the bars.
-    fn clicked(&mut self, x: f32, cx: &mut Context<Self>) {
+    pub(crate) fn clicked(&mut self, x: f32, cx: &mut Context<Self>) {
         let s = self.settings.clone();
         let Some(r) = &mut self.reader else { return };
         let across = x / r.style.width;
@@ -1314,6 +1314,9 @@ impl Readest {
             r.goes_over = motion::redux().is_some() && same_window && !pulled && if resized { r.fixed } else { colors(&style) != colors(&r.style) || crate::mods::mods().more_animations };
             // Text beside a sidebar that comes or goes only moves: it is as it will be as soon as that is there.
             let slides = same_window && motion::redux().is_some();
+            if let Some(view) = &mut r.reflow {
+                view.restyle();
+            }
             r.style = style.clone();
             r.ask(Ask::Style(Box::new(style)));
             if resized && r.page.is_some() {
@@ -1361,7 +1364,13 @@ impl Readest {
         let light = self.render_light(window, cx);
         let under = self.under_status();
         let shot = self.reader.as_ref().and_then(|r| r.page.clone());
-        let layers = turn.unwrap_or_else(|| {
+        let reflow = self.render_reflow(window, cx);
+        let reflowing = reflow.is_some();
+        let layers = reflow.map(|page| {
+            let mut layers = vec![page];
+            layers.extend(shot.iter().filter(|_| shown < 1.).flat_map(|shot| self.render_around(shot, true)));
+            layers
+        }).or(turn).unwrap_or_else(|| {
             let mut layers: Vec<AnyElement> = self.textured(t.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
             layers.push(self.render_restyled(shot.clone()));
             layers.extend(self.render_ruler(window, cx));
@@ -1386,26 +1395,29 @@ impl Readest {
             .h_full()
             .overflow_hidden()
             .cursor(if r.grips() { CursorStyle::ClosedHand } else if drawing { CursorStyle::Crosshair } else { match r.under {
-                Under::Nothing if r.fixed && r.roams() => CursorStyle::OpenHand,
+                Under::Nothing if !reflowing && r.fixed && r.roams() => CursorStyle::OpenHand,
                 Under::Nothing => CursorStyle::Arrow,
                 Under::Text => CursorStyle::IBeam,
                 Under::Link => CursorStyle::PointingHand,
             } })
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
-            .on_mouse_move(cx.listener(Self::moved))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, _| {
-                if let Some(r) = this.reader.as_ref().filter(|r| r.drawing.is_none()) {
-                    let at = r.at(e.position);
-                    r.ask(Ask::Look(Look::File(at.0, at.1)));
-                }
-            }))
-            .on_mouse_down(MouseButton::Middle, cx.listener(Self::grab))
-            .on_mouse_up(MouseButton::Middle, cx.listener(Self::release))
-            .on_scroll(cx.listener(Self::wheel))
-            .map(|el| if drawing { el.child(self.draws_touched(cx)) } else { el.on_pinch(cx.listener(Self::pinched)) })
-            .on_hover(cx.listener(Self::left))
-            .child(self.hears_hold(cx))
+            // The reflow strip handles its own gestures. Never select or scroll the PDF beneath it.
+            .when(!reflowing, |el| el
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+                .on_mouse_move(cx.listener(Self::moved))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, _| {
+                    if let Some(r) = this.reader.as_ref().filter(|r| r.drawing.is_none()) {
+                        let at = r.at(e.position);
+                        r.ask(Ask::Look(Look::File(at.0, at.1)));
+                    }
+                }))
+                .on_mouse_down(MouseButton::Middle, cx.listener(Self::grab))
+                .on_mouse_up(MouseButton::Middle, cx.listener(Self::release))
+                .on_scroll(cx.listener(Self::wheel))
+                .map(|el| if drawing { el.child(self.draws_touched(cx)) } else { el.on_pinch(cx.listener(Self::pinched)) })
+                .on_hover(cx.listener(Self::left))
+                .child(self.hears_hold(cx))
+            )
             .map(|el| match pulled {
                 Some((down, band)) => el.child(div().absolute().top(px(down)).left_0().size_full().children(layers)).children(band),
                 None => el.children(layers),
@@ -1524,7 +1536,7 @@ impl Readest {
         overs.extend(self.render_solo(window, cx).map(ui::turned));
         overs.extend(self.render_viewer(window, cx));
         overs.extend(self.render_picture_menu(cx));
-        overs.extend(self.render_reflow(window, cx));
+        overs.extend(self.render_reflow_panel(cx));
         overs
     }
 
@@ -1532,7 +1544,7 @@ impl Readest {
     pub fn said(&self, page: &Shot) -> Said {
         let s = &self.settings;
         let r = self.reader.as_ref().expect("an open book");
-        let title = (s.show_header && !r.fixed).then(|| r.chapter(page.contents)).filter(|t| !t.is_empty());
+        let title = (s.show_header && (!r.fixed || r.reflow.is_some())).then(|| r.chapter(page.contents)).filter(|t| !t.is_empty());
         let (pages, minutes) = page.left;
         let what = if r.fixed { "book" } else { "chapter" };
         let time = match (minutes / 60, minutes % 60) {
@@ -1564,7 +1576,7 @@ impl Readest {
     /// The reader's own color for that; or over a PDF's page, which has its own, a gray.
     pub fn around_color(&self) -> gpui::Hsla {
         let (t, s) = (self.theme, &self.settings);
-        let fixed = self.reader.as_ref().is_some_and(|r| r.fixed);
+        let fixed = self.reader.as_ref().is_some_and(|r| r.fixed && r.reflow.is_none());
         let own = theme::read(&s.header_footer_text_color).filter(|_| !t.eink).map(theme::hsla);
         own.unwrap_or(if fixed && !(s.scrolled && s.footer_band()) { theme::hsla(0x808080) } else { t.text })
     }
@@ -1573,7 +1585,7 @@ impl Readest {
     /// to their left and right, which keeps their letters clear of the camera and of a screen's round corners.
     pub fn bands(&self, size: f32) -> [(f32, f32, f32, f32); 2] {
         let (s, r, around) = (&self.settings, self.reader.as_ref().expect("an open book"), crate::device::around());
-        let (from, to) = if r.fixed { (24., 24.) } else { Geometry::new(&r.style).beside };
+        let (from, to) = if r.fixed && r.reflow.is_none() { (24., 24.) } else { Geometry::new(&r.style).beside };
         let least = if self.has_status() { around.cutout.top.max(around.status / 2.) } else { around.cutout.top };
         let [upper, lower] = [s.margin_top_px.max(16.), s.margin_bottom_px.max(18.)];
         let top = (f32::from(least) + (s.margin_top_px - 16.).min(0.)).max(0.);
@@ -1989,9 +2001,15 @@ impl Readest {
             .bg(t.on_glass(Kind::Menu).base200)
             .when(!self.slim, |el| el.min_w(px(266.)))
             .when(r.fixed && r.book.format == "PDF" && r.page.is_some(), |el| {
-                el.child(self.pick("Reflow (Preview)", "FiBookOpen", cx, |this, _, _| this.preview_page()))
+                if r.reflow.is_some() {
+                    el.child(self.pick("Reflow options", "MdSettings", cx, |this, _, _| this.reflow_options()))
+                        .child(self.pick("Original PDF", "FiBookOpen", cx, |this, _, _| { this.close_preview(); }))
+                        .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
+                } else {
+                    el.child(self.pick("Reflow (Preview)", "FiBookOpen", cx, |this, _, _| this.preview_page()))
+                }
             })
-            .when(r.fixed, |el| {
+            .when(r.fixed && r.reflow.is_none(), |el| {
                 el.child(
                     div()
                         .flex()
@@ -2063,12 +2081,12 @@ impl Readest {
                 el.child(scrolled.child(ui::keys("Shift+J", &t)))
             })
             // ponytail: pages that turn need Readest's wipe from line to line; until then it is for strips.
-            .child(if strip {
+            .child(if strip && r.reflow.is_none() {
                 self.pick("Auto Scroll", ui::check(auto), cx, |this, _, _| this.toggle_auto()).child(ui::keys("Shift+A", &t))
             } else {
                 item("Auto Scroll", "", &t).opacity(0.4).cursor_default().child(ui::keys("Shift+A", &t))
             })
-            .when(r.fixed && !comic, |el| {
+            .when(r.fixed && r.reflow.is_none() && !comic, |el| {
                 el.child(self.keeps("Apply Theme Colors", ui::check(themed), cx, move |this, _, _| this.set(|s| s.apply_theme_to_p_d_f = !themed)))
             })
             .when(crate::mods::mods().invert_in_menu, |el| {
@@ -2084,11 +2102,11 @@ impl Readest {
                     .child(self.pick("Speed Reading Mode", "", cx, |this, _, cx| this.speed_read(cx)).child(ui::keys("Shift+V", &t)))
                     .when(!hides("Paragraph Mode"), |el| el.child(rule(&t).bg(t.on_glass(Kind::Menu).base300)))
             })
-            .when(r.fixed && !across, |el| {
+            .when(r.fixed && r.reflow.is_none() && !across, |el| {
                 let (label, mark) = toggled("Split Wide Pages", split);
                 el.child(self.keeps(label, mark, cx, move |this, _, _| this.set(|s| s.split_wide_pages = !split)))
             })
-            .when(r.fixed, |el| {
+            .when(r.fixed && r.reflow.is_none(), |el| {
                 let (label, mark) = toggled("Webtoon Mode", webtoon);
                 el.child(self.keeps(label, mark, cx, move |this, _, cx| {
                     this.set(|s| {

@@ -123,6 +123,11 @@ impl<'a> Sheet<'a> {
                     break;
                 }
                 out.push(i);
+                // A gap below a header or above a page number ends that group.
+                // Repeated lines beyond it may be body text or footnotes.
+                if self.apart(i, low, usual) {
+                    break;
+                }
             }
         }
         out
@@ -209,14 +214,48 @@ impl<'a> Sheet<'a> {
     }
 }
 
-/// What of the page in the middle of some isn't read.
-pub fn cuts(page: usize, sheets: &[Sheet], skips: Skips) -> Cuts {
+/// Running bands and note lines, before applying the reader's speech preferences.
+fn margins(here: &Sheet, sheets: &[Sheet], with_notes: bool) -> (Vec<usize>, Vec<usize>) {
+    let page = here.page;
     let near = |page: usize| sheets.iter().filter(move |s| s.page.abs_diff(page) <= AROUND);
     let around = |page: usize| near(page).filter(|s| s.page != page).collect::<Vec<_>>();
-    let mut cuts = Cuts::default();
-    let Some(here) = sheets.iter().find(|s| s.page == page) else { return cuts };
     let usual_here = usual(near(page));
     let furniture = here.furniture(&around(page), &usual_here);
+    let notes = if with_notes {
+        let before = page.checked_sub(1).and_then(|p| sheets.iter().find(|s| s.page == p)).and_then(|b| {
+            let last = b.notes(&b.furniture(&around(page - 1), &usual_here), &usual_here, None).into_iter().map(|i| &b.lines[i]).max_by(|a, b| a.base.total_cmp(&b.base))?;
+            is_cut(&b.text.content[last.text.clone()]).then_some(last.em)
+        });
+        here.notes(&furniture, &usual_here, before)
+    } else { Vec::new() };
+    (furniture, notes)
+}
+
+#[derive(Default)]
+pub(super) struct Parts {
+    pub running: Vec<Range<usize>>,
+    pub notes: Vec<Range<usize>>,
+    pub marks: Vec<Range<usize>>,
+}
+
+/// Reflow needs to keep the notes and their markers distinct from page furniture.
+pub(super) fn parts(page: usize, sheets: &[Sheet]) -> Parts {
+    let Some(here) = sheets.iter().find(|s| s.page == page) else { return Parts::default() };
+    let (furniture, notes) = margins(here, sheets, true);
+    let mut marks = Vec::new();
+    here.marks(Skips { marks: true, ..Default::default() }, &mut marks);
+    Parts {
+        running: furniture.iter().flat_map(|&b| &here.bands[b].lines).map(|&i| here.lines[i].text.clone()).collect(),
+        notes: notes.into_iter().map(|i| here.lines[i].text.clone()).collect(),
+        marks,
+    }
+}
+
+/// What of the page in the middle of some isn't read.
+pub fn cuts(page: usize, sheets: &[Sheet], skips: Skips) -> Cuts {
+    let mut cuts = Cuts::default();
+    let Some(here) = sheets.iter().find(|s| s.page == page) else { return cuts };
+    let (furniture, notes) = margins(here, sheets, skips.notes);
     let mut gone: Vec<usize> = Vec::new();
     if skips.furniture {
         gone.extend(furniture.iter().flat_map(|&b| &here.bands[b].lines));
@@ -226,13 +265,7 @@ pub fn cuts(page: usize, sheets: &[Sheet], skips: Skips) -> Cuts {
             gone.extend((0..here.lines.len()).filter(|&i| here.lines[i].turned));
         }
     }
-    if skips.notes {
-        let before = page.checked_sub(1).and_then(|p| sheets.iter().find(|s| s.page == p)).and_then(|b| {
-            let last = b.notes(&b.furniture(&around(page - 1), &usual_here), &usual_here, None).into_iter().map(|i| &b.lines[i]).max_by(|a, b| a.base.total_cmp(&b.base))?;
-            is_cut(&b.text.content[last.text.clone()]).then_some(last.em)
-        });
-        gone.extend(here.notes(&furniture, &usual_here, before));
-    }
+    gone.extend(notes);
     cuts.out.extend(gone.iter().map(|&i| here.lines[i].text.clone()));
     here.marks(skips, &mut cuts.out);
     cuts.out.sort_by_key(|r| r.start);

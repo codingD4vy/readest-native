@@ -26,6 +26,12 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub mod furniture;
 pub mod reflow;
+
+/// Printed words split across lines are joined the same way for layout and speech.
+pub(crate) fn continues_word(before: &str, after: &str) -> bool {
+    before.ends_with(['-', '\u{ad}', '‐']) && after.trim_start().starts_with(char::is_lowercase)
+}
+
 mod layout;
 mod text;
 pub use hayro::kurbo::{PathEl, Point as At};

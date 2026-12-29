@@ -1592,15 +1592,91 @@ fn printed(pages: &[Vec<(f32, f32, f32, String)>]) -> PathBuf {
 }
 
 #[test]
+fn reflow_anchors_follow_the_printed_marker_and_leave_unmatched_notes_alone() {
+    use pdf::reflow::{Notes, Options, render_with};
+    let mut lines = (0..24).map(|i| (12., 60., 65. + i as f32 * 16., format!("Observation {i} was recorded at the station."))).collect::<Vec<_>>();
+    lines.extend([
+        (12., 60., 470., "This is a reliable observation.".into()),
+        (7., 202., 466., "17".into()),
+        (12., 212., 470., "It was repeated.".into()),
+        (9., 60., 570., "17 The first record is complete.".into()),
+        (9., 60., 582., "18 Another record is incomplete.".into()),
+    ]);
+    let path = printed(&[lines]);
+    let pdf = Pdf::open(&path).unwrap();
+    for width in [320., 704.] {
+        let mut style = PageStyle { width, height: 400., ..style() };
+        style.settings.default_font_size = 20.;
+        for notes in [Notes::Auto, Notes::Inline, Notes::None, Notes::Popup] {
+            let page = render_with(&pdf, 0, style.clone(), Options { notes, ..Default::default() }).unwrap();
+            assert_eq!(page.links.len(), usize::from(notes == Notes::Popup), "{notes:?}, {width}");
+            if let Some(link) = page.links.first() {
+                assert_eq!((&*link.number, &*link.text), ("17", "The first record is complete."));
+                let r = link.rect;
+                let height = page.tiles.iter().map(|p| p.height).sum::<u32>() as f32;
+                assert!(r.x >= 0. && r.x + r.width <= width && r.y > 0. && r.y + r.height <= height);
+                if width == 320. { assert!(r.y > style.height, "a marker after the first tile"); }
+            }
+        }
+    }
+    drop(pdf);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_scrolled_pdf_reads_the_current_page_unless_a_selection_was_requested() {
+    let path = printed(&[
+        vec![(12., 60., 620., "First page.".into())],
+        vec![(12., 60., 80., "Second page.".into())],
+        vec![(12., 60., 80., "Third page.".into())],
+    ]);
+    let mut look = style();
+    (look.width, look.height, look.settings.scrolled, look.settings.show_footer) = (450., 500., true, false);
+    let (ui, dir) = opened(path.to_str().unwrap(), look);
+    let sample = || {
+        ui.0.send(Ask::Sample(String::new())).unwrap();
+        ui.until(|t| if let Tell::Sample { text, .. } = t { Some(text) } else { None })
+    };
+    let start = |selection| {
+        let voice = Voicing { selection, ..voicing_at(Arc::default(), 10_000) };
+        ui.0.send(Ask::Aloud(Aloud::Start(Box::new(voice)))).unwrap();
+        let heard = ui.heard(|_| true);
+        ui.0.send(Ask::Aloud(Aloud::Stop)).unwrap();
+        ui.until(|t| matches!(t, Tell::Aloud(None)).then_some(()));
+        (heard.section, heard.lines[heard.line].clone())
+    };
+    ui.page();
+    assert_eq!(ui.ask(Ask::Scroll(0., 400.)).number, 1);
+    assert_eq!(sample(), "First page.");
+    // The 250px midpoint falls in the gap between pages.
+    let gap = ui.ask(Ask::Scroll(0., 54.));
+    assert_eq!(gap.number, 2);
+    assert_eq!(sample(), "Second page.");
+    let next = ui.ask(Ask::Scroll(0., 46.));
+    assert_eq!((next.tiles.len(), next.number), (2, 2));
+    assert_eq!(start(false), (1, "Second page.".into()));
+    // An explicit selection on the previous page still takes priority.
+    ui.0.send(Ask::SelectWord(65., 115.)).unwrap();
+    let word = ui.until(|t| if let Tell::Selection(s) = t { Some(s.unwrap().text) } else { None });
+    assert_eq!(word, "First");
+    assert_eq!(start(true), (0, "First page.".into()));
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn only_the_text_is_read_aloud() {
     use readest_core::speech::skips::Skips;
-    let heard = |path: &Path, skips: Skips| {
+    let heard_from = |path: &Path, skips: Skips, page: u64| {
         let (dir, mut shelf) = library();
         let book = library::copy_in(&dir, path).unwrap();
         let hash = book.hash.clone();
         shelf.add(book);
         let ui = open(&mut shelf, &hash, style());
         ui.page();
+        if page > 1 {
+            assert_eq!(ui.ask(Ask::Number(page)).number, page);
+        }
         let asked = Arc::default();
         ui.0.send(Ask::Aloud(Aloud::Start(Box::new(Voicing { skips, ..voicing(Arc::clone(&asked)) })))).unwrap();
         ui.until(|t| matches!(t, Tell::Aloud(None)).then_some(()));
@@ -1613,6 +1689,7 @@ fn only_the_text_is_read_aloud() {
         asked.retain(|a| seen.insert(a.clone()));
         asked
     };
+    let heard = |path: &Path, skips: Skips| heard_from(path, skips, 1);
     let all = Skips { furniture: true, marks: true, brackets: Some(true), notes: true };
 
     // Five pages: the author over the left ones, the chapter over the right ones, which is there only once more; a number
@@ -1637,6 +1714,37 @@ fn only_the_text_is_read_aloud() {
     }
     assert!(clean.contains("|From page two it goes over to the end of page three.|"), "{clean}");
     assert!(clean.starts_with("the end of page one.|Here begins the text of it, and it says that x goes on as it did before.|") && clean.ends_with("|From page five it goes over to"), "{clean}");
+
+    // When playback starts on this page the preceding sentence has not been spoken.
+    let direct = heard_from(&path, all, 3).join("|");
+    assert!(direct.starts_with("the end of page three.|Here begins"), "{direct}");
+    assert_eq!(clean.matches("the end of page three.").count(), 1);
+
+    // Repeated note text above the page number survives when only the running material is skipped.
+    let with_notes = heard(&path, Skips { furniture: true, ..Default::default() }).join(" ");
+    assert!(with_notes.contains("in print.") && !with_notes.contains("Jane Austen"), "{with_notes}");
+
+    // A short final line, a note reference, and a raised power on otherwise ordinary lines.
+    let path = printed(&[vec![
+        (12., 60., 80., "The two groups measured the same tempera-".into()),
+        (12., 60., 96., "ture.".into()),
+        (12., 60., 120., "This is a reliable observation.".into()),
+        (7., 202., 116., "17".into()),
+        (12., 212., 120., "It was repeated.".into()),
+        (12., 60., 140., "A measured value of x".into()),
+        (7., 169., 136., "2".into()),
+        (12., 173., 140., " appears here.".into()),
+        (9., 60., 600., "17 See the original record.".into()),
+    ]]);
+    for marks in [false, true] {
+        for notes in [false, true] {
+            let words = heard(&path, Skips { marks, notes, ..Default::default() }).join(" ");
+            assert!(words.contains("same temperature.") && words.contains("It was repeated."), "{words}");
+            assert_eq!(words.contains("original record"), !notes, "{words}");
+            assert_eq!(words.matches("17").count(), usize::from(!marks) + usize::from(!notes), "{words}");
+            assert!(words.contains('2'), "{words}");
+        }
+    }
 
     // A chapter with what its book says of its parts, and one that was made of printed pages.
     let said = "<p>It was<span epub:type='pagebreak'>12</span> late.<span class='sup'><a href='#n'>[3]</a></span> He said [4] so.¹</p><div class='footnotes'><p id='n'>A note.</p></div>";

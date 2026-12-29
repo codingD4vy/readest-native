@@ -286,7 +286,7 @@ impl Readest {
             }
             return cx.notify();
         }
-        if pressed.as_deref() == Some(ESCAPE) && self.close_preview() {
+        if pressed.as_deref() == Some(ESCAPE) && self.menu.is_none() && self.dialog.is_none() && self.close_preview() {
             cx.stop_propagation();
             return cx.notify();
         }

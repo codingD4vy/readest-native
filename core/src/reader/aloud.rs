@@ -148,6 +148,10 @@ impl Reading {
 
 impl<P: Clone> Reader<'_, P> {
     pub(super) fn lines_of(&mut self, section: usize) -> Result<Vec<Arc<Line>>> {
+        self.sentences(section, false)
+    }
+
+    fn sentences(&mut self, section: usize, starts_here: bool) -> Result<Vec<Arc<Line>>> {
         let lines = match &self.doc {
             Doc::Epub(book) if self.narrates && let Some(p) = &self.paired => {
                 let (p, lang, skips) = (p.clone(), book.metadata.languages.first().cloned(), self.skips);
@@ -177,21 +181,31 @@ impl<P: Clone> Reader<'_, P> {
                 let Doc::Pdf { pdf, texts } = &self.doc else { unreachable!() };
                 let sheets: Vec<Sheet> = (from..to).map(|page| Sheet::of(page, pdf.size(page).1, &texts[&page])).collect();
                 let of = |page: usize| lines_of_page(page, &texts[&page], None, &cuts(page, &sheets, self.skips));
-                across(section.checked_sub(1).map(of), of(section), Some(section + 1).filter(|&p| p < to).map(of))
+                // Only a continuing voice has already read the opening fragment on the previous page.
+                let before = section.checked_sub(1).filter(|_| !starts_here).map(of);
+                across(before, of(section), Some(section + 1).filter(|&p| p < to).map(of))
             }
         };
         Ok(lines.into_iter().map(Arc::new).collect())
     }
 
+    /// A PDF starts on the page reported by the reader. Its first visible tile can belong to the page before.
+    fn voice_start(&mut self) -> Result<(usize, Option<In>)> {
+        match &self.doc {
+            Doc::Pdf { .. } => Ok((self.stand()?.0, None)),
+            Doc::Epub(_) => {
+                let (section, place) = self.first_text()?;
+                Ok((section, place.map(In::Epub)))
+            }
+        }
+    }
+
     /// Whole sentences from the page's first on: about five seconds of them.
     pub(super) fn sample(&mut self, voice: String) -> Result<()> {
-        let (section, place) = match &self.doc {
-            Doc::Pdf { .. } => (self.at.0, None),
-            Doc::Epub(_) => self.first_text()?,
-        };
-        let lines = self.lines_of(section)?;
+        let (section, place) = self.voice_start()?;
+        let lines = self.sentences(section, true)?;
         let from = match place {
-            Some(place) if !lines.is_empty() => self.line_at(&lines, section, In::Epub(place))?,
+            Some(place) if !lines.is_empty() => self.line_at(&lines, section, place)?,
             _ => 0,
         };
         let (mut text, mut lang) = (String::new(), None);
@@ -215,9 +229,13 @@ impl<P: Clone> Reader<'_, P> {
     }
 
     /// The first sentences at or after a section, and the section to go on with.
-    pub(super) fn lines_from(&mut self, mut section: usize) -> Result<(Vec<Arc<Line>>, usize)> {
+    pub(super) fn lines_from(&mut self, section: usize) -> Result<(Vec<Arc<Line>>, usize)> {
+        self.readable(section, false)
+    }
+
+    fn readable(&mut self, mut section: usize, starts_here: bool) -> Result<(Vec<Arc<Line>>, usize)> {
         while section < self.sections_of_book() {
-            let lines = self.lines_of(section)?;
+            let lines = self.sentences(section, starts_here)?;
             section += 1;
             if !lines.is_empty() {
                 return Ok((lines, section));
@@ -411,15 +429,11 @@ impl<P: Clone> Reader<'_, P> {
             Some(Part::Pages(parts)) => parts.first().map(|(page, range)| (*page, In::Pdf(range.start))),
             _ => self.alone.here,
         };
-        let (section, place) = match (from, &self.doc) {
-            (Some((section, place)), _) => (section, Some(place)),
-            (None, Doc::Pdf { .. }) => (self.at.0, None),
-            (None, Doc::Epub(_)) => {
-                let (section, place) = self.first_text()?;
-                (section, place.map(In::Epub))
-            }
+        let (section, place) = match from {
+            Some((section, place)) => (section, Some(place)),
+            None => self.voice_start()?,
         };
-        let (lines, next) = self.lines_from(section)?;
+        let (lines, next) = self.readable(section, true)?;
         if lines.is_empty() {
             return Err("No text to read aloud".into());
         }
