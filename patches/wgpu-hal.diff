@@ -1,0 +1,109 @@
+--- wgpu-hal/src/dx12/instance.rs
++++ wgpu-hal/src/dx12/instance.rs
+@@ -154,9 +154,10 @@
+     ) -> Vec<crate::ExposedAdapter<super::Api>> {
+         let adapters = auxil::dxgi::factory::enumerate_adapters(self.factory.clone());
+ 
++        // Each that is asked is started. Windows names first the one that the desktop is on: a second one is left asleep.
+         adapters
+             .into_iter()
+-            .filter_map(|raw| {
++            .find_map(|raw| {
+                 super::Adapter::expose(
+                     raw,
+                     &self.library,
+@@ -169,6 +170,7 @@
+                     self.telemetry,
+                 )
+             })
++            .into_iter()
+             .collect()
+     }
+ }
+--- wgpu-hal/src/dx12/shader_compilation.rs
++++ wgpu-hal/src/dx12/shader_compilation.rs
+@@ -138,6 +138,48 @@
+     }
+ }
+ 
++/// What FXC made before: it takes 70 ms and more for each shader, and Windows doesn't keep them.
++pub struct KeptShaders {
++    /// One after another: the name (32 letters), the length (4 bytes, the low one first), and what was made.
++    pub shipped: &'static [u8],
++    /// Where those are kept that weren't shipped.
++    pub folder: PathBuf,
++}
++
++pub static SHADERS: std::sync::OnceLock<KeptShaders> = std::sync::OnceLock::new();
++
++impl KeptShaders {
++    fn name(parts: &[&str]) -> String {
++        // FNV-1a.
++        let mut hash = 0x6c62272e07bb014262b821756295c58d_u128;
++        for part in parts {
++            for byte in part.bytes().chain([0]) {
++                hash = (hash ^ byte as u128).wrapping_mul(0x0000000001000000000000000000013b);
++            }
++        }
++        format!("{hash:032x}")
++    }
++
++    fn get(&self, name: &str) -> Option<Vec<u8>> {
++        let mut rest = self.shipped;
++        while let Some((head, after)) = rest.split_at_checked(36) {
++            let length = u32::from_le_bytes(head[32..].try_into().unwrap()) as usize;
++            let (made, next) = after.split_at_checked(length)?;
++            if &head[..32] == name.as_bytes() {
++                return Some(made.to_vec());
++            }
++            rest = next;
++        }
++        // One that was cut off is made anew.
++        std::fs::read(self.folder.join(name)).ok().filter(|m| m.starts_with(b"DXBC") && m.get(24..28).is_some_and(|n| n == (m.len() as u32).to_le_bytes()))
++    }
++
++    fn keep(&self, name: &str, made: &[u8]) {
++        let _ = std::fs::create_dir_all(&self.folder);
++        let _ = std::fs::write(self.folder.join(name), made);
++    }
++}
++
+ type D3DCompileFn = unsafe extern "system" fn(
+     psrcdata: *const core::ffi::c_void,
+     srcdatasize: usize,
+@@ -240,6 +282,12 @@
+         compile_flags |= Fxc::D3DCOMPILE_DEBUG | Fxc::D3DCOMPILE_SKIP_OPTIMIZATION;
+     }
+ 
++    let name = KeptShaders::name(&[source, raw_ep, full_stage, &format!("{compile_flags}")]);
++    let kept = SHADERS.get();
++    if let Some(made) = kept.and_then(|k| k.get(&name)) {
++        return Ok(made.as_slice().into());
++    }
++
+     let mut shader_data = None;
+     let mut error = None;
+     let hr = fxc.compile(
+@@ -255,7 +303,11 @@
+     match hr {
+         Ok(()) => {
+             let shader_data = super::D3DBlob(shader_data.unwrap());
+-            Ok(unsafe { shader_data.as_slice() }.into())
++            let made = unsafe { shader_data.as_slice() };
++            if let Some(kept) = kept {
++                kept.keep(&name, made);
++            }
++            Ok(made.into())
+         }
+         Err(e) => {
+             let mut full_msg = format!("FXC D3DCompile error ({e})");
+--- wgpu-hal/src/dx12/mod.rs
++++ wgpu-hal/src/dx12/mod.rs
+@@ -86,6 +86,7 @@
+ mod pipeline_desc;
+ mod sampler;
+ mod shader_compilation;
++pub use shader_compilation::{KeptShaders, SHADERS};
+ mod suballocation;
+ mod view;
+ 

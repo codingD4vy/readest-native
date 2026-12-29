@@ -1514,10 +1514,8 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
     app.run(move |cx: &mut App| {
         let library = library.unwrap_or_else(|e| give_up(e));
         assets::add_fonts(cx);
-        if cfg!(not(windows)) {
-            // As the pages are. Windows has a setting for it.
-            cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
-        }
+        // As the pages are.
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         windows::begin(library, dir, files, Some(first), cx).unwrap_or_else(|e| give_up(e));
         #[cfg(target_os = "macos")]
         {

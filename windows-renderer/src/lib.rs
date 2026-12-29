@@ -62,6 +62,12 @@ impl D3D11Session {
 
     pub fn create_renderer(&self, hwnd: HWND, text: FontRenderingParams) -> Result<D3D11Renderer> {
         let since = Instant::now();
+        wgpu_hal::dx12::SHADERS.get_or_init(|| wgpu_hal::dx12::KeptShaders {
+            // What a start on Windows left in that folder, one after another. After a change to the shaders, theirs are compiled at the
+            // first start until this is renewed.
+            shipped: include_bytes!("../shaders.bin"),
+            folder: std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, Into::into).join("readest-native").join("shaders"),
+        });
         let window = Handle(NonZeroIsize::new(hwnd.0 as isize).context("a window without a handle")?);
         let mut room = RECT::default();
         // SAFETY: the window is being made, and there.

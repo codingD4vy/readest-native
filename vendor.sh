@@ -6,6 +6,8 @@
 # upright on a page that lies on its side.
 set -e
 cd "$(dirname "$0")"; P=$PWD/patches; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# A download that hangs begins anew.
+curl() { command curl --connect-timeout 10 --speed-limit 1000 --speed-time 10 --retry 5 --retry-all-errors "$@"; }
 # On Windows Git may change line endings, and then no patch fits.
 at() { git init -q "$3"; git -C "$3" config core.autocrlf false; git -C "$3" config core.longpaths true; git -C "$3" fetch -q --depth 1 "$1" "$2"; git -C "$3" -c advice.detachedHead=false checkout -q FETCH_HEAD; }
 at https://github.com/DioxusLabs/blitz f9d0e8c76a5fd9ca10d426ac2c065a4f2ecaecb3 "$T/blitz"
@@ -44,4 +46,8 @@ tar xzf "$T/wgpu.crate" -C "$T"; mkdir vendor/gpui_renderer_wgpu; for f in src C
 curl -sSfL https://static.crates.io/crates/hayro-interpret/hayro-interpret-0.10.0.crate -o "$T/hayro.crate"
 echo "dfbe7770c59913e595be4ac3b3b05b1330d3dd9a36506f79aa38f6d42bf87d5b  $T/hayro.crate" | sha256sum -c --quiet -
 tar xzf "$T/hayro.crate" -C "$T"; mkdir vendor/hayro-interpret; for f in src assets Cargo.toml README.md LICENSE-APACHE LICENSE-MIT; do cp -R "$T/hayro-interpret-0.10.0/$f" vendor/hayro-interpret/; done
-for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu blitz-vertical hayro-interpret}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+# What speaks to the graphics card: on Windows it had each shader compiled at every start, and started every card there is.
+curl -sSfL https://static.crates.io/crates/wgpu-hal/wgpu-hal-31.0.1.crate -o "$T/hal.crate"
+echo "97ba5a341557bbb85a670e1f710ea500d069013d4add5b23eea7548a3755e2db  $T/hal.crate" | sha256sum -c --quiet -
+tar xzf "$T/hal.crate" -C "$T"; mkdir vendor/wgpu-hal; for f in src Cargo.toml build.rs README.md LICENSE.APACHE LICENSE.MIT; do cp -R "$T/wgpu-hal-31.0.1/$f" vendor/wgpu-hal/; done
+for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu blitz-vertical hayro-interpret wgpu-hal}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

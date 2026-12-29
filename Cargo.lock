@@ -2886,6 +2886,7 @@ dependencies = [
  "gpui_renderer_wgpu",
  "log",
  "raw-window-handle",
+ "wgpu-hal",
  "windows 0.62.2",
 ]
 
@@ -8042,8 +8043,6 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "31.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97ba5a341557bbb85a670e1f710ea500d069013d4add5b23eea7548a3755e2db"
 dependencies = [
  "android_system_properties",
  "arrayvec",

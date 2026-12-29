@@ -31,6 +31,7 @@ gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 # On Windows, too: glass and all else is drawn as on Linux.
 gpui_renderer_d3d11 = { path = "windows-renderer" }
 hayro-interpret = { path = "vendor/hayro-interpret" }
+wgpu-hal = { path = "vendor/wgpu-hal" }
 
 [patch."https://github.com/itsbalamurali/gpui-mobile"]
 gpui-mobile = { path = "vendor/gpui-mobile" }
