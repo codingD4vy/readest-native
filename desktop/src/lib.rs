@@ -368,7 +368,7 @@ impl Readest {
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         // What was typed in is gone: keys are for the app again.
         cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)).detach();
-        cx.observe_window_activation(window, |this, window, cx| {
+        cx.observe_window_activation(window, move |this, window, cx| {
             let active = window.is_window_active();
             if active {
                 mods::look_around();
