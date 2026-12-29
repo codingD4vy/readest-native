@@ -32,6 +32,7 @@ use std::{
 };
 
 mod alone;
+mod anchors;
 mod aloud;
 mod count;
 mod ink;
@@ -560,9 +561,12 @@ enum Doc<'a> {
 }
 
 impl<'a> Doc<'a> {
-    fn pdf(pdf: &'a Arc<Pdf>, reflow: Option<pdf::reflow::Options>) -> Self {
+    fn pdf(pdf: &'a Arc<Pdf>, reflow: Option<pdf::reflow::Options>, open: &Open, file: &std::path::Path) -> Self {
         match reflow {
-            Some(options) => Self::Epub(pdf::reflow::book(pdf.clone(), options)),
+            Some(options) => {
+                let store = open.dir().and_then(|dir| pdf::plans::Store::open(dir, file, pdf.pages(), options).ok());
+                Self::Epub(pdf::reflow::stored(pdf.clone(), options, store))
+            }
             None => Self::Pdf { pdf, texts: HashMap::new() },
         }
     }
@@ -580,11 +584,34 @@ impl<'a> Doc<'a> {
 #[derive(Clone, Debug, PartialEq)]
 enum Part {
     Epub(usize, Place, Place),
+    /// One selection spanning generated EPUB sections, in reading order.
+    Sections(Vec<(usize, Place, Place)>),
     Pdf(usize, Range<usize>),
     /// Of more than one page of a PDF.
     Pages(Vec<(usize, Range<usize>)>),
     /// Of the note over the page.
     Note(Place, Place),
+}
+
+impl Part {
+    fn sections(parts: Vec<(usize, Place, Place)>) -> Option<Self> {
+        match parts.as_slice() {
+            [] => None,
+            &[(i, a, b)] => Some(Self::Epub(i, a, b)),
+            _ => Some(Self::Sections(parts)),
+        }
+    }
+
+    fn epub_ends(&self) -> Option<((usize, Place), (usize, Place))> {
+        match self {
+            Self::Epub(i, a, b) => Some(((*i, *a), (*i, *b))),
+            Self::Sections(parts) => {
+                let (&(i, a, _), &(j, _, b)) = (parts.first()?, parts.last()?);
+                Some(((i, a), (j, b)))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Where the mouse was pressed to select from.
@@ -620,6 +647,7 @@ struct Reader<'a, P> {
     doc: Doc<'a>,
     source: Option<&'a Arc<Pdf>>,
     reflow: Option<pdf::reflow::Options>,
+    pdf_position: Option<(String, usize, usize)>,
     painting: painting::Painting<P>,
     open: Open,
     // A sync can already have changed the shared config while this reader is
@@ -712,7 +740,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn new(source: Option<&'a Arc<Pdf>>, file: Arc<PathBuf>, painting: painting::Painting<P>, open: Open, style: PageStyle, resume: Option<Resume>, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
         let reflow = resume.and_then(|r| r.viewport?.reflow).filter(|_| source.is_some_and(|p| !p.is_comic()));
         let doc = match source {
-            Some(pdf) => Doc::pdf(pdf, reflow),
+            Some(pdf) => Doc::pdf(pdf, reflow, &open, &file),
             None => Doc::Epub(Arc::new(crate::timed!(Book::open(&file)?, "opens the file"))),
         };
         tell(Self::opened(&doc, &style));
@@ -721,13 +749,14 @@ impl<'a, P: Clone> Reader<'a, P> {
         let look = Self::look(&doc, &style);
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
-            doc, source, reflow, file, narrates: false, paired: None, painting, open, read_at: 0, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
+            doc, source, reflow, pdf_position: None, file, narrates: false, paired: None, painting, open, read_at: 0, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), names: Names::default(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
             run: None, moving: false, went: false, aside: None, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), cast: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), beside: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), vertical, picture, tell,
         };
         let (location, read_at) = {
             let config = reader.open.config();
+            reader.pdf_position = config.sync.pdf_position.clone();
             (config.location.clone(), config.reading_time())
         };
         reader.read_at = read_at;
@@ -888,9 +917,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 if self.moving {
                     self.keep_place()?;
                 }
-                let here = self.here()?;
-                // A switch back to the same page can recover its exact text position.
-                let here = self.location().filter(|c| self.fixed() && c.contains('!') && cfi::section(c) == cfi::section(&here)).unwrap_or(here);
+                let here = self.switch_position()?;
                 if self.aloud.is_some() {
                     self.aloud(Aloud::Stop)?;
                 }
@@ -898,7 +925,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 (self.press, self.fixed, self.dragged, self.reached) = (None, None, None, None);
                 self.alone = Default::default();
                 self.wide = Default::default();
-                self.doc = Doc::pdf(pdf, options);
+                self.doc = Doc::pdf(pdf, options, &self.open, &self.file);
                 self.reflow = options;
                 self.zoom = if self.fixed() { (self.style.settings.zoom_level / 100.).clamp(0.5, 5.) } else { 1. };
                 self.say(Self::opened(&self.doc, &self.style));
@@ -1093,8 +1120,12 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.select(word)
             }
             Ask::SelectMark(id) => {
-                let part = self.part_of(&id);
-                self.select(part)
+                let part = self.part_of(&id)?;
+                // The original words may have been joined across a printed page break.
+                let text = if matches!(part, Some(Part::Pages(_))) {
+                    self.open.config().booknotes.iter().find(|n| n.id == id).and_then(|n| n.text.clone())
+                } else { None };
+                self.select_text(part, text)
             }
             Ask::Hold(x, y) => {
                 // Between two lines it is at the nearer one.
@@ -1113,10 +1144,13 @@ impl<'a, P: Clone> Reader<'a, P> {
                 if kept.is_some() { self.select(kept) } else { Ok(()) }
             }
             Ask::Extend { back, word } => {
-                let part = match self.selected.clone() {
-                    Some(Part::Epub(i, a, b)) => self.section(i)?.step(b, back, word).map(|b| Part::Epub(i, a, b)),
-                    Some(Part::Pdf(i, r)) => crate::section::step(&self.text(i).content, r.end, back, word).filter(|&end| end > r.start).map(|end| Part::Pdf(i, r.start..end)),
-                    _ => None,
+                let part = if let Some((start, (i, b))) = self.selected.as_ref().and_then(Part::epub_ends) {
+                    let Some(to) = self.step_selection(i, b, back, word)? else { return Ok(()) };
+                    self.between_sections(start, to)?
+                } else if let Some(Part::Pdf(i, r)) = self.selected.clone() {
+                    crate::section::step(&self.text(i).content, r.end, back, word).filter(|&end| end > r.start).map(|end| Part::Pdf(i, r.start..end))
+                } else {
+                    None
                 };
                 if part.is_some() { self.select(part) } else { Ok(()) }
             }
@@ -1210,6 +1244,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                     self.back.push(here);
                     self.forward.clear();
                 }
+                self.pdf_position = None;
                 self.go_to_cfi(&location)?;
                 self.read_at = at;
                 self.selected = None;
@@ -1221,6 +1256,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let Some(location) = theirs.location.clone().filter(|l| crate::library::is_ahead(l, here.as_deref())) else { return Ok(()) };
                 // Back leads here, but nobody asked to go: that is no jump.
                 self.remember();
+                self.pdf_position = None;
                 self.go_to_cfi(&location)?;
                 self.open.config().go(&theirs);
                 self.read_at = theirs.updated_at;
@@ -1961,6 +1997,18 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn go_to_cfi(&mut self, cfi: &str) -> Result<()> {
+        if self.source.is_some() && let Some((saved, page, at)) = &self.pdf_position
+            && saved == cfi && *page < self.sections_of_book() {
+            let (page, at) = (*page, *at);
+            let range = at..at.saturating_add(1);
+            if self.fixed() {
+                return self.go_to_letters(page, &range);
+            }
+            if let Some((i, a, _)) = self.source_hit(page, &range)? {
+                return self.go_to_place(i, Some(a));
+            }
+            return self.go_to_place(page, None);
+        }
         let section = self.doc.section_of(cfi).filter(|&i| i < self.sections_of_book()).unwrap_or(0);
         let place = match &self.doc {
             Doc::Epub(_) => self.section(section)?.find(cfi).map(|found| found.0),
@@ -2014,21 +2062,33 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.found = Some(Part::Pdf(*page, range.clone()));
             }
             Spot::Letters(page, range) => {
-                let Some(pdf) = self.source else { return Ok(()) };
-                let text = pdf.text(*page);
-                let found = reflow_range(self.section(*page)?, &text, range);
-                self.go_to_place(*page, found.map(|p| p.0))?;
-                self.found = found.map(|(a, b)| Part::Epub(*page, a, b));
+                if let Some((i, a, b)) = self.source_hit(*page, range)? {
+                    self.go_to_place(i, Some(a))?;
+                    self.found = Some(Part::Epub(i, a, b));
+                } else if *page < self.sections_of_book() {
+                    self.go_to_place(*page, None)?;
+                }
             }
             Spot::Note(id) => {
                 let note = self.open.config().booknotes.iter().find(|n| n.id == *id).cloned();
                 let Some(note) = note else { return Ok(()) };
+                if self.reflow.is_some() && let Some(&[page, start, end]) = anchors::ranges(&note).first()
+                    && page < self.sections_of_book() {
+                    if let Some((i, a, _)) = self.source_hit(page, &(start..end))? {
+                        return self.go_to_place(i, Some(a));
+                    }
+                    return self.go_to_place(page, None);
+                }
                 match (&self.doc, page_of(&note)) {
                     (Doc::Pdf { .. }, Some(page)) => {
                         let page = page.min(self.sections_of_book() - 1);
                         self.find_marks(page)?;
                         let part = self.marks[&page].iter().find(|m| m.id == *id).map(|m| m.part.clone());
-                        let letters = if let Some(Part::Pdf(_, range)) = part { range } else { 0..0 };
+                        let letters = match part {
+                            Some(Part::Pdf(_, range)) => range,
+                            Some(Part::Pages(parts)) => parts[0].1.clone(),
+                            _ => 0..0,
+                        };
                         self.go_to_letters(page, &letters)?;
                     }
                     (_, Some(page)) if self.reflow.is_some() && note.cfi.is_empty() => {
@@ -2140,7 +2200,12 @@ impl<'a, P: Clone> Reader<'a, P> {
             None => None,
         };
         let Doc::Epub(book) = &self.doc else { unreachable!() };
-        Ok(cfi.unwrap_or_else(|| format!("epubcfi({}!/4)", book.spine[i].cfi)))
+        let location = cfi.unwrap_or_else(|| format!("epubcfi({}!/4)", book.spine[i].cfi));
+        if self.reflow.is_some() {
+            self.pdf_position = place.and_then(|p| self.sections.get(&i)?.pdf_position(p))
+                .map(|(page, at)| (location.clone(), page, at));
+        }
+        Ok(location)
     }
 
     /// After the reader went somewhere: shows it, and notes it as the place to come back to.
@@ -2156,6 +2221,9 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn keep_place(&mut self) -> Result<()> {
         self.moving = false;
         let location = self.here()?;
+        if self.fixed() {
+            self.pdf_position = None;
+        }
         let progress = (self.number()? as f64, self.numbers() as f64);
         let aside = self.aside.is_some();
         if let Some(own) = &mut self.aside {
@@ -2163,6 +2231,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         } else {
             let mut config = self.open.config();
             config.location = Some(location);
+            config.sync.pdf_position = self.pdf_position.clone();
             config.progress = Some(progress);
             config.updated_at = now().max(config.updated_at + 1);
             config.sync.turned_at = None;
@@ -2334,9 +2403,13 @@ impl<'a, P: Clone> Reader<'a, P> {
         }))
     }
 
-    /// The tile at a point. Selections stay in the chapter they start in: to its end, or from its start.
+    /// Reflowed pages are separate sections only to keep their PDF positions.
+    /// Other books keep the selection in its original chapter.
     fn tile_in(&mut self, chapter: usize, (x, y): (f32, f32)) -> Result<Option<(At, f32, f32)>> {
         let Some((at, x, y)) = self.tile_at(x, y)? else { return Ok(None) };
+        if self.reflow.is_some() {
+            return Ok(Some((at, x, y)));
+        }
         Ok(Some(match at.0.cmp(&chapter) {
             std::cmp::Ordering::Equal => (at, x, y),
             std::cmp::Ordering::Less => ((chapter, 0), 0.0, 0.0),
@@ -2347,15 +2420,42 @@ impl<'a, P: Clone> Reader<'a, P> {
         }))
     }
 
-    fn part_of(&self, id: &str) -> Option<Part> {
-        self.marks.values().flatten().find(|m| m.id == id && !m.copy).map(|m| m.part.clone())
+    fn between_sections(&mut self, mut start: (usize, Place), mut end: (usize, Place)) -> Result<Option<Part>> {
+        if start.0 == end.0 {
+            return Ok((start != end).then_some(Part::Epub(start.0, start.1, end.1)));
+        }
+        if start.0 > end.0 {
+            std::mem::swap(&mut start, &mut end);
+        }
+        let mut parts = Vec::new();
+        for i in start.0..=end.0 {
+            let Some((first, last)) = self.section(i)?.selectable_bounds() else { continue };
+            let a = if i == start.0 { start.1 } else { first };
+            let b = if i == end.0 { end.1 } else { last };
+            if a != b {
+                parts.push((i, a, b));
+            }
+        }
+        Ok(Part::sections(parts))
+    }
+
+    fn step_selection(&mut self, i: usize, from: Place, back: bool, word: bool) -> Result<Option<(usize, Place)>> {
+        if let Some(to) = self.section(i)?.step(from, back, word) {
+            return Ok(Some((i, to)));
+        }
+        if self.reflow.is_some() && let Some(next) = i.checked_add_signed(if back { -1 } else { 1 })
+            && next < self.sections_of_book() && let Some((a, b)) = self.section(next)?.selectable_bounds()
+        {
+            return Ok(self.section(next)?.step(if back { b } else { a }, back, word).map(|p| (next, p)));
+        }
+        Ok(None)
     }
 
     /// Pulls an end of what is selected, or of a highlight, along; the other stays where it is, over pages too.
     fn stretch(&mut self, id: Option<String>, end: bool, to: (f32, f32), words: bool, done: bool) -> Result<()> {
         if self.fixed.is_none() {
             let part = match &id {
-                Some(id) => self.part_of(id),
+                Some(id) => self.part_of(id)?,
                 None => self.selected.clone(),
             };
             self.fixed = match part {
@@ -2366,23 +2466,28 @@ impl<'a, P: Clone> Reader<'a, P> {
                 part => part,
             };
         }
-        let part = match self.fixed.clone() {
-            Some(Part::Epub(i, a, b)) => match self.tile_in(i, to)? {
-                Some((at, x, y)) => {
-                    let section = self.section(i)?;
-                    let place = section.place_at(at.1, x, y);
-                    let word = if words { section.word_at(at.1, x, y) } else { None };
-                    let first = |a: Place, b: Place| section.in_order(a, b).0 == a;
-                    place.map(|p| match word.unwrap_or((p, p)) {
-                        (from, _) if words && first(from, a) => (from, b),
-                        (_, to) if words => (a, if first(to, b) { b } else { to }),
-                        _ if end => (a, p),
-                        _ => (p, b),
-                    }).filter(|(a, b)| a != b).map(|(a, b)| Part::Epub(i, a, b))
-                }
-                None => None,
-            },
-            Some(Part::Pdf(i, r)) => match self.tile_in(i, to)? {
+        // PDF handles resize a single range. Never replace a multi-range note
+        // with just the piece on this page or mark an ignored drag as a change.
+        if id.is_some() && self.fixed() && !matches!(self.fixed, Some(Part::Pdf(..))) {
+            self.fixed = None;
+            return self.show();
+        }
+        let part = if let Some((a, b)) = self.fixed.as_ref().and_then(Part::epub_ends) {
+            if let Some(((i, tile), x, y)) = self.tile_in(a.0, to)?
+                && let Some(p) = self.section(i)?.place_at(tile, x, y)
+            {
+                let section = self.section(i)?;
+                let (from, to) = if words { section.word_at(tile, x, y).unwrap_or((p, p)) } else { (p, p) };
+                let before = |p, (j, q)| i < j || i == j && section.in_order(p, q).0 == p;
+                let (start, stop) = if words {
+                    (if before(from, a) { (i, from) } else { a }, if before(to, b) { b } else { (i, to) })
+                } else if end { (a, (i, p)) } else { ((i, p), b) };
+                self.between_sections(start, stop)?
+            } else {
+                None
+            }
+        } else if let Some(Part::Pdf(i, r)) = self.fixed.clone() {
+            match self.tile_in(i, to)? {
                 Some((_, x, y)) => {
                     // The end that is pulled was here before.
                     let last = self.dragged;
@@ -2398,8 +2503,9 @@ impl<'a, P: Clone> Reader<'a, P> {
                     }).filter(|r| !r.is_empty()).map(|r| Part::Pdf(i, r))
                 }
                 None => None,
-            },
-            _ => None,
+            }
+        } else {
+            None
         };
         if done {
             (self.fixed, self.dragged) = (None, None);
@@ -2408,9 +2514,12 @@ impl<'a, P: Clone> Reader<'a, P> {
         if let Some(part) = part && let Some(new) = self.note_of("annotation", &part)? {
             let mut config = self.open.config();
             if let Some(note) = config.booknotes.iter_mut().find(|n| n.id == id) {
-                (note.cfi, note.text) = (new.cfi, new.text);
-                if let Some(letters) = new.rest.get("letters") {
-                    note.rest.insert("letters".into(), letters.clone());
+                (note.cfi, note.text, note.page) = (new.cfi, new.text, new.page);
+                for key in ["letters", anchors::RANGES] {
+                    note.rest.remove(key);
+                    if let Some(value) = new.rest.get(key) {
+                        note.rest.insert(key.into(), value.clone());
+                    }
                 }
                 // KOReader's places are of the old text; Readest's server is told to forget them.
                 for key in ["xpointer0", "xpointer1", "crosspoint"] {
@@ -2471,6 +2580,12 @@ impl<'a, P: Clone> Reader<'a, P> {
         let part = match from {
             Part::Note(a, b) => self.over_page.as_ref().and_then(|over| Some(through(&over.section, (a, b), over.place_at(to.0, to.1)?))).map(|(a, b)| Part::Note(a, b)),
             Part::Epub(i, a, b) => match self.tile_in(i, to)? {
+                Some(((j, tile), x, y)) if j != i => {
+                    let section = self.section(j)?;
+                    let Some(p) = section.place_at(tile, x, y) else { return Ok(()) };
+                    let (start, end) = section.unit(p, by);
+                    if j < i { self.between_sections((j, start), (i, b))? } else { self.between_sections((i, a), (j, end))? }
+                }
                 Some((at, x, y)) => {
                     let section = self.section(i)?;
                     section.place_at(at.1, x, y).map(|p| through(section, (a, b), p)).map(|(a, b)| Part::Epub(i, a, b))
@@ -2504,7 +2619,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                     Some(Part::Pdf(i, r.start.min(to.start)..r.end.max(to.end)))
                 }
             }
-            Part::Pages(_) => None,
+            Part::Pages(_) | Part::Sections(_) => None,
         };
         if let Some(press) = &mut self.press {
             press.last = last;
@@ -2512,7 +2627,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.select(part.filter(|p| match p {
             Part::Epub(_, a, b) | Part::Note(a, b) => a != b,
             Part::Pdf(_, r) => !r.is_empty(),
-            Part::Pages(_) => true,
+            Part::Pages(_) | Part::Sections(_) => true,
         }))
     }
 
@@ -2520,6 +2635,14 @@ impl<'a, P: Clone> Reader<'a, P> {
         match part {
             Part::Note(a, b) => Ok(self.over_page.as_ref().map(|over| over.section.text_of(*a, *b)).unwrap_or_default()),
             Part::Epub(i, a, b) => Ok(self.section(*i)?.text_of(*a, *b)),
+            Part::Sections(parts) => {
+                let mut texts = Vec::new();
+                for &(i, a, b) in parts {
+                    let text = self.section(i)?.text_of(a, b);
+                    if !text.is_empty() { texts.push(text); }
+                }
+                Ok(texts.join("\n"))
+            }
             Part::Pdf(page, range) => Ok(self.text(*page).text_of(range)),
             Part::Pages(parts) => {
                 let texts: Vec<String> = parts.iter().map(|(page, range)| self.text(*page).text_of(range)).filter(|t| !t.is_empty()).collect();
@@ -2549,11 +2672,12 @@ impl<'a, P: Clone> Reader<'a, P> {
         let places = self.places(&screen);
         let mut out = Vec::new();
         for (&at, place) in screen.iter().zip(&places) {
-            let Some((_, range)) = parts.iter().find(|p| p.0 == at.0) else { continue };
-            let mut shape = self.text(at.0).shape(range, place.1);
-            shape.apply_affine(hayro::kurbo::Affine::translate((place.0.x.into(), place.0.y.into())));
-            if !shape.is_empty() {
-                out.push((self.cropped(at, place), shape));
+            for (_, range) in parts.iter().filter(|p| p.0 == at.0) {
+                let mut shape = self.text(at.0).shape(range, place.1);
+                shape.apply_affine(hayro::kurbo::Affine::translate((place.0.x.into(), place.0.y.into())));
+                if !shape.is_empty() {
+                    out.push((self.cropped(at, place), shape));
+                }
             }
         }
         Ok(out)
@@ -2569,6 +2693,10 @@ impl<'a, P: Clone> Reader<'a, P> {
         for (k, (&(i, tile), &(place, scale))) in screen.iter().zip(&places).enumerate() {
             let mut rects = match part {
                 Part::Epub(section, a, b) if *section == i => self.section(i)?.shown(tile, *a, *b, lit),
+                Part::Sections(parts) => {
+                    let section = self.section(i)?;
+                    parts.iter().filter(|p| p.0 == i).flat_map(|&(_, a, b)| section.shown(tile, a, b, lit)).collect()
+                }
                 Part::Pdf(page, range) if *page == i => self.text(i).rects(range),
                 Part::Pages(parts) => {
                     let text = parts.iter().any(|p| p.0 == i).then(|| self.text(i));
@@ -2631,18 +2759,29 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn select(&mut self, part: Option<Part>) -> Result<()> {
+        self.select_text(part, None)
+    }
+
+    fn select_text(&mut self, part: Option<Part>, text: Option<String>) -> Result<()> {
         self.selected = part;
         let Some(part) = self.selected.clone() else {
             self.say(Tell::Selection(None));
             return Ok(());
         };
-        let text = self.text_of(&part)?;
+        let text = match text { Some(text) => text, None => self.text_of(&part)? };
         let of = |section: &Section, a: Place, b: Place| {
             let (a, b) = section.in_order(a, b);
             (section.around(a, b), section.cfi(a, b).unwrap_or_default(), section.sentence(a, b, &text))
         };
         let (around, cfi, sentence) = match &part {
             Part::Epub(i, a, b) => of(self.section(*i)?, *a, *b),
+            Part::Sections(parts) => {
+                let ((i, a, b), (j, c, d)) = (parts[0], parts[parts.len() - 1]);
+                let first = self.section(i)?;
+                let head = first.around(a, b).0;
+                let cfi = first.cfi(a, b).unwrap_or_default();
+                ((head, self.section(j)?.around(c, d).1), cfi, String::new())
+            }
             Part::Note(a, b) => self.over_page.as_ref().map(|o| of(&o.section, *a, *b)).unwrap_or_default(),
             Part::Pdf(page, range) => ((self.text(*page).before(range.start), self.text(*page).after(range.end)), String::new(), String::new()),
             Part::Pages(parts) => {
@@ -2661,9 +2800,18 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn motion(&mut self, key: char) -> Result<()> {
         match self.selected.clone() {
             Some(Part::Epub(i, a, b)) if key == 'o' => self.select(Some(Part::Epub(i, b, a))),
-            Some(Part::Epub(i, a, b)) => {
-                let Some(to) = self.section(i)?.motion(b, key).filter(|to| *to != a) else { return Ok(()) };
-                self.select(Some(Part::Epub(i, a, to)))?;
+            Some(part @ (Part::Epub(..) | Part::Sections(_))) => {
+                let Some((start, (section, b))) = part.epub_ends() else { return Ok(()) };
+                let (i, to) = match self.section(section)?.motion(b, key) {
+                    Some(p) => (section, p),
+                    None if self.reflow.is_some() && matches!(key, 'h' | 'l' | 'b' | 'e' | 'w') => {
+                        let Some(next) = self.step_selection(section, b, matches!(key, 'h' | 'b'), !matches!(key, 'h' | 'l'))? else { return Ok(()) };
+                        next
+                    }
+                    None => return Ok(()),
+                };
+                let Some(part) = self.between_sections(start, (i, to))? else { return Ok(()) };
+                self.select(Some(part))?;
                 let Some(point) = self.section(i)?.point_of_place(to) else { return Ok(()) };
                 let tile = (i, self.section(i)?.tile_of(point));
                 let screen = self.screen(self.at)?;
@@ -2762,6 +2910,11 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn note_of(&mut self, kind: &str, part: &Part) -> Result<Option<Note>> {
         let text = self.text_of(part)?;
         let mut highlight = match part {
+            Part::Sections(parts) => {
+                let Some(&(i, a, b)) = parts.first() else { return Ok(None) };
+                let Some(cfi) = self.section(i)?.cfi(a, b) else { return Ok(None) };
+                Note::new(kind, cfi, text)
+            }
             Part::Epub(_, a, b) | Part::Note(a, b) => {
                 let section = match (part, &self.over_page) {
                     (Part::Epub(i, ..), _) => self.section(*i)?,
@@ -2795,6 +2948,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             if let Doc::Epub(book) = &self.doc {
                 highlight.page = Some(book.location(i, tile / tiles) as f64);
             }
+        }
+        if self.reflow.is_some() {
+            self.anchor_note(&mut highlight, part)?;
         }
         Ok(Some(highlight))
     }
@@ -2878,19 +3034,32 @@ impl<'a, P: Clone> Reader<'a, P> {
             return Ok(());
         }
         let is_pdf = matches!(self.doc, Doc::Pdf { .. });
-        let notes: Vec<Note> = self.open.config().booknotes.iter()
+        let adjacent = usize::from(self.reflow.is_some());
+        let notes: Vec<_> = self.open.config().booknotes.iter()
             .filter(|n| n.is_shown() && matches!(n.kind.as_str(), "annotation" | "bookmark"))
-            .filter(|n| if self.source.is_some() { page_of(n) == Some(i) } else { self.doc.section_of(&n.cfi) == Some(i) })
-            .cloned().collect();
+            .filter_map(|n| {
+                let ranges = if self.source.is_some() && (!is_pdf || n.rest.contains_key(anchors::RANGES)) { anchors::ranges(n) } else { Vec::new() };
+                let here = if !ranges.is_empty() { ranges.iter().any(|r| r[0].abs_diff(i) <= adjacent) }
+                    else if self.source.is_some() { page_of(n) == Some(i) } else { self.doc.section_of(&n.cfi) == Some(i) };
+                here.then(|| (n.clone(), ranges))
+            }).collect();
         let mut marks = Vec::new();
-        for note in notes {
-            let mark = if is_pdf {
+        for (note, ranges) in notes {
+            let mark = if !ranges.is_empty() {
+                if is_pdf {
+                    self.pdf_part(ranges.into_iter().filter(|r| r[0] == i))
+                        .map(|part| Mark { id: note.id, part, tiles: 0..1, copy: false })
+                } else {
+                    let section = self.section(i)?;
+                    section.pdf_places(&ranges).map(|(a, b)| marked(section, note.id, a, b, false))
+                }
+            } else if is_pdf {
                 let text = self.text(i);
                 // Its own place, if the page still says there what it said; else where its text is.
                 let letters = |k: usize| note.rest.get("letters")?.get(k)?.as_u64().map(|v| v as usize);
                 let kept = letters(0).zip(letters(1)).map(|(a, b)| a..b);
                 let wanted = note.text.as_deref().unwrap_or_default();
-                let range = kept.filter(|r| text.text_of(r) == wanted)
+                let range = kept.filter(|r| text.content.get(r.clone()).is_some() && text.text_of(r) == wanted)
                     .or_else(|| if note.kind == "bookmark" { Some(0..0) } else { text.find(wanted) });
                 range.map(|range| Mark { id: note.id, part: Part::Pdf(i, range), tiles: 0..1, copy: false })
             } else {
@@ -2973,22 +3142,19 @@ impl<'a, P: Clone> Reader<'a, P> {
         for i in screen.iter().map(|at| at.0).collect::<std::collections::BTreeSet<_>>() {
             if !self.results_in.contains_key(&i) {
                 let results = self.results.clone();
-                let from = results.partition_point(|r| r.0 < i);
+                let adjacent = usize::from(self.reflow.is_some());
+                let from = results.partition_point(|r| r.0 < i.saturating_sub(adjacent));
                 let mut all = Vec::new();
-                let raw = std::cell::OnceCell::new();
-                for (k, (_, spots)) in results.iter().enumerate().skip(from).take_while(|(_, r)| r.0 == i) {
+                for (k, (source, spots)) in results.iter().enumerate().skip(from).take_while(|(_, r)| r.0 <= i + adjacent) {
                     for spot in spots {
                         let range = match spot {
                             Spot::Letters(page, range) if self.fixed() => {
                                 all.push((k, Part::Pdf(*page, range.clone()), 0..1));
                                 continue;
                             }
-                            Spot::Letters(_, range) => {
-                                let Some(pdf) = self.source else { continue };
-                                reflow_range(self.section(i)?, raw.get_or_init(|| pdf.text(i)), range)
-                            }
-                            Spot::Cfi(cfi) => self.section(i)?.find(cfi),
-                            Spot::Note(_) => None,
+                            Spot::Letters(page, range) => self.section(i)?.pdf_places(&[[*page, range.start, range.end]]),
+                            Spot::Cfi(cfi) if *source == i => self.section(i)?.find(cfi),
+                            _ => None,
                         };
                         let Some((a, b)) = range else { continue };
                         let section = self.section(i)?;
@@ -3024,16 +3190,20 @@ impl<'a, P: Clone> Reader<'a, P> {
         for (n, &(i, _)) in screen.iter().enumerate().filter(|(n, at)| !screen[..*n].iter().any(|b| b.0 == at.0)) {
             for mark in self.marks[&i].iter().filter(|m| here.contains(&m.id)) {
                 let seen = || screen[n..].iter().any(|at| at.0 == i && mark.tiles.contains(&at.1));
-                if if mark.copy { seen() } else { !parts.iter().any(|p| p.0 == mark.id && !p.2) } {
+                if seen() {
                     parts.push((mark.id.clone(), mark.part.clone(), mark.copy));
                 }
             }
         }
         // What is chosen by its id is the note's own place, where that is in sight.
         parts.sort_by_key(|p| p.2);
-        let mut out = Vec::new();
+        let mut out: Vec<Shown> = Vec::new();
         for (id, part, copy) in parts {
             let rects = self.rects(&part)?;
+            if !copy && let Some(previous) = out.iter_mut().find(|h| h.id == id && !h.copy) {
+                previous.rects.extend(rects);
+                continue;
+            }
             if id == NAMED {
                 out.push(Shown { id, style: NAMED.into(), color: String::new(), note: String::new(), text: String::new(), global: false, copy: true, rects });
                 continue;
@@ -3436,20 +3606,11 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 }
 
-/// Search indexes the original file. Translate a hit to text in the live chapter,
-/// never interpret PDF byte offsets as EPUB coordinates.
-fn reflow_range(section: &Section, page: &Text, range: &Range<usize>) -> Option<(Place, Place)> {
-    let hit = page.content.get(range.clone())?;
-    let matches = section.every(hit);
-    match matches.as_slice() {
-        [] => None,
-        [only] => Some(*only),
-        several => several.get(page.content[..range.start].matches(hit).count()).copied(),
-    }
-}
-
 /// The page of a note in a PDF, from 0: by its CFI, or the number beside it.
 fn page_of(note: &Note) -> Option<usize> {
+    if let Some(p) = note.rest.get(anchors::RANGES).and_then(|v| v.get(0)?.get(0)?.as_u64()) {
+        return Some(p as usize);
+    }
     if !note.cfi.is_empty() {
         return cfi::section(&note.cfi);
     }

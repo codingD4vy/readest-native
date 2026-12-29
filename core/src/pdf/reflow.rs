@@ -62,11 +62,93 @@ struct Line {
     role: Role,
     x: Range<usize>,
     y: Range<usize>,
-    prose: Option<String>,
+    prose: Option<Prose>,
+    dots: Vec<Range<usize>>,
+}
+
+/// Start in the displayed paragraph, source page, start in Text::content,
+/// and length. All offsets are UTF-8 bytes. Inserted spaces have no source.
+type Span = [usize; 4];
+
+fn clipped(runs: &[Span], range: Range<usize>, offset: usize) -> impl Iterator<Item = Span> {
+    runs.iter().filter_map(move |&[at, page, start, len]| {
+        let left = at.max(range.start);
+        let right = (at + len).min(range.end);
+        (left < right).then(|| {
+            [
+                offset + left - range.start,
+                page,
+                start + (left - at),
+                right - left,
+            ]
+        })
+    })
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Prose {
+    text: String,
+    runs: Vec<Span>,
+    // Printed ASCII digits raised by the typesetter. They align again when
+    // the EPUB link uses ASCII inside <sup>.
+    lifted: Vec<Span>,
+    // Left edge and height in PDF points of the first and last printed line.
+    first: (f64, f64),
+    last: (f64, f64),
+}
+
+impl Prose {
+    fn slice(&self, range: Range<usize>) -> Self {
+        Self {
+            text: self.text[range.clone()].into(),
+            runs: clipped(&self.runs, range.clone(), 0).collect(),
+            lifted: clipped(&self.lifted, range, 0).collect(),
+            first: self.first,
+            last: self.last,
+        }
+    }
+
+    fn append(&mut self, next: &Self) {
+        if super::continues_word(&self.text, &next.text) {
+            self.text.pop();
+            let end = self.text.len();
+            self.runs.retain_mut(|[at, _, _, len]| {
+                *len = (*len).min(end.saturating_sub(*at));
+                *len > 0
+            });
+        } else if !self.text.ends_with(['-', '‐', '‑']) {
+            self.text.push(' ');
+        }
+        let shift = |&[at, page, start, len]: &Span| [self.text.len() + at, page, start, len];
+        self.runs.extend(next.runs.iter().map(shift));
+        self.lifted.extend(next.lifted.iter().map(shift));
+        self.text.push_str(&next.text);
+        self.last = next.last;
+    }
 }
 
 fn raised(c: char) -> bool {
     "¹²³⁰⁴⁵⁶⁷⁸⁹".contains(c)
+}
+
+// Only relax Prefer text for notation embedded in prose. A bare operator
+// might be multiplication, a conjugate in an equation or part of a diagram.
+fn inline_notation(text: &str) -> bool {
+    static STAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\p{L}\*\B").unwrap());
+    static COMPARISON: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b\p{L}\* [<>] \p{L}\b|\b\p{L} [<>] \p{L}\*\B").unwrap());
+
+    text.split(|c: char| !c.is_alphabetic())
+        .filter(|w| w.chars().count() >= 3)
+        .nth(2)
+        .is_some()
+        && !text.chars().any(|c| "=+−×÷±".contains(c) || ('∀'..='⋿').contains(&c))
+        && STAR.find_iter(text).count() == text.matches('*').count()
+        && match text.matches(['<', '>']).count() {
+            0 => true,
+            1 => COMPARISON.is_match(text),
+            _ => false,
+        }
 }
 
 fn plain(text: &str, math: Math) -> bool {
@@ -98,11 +180,13 @@ fn plain(text: &str, math: Math) -> bool {
     {
         return false;
     }
+    let inline = math == Math::Text && text.contains('*') && inline_notation(text);
     text.char_indices().all(|(i, c)| {
         c.is_ascii_alphanumeric()
             || c.is_whitespace()
             || matches!(c, 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='ɏ' | 'Α'..='ω' | 'Ѐ'..='ӿ')
-            || ".,:;!?()[]’‘“”'\"-‐‑–—…%&/=".contains(c)
+            || ".,:;!?()[]’‘“”'\"-‐‑–—…%&/=\u{ad}".contains(c)
+            || inline && matches!(c, '*' | '<' | '>')
             || math == Math::Text && ("+−×÷±".contains(c) || ('∀'..='⋿').contains(&c))
             // A single quoted mathematical character in ordinary prose.
             || ('∀'..='⋿').contains(&c) && text[..i].ends_with(['‘', '“', '«'])
@@ -127,12 +211,23 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
     let layout = text.layout();
     let to = |n: f64| (n * scale).round().max(0.) as usize;
     let page_lines = layout.lines.iter().map(|l| {
-        let mut value = String::new();
-        let mut end = None;
+        let edge = (l.frame.x0, l.frame.height());
+        let mut prose = Prose {
+            first: edge,
+            last: edge,
+            ..Default::default()
+        };
+        let value = &mut prose.text;
+        let mut end: Option<(f64, usize)> = None;
         let mut regular = true;
+        let mut visible = true;
+        let mut dots = Vec::new();
         let mut runs = l.runs.iter().map(|&i| &layout.runs[i]).collect::<Vec<_>>();
         runs.sort_by(|a, b| a.frame.x0.total_cmp(&b.frame.x0));
-        let role = if runs.iter().all(|r| !r.angled && covered(&r.text, &running)) {
+        let side = runs.len() == 1
+            && l.frame.height() > 10. * l.frame.width()
+            && furniture::repeated_side(page, &runs[0].text, sheets);
+        let role = if side || runs.iter().all(|r| !r.angled && covered(&r.text, &running)) {
             Role::Running
         } else if options.notes != Notes::None && runs.iter().any(|r| covered(&r.text, &notes)) {
             Role::Note
@@ -145,15 +240,26 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
             .fold(0.0, f64::max);
         for run in runs {
             let piece = &text.pieces[run.piece];
-            let part = text.content[run.text.clone()].trim();
+            visible &= !piece.invisible;
+            if visible && regular {
+                dots.extend(text.dotted_letters(piece).map(|r| to(r.x0)..to(r.x1)));
+            }
+            let raw = &text.content[run.text.clone()];
+            let part = raw.trim();
             let reference = covered(&run.text, &marks) && part.chars().all(|c| c.is_ascii_digit());
+            // A text asterisk next to a variable can be set with a smaller
+            // face. Keep position-dependent scripts and stacked math protected.
+            let star = options.math == Math::Text
+                && part == "*"
+                && value.ends_with(char::is_alphabetic)
+                && end.is_some_and(|(x, _)| (run.frame.x0 - x).abs() < size * 0.25);
             regular &= !run.angled
-                && (reference
+                && (reference || star
                     || (piece.size - size).abs() < size * 0.1
                         && l.frame.height() < run.frame.height() * 1.2);
             if let Some((x, at)) = end {
                 let gap = run.frame.x0 - x;
-                if !reference
+                if !reference && !star
                     && (gap > size * 0.14
                         || text
                             .content
@@ -164,22 +270,30 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 }
                 regular &= gap < size && gap > -0.2 * size;
             }
+            let start = run.text.start + raw.len() - raw.trim_start().len();
+            let span = [value.len(), page, start, part.len()];
             if reference {
+                prose.lifted.push(span);
                 for digit in part.bytes() {
                     value.push(
                         ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][(digit - b'0') as usize],
                     );
                 }
-            } else {
+            } else if !part.is_empty() {
+                prose.runs.push(span);
                 value.push_str(part);
             }
             end = Some((run.frame.x1, run.text.end));
         }
+        // A scan can hide a misread symbol in an otherwise plausible sentence.
+        // Only trust the new inline notation when the PDF painted the text.
+        regular &= visible || !value.contains('*');
         Line {
             role,
             x: to(l.frame.x0)..to(l.frame.x1),
             y: to(l.frame.y0)..to(l.frame.y1),
-            prose: (regular && plain(&value, options.math)).then_some(value),
+            dots,
+            prose: (!side && regular && plain(value, options.math)).then_some(prose),
         }
     });
     // A second mark in a band makes it ineligible for text replacement.
@@ -190,15 +304,17 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 role: Role::Body,
                 x: x..x,
                 y: y..y,
+                dots: Vec::new(),
                 prose: None,
             }
         }))
         .collect()
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 enum Block {
-    Paragraph(String),
-    Note(String),
+    Paragraph(Prose),
+    Note(Prose),
     Source(Range<usize>, Range<usize>),
 }
 
@@ -211,8 +327,8 @@ fn continues(prev: &Line, next: &Line, gap: usize, em: usize) -> bool {
         return false;
     }
     let (before, after) = (
-        prev.prose.as_deref().unwrap_or(""),
-        next.prose.as_deref().unwrap_or(""),
+        prev.prose.as_ref().map_or("", |p| p.text.as_str()),
+        next.prose.as_ref().map_or("", |p| p.text.as_str()),
     );
     if prev.role == Role::Note
         && (after.split_whitespace().next().is_some_and(is_mark) || after.starts_with(raised))
@@ -226,15 +342,6 @@ fn continues(prev: &Line, next: &Line, gap: usize, em: usize) -> bool {
     is_cut(before) && goes_on(after) || gap <= em * 3 / 4 && prev.x.len() >= next.x.len() * 3 / 4
 }
 
-fn append(p: &mut String, s: &str) {
-    if super::continues_word(p, s) {
-        p.pop();
-    } else if !p.ends_with(['-', '‐', '‑']) {
-        p.push(' ');
-    }
-    p.push_str(s);
-}
-
 fn bands(
     image: &Image,
     lines: &[Line],
@@ -246,10 +353,22 @@ fn bands(
     let row = |y: usize| {
         image.pixels[(y * w + across.start) * 4..(y * w + across.end) * 4].chunks_exact(4)
     };
+    // On a short line without ascenders, the dots on i and j can be
+    // separated from every stem by blank rows. Require the PDF glyph boxes
+    // to account for the entire detached strip before joining it.
+    let dotted = |top: &Range<usize>, y: usize| {
+        top.len() <= em / 4 && y - top.end <= em / 4 && lines.iter().any(|l| {
+            l.prose.is_some() && !l.dots.is_empty()
+                && l.y.contains(&top.start) && l.y.contains(&y)
+                && top.clone().all(|v| row(v).enumerate().all(|(x, p)| {
+                    !ink(p) || l.dots.iter().any(|r| r.contains(&(x + across.start)))
+                }))
+        })
+    };
     let mut strips: Vec<Range<usize>> = Vec::new();
     for y in down {
         if row(y).any(ink) {
-            if let Some(last) = strips.last_mut().filter(|last| y <= last.end + em / 14) {
+            if let Some(last) = strips.last_mut().filter(|last| y <= last.end + em / 14 || dotted(last, y)) {
                 last.end = y + 1;
             } else {
                 strips.push(y..y + 1);
@@ -310,7 +429,7 @@ fn bands(
                 && continues(prev, l, gap, em)
                 && let Some(Block::Paragraph(p) | Block::Note(p)) = result.last_mut()
             {
-                append(p, s);
+                p.append(s);
             } else if l.role == Role::Note {
                 result.push(Block::Note(s.clone()));
             } else {
@@ -333,10 +452,43 @@ fn bands(
     result
 }
 
+// A vertical running line can bridge every blank row in the body. Exclude
+// its margin only if all the ink there belongs to it, with a clear gutter.
+fn reading_area(page: &Image, lines: &[Line], em: usize) -> Range<usize> {
+    let (w, h) = (page.width as usize, page.height as usize);
+    let mut area = 0..w;
+    for l in lines.iter().filter(|l| l.role == Role::Running && l.y.len() > h / 4 && l.y.len() > 10 * l.x.len()) {
+        let margin = if l.x.start > w * 9 / 10 {
+            l.x.start.saturating_sub(em)..w
+        } else if l.x.end < w / 10 {
+            0..(l.x.end + em).min(w)
+        } else {
+            continue;
+        };
+        if margin.is_empty() || lines.iter().any(|other| {
+            !std::ptr::eq(other, l) && other.x.end >= margin.start && other.x.start < margin.end
+        }) {
+            continue;
+        }
+        let pad = em / 4;
+        let isolated = (0..h).all(|y| {
+            page.pixels[(y*w+margin.start)*4..(y*w+margin.end)*4].chunks_exact(4).enumerate().all(|(i, p)| {
+                let x = margin.start + i;
+                !ink(p) || x + pad >= l.x.start && x <= l.x.end + pad
+                    && y + pad >= l.y.start && y <= l.y.end + pad
+            })
+        });
+        if isolated {
+            if margin.start == 0 { area.start = margin.end; } else { area.end = margin.start; }
+        }
+    }
+    area
+}
+
 /// A title or a footer can span two columns. Search for a sustained clear
 /// gutter in the body and move its ends to blank rows so the cuts never
 /// cross a painted glyph. Require substantial prose on both sides.
-fn gutter(page: &Image, lines: &[Line], em: usize) -> Option<(usize, Range<usize>)> {
+fn gutter(page: &Image, lines: &[Line], em: usize, area: Range<usize>) -> Option<(usize, Range<usize>)> {
     let (w, h) = (page.width as usize, page.height as usize);
     if w < 6 * em || h < 6 * em || lines.len() < 10 {
         return None;
@@ -357,10 +509,10 @@ fn gutter(page: &Image, lines: &[Line], em: usize) -> Option<(usize, Range<usize
             }
             if y - top > longest {
                 let mut body = top..y;
-                while !body.is_empty() && !clear(body.start, 0..w) {
+                while !body.is_empty() && !clear(body.start, area.clone()) {
                     body.start += 1;
                 }
-                while !body.is_empty() && !clear(body.end - 1, 0..w) {
+                while !body.is_empty() && !clear(body.end - 1, area.clone()) {
                     body.end -= 1;
                 }
                 let enough = |side: Range<usize>| {
@@ -397,16 +549,16 @@ fn plan(page: &Image, lines: &[Line]) -> Result<Vec<Block>> {
         .collect::<Vec<_>>();
     heights.sort_unstable();
     let em = (*heights.get(heights.len() / 2).ok_or(ORIGINAL)?).clamp(4, 128);
-    let w = page.width as usize;
+    let area = reading_area(page, lines, em);
     let h = page.height as usize;
-    let blocks = if let Some((mid, body)) = gutter(page, lines, em) {
-        let mut blocks = bands(page, lines, 0..w, 0..body.start, em);
-        blocks.extend(bands(page, lines, 0..mid, body.clone(), em));
-        blocks.extend(bands(page, lines, mid..w, body.clone(), em));
-        blocks.extend(bands(page, lines, 0..w, body.end..h, em));
+    let blocks = if let Some((mid, body)) = gutter(page, lines, em, area.clone()) {
+        let mut blocks = bands(page, lines, area.clone(), 0..body.start, em);
+        blocks.extend(bands(page, lines, area.start..mid, body.clone(), em));
+        blocks.extend(bands(page, lines, mid..area.end, body.clone(), em));
+        blocks.extend(bands(page, lines, area, body.end..h, em));
         blocks
     } else {
-        bands(page, lines, 0..w, 0..h, em)
+        bands(page, lines, area, 0..h, em)
     };
     if !blocks
         .iter()
@@ -441,11 +593,12 @@ fn digits(s: &str) -> String {
         .collect()
 }
 
-// Only move a complete, numbered note after a unique, raised reference on
-// this page. A cut sentence, duplicate number or ambiguous label stays put.
+static LABEL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[?([0-9¹²³⁰⁴-⁹]{1,3})[\].:]?\s+(.+)$").unwrap());
+
+// Only move a complete, numbered note after a unique, raised reference.
+// A cut sentence, duplicate number or ambiguous label stays put.
 fn pair_notes(blocks: &[Block]) -> Vec<Pair> {
-    static LABEL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\[?([0-9¹²³⁰⁴-⁹]{1,3})[\].:]?\s+(.+)$").unwrap());
     static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[¹²³⁰⁴-⁹]+").unwrap());
     let mut notes: HashMap<String, Option<usize>> = HashMap::new();
     let mut markers = Vec::new();
@@ -453,7 +606,7 @@ fn pair_notes(blocks: &[Block]) -> Vec<Pair> {
     for (i, block) in blocks.iter().enumerate() {
         match block {
             Block::Note(line) => {
-                if let Some(caps) = LABEL.captures(line) {
+                if let Some(caps) = LABEL.captures(&line.text) {
                     let text = caps.get(2).unwrap().as_str();
                     let complete = !is_cut(text) && text.chars().any(char::is_alphabetic);
                     notes
@@ -463,6 +616,7 @@ fn pair_notes(blocks: &[Block]) -> Vec<Pair> {
                 }
             }
             Block::Paragraph(line) => {
+                let line = &line.text;
                 for m in NUMBER.find_iter(line).filter(|m| {
                     m.start() > 0
                         && m.as_str().chars().count() <= 3
@@ -483,7 +637,7 @@ fn pair_notes(blocks: &[Block]) -> Vec<Pair> {
             if body >= note
                 || counts[&number] != 1
                 || blocks.get(note + 1).is_some_and(|next| match next {
-                    Block::Note(line) => !LABEL.is_match(line),
+                    Block::Note(line) => !LABEL.is_match(&line.text),
                     Block::Source(..) => true,
                     _ => false,
                 })
@@ -500,14 +654,147 @@ fn pair_notes(blocks: &[Block]) -> Vec<Pair> {
         .collect()
 }
 
+fn can_join(a: &Prose, b: &Prose) -> bool {
+    let ((x, em), (left, size)) = (a.last, b.first);
+    is_cut(&a.text)
+        && a.text.chars().any(char::is_lowercase)
+        && !a.text.ends_with(raised)
+        && goes_on(&b.text)
+        && !b.text.starts_with(|c: char| c.is_numeric())
+        && (em - size).abs() <= 0.14 * em
+        && (x - left).abs() <= 1.5 * em
+}
+
+fn sentences(s: &str) -> impl DoubleEndedIterator<Item = usize> + '_ {
+    s.char_indices().filter_map(|(i, c)| {
+        (c == ' '
+            && s[..i].ends_with(['.', '!', '?'])
+            && s[i + 1..].starts_with(char::is_uppercase))
+        .then_some(i)
+    })
+}
+
+// Decide each boundary from the two original plans. A jump to the following
+// page must make exactly the same decision as turning forward from this one.
+fn join(left: &[Block], right: &[Block], here: &mut [Block], on_left: bool) {
+    let last = left.iter().rposition(|b| !matches!(b, Block::Note(_)));
+    let Some(i) = last else { return };
+    if let Some(Block::Note(a)) = left.last()
+        && let Some(j) = right.iter().position(|b| matches!(b, Block::Note(_)))
+        && j > 0
+        && let Block::Note(b) = &right[j]
+        && LABEL.is_match(&a.text)
+        && !LABEL.is_match(&b.text)
+        && !is_cut(&b.text)
+        && can_join(a, b)
+    {
+        if on_left {
+            if let Some(Block::Note(note)) = here.last_mut() {
+                note.append(b);
+            }
+        } else {
+            here[j] = Block::Note(Prose::default());
+        }
+    }
+
+    let (Block::Paragraph(a), Some(Block::Paragraph(b))) = (&left[i], right.first()) else {
+        return;
+    };
+    if !can_join(a, b) {
+        return;
+    }
+    // Prefer the whole continuing paragraph, but leave content at every
+    // printed page. Never move a note reference away from its note.
+    let other = right[1..].iter().any(|b| !matches!(b, Block::Note(_)));
+    let cut = super::continues_word(&a.text, &b.text);
+    let take = other
+        .then_some(b.text.len())
+        .or_else(|| sentences(&b.text).next());
+    // If the first paragraph itself continues the page before, it may
+    // already belong to that page. Leave at least one independent block.
+    let independent = left[..i].iter().enumerate().any(|(k, b)| match b {
+        Block::Paragraph(p) => k != 0 || !goes_on(&p.text),
+        Block::Source(..) => true,
+        Block::Note(_) => false,
+    });
+    let give = independent
+        .then_some(0)
+        .or_else(|| sentences(&a.text).next_back().map(|at| at + 1))
+        .or_else(|| {
+            a.text
+                .rfind(' ')
+                .filter(|_| cut && !b.text.contains(' '))
+                .map(|at| at + 1)
+        });
+    let give = give.filter(|&at| (i > 0 || !goes_on(&a.text)) && !a.text[at..].contains(raised));
+    let take = take.filter(|&to| !b.text[..to].contains(raised));
+    if take.is_none()
+        && let Some(at) = give
+    {
+        if on_left {
+            here[i] = Block::Paragraph(a.slice(0..at.saturating_sub(1)));
+        } else {
+            let mut start = a.slice(at..a.text.len());
+            start.append(b);
+            here[0] = Block::Paragraph(start);
+        }
+    } else if let Some(to) = take.or_else(|| {
+        b.text
+            .find(' ')
+            .filter(|&at| cut && !b.text[..at].contains(raised))
+    }) {
+        if on_left {
+            if let Block::Paragraph(end) = &mut here[i] {
+                end.append(&b.slice(0..to));
+            }
+        } else {
+            here[0] = Block::Paragraph(b.slice((to + 1).min(b.text.len())..b.text.len()));
+        }
+    }
+}
+
+impl Prose {
+    // The offsets on a linked paragraph count the visible digits, not their
+    // longer superscript spellings or the bytes of the XHTML markup.
+    fn paragraph<'a>(&self, class: &str, links: impl Iterator<Item = &'a Pair>) -> String {
+        let mut spans = Vec::new();
+        let mut html = String::new();
+        let (mut end, mut shown) = (0, 0);
+        for pair in links {
+            let piece = end..pair.marker.start;
+            html.push_str(&escape(&self.text[piece.clone()]));
+            spans.extend(clipped(&self.runs, piece.clone(), shown));
+            shown += piece.len();
+            html.push_str(&format!(
+                r##"<sup><a epub:type="noteref" id="ref-{}" href="#note-{}">{}</a></sup>"##,
+                pair.number, pair.number, pair.number
+            ));
+            for [at, p, s, n] in clipped(&self.lifted, pair.marker.clone(), 0) {
+                let digits = self.text[pair.marker.start..pair.marker.start + at]
+                    .chars()
+                    .count();
+                spans.push([shown + digits, p, s, n]);
+            }
+            shown += pair.number.len();
+            end = pair.marker.end;
+        }
+        html.push_str(&escape(&self.text[end..]));
+        spans.extend(clipped(&self.runs, end..self.text.len(), shown));
+        format!(
+            "<p{class} data-pdf='{}'>{html}</p>",
+            serde_json::to_string(&spans).unwrap()
+        )
+    }
+}
+
 type Files = HashMap<String, Vec<u8>>;
 
-fn chapter(
+fn physical(
     pdf: &Pdf,
     page: usize,
     texts: &mut HashMap<usize, Text>,
     options: Options,
-) -> Result<Files> {
+) -> Result<(Vec<Block>, Image)> {
     let (w, h) = pdf.size(page);
     let scale = (2048. / w.max(h)).min(3.);
     if !(w * scale >= 1. && h * scale >= 1.) {
@@ -541,6 +828,117 @@ fn chapter(
             0..image.height as usize,
         )]
     });
+    Ok((blocks, image))
+}
+
+#[derive(Default)]
+struct Cache {
+    texts: HashMap<usize, Text>,
+    plans: HashMap<usize, Arc<Vec<Block>>>,
+    pages: VecDeque<(usize, Files)>,
+    store: Option<super::plans::Store>,
+    preparing: bool,
+}
+
+// Treat invalid persisted offsets as a cache miss, before slicing strings or
+// source pixels. Only unjoined physical pages are written.
+fn valid(blocks: &[Block], pdf: &Pdf, page: usize) -> bool {
+    let (w, h) = pdf.size(page);
+    let scale = (2048. / w.max(h)).min(3.);
+    !blocks.is_empty()
+        && blocks.iter().all(|b| match b {
+            Block::Paragraph(p) | Block::Note(p) => {
+                !p.runs.is_empty()
+                    && p.runs.iter().chain(&p.lifted).all(|&[at, i, start, len]| {
+                        i == page
+                            && len > 0
+                            && p.text.is_char_boundary(at)
+                            && len <= p.text.len() - at
+                            && start.checked_add(len).is_some()
+                    })
+            }
+            Block::Source(x, y) => {
+                !x.is_empty()
+                    && !y.is_empty()
+                    && x.end <= (w * scale) as usize
+                    && y.end <= (h * scale) as usize
+            }
+        })
+}
+
+impl Cache {
+    fn load(
+        &mut self,
+        pdf: &Pdf,
+        page: usize,
+        options: Options,
+    ) -> Result<(Arc<Vec<Block>>, Option<Image>)> {
+        if let Some(blocks) = self.plans.get(&page) {
+            return Ok((blocks.clone(), None));
+        }
+        let saved = self.store.as_ref().and_then(|s| s.load::<Vec<Block>>(page));
+        let (blocks, image) = if let Some(plan) = saved.filter(|b| valid(b, pdf, page)) {
+            (plan, None)
+        } else {
+            let (blocks, image) = physical(pdf, page, &mut self.texts, options)?;
+            if let Some(store) = &self.store {
+                let original = matches!(blocks.as_slice(), [Block::Source(..)]);
+                // A read can always continue when the disk is full. An
+                // explicit preparation request must report the failure.
+                if let Err(e) = store.save(page, &blocks, original)
+                    && self.preparing
+                {
+                    return Err(e.to_string());
+                }
+            }
+            (blocks, Some(image))
+        };
+        let blocks = Arc::new(blocks);
+        self.plans.insert(page, blocks.clone());
+        Ok((blocks, image))
+    }
+}
+
+pub(super) fn prepare(
+    pdf: &Pdf,
+    options: Options,
+    store: &super::plans::Store,
+    pages: impl Iterator<Item = usize>,
+) -> Result<()> {
+    let mut cache = Cache {
+        store: Some(store.clone()),
+        preparing: true,
+        ..Default::default()
+    };
+    for page in pages.filter(|&p| p < pdf.pages()) {
+        cache.load(pdf, page, options)?;
+        cache.plans.clear();
+    }
+    Ok(())
+}
+
+fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Result<Files> {
+    cache.plans.retain(|&i, _| i.abs_diff(page) <= 3);
+    let (original, mut image) = cache.load(pdf, page, options)?;
+    let mut blocks = original.as_ref().clone();
+    if page > 0
+        && (matches!(blocks.first(), Some(Block::Paragraph(p)) if goes_on(&p.text))
+            || blocks
+                .iter()
+                .any(|b| matches!(b, Block::Note(p) if !LABEL.is_match(&p.text))))
+        && let Ok((before, _)) = cache.load(pdf, page - 1, options)
+    {
+        join(&before, &original, &mut blocks, false);
+    }
+    let last_body = original.iter().rfind(|b| !matches!(b, Block::Note(_)));
+    if page + 1 < pdf.pages()
+        && (matches!(last_body, Some(Block::Paragraph(p)) if is_cut(&p.text))
+            || matches!(original.last(), Some(Block::Note(p)) if is_cut(&p.text)))
+        && let Ok((after, _)) = cache.load(pdf, page + 1, options)
+    {
+        join(&original, &after, &mut blocks, true);
+    }
+    blocks.retain(|b| !matches!(b, Block::Paragraph(p) | Block::Note(p) if p.text.is_empty()));
     let linked = if options.notes == Notes::Popup {
         pair_notes(&blocks)
     } else {
@@ -553,25 +951,14 @@ fn chapter(
     for (i, block) in blocks.iter().enumerate() {
         match block {
             Block::Paragraph(s) => {
-                html.push_str("<p>");
-                let mut end = 0;
-                for pair in linked.iter().filter(|p| p.body == i) {
-                    html.push_str(&escape(&s[end..pair.marker.start]));
-                    html.push_str(&format!(
-                        r##"<sup><a epub:type="noteref" id="ref-{}" href="#note-{}">{}</a></sup>"##,
-                        pair.number, pair.number, pair.number
-                    ));
-                    end = pair.marker.end;
-                }
-                html.push_str(&escape(&s[end..]));
-                html.push_str("</p>");
+                html.push_str(&s.paragraph("", linked.iter().filter(|p| p.body == i)));
             }
             Block::Note(s) => {
                 if let Some(pair) = linked.iter().find(|p| p.note == i) {
                     html.push_str(&format!(
-                        r#"<aside epub:type="footnote" id="note-{}"><p>{}</p></aside>"#,
+                        r#"<aside epub:type="footnote" id="note-{}">{}</aside>"#,
                         pair.number,
-                        escape(s)
+                        s.paragraph("", std::iter::empty())
                     ));
                 } else {
                     if options.notes == Notes::Inline
@@ -579,10 +966,22 @@ fn chapter(
                     {
                         html.push_str("<hr/>");
                     }
-                    html.push_str(&format!(r#"<p class="footnote">{}</p>"#, escape(s)));
+                    html.push_str(&s.paragraph(r#" class="footnote""#, std::iter::empty()));
                 }
             }
             Block::Source(x, y) => {
+                let (w, h) = pdf.size(page);
+                let scale = (2048. / w.max(h)).min(3.);
+                let image = image.get_or_insert_with(|| {
+                    Painter::new(pdf).paint(page, scale, None, &Look::default())
+                });
+                if x.is_empty()
+                    || y.is_empty()
+                    || x.end > image.width as usize
+                    || y.end > image.height as usize
+                {
+                    return Err(ORIGINAL.into());
+                }
                 let path = format!("region-{i}.png");
                 let mut pixels = Vec::with_capacity(4 * x.len() * y.len());
                 for row in y.clone() {
@@ -616,6 +1015,14 @@ fn chapter(
 /// Use the same virtual EPUB as other imported formats. One spine slot per
 /// PDF page keeps the section of every CFI meaningful in either view.
 pub fn book(pdf: Arc<Pdf>, options: Options) -> Arc<Book> {
+    stored(pdf, options, None)
+}
+
+pub(crate) fn stored(
+    pdf: Arc<Pdf>,
+    options: Options,
+    store: Option<super::plans::Store>,
+) -> Arc<Book> {
     let spine = (0..pdf.pages())
         .map(|i| MadeItem {
             path: format!("{i}/page.xhtml"),
@@ -625,22 +1032,24 @@ pub fn book(pdf: Arc<Pdf>, options: Options) -> Arc<Book> {
         .collect();
     let toc = pdf.toc.clone();
     // The layout workers can request both XHTML and relative images. Share
-    // the extracted text and retain only a few nearby pages, never a disk copy.
-    let cache = Mutex::new((HashMap::new(), VecDeque::<(usize, Files)>::new()));
+    // the extracted text and keep just a few rendered pages in memory.
+    let cache = Mutex::new(Cache {
+        store,
+        ..Default::default()
+    });
     let read = Box::new(move |path: &str| {
         let (dir, name) = path.split_once('/')?;
         let page = dir.parse::<usize>().ok().filter(|&i| i < pdf.pages())?;
         let mut cache = crate::library::lock(&cache);
-        let (texts, pages) = &mut *cache;
-        if let Some((_, files)) = pages.iter().find(|(i, _)| *i == page) {
+        if let Some((_, files)) = cache.pages.iter().find(|(i, _)| *i == page) {
             return files.get(name).cloned();
         }
-        let files = chapter(&pdf, page, texts, options).ok()?;
+        let files = chapter(&pdf, page, &mut cache, options).ok()?;
         let bytes = files.get(name).cloned();
-        if pages.len() == 3 {
-            pages.pop_front();
+        if cache.pages.len() == 3 {
+            cache.pages.pop_front();
         }
-        pages.push_back((page, files));
+        cache.pages.push_back((page, files));
         bytes
     });
     Arc::new(
@@ -661,6 +1070,132 @@ mod tests {
     use super::*;
     use crate::{fonts, section::Section, style::PageStyle};
     use std::path::Path;
+
+    impl From<&str> for Prose {
+        fn from(s: &str) -> Self {
+            Self {
+                text: s.into(),
+                first: (60., 12.),
+                last: (60., 12.),
+                ..Default::default()
+            }
+        }
+    }
+
+    #[test]
+    fn continuation_only_pages_keep_text_in_both_slots() {
+        let stitch = |a: &str, b: &str| {
+            let left = [Block::Paragraph(a.into())];
+            let right = [Block::Paragraph(b.into())];
+            let mut slots = [left.clone(), right.clone()];
+            join(&left, &right, &mut slots[0], true);
+            join(&left, &right, &mut slots[1], false);
+            slots.map(|[block]| match block {
+                Block::Paragraph(p) => p.text,
+                _ => unreachable!(),
+            })
+        };
+        assert_eq!(
+            stitch("A first sentence. We measured", "the time."),
+            ["A first sentence.", "We measured the time."]
+        );
+        assert_eq!(
+            stitch("We measured", "the time. Another sentence."),
+            ["We measured the time.", "Another sentence."]
+        );
+        assert_eq!(
+            stitch("We measured the tempera-", "ture."),
+            ["We measured the", "temperature."]
+        );
+        assert_eq!(
+            stitch("We measured the tempera-", "ture again."),
+            ["We measured the temperature", "again."]
+        );
+        assert_eq!(
+            stitch("We measured", "2. The next exercise"),
+            ["We measured", "2. The next exercise"]
+        );
+        assert_eq!(
+            stitch("A complete sentence.", "a new item. More."),
+            ["A complete sentence.", "a new item. More."]
+        );
+        let wide = Prose {
+            first: (160., 12.),
+            .."a caption".into()
+        };
+        assert!(!can_join(&"This is".into(), &wide));
+        let small = Prose {
+            first: (60., 9.),
+            .."a note".into()
+        };
+        assert!(!can_join(&"This is".into(), &small));
+    }
+
+    #[test]
+    fn displayed_offsets_cross_utf8_hyphens_escapes_and_note_links() {
+        let mut text = Prose {
+            text: "θ & α.¹⁷ Co‐".into(),
+            runs: vec![[0, 4, 10, 8], [13, 4, 21, 6]],
+            lifted: vec![[8, 4, 19, 2]],
+            ..Default::default()
+        };
+        let next = Prose {
+            text: "operate.".into(),
+            runs: vec![[0, 5, 0, 8]],
+            ..Default::default()
+        };
+        text.append(&next);
+        let blocks = [
+            Block::Paragraph(text.clone()),
+            Block::Note("17 A note.".into()),
+        ];
+        let json = serde_json::to_vec(&blocks).unwrap();
+        let restored: Vec<Block> = serde_json::from_slice(&json).unwrap();
+        let pairs = pair_notes(&restored);
+        let Block::Paragraph(text) = &restored[0] else {
+            unreachable!()
+        };
+        let html = text.paragraph("", pairs.iter());
+        assert!(
+            html.contains("θ &amp; α.<sup>") && html.contains("</sup> Cooperate."),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-pdf='[[0,4,10,8],[8,4,19,2],[10,4,21,3],[13,5,0,8]]'"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn resumes_independent_plans_and_replaces_invalid_offsets() {
+        use crate::pdf::plans::{Store, summary};
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sample-paper.pdf");
+        let pdf = Pdf::open(&file).unwrap();
+        let options = Options::default();
+        let open = || Store::open(&dir, &file, pdf.pages(), options).unwrap();
+        prepare(&pdf, options, &open(), [usize::MAX, 1].into_iter()).unwrap();
+        assert_eq!(summary(&dir).unwrap().saved, 1);
+        let store = open();
+        // A new reader can use the saved plan without touching text or pixels.
+        let mut cache = Cache {
+            store: Some(store.clone()),
+            ..Default::default()
+        };
+        assert!(cache.load(&pdf, 1, options).unwrap().1.is_none());
+        assert!(cache.texts.is_empty());
+        let invalid = Prose {
+            runs: vec![[1, 0, 0, 2]],
+            .."θ".into()
+        };
+        store.save(0, &[Block::Paragraph(invalid)], false).unwrap();
+        assert!(!valid(&[Block::Source(0..usize::MAX, 0..5)], &pdf, 0));
+        prepare(&pdf, options, &store, 0..pdf.pages()).unwrap();
+        assert_eq!(summary(&dir).unwrap().saved, pdf.pages());
+        let restored = store.load::<Vec<Block>>(0).unwrap();
+        assert!(valid(&restored, &pdf, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn reflow_preferences_respect_source_and_keep_unmatched_notes_visible() {
@@ -689,6 +1224,20 @@ mod tests {
         blocks[0] = Block::Paragraph("We measured x².".into());
         blocks.push(Block::Note("2 A footnote.".into()));
         assert_eq!(pair_notes(&blocks).len(), 1);
+    }
+
+    #[test]
+    fn simple_notation_needs_surrounding_prose() {
+        for example in ["We vary x* and compare the results.", "This argument applies when y* < z."] {
+            assert!(plain(example, Math::Text));
+            assert!(!plain(example, Math::Auto));
+            assert!(!plain(example, Math::Original));
+        }
+        for formula in ["z+z*=(x+iy)+(x−iy)", "v* = a + b", "sin θ < 1", "a < b < c", "We used units of m > s.",
+            "The product uses a * b here.", "Compare the values x*y and x.", "The limit as x —> 0.",
+            "The energy satisfies E* = mc².", "The product is a · b."] {
+            assert!(!plain(formula, Math::Text), "{formula}");
+        }
     }
 
     #[test]
@@ -727,6 +1276,7 @@ mod tests {
                 role,
                 x,
                 y: top..top + 11,
+                dots: Vec::new(),
                 prose: Some(text.into()),
             }
         })
@@ -734,7 +1284,7 @@ mod tests {
         let out = plan(&image, &lines).unwrap();
         assert!(
             matches!(out.as_slice(), [Block::Paragraph(a),Block::Note(b),Block::Note(c)]
-            if a=="We measured the temperature.¹⁷" && b=="17 This note continues here." && c=="18 A separate note.")
+            if a.text=="We measured the temperature.¹⁷" && b.text=="17 This note continues here." && c.text=="18 A separate note.")
         );
         // A drawing, even one alongside a header, must survive.
         image.pixels[(240 * 6 + 20) * 4..(240 * 6 + 25) * 4].fill(0);
@@ -744,6 +1294,25 @@ mod tests {
             &plan(&image, &lines).unwrap()[0],
             Block::Source(..)
         ));
+    }
+
+    #[test]
+    fn only_ink_above_a_dotted_letter_belongs_to_the_word() {
+        let mut image = Image { width: 100, height: 60, pixels: vec![255; 100 * 60 * 4], opaque: true };
+        for (x, ys) in [(5..94, 3..15), (27..30, 25..28), (5..67, 32..44)] {
+            for y in ys {
+                image.pixels[(100*y+x.start)*4..(100*y+x.end)*4].fill(0);
+            }
+        }
+        let mut lines = [
+            Line { role: Role::Body, x: 5..94, y: 0..22, dots: vec![], prose: Some("Several new".into()) },
+            Line { role: Role::Body, x: 5..67, y: 22..46, dots: vec![25..32], prose: Some("cities.".into()) },
+        ];
+        let blocks = plan(&image, &lines).unwrap();
+        assert!(matches!(blocks.as_slice(), [Block::Paragraph(p)] if p.text == "Several new cities."));
+        lines[1].dots[0] = 43..49;
+        let blocks = plan(&image, &lines).unwrap();
+        assert!(matches!(&blocks[1], Block::Source(x, y) if x == &(27..30) && y == &(25..28)));
     }
 
     #[test]
@@ -772,25 +1341,28 @@ mod tests {
                 role: Role::Body,
                 x: 10..150,
                 y: 9..21,
+                dots: Vec::new(),
                 prose: Some("Let n be an integer.".into()),
             },
             Line {
                 role: Role::Body,
                 x: 175..181,
                 y: 54..62,
+                dots: Vec::new(),
                 prose: None,
             },
             Line {
                 role: Role::Body,
                 x: 10..140,
                 y: 78..91,
+                dots: Vec::new(),
                 prose: Some("Now the proof is complete.".into()),
             },
         ];
         let blocks = plan(&image, &lines).unwrap();
         assert!(
             matches!(blocks.as_slice(), [Block::Paragraph(p), Block::Source(x,y), Block::Paragraph(_)]
-            if p.contains(" n ") && x == &(30..181) && y == &(37..61))
+            if p.text.contains(" n ") && x == &(30..181) && y == &(37..61))
         );
         assert!(plain("Let n be any integer and θ a real angle."));
         assert!(!plain("n"));
@@ -829,7 +1401,7 @@ mod tests {
             let words = blocks
                 .iter()
                 .filter_map(|b| match b {
-                    Block::Paragraph(p) => Some(p.as_str()),
+                    Block::Paragraph(p) => Some(p.text.as_str()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()

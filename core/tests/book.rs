@@ -1572,10 +1572,15 @@ fn a_pdf_is_read_aloud() {
 
 /// A PDF of these pages, each of lines with a size and a place, from its top left corner.
 fn printed(pages: &[Vec<(f32, f32, f32, String)>]) -> PathBuf {
+    printed_with(pages, |_| String::new())
+}
+
+fn printed_with(pages: &[Vec<(f32, f32, f32, String)>], extra: impl Fn(usize) -> String) -> PathBuf {
     let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_owned(), String::new(), "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>".to_owned()];
     let mut kids = String::new();
-    for page in pages {
-        let text: String = page.iter().map(|(size, x, y, words)| format!("BT /F {size} Tf {x} {} Td ({}) Tj ET\n", 700.0 - y, words.replace('(', "\\(").replace(')', "\\)"))).collect();
+    for (i, page) in pages.iter().enumerate() {
+        let mut text: String = page.iter().map(|(size, x, y, words)| format!("BT /F {size} Tf {x} {} Td ({}) Tj ET\n", 700.0 - y, words.replace('(', "\\(").replace(')', "\\)"))).collect();
+        text += &extra(i);
         kids += &format!("{} 0 R ", objects.len() + 1);
         objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 450 700] /Contents {} 0 R /Resources << /Font << /F 3 0 R >> >> >>", objects.len() + 2));
         objects.push(format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()));
@@ -2449,4 +2454,320 @@ fn a_newer_file_of_a_book_takes_its_place() {
     assert_eq!(shelf.open_book("1").unwrap().config().booknotes.len(), 1);
     drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reflow_selection_crosses_sections() {
+    let path = printed(&["First observation.", "A separate paragraph.", "Final results follow."].map(|line| vec![(12., 60., 130., line.into())]));
+    let book = pdf::reflow::book(Arc::new(Pdf::open(&path).unwrap()), Default::default());
+    for scrolled in [true, false] {
+        let mut style = style();
+        style.settings.scrolled = scrolled;
+        style.settings.max_column_count = 1;
+        let fonts = readest_core::fonts::of(&style.settings);
+        let point = |page: &Page<Arc<Image>>, i, word: &str, edge| {
+            let mut section = Section::load(&book, i, &style, &fonts).unwrap();
+            let (a, b) = section.every(word)[0];
+            let r = section.rects(0, a, b)[0];
+            let tile = page.tiles[if scrolled { i } else { 0 }].rect;
+            (tile.x + r.x + edge * (r.width - 2.) + 1., tile.y + r.y + r.height / 2.)
+        };
+        let (ui, dir) = opened(path.to_str().unwrap(), style.clone());
+        ui.page();
+        let first = ui.ask(Ask::Reflow(Some(Default::default())));
+        let start = point(&first, 0, "observation", 0.);
+        let expected = "observation.\nA separate paragraph.\nFinal";
+        let selection = || ui.until(|t| if let Tell::Selection(Some(s)) = t { Some(s) } else { None });
+        if scrolled {
+            let end = point(&first, 2, "Final", 1.);
+            assert_eq!(ui.select(start, end), expected);
+            assert_eq!(ui.select(end, start), expected);
+            ui.0.send(Ask::Stretch { id: None, end: false, to: point(&first, 1, "paragraph", 0.), words: false, done: true }).unwrap();
+            assert_eq!(selection().text, "paragraph.\nFinal");
+        }
+        let (x, y) = point(&first, 0, "observation", 0.5);
+        ui.0.send(Ask::SelectWord(x, y)).unwrap();
+        assert_eq!(selection().text, "observation");
+        ui.0.send(Ask::Extend { back: false, word: true }).unwrap();
+        assert_eq!(selection().text, "observation.\nA");
+        let last = if scrolled { first } else {
+            let mut page = first;
+            for _ in 0..2 {
+                page = ui.ask(Ask::TurnSelecting(1));
+                selection();
+            }
+            page
+        };
+        let end = point(&last, 2, "Final", 0.5);
+        ui.0.send(Ask::Stretch { id: None, end: true, to: end, words: true, done: true }).unwrap();
+        let selected = selection();
+        assert_eq!(selected.text, expected);
+        assert!(!selected.cfi.is_empty() && selected.around.0.ends_with("First ") && selected.around.1.starts_with(" results"));
+        assert_eq!(selected.rects.len(), if scrolled { 3 } else { 1 });
+        ui.0.send(Ask::Extend { back: false, word: true }).unwrap();
+        assert_eq!(selection().text, format!("{expected} results"));
+        let marked = ui.ask(Ask::Highlight("highlight".into(), "yellow".into(), "group".into()));
+        assert_eq!(marked.highlights.len(), 1);
+        assert_eq!(marked.highlights[0].rects.len(), selected.rects.len());
+        let id = marked.highlights[0].id.clone();
+        let shortened = ui.ask(Ask::Stretch { id: Some(id.clone()), end: true, to: point(&last, 2, "Final", 1.), words: false, done: true });
+        assert_eq!(shortened.highlights[0].text, expected);
+        assert_eq!(shortened.highlights[0].id, id);
+        assert_eq!(shortened.highlights[0].note, "group");
+        ui.0.send(Ask::SelectMark(id.clone())).unwrap();
+        assert_eq!(selection().text, expected);
+        let voice = Voicing { selection: true, ..voicing_at(Arc::default(), 10_000) };
+        ui.0.send(Ask::Aloud(Aloud::Start(Box::new(voice)))).unwrap();
+        let heard = ui.heard(|_| true);
+        assert_eq!((heard.section, heard.lines[heard.line].as_str()), (0, "First observation."));
+        ui.0.send(Ask::Aloud(Aloud::Stop)).unwrap();
+        ui.until(|t| matches!(t, Tell::Aloud(None)).then_some(()));
+        assert!(ui.ask(Ask::Remove(vec![id])).highlights.is_empty());
+        ui.close();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    drop(book);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn reflow_joins_printed_pages_once_for_speech_and_split_footnotes() {
+    use pdf::reflow::{Notes, Options, book};
+    let path = printed(&[
+        vec![
+            (12., 60., 180., "This is a reliable observation.".into()),
+            (7., 202., 176., "17".into()),
+            (12., 212., 180., "It was repeated.".into()),
+            (12., 60., 490., "We measured the tempera-".into()),
+            (9., 60., 550., "17 See the original record".into()),
+        ],
+        vec![
+            (12., 60., 155., "ture beside the river.".into()),
+            (12., 60., 460., "The instrument recorded another change".into()),
+            (9., 60., 520., "from the first survey.".into()),
+        ],
+        vec![
+            (12., 60., 175., "in the second week.".into()),
+            (12., 60., 285., "Fresh results follow.".into()),
+        ],
+    ]);
+    let options = Options { notes: Notes::Popup, ..Default::default() };
+    let book = book(Arc::new(Pdf::open(&path).unwrap()), options);
+    let style = style();
+    let fonts = readest_core::fonts::of(&style.settings);
+    // Request the middle one first, with a continuation on both boundaries.
+    let middle = Section::load(&book, 1, &style, &fonts).unwrap();
+    assert!(middle.every("river").is_empty() && middle.every("survey").is_empty());
+    assert_eq!(middle.every("another change in the second week.").len(), 1);
+    let mut first = Section::load(&book, 0, &style, &fonts).unwrap();
+    assert_eq!(first.every("temperature beside the river.").len(), 1);
+    let link = first.every("17").into_iter().find_map(|(a, b)| {
+        first.rects(0, a, b).into_iter().find_map(|r| first.link_at(0, r.x + 2., r.y + 2.))
+    }).expect("a native footnote link");
+    let Some(Link::Book(_, fragment)) = first.link(link) else { panic!("footnote target") };
+    let target = Noted::Link { section: 0, fragment, reference: first.reference(link) };
+    let note = Section::note(&book, &target, &style, &fonts, 300.).unwrap().unwrap();
+    assert_eq!(note.every("original record from the first survey.").len(), 1);
+    let (ui, dir) = opened(path.to_str().unwrap(), style);
+    ui.page();
+    ui.ask(Ask::Reflow(Some(options)));
+    let mut spoken = Vec::new();
+    for i in 0..3 {
+        let (tx, rx) = mpsc::channel();
+        ui.0.send(Ask::Aloud(Aloud::Text(i, tx))).unwrap();
+        spoken.extend(rx.recv_timeout(Duration::from_secs(5)).unwrap().into_iter().map(|(_, text, _)| text));
+    }
+    for sentence in ["We measured the temperature beside the river.", "The instrument recorded another change in the second week.", "Fresh results follow."] {
+        assert_eq!(spoken.iter().filter(|s| *s == sentence).count(), 1, "{spoken:?}");
+    }
+    assert_eq!(spoken.join(" ").matches("river").count(), 1);
+    assert_eq!(spoken.join(" ").matches("second week").count(), 1);
+    ui.close();
+    drop(book);
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn reflow_locations_survive_repeated_words_and_a_split_word() {
+    let path = printed(&[
+        vec![
+            (12., 60., 105., "The first reading was low.".into()),
+            (12., 60., 185., "The next reading was high.".into()),
+            (12., 60., 480., "This measures the tempera-".into()),
+        ],
+        vec![
+            (12., 60., 105., "ture in the glass.".into()),
+            (12., 60., 275., "A new experiment began.".into()),
+        ],
+    ]);
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, &path).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let pdf = Pdf::open(&path).unwrap();
+    let (first, second) = (pdf.text(0), pdf.text(1));
+    let start = first.content.rfind("reading").unwrap();
+    let mut style = style();
+    style.settings.max_column_count = 1;
+    let ui = open(&mut shelf, &hash, style.clone());
+    ui.page();
+    ui.ask(Ask::Reflow(Some(Default::default())));
+    let hit = |i, range| ui.ask(Ask::Go(Spot::Letters(i, range)));
+    let mark = |r: Rect, expected: &str| {
+        ui.0.send(Ask::SelectWord(r.x + 2., r.y + r.height / 2.)).unwrap();
+        let selection = ui.until(|t| if let Tell::Selection(Some(s)) = t { Some(s) } else { None });
+        assert_eq!(selection.text, expected);
+        ui.ask(Ask::Highlight("highlight".into(), "yellow".into(), expected.into()))
+    };
+    let earlier = hit(0, first.find("reading").unwrap()).found[0];
+    let later = hit(0, start..start+7).found[0];
+    assert!(later.y > earlier.y);
+    let marked = mark(later, "reading");
+    let id = marked.highlights[0].id.clone();
+    assert_eq!(marked.highlights[0].rects[0].y, later.y);
+    // A search result on sheet two now lives in the previous EPUB section.
+    let suffix = second.find("ture").unwrap();
+    let found = hit(1, suffix.clone());
+    assert_eq!(found.number, 1);
+    assert_eq!(mark(found.found[0], "temperature").highlights.len(), 2);
+    let open_book = shelf.open_book(&hash).unwrap();
+    {
+        let cfg = open_book.config();
+        let notes = &cfg.booknotes;
+        assert_eq!(notes[0].rest["pdfRanges"], json!([[0, start, start+7]]));
+        let prefix = first.find("tempera").unwrap();
+        assert_eq!(notes[1].rest["pdfRanges"], json!([[0,prefix.start,prefix.end],[1,suffix.start,suffix.end]]));
+        assert!(cfg.sync.pdf_position.is_some());
+    }
+    style.width = 364.;
+    style.settings.default_font_size = 22.;
+    assert_eq!(ui.ask(Ask::Style(Box::new(style.clone()))).highlights.len(), 2);
+    let original = ui.ask(Ask::Reflow(None));
+    let original_mark = original.highlights.iter().find(|m| m.id == id).unwrap();
+    let sheet = original.tiles[0].rect;
+    let expected = first.rects(&(start..start+7))[0].placed(sheet.width / pdf.size(0).0, sheet.x, sheet.y);
+    assert!((original_mark.rects[0].y - expected.y).abs() < 1.);
+    let next = ui.ask(Ask::Turn(1));
+    assert_eq!(next.highlights.len(), 1);
+    assert_eq!(next.highlights[0].text, "temperature");
+    // Selecting from the second printed page must include the first half, too.
+    let split = next.highlights[0].id.clone();
+    ui.0.send(Ask::SelectMark(split.clone())).unwrap();
+    let selection = ui.until(|t| if let Tell::Selection(Some(s)) = t { Some(s) } else { None });
+    assert_eq!(selection.text, "temperature");
+    assert!(selection.around.0.ends_with("measures the") && selection.around.1.starts_with("in the glass"));
+    let ranges = open_book.config().booknotes[1].rest["pdfRanges"].clone();
+    let r = next.highlights[0].rects[0];
+    ui.ask(Ask::Stretch { id: Some(split.clone()), end: true, to: (r.x + r.width, r.y), words: false, done: true });
+    assert_eq!(open_book.config().booknotes[1].rest["pdfRanges"], ranges);
+    // A stale end on a hidden page must not be sliced when selecting this mark.
+    open_book.config().booknotes[1].rest["pdfRanges"][0][2] = json!(usize::MAX);
+    ui.ask(Ask::NotesChanged);
+    ui.0.send(Ask::SelectMark(split)).unwrap();
+    assert!(ui.until(|t| if let Tell::Selection(s) = t { Some(s) } else { None }).is_none());
+    open_book.config().booknotes[1].rest["pdfRanges"] = ranges;
+    ui.close();
+    let folder = shelf.book_dir(&hash);
+    let source = shelf.book_path(shelf.book(&hash).unwrap());
+    assert_eq!(pdf::plans::summary(&folder).unwrap().saved, 2);
+    for regenerate in [false, true] {
+        if regenerate {
+            let location = open_book.config().location.clone();
+            pdf::plans::clear(&folder).unwrap();
+            assert!(!pdf::plans::available(&folder));
+            assert_eq!(library::hash(&source).unwrap(), hash);
+            assert_eq!(open_book.config().location, location);
+            assert_eq!(open_book.config().booknotes.len(), 2);
+            pdf::plans::prepare(&folder, &source, Default::default(), 1, || false).unwrap();
+            assert_eq!(pdf::plans::summary(&folder).unwrap().saved, 2);
+        }
+        let ui = open(&mut shelf, &hash, style.clone());
+        ui.page();
+        ui.ask(Ask::Reflow(Some(Default::default())));
+        let back = ui.ask(Ask::Go(Spot::Note(id.clone())));
+        let selected = back.highlights.iter().find(|m| m.id == id).unwrap();
+        let found = ui.ask(Ask::Go(Spot::Letters(0, start..start+7)));
+        assert_eq!(selected.rects[0].y, found.found[0].y);
+        assert_eq!(ui.ask(Ask::Go(Spot::Letters(1, suffix.clone()))).number, 1);
+        ui.close();
+    }
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn reflow_prefers_text_for_prose_around_inline_variables() {
+    use pdf::reflow::{Math, Options, book};
+    let path = printed(&[vec![
+        (12., 60., 95., "The first observation showed".into()),
+        (12., 60., 111., "that the value S at m* survives the next test".into()),
+        (12., 60., 127., "even after a change of scale.".into()),
+        (12., 60., 180., "The value m".into()),
+        (8., 120., 177., "*".into()),
+        (12., 127., 180., "is used when m* < m.".into()),
+    ]]);
+    let pdf = Arc::new(Pdf::open(&path).unwrap());
+    let options = Options { math: Math::Text, ..Default::default() };
+    let flow = book(pdf.clone(), options);
+    let page = Section::load(&flow, 0, &style(), &readest_core::fonts::of(&style().settings)).unwrap();
+    assert_eq!(page.every("S at m* survives").len(), 1);
+    assert_eq!(page.every("The value m* is used when m* < m.").len(), 1);
+    let (ui, dir) = opened(path.to_str().unwrap(), style());
+    ui.page();
+    ui.ask(Ask::Reflow(Some(options)));
+    let (tx, rx) = mpsc::channel();
+    ui.0.send(Ask::Aloud(Aloud::Text(0, tx))).unwrap();
+    let speech = rx.recv_timeout(Duration::from_secs(5)).unwrap().into_iter().map(|(_, s, _)| s).collect::<Vec<_>>().join(" ");
+    assert_eq!(speech.matches("survives the next test").count(), 1);
+    assert_eq!(speech.matches("is used when").count(), 1);
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+    drop(flow);
+    drop(pdf);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn reflow_separates_only_repeated_isolated_margin_text() {
+    let notice = "This is a recurring notice printed outside the body in every copy of this document.";
+    let label = "This figure has an independent rotated label which should remain with the diagram.";
+    let mut pages = vec![vec![
+        (12., 50., 105., "The survey began in the early morning.".into()),
+        (12., 50., 205., "The river was still rising in the afternoon.".into()),
+        (12., 50., 221., "The current was fast.".into()),
+    ]; 5];
+    // Additional ink in the same margin makes it unsafe to omit.
+    pages[4].push((10., 419., 474., "Fig.".into()));
+    let path = printed_with(&pages, |i| {
+        let side = if i == 3 { label } else { notice };
+        format!("BT /F 8 Tf 0 -1 1 0 422 540 Tm ({side}) Tj ET\n")
+    });
+    let book = pdf::reflow::book(Arc::new(Pdf::open(&path).unwrap()), Default::default());
+    for i in 0..5 {
+        let html = String::from_utf8(book.read(&format!("{i}/page.xhtml")).unwrap()).unwrap();
+        assert_eq!(html.contains("The river was still rising"), i < 3, "page {i}: {html}");
+        assert_eq!(html.contains("<img "), i >= 3);
+    }
+    drop(book);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn reflow_preserves_printed_ink_under_hidden_notation() {
+    use pdf::reflow::{Math, Options, book};
+    // Identical selectable text and geometry. The second line is a hidden
+    // transcript over a painted region that need not say the same thing.
+    let path = printed_with(&[vec![(12., 60., 105., "The value x* was measured again.".into())]], |_| {
+        "60 517 165 11 re f BT /F 12 Tf 3 Tr 60 520 Td (The value x* was measured again.) Tj ET\n".into()
+    });
+    let pdf = Arc::new(Pdf::open(&path).unwrap());
+    assert_eq!(pdf.text(0).content.matches("measured again").count(), 2);
+    let flow = book(pdf, Options { math: Math::Text, ..Default::default() });
+    let html = String::from_utf8(flow.read("0/page.xhtml").unwrap()).unwrap();
+    assert_eq!(html.matches("measured again").count(), 1);
+    assert_eq!(html.matches("<img ").count(), 1);
+    drop(flow);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

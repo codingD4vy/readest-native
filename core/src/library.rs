@@ -352,6 +352,9 @@ pub struct Synced {
     /// When the page was turned, if `updated_at` says since when such settings are others instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turned_at: Option<u64>,
+    /// The printed page and text byte matching this local reflow position.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf_position: Option<(String, usize, usize)>,
 }
 
 impl Synced {
@@ -395,6 +398,7 @@ impl Config {
 
     /// Takes over another device's place, as that device's: there is nothing to send back.
     pub fn go(&mut self, theirs: &Config) {
+        self.sync.pdf_position = None;
         self.location = theirs.location.clone();
         self.progress = theirs.progress.or(self.progress);
         (self.updated_at, self.sync.turned_at) = (theirs.updated_at, None);
@@ -495,6 +499,11 @@ pub fn open_book(library: &Shared, hash: &str) -> Result<Open> {
 }
 
 impl Open {
+    /// A read-only preview has no book directory.
+    pub(crate) fn dir(&self) -> Option<&Path> {
+        self.path.parent().filter(|p| !p.as_os_str().is_empty())
+    }
+
     /// Don't take the library while holding this.
     pub fn config(&self) -> MutexGuard<'_, Config> {
         self.config.lock().unwrap_or_else(|e| e.into_inner())
@@ -1792,6 +1801,7 @@ impl Library {
             _ => {}
         }
         let _ = fs::remove_file(self.book_dir(hash).join(crate::search::TEXTS));
+        let _ = crate::pdf::plans::clear(&self.book_dir(hash));
         let _ = fs::remove_dir_all(self.book_dir(hash).join("abs-offline"));
         self.update(hash, |b| b.downloaded_at = b.is_feed().then(now));
         Ok(())

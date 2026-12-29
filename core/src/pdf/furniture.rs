@@ -238,6 +238,17 @@ pub(super) struct Parts {
     pub marks: Vec<Range<usize>>,
 }
 
+/// Repeated print down a margin, as distinct from a rotated label in a figure.
+pub(super) fn repeated_side(page: usize, range: &Range<usize>, sheets: &[Sheet]) -> bool {
+    let Some(here) = sheets.iter().find(|s| s.page == page) else { return false };
+    let Some(line) = here.lines.iter().find(|l| l.turned && l.letters >= 20 && l.text == *range) else { return false };
+    let words = &here.text.content[range.clone()];
+    sheets.iter().filter(|s| s.page != page && s.lines.iter().any(|l| {
+        l.turned && (l.left - line.left).abs() < line.em && (l.base - line.base).abs() < line.em
+            && &s.text.content[l.text.clone()] == words
+    })).nth(1).is_some()
+}
+
 /// Reflow needs to keep the notes and their markers distinct from page furniture.
 pub(super) fn parts(page: usize, sheets: &[Sheet]) -> Parts {
     let Some(here) = sheets.iter().find(|s| s.page == page) else { return Parts::default() };

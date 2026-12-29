@@ -22,6 +22,8 @@ pub(super) struct Piece {
     pub width: f64,
     stand_in: &'static StandIn,
     pub line: usize,
+    /// Searchable text that the PDF does not actually paint, often an OCR layer.
+    pub invisible: bool,
     /// Of a tall bracket, which math fonts hang from the line, how far it goes up from there and down, in ems.
     ink: Option<(f64, f64)>,
 }
@@ -269,6 +271,12 @@ impl Text {
             }
         }
         out.into_iter().map(|(_, r)| r).collect()
+    }
+
+    pub(super) fn dotted_letters(&self, piece: &Piece) -> impl Iterator<Item = kurbo::Rect> {
+        self.letters[piece.letters.clone()].iter()
+            .filter(|l| matches!(&self.content[l.text.clone()], "i" | "j"))
+            .map(|l| piece.run_frame(l.from, l.to))
     }
 
     /// How far along its piece a place is.
@@ -536,6 +544,7 @@ fn symbol_font(name: &str) -> bool {
 
 #[derive(Default)]
 struct Now {
+    invisible: bool,
     text: usize,
     letters: usize,
     place: Affine,
@@ -597,7 +606,7 @@ impl TextReader {
             width = stand_in.of(only) * now.height;
             self.text.letters[now.letters].to = width;
         }
-        self.text.pieces.push(Piece { text, letters: now.letters..self.text.letters.len(), place: self.placed(now.place), size: now.height, width, stand_in, line: self.line, ink: now.ink });
+        self.text.pieces.push(Piece { text, letters: now.letters..self.text.letters.len(), place: self.placed(now.place), size: now.height, width, stand_in, line: self.line, invisible: now.invisible, ink: now.ink });
     }
 
     /// From along and below the line that starts at `at` to the page, in points.
@@ -610,7 +619,7 @@ impl TextReader {
         let Some(at) = at else { return };
         let (from, letters, width) = (self.text.content.len(), self.text.letters.len(), self.font.1.of(' ') * self.now.height);
         self.push(" ", 0.0, width);
-        self.text.pieces.push(Piece { text: from..from + 1, letters: letters..letters + 1, place: self.placed(at), size: self.now.height, width, stand_in: self.font.1, line: self.line, ink: None });
+        self.text.pieces.push(Piece { text: from..from + 1, letters: letters..letters + 1, place: self.placed(at), size: self.now.height, width, stand_in: self.font.1, line: self.line, invisible: self.now.invisible, ink: None });
     }
 
     fn end_line(&mut self) {
@@ -712,7 +721,7 @@ impl TextReader {
         if !self.open {
             // Down the page, a line starts at the top of its first letter.
             let place = if vertical { at * Affine::rotate(-std::f64::consts::FRAC_PI_2) } else { at };
-            self.now = Now { text: self.text.content.len(), letters: self.text.letters.len(), place, em, height, width: 0.0, ink: None };
+            self.now = Now { invisible: false, text: self.text.content.len(), letters: self.text.letters.len(), place, em, height, width: 0.0, ink: None };
             self.open = true;
         }
         let end = at * Affine::translate(if vertical { (0.0, -advance) } else { (advance, 0.0) });
@@ -733,7 +742,7 @@ impl TextReader {
 }
 
 impl<'a> Device<'a> for TextReader {
-    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
         let vertical = matches!(run.writing_mode(), WritingMode::Vertical);
         // All of them are in one font.
         let font = match run.glyphs().first().map(|g| &**g) {
@@ -781,6 +790,7 @@ impl<'a> Device<'a> for TextReader {
             let advance = if vertical { 1.0 } else { f64::from(advance.unwrap_or(500.0)) / 1000.0 };
             let pieces = (self.open, self.text.pieces.len());
             self.letter(&text, at, advance, vertical);
+            self.now.invisible |= matches!(mode, DrawMode::Invisible);
             // The first of a piece, set straight.
             let [a, b, c, d, ..] = (self.page * at).as_coeffs();
             if self.open && (!pieces.0 || pieces.1 != self.text.pieces.len()) && b == 0.0 && c == 0.0 && a > 0.0 && d < 0.0 && let Glyph::Outline(g) = &**glyph {

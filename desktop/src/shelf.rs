@@ -80,6 +80,7 @@ pub struct Shelf {
     /// The books picked, in select mode.
     pub picked: Option<HashSet<String>>,
     pub covers: Covers,
+    pub reflows: crate::reflow::Saved,
     /// The rows of these sections, for as many columns of this width in a window of this one.
     rows: std::cell::RefCell<Option<KeptRows>>,
     /// How wide each letter is in the font of titles, for a size of 1.
@@ -159,6 +160,7 @@ impl Shelf {
         .detach();
         Self {
             search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, settles: None, picked: None, covers: Covers::default(), rows: Default::default(), letters: Default::default(), shapes: Default::default(), count: 0, shown: 0,
+            reflows: Default::default(),
             scroll: ScrollHandle::new(), at: Default::default(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
             pace: Default::default(), timed: false, sorting: None, carry: None, places: Default::default(), flights: Default::default(), faces: Default::default(),
         }
@@ -1386,6 +1388,12 @@ impl Readest {
                 at.w(px(picture.0)).h(px(picture.1)).rounded(radius).raised(&t, Styled::shadow_md).child(face).into_any_element()
             })
             .when(look.spine && has_one, |el| el.child(spine(round)))
+            .when(!small && self.has_reflow(book), |el| {
+                let label = "Reflow saved on this device";
+                el.child(div().id("saved-reflow").aria_label(label).tooltip(ui::tip(label, &t))
+                    .absolute().bottom_1().left_1().p_1().rounded_full().lined(&t).bg(t.base100)
+                    .child(icon("RiFontSize", 12., t.text)))
+            })
             .children(series.map(|n| {
                 let tag = div().absolute().top_1().right_1().px_1().rounded(px(2.)).lined(&t).bg(if t.eink { t.base100 } else { t.base100.opacity(0.9) });
                 tag.text_size(px(10.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(format!("#{n}"))

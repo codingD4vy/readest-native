@@ -1,8 +1,9 @@
 //! PDF-specific preferences. The generated chapters use the regular EPUB reader.
-use crate::{Readest, mods, ui};
-use gpui::{AnyElement, Context, FontWeight, Role, div, prelude::*, px};
-use readest_core::{library::lock, pdf::reflow::{Math, Notes, Options}, reader::Ask};
-use std::{fs, io, path::Path};
+use crate::{Readest, dialogs::bytes, integrations::apart, mods, ui};
+use futures::{StreamExt, channel::mpsc};
+use gpui::{AnyElement, Context, Div, FontWeight, Role, div, prelude::*, px};
+use readest_core::{cfi, library::{Book, lock}, pdf::{plans, reflow::{Math, Notes, Options}}, reader::Ask};
+use std::{cell::{Cell, RefCell}, collections::HashMap, fs, io, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}}, time::{Duration, Instant}};
 
 pub const MATH: [(Math, &str); 3] = [(Math::Auto, "Automatic"), (Math::Original, "As printed"), (Math::Text, "Prefer text")];
 pub const NOTES: [(Notes, &str); 4] = [(Notes::Auto, "Automatic"), (Notes::Inline, "On the page"), (Notes::Popup, "Pop-ups"), (Notes::None, "No footnotes")];
@@ -28,7 +29,167 @@ pub struct Panel {
     local: Option<Options>,
 }
 
+#[derive(Default)]
+pub struct Saved {
+    known: RefCell<HashMap<String, (u64, bool)>>,
+    books: Option<Vec<(Arc<Book>, Option<plans::Summary>)>>,
+    active: Option<(String, Arc<AtomicBool>)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action { Prepare, Regenerate, Clear }
+
+// A second reader window shares the same library and processing budget.
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+fn description(saved: Option<&plans::Summary>) -> String {
+    let Some(s) = saved else { return "No pages saved".into() };
+    let original = if s.original > 0 { format!(" · {} original layout", s.original) } else { String::new() };
+    format!("{} of {} pages{original} · {}", s.saved, s.total, bytes(s.bytes))
+}
+
+impl Saved {
+    fn has(&self, book: &Book, revision: u64, check: impl FnOnce() -> bool) -> bool {
+        if book.format != "PDF" || book.downloaded_at.is_none() {
+            return false;
+        }
+        let mut known = self.known.borrow_mut();
+        if let Some(&(at, saved)) = known.get(&book.hash) && at == revision {
+            return saved;
+        }
+        let saved = check();
+        known.insert(book.hash.clone(), (revision, saved));
+        saved
+    }
+}
+
 impl Readest {
+    pub fn has_reflow(&self, book: &Book) -> bool {
+        self.shelf.reflows.has(book, plans::revision(), || {
+            let dir = lock(&self.library).book_dir(&book.hash);
+            plans::available(&dir)
+        })
+    }
+
+    pub fn look_at_reflows(&mut self, cx: &mut Context<Self>) {
+        if self.shelf.reflows.active.is_some() { return }
+        self.shelf.reflows.books = None;
+        let current = self.reader.as_ref().map(|r| r.book.hash.clone());
+        let library = self.library.clone();
+        let work = cx.background_spawn(async move {
+            let books: Vec<_> = {
+                let library = lock(&library);
+                library.on_shelf().filter(|b| b.format == "PDF" && b.downloaded_at.is_some())
+                    .map(|b| (b.clone(), library.book_dir(&b.hash))).collect()
+            };
+            let mut rows: Vec<_> = books.into_iter().filter_map(|(book, dir)| {
+                let saved = plans::summary(&dir);
+                (saved.is_some() || Some(&book.hash) == current.as_ref()).then_some((book, saved))
+            }).collect();
+            rows.sort_by_key(|(b, _)| (Some(&b.hash) != current.as_ref(), b.title.to_lowercase()));
+            rows
+        });
+        cx.spawn(async move |this, cx| {
+            let rows = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.shelf.reflows.books = Some(rows);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn run_reflow(&mut self, hash: String, action: Action, cx: &mut Context<Self>) {
+        if BUSY.swap(true, Relaxed) {
+            return self.say("A reflow is already in progress.", false, cx);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.shelf.reflows.active = Some((hash.clone(), stop.clone()));
+        let (library, defaults) = (self.library.clone(), mods::mods().reflow);
+        let here = self.reader.as_ref().filter(|r| r.book.hash == hash).and_then(|r| cfi::section(&r.place));
+        let (tell, mut updates) = mpsc::unbounded();
+        let done = apart(move || {
+            let (dir, file, start) = {
+                let library = lock(&library);
+                let book = library.book(&hash).filter(|b| b.downloaded_at.is_some() && b.deleted_at.is_none()).ok_or("This PDF is no longer on this device.")?;
+                let start = here.or_else(|| library.peek_book(&hash).config().location.as_deref().and_then(cfi::section)).unwrap_or(0);
+                (library.book_dir(&hash), library.book_path(book), start)
+            };
+            if action != Action::Prepare {
+                plans::clear(&dir).map_err(|e| e.to_string())?;
+            }
+            if action == Action::Clear { return Ok(()) }
+            let options = read_options(&dir.join("reflow.json")).unwrap_or(defaults);
+            let last = Cell::new(Instant::now());
+            plans::prepare(&dir, &file, options, start, || {
+                if last.get().elapsed() >= Duration::from_millis(500) {
+                    last.set(Instant::now());
+                    let _ = tell.unbounded_send(plans::summary(&dir));
+                }
+                stop.load(Relaxed)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(saved) = updates.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    let state = &mut this.shelf.reflows;
+                    if let Some((hash, _)) = &state.active && let Some(books) = &mut state.books
+                        && let Some(row) = books.iter_mut().find(|(b, _)| b.hash == *hash) {
+                        row.1 = saved;
+                        cx.notify();
+                    }
+                });
+            }
+            let result = done.await.unwrap_or_else(|_| Err("Reflow stopped unexpectedly.".into()));
+            BUSY.store(false, Relaxed);
+            let _ = this.update(cx, |this, cx| {
+                this.shelf.reflows.active = None;
+                if let Err(message) = result {
+                    this.say(message, true, cx);
+                }
+                this.look_at_reflows(cx);
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub fn render_reflows(&self, cx: &mut Context<Self>) -> Div {
+        let (state, t) = (&self.shelf.reflows, self.theme);
+        let hint = |s: &'static str| div().px_4().mt_2().text_sm().text_color(t.quiet).child(s);
+        let Some(books) = &state.books else { return hint("Checking saved pages…") };
+        if books.is_empty() {
+            return hint("Open a PDF and choose Reflow in View Options. Pages are saved on this device as you read.");
+        }
+        let total: u64 = books.iter().filter_map(|(_, s)| s.as_ref()).map(|s| s.bytes).sum();
+        let rows = books.iter().enumerate().map(|(i, (book, saved))| {
+            let button = |label: &'static str, action, cx: &mut Context<Self>| {
+                let hash = book.hash.clone();
+                ui::plate(label, t.base200, t.text, &t).px_3().on_click(cx.listener(move |this, _, _, cx| this.run_reflow(hash.clone(), action, cx)))
+            };
+            let actions = div().flex().flex_wrap().gap_2().mt_2();
+            let actions = match &state.active {
+                Some((hash, stop)) if *hash == book.hash => {
+                    let stop = stop.clone();
+                    actions.child(ui::plate(if stop.load(Relaxed) { "Pausing…" } else { "Pause" }, t.base200, t.text, &t).on_click(cx.listener(move |_, _, _, cx| {
+                        stop.store(true, Relaxed);
+                        cx.notify();
+                    })))
+                }
+                Some(_) => actions,
+                None => actions
+                    .when(saved.as_ref().is_none_or(|s| s.saved < s.total), |el| el.child(button(if saved.is_some() { "Resume" } else { "Prepare" }, Action::Prepare, cx)))
+                    .when(saved.is_some(), |el| el.child(button("Regenerate", Action::Regenerate, cx)).child(button("Clear", Action::Clear, cx))),
+            };
+            div().id(("saved-pdf", i)).w_full().py_3()
+                .child(div().line_clamp(2).font_weight(FontWeight::MEDIUM).child(book.title.clone()))
+                .child(div().mt_1().text_sm().text_color(t.quiet).child(description(saved.as_ref())))
+                .child(actions).into_any_element()
+        });
+        div().child(ui::heading(format!("{} on this device", bytes(total)), &t).mt_0())
+            .child(ui::card(rows, &t))
+            .child(hint("Preparation starts near your reading position and continues through the whole book. Clearing saved pages keeps your PDF, reading position and notes."))
+    }
+
     pub fn switch_reflow(&mut self, enabled: bool) {
         let Some(r) = self.reader.as_mut() else { return };
         r.bars = false;
@@ -112,6 +273,21 @@ impl Readest {
         Some(div().absolute().inset_0().flex().items_center().justify_center().p_3()
             .child(shade).child(ui::dialog_box(448., &t).child(head).child(body)).into_any_element())
     }
+}
+
+#[test]
+fn shelf_looks_once_per_revision_and_only_for_available_pdfs() {
+    let saved = Saved::default();
+    let mut book = Book { hash: "pdf".into(), format: "PDF".into(), ..Default::default() };
+    assert!(!saved.has(&book, 0, || panic!("cloud-only book")));
+    book.downloaded_at = Some(1);
+    assert!(!saved.has(&book, 0, || false));
+    assert!(!saved.has(&book, 0, || panic!("frame repeated")));
+    assert!(saved.has(&book, 1, || true));
+    assert!(saved.has(&book, 1, || panic!("frame repeated")));
+    assert!(!saved.has(&book, 2, || false));
+    book.format = "EPUB".into();
+    assert!(!saved.has(&book, 3, || panic!("EPUB")));
 }
 
 #[test]

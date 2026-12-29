@@ -1,6 +1,8 @@
 //! One spine item laid out in columns, each a tile of a page, or in one strip, cut into tiles that
 //! are painted one by one: painting them, and mapping between points, text and tiles.
 
+mod anchors;
+
 use crate::{
     Result,
     cfi::{self, Place},
@@ -342,6 +344,7 @@ pub struct Section {
     /// Its links, and where their lines are.
     links: Option<Vec<(NodeId, Vec<Rect>)>>,
     base_cfi: String,
+    pdf_spans: std::sync::OnceLock<Vec<anchors::Span>>,
     /// Its paragraphs that can be translated, once they were asked for.
     sources: Option<Vec<Source>>,
 }
@@ -632,7 +635,7 @@ impl Section {
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
         let height = strip.map_or(g.high, |length| length.min((g.high * style.scale).round() / style.scale));
         let base_cfi = book.spine[index].cfi.clone();
-        Self { index, doc, width: g.tile, height, scale: style.scale, vertical: style.vertical, stands: None, wide, strip, fragments: HashMap::new(), links: None, base_cfi, sources: None }
+        Self { index, doc, width: g.tile, height, scale: style.scale, vertical: style.vertical, stands: None, wide, strip, fragments: HashMap::new(), links: None, base_cfi, pdf_spans: Default::default(), sources: None }
     }
 
     /// How many tiles the chapter takes.
@@ -893,6 +896,17 @@ impl Section {
             out.extend(found.into_iter().filter(|r| r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height).map(|r| (self.given(r), picture)));
         }
         out
+    }
+
+    /// The first and last selectable text, excluding hidden notes and source images.
+    pub(crate) fn selectable_bounds(&self) -> Option<(Place, Place)> {
+        let mut texts = self.texts(self.doc.root_element().id).into_iter().filter(|&n| {
+            self.doc.get_node(n).is_some_and(|node| node.inline_root_ancestor().is_some())
+                && self.text(n).is_some_and(|s| !s.trim().is_empty())
+        });
+        let first = texts.next()?;
+        let last = texts.next_back().unwrap_or(first);
+        Some((Place { node: first, offset: 0 }, Place { node: last, offset: self.text(last)?.len() }))
     }
 
     /// The text of a range, a line for each paragraph.

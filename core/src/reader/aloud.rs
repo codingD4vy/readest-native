@@ -425,6 +425,7 @@ impl<P: Clone> Reader<'_, P> {
         let from = match self.selected.clone().filter(|_| v.selection) {
             _ if now.is_some() => now,
             Some(Part::Epub(section, a, _)) => Some((section, In::Epub(a))),
+            Some(Part::Sections(parts)) => parts.first().map(|&(i, a, _)| (i, In::Epub(a))),
             Some(Part::Pdf(page, range)) => Some((page, In::Pdf(range.start))),
             Some(Part::Pages(parts)) => parts.first().map(|(page, range)| (*page, In::Pdf(range.start))),
             _ => self.alone.here,
@@ -522,6 +523,10 @@ impl<P: Clone> Reader<'_, P> {
             let begins = r.by_word && now.word.is_none() && now.at < 0.5;
             self.heard_to = r.part(now.line, word).filter(|_| r.hides).and_then(|part| Some(match part {
                 Part::Epub(section, a, b) => (section, In::Epub(if begins { a } else { b })),
+                Part::Sections(parts) => {
+                    let &(i, a, b) = if begins { parts.first()? } else { parts.last()? };
+                    (i, In::Epub(if begins { a } else { b }))
+                }
                 Part::Pdf(page, range) => (page, In::Pdf(if begins { range.start } else { range.end })),
                 Part::Pages(of) => (of[0].0, In::Pdf(if begins { of[0].1.start } else { of[of.len() - 1].1.end })),
                 Part::Note(..) => return None,

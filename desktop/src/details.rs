@@ -320,7 +320,7 @@ impl Readest {
             .child(cell(2, "Updated".into(), date(book.updated_at)))
             .child(cell(3, "Added".into(), date(book.created_at)))
             .child(cell(4, "Language".into(), or(Some(edits::all_of(meta.get("language")).iter().map(|l| language(l)).collect::<Vec<_>>().join(", ")).filter(|l| !l.is_empty()))))
-            .child(cell(5, "Format".into(), book.format.clone()))
+            .child(cell(5, "Format".into(), if self.has_reflow(book) { "PDF · Reflow saved".into() } else { book.format.clone() }))
             .child(cell(6, "File Size".into(), or(d.size.map(bytes))))
             .child(cell(7, "Pages".into(), or(shelf::pages(book).map(|n| n.to_string()))))
             .child(div().map(|el| if slim { el.w_full() } else { el.w(relative(0.333)).pr_4() }).mb_4().overflow_hidden().child(bold("Identifier")).child(small(div()).mt(px(2.)).truncate().child(or(get("identifier")))))

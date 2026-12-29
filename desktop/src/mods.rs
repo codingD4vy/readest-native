@@ -385,6 +385,7 @@ impl Readest {
             self.mod_switch("Restore Interrupted Session", "Return to your book and position after Android reclaims memory", m.restore_interrupted_session, cx, |m, on| m.restore_interrupted_session = on),
             self.leads("Contents", named(&CONTENTS, m.contents), cx, Sub::Contents),
             self.leads("Read Aloud", if m.clean_aloud { "Only the text" } else { "All there is" }, cx, Sub::Aloud),
+            self.leads("Manage Reflows", "Saved PDF pages on this device", cx, Sub::Reflows),
             self.leads("Bottom Bar", if m.compact_bar { "Compact" } else { "Readest" }, cx, Sub::Bar),
             self.mod_switch("Zoom Toward the Center", "Not toward your fingers or the pointer", m.zoom_center, cx, |m, on| m.zoom_center = on),
             self.mod_switch("Snap to 100%", "Zooming stops there; go a little further to pass", m.zoom_snaps, cx, |m, on| m.zoom_snaps = on),
@@ -517,6 +518,7 @@ impl Readest {
                     self.mod_switch("Footnotes", "", m.aloud_notes, cx, |m, on| m.aloud_notes = on),
                 ], t))
             }
+            Sub::Reflows => page("Manage Reflows", cx).child(self.render_reflows(cx)),
             Sub::Features => self.features_page(cx),
             // Of a look that isn't on any more.
             _ => self.mods_tab(cx),

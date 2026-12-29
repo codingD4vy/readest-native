@@ -78,6 +78,7 @@ pub enum Sub {
     Contents,
     Aloud,
     Bar,
+    Reflows,
 }
 
 /// The lines of a list to choose from.
@@ -255,6 +256,8 @@ impl Readest {
                 this.sub = Some(to);
                 if to == Sub::Voices {
                     this.look_at_voices(cx);
+                } else if to == Sub::Reflows {
+                    this.look_at_reflows(cx);
                 }
                 cx.notify();
             }))
