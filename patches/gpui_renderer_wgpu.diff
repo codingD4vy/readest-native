@@ -1052,7 +1052,36 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  }
  
  const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-@@ -168,6 +169,8 @@
+@@ -122,7 +123,27 @@
+     pub preferred_present_mode: Option<wgpu::PresentMode>,
+ }
+ 
+-struct WgpuPipelines {
++/// Something that Windows is given a thread for: its compiler takes 70 ms for each of them, every time.
++enum Making<'a> {
++    Done(wgpu::RenderPipeline),
++    Coming(std::thread::ScopedJoinHandle<'a, wgpu::RenderPipeline>),
++}
++
++impl<'a> Making<'a> {
++    fn begin(scope: &'a std::thread::Scope<'a, '_>, make: impl FnOnce() -> wgpu::RenderPipeline + Send + 'a) -> Self {
++        if cfg!(windows) { Self::Coming(scope.spawn(make)) } else { Self::Done(make()) }
++    }
++
++    fn end(self) -> wgpu::RenderPipeline {
++        match self {
++            Self::Done(made) => made,
++            Self::Coming(made) => made.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
++        }
++    }
++}
++
++#[derive(Clone)]
++pub(crate) struct WgpuPipelines {
+     quads: wgpu::RenderPipeline,
+     opaque_quads: wgpu::RenderPipeline,
+     shadows: wgpu::RenderPipeline,
+@@ -168,6 +189,8 @@
      monochrome_sprites: InstanceBinding,
      subpixel_sprites: InstanceBinding,
      polychrome_sprites: InstanceBinding,
@@ -1061,7 +1090,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  }
  
  struct WgpuBindGroupLayouts {
-@@ -225,6 +228,11 @@
+@@ -225,6 +248,11 @@
      transient_attachments: bool,
      adapter_info: wgpu::AdapterInfo,
      depth_texture: Option<DepthTexture>,
@@ -1073,7 +1102,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      /// Read by the headless renderer to create its render target.
      #[cfg(all(
          not(target_family = "wasm"),
-@@ -234,6 +242,289 @@
+@@ -234,6 +262,289 @@
      max_texture_size: u32,
  }
  
@@ -1363,7 +1392,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  /// GPU resources of a windowed renderer. A surface is only ever configured against the
  /// device that owns `core`, so it cannot outlive it: there is no surface-only state.
  enum RendererState {
-@@ -506,6 +797,8 @@
+@@ -506,6 +817,8 @@
          let alpha_mode = surface_config.alpha_mode;
          let max_texture_size = context.device.limits().max_texture_dimension_2d;
          let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
@@ -1372,7 +1401,159 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  
          Ok(Self {
              context: gpu_context,
-@@ -1024,6 +1317,8 @@
+@@ -841,7 +1154,9 @@
+             })
+         };
+ 
+-        let quads = create_pipeline(
++        let create_pipeline = &create_pipeline;
++        std::thread::scope(|scope| {
++        let quads = Making::begin(scope, || create_pipeline(
+             "quads",
+             "vs_quad",
+             "fs_quad",
+@@ -852,9 +1167,9 @@
+             &[Some(color_target.clone())],
+             false,
+             &shader_module,
+-        );
++        ));
+ 
+-        let opaque_quads = create_pipeline(
++        let opaque_quads = Making::begin(scope, || create_pipeline(
+             "opaque_quads",
+             "vs_opaque_quad",
+             "fs_opaque_quad",
+@@ -869,9 +1184,9 @@
+             })],
+             true,
+             &shader_module,
+-        );
++        ));
+ 
+-        let shadows = create_pipeline(
++        let shadows = Making::begin(scope, || create_pipeline(
+             "shadows",
+             "vs_shadow",
+             "fs_shadow",
+@@ -882,9 +1197,9 @@
+             &[Some(color_target.clone())],
+             false,
+             &shader_module,
+-        );
++        ));
+ 
+-        let path_tiles = create_pipeline(
++        let path_tiles = Making::begin(scope, || create_pipeline(
+             "path_tiles",
+             "vs_path_tile",
+             "fs_path_tile",
+@@ -895,9 +1210,9 @@
+             &[Some(color_target.clone())],
+             false,
+             &shader_module,
+-        );
++        ));
+ 
+-        let underlines = create_pipeline(
++        let underlines = Making::begin(scope, || create_pipeline(
+             "underlines",
+             "vs_underline",
+             "fs_underline",
+@@ -908,9 +1223,9 @@
+             &[Some(color_target.clone())],
+             false,
+             &shader_module,
+-        );
++        ));
+ 
+-        let mono_sprites = create_pipeline(
++        let mono_sprites = Making::begin(scope, || create_pipeline(
+             "mono_sprites",
+             "vs_mono_sprite",
+             "fs_mono_sprite",
+@@ -921,7 +1236,7 @@
+             &[Some(color_target.clone())],
+             false,
+             &shader_module,
+-        );
++        ));
+ 
+         let subpixel_sprites = if let Some(subpixel_module) = &subpixel_shader_module {
+             let subpixel_blend = wgpu::BlendState {
+@@ -937,7 +1252,7 @@
+                 },
+             };
+ 
+-            Some(create_pipeline(
++            Some(Making::begin(scope, move || create_pipeline(
+                 "subpixel_sprites",
+                 "vs_mono_sprite",
+                 "fs_subpixel_sprite",
+@@ -952,12 +1267,12 @@
+                 })],
+                 false,
+                 subpixel_module,
+-            ))
++            )))
+         } else {
+             None
+         };
+ 
+-        let poly_sprites = create_pipeline(
++        let poly_sprites = Making::begin(scope, || create_pipeline(
+             "poly_sprites",
+             "vs_poly_sprite",
+             "fs_poly_sprite",
+@@ -968,9 +1283,9 @@
+             &[Some(color_target.clone())],
+             false,
+             &shader_module,
+-        );
++        ));
+ 
+-        let surfaces = create_pipeline(
++        let surfaces = Making::begin(scope, || create_pipeline(
+             "surfaces",
+             "vs_surface",
+             "fs_surface",
+@@ -978,23 +1293,24 @@
+             &layouts.surfaces,
+             None,
+             wgpu::PrimitiveTopology::TriangleStrip,
+-            &[Some(color_target)],
++            &[Some(color_target.clone())],
+             false,
+             &shader_module,
+-        );
++        ));
+ 
+         WgpuPipelines {
+-            quads,
+-            opaque_quads,
+-            shadows,
+-            path_tiles,
+-            underlines,
+-            mono_sprites,
+-            subpixel_sprites,
+-            poly_sprites,
+-            surfaces,
++            quads: quads.end(),
++            opaque_quads: opaque_quads.end(),
++            shadows: shadows.end(),
++            path_tiles: path_tiles.end(),
++            underlines: underlines.end(),
++            mono_sprites: mono_sprites.end(),
++            subpixel_sprites: subpixel_sprites.map(Making::end),
++            poly_sprites: poly_sprites.end(),
++            surfaces: surfaces.end(),
+             premultiplied_alpha,
+         }
++        })
+     }
+ }
+ 
+@@ -1024,6 +1340,8 @@
          if let RendererState::Ready { surface, core } = &self.state {
              surface.configure(&core.resources.device, &self.surface_config);
          }
@@ -1381,7 +1562,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      }
  
      pub fn set_subpixel_layout(&mut self, is_bgr: bool) {
-@@ -1033,6 +1328,13 @@
+@@ -1033,6 +1351,13 @@
          }
      }
  
@@ -1395,7 +1576,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      pub fn update_transparency(&mut self, transparent: bool) {
          let new_alpha_mode = if transparent {
              self.transparent_alpha_mode
-@@ -1130,7 +1432,7 @@
+@@ -1130,7 +1455,7 @@
              self.failed_frame_count = 0;
          }
  
@@ -1404,7 +1585,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
              wgpu::CurrentSurfaceTexture::Success(frame) => frame,
              wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                  // Textures must be destroyed before the surface can be reconfigured.
-@@ -1160,14 +1462,14 @@
+@@ -1160,14 +1485,14 @@
          let frame_view = frame
              .texture
              .create_view(&wgpu::TextureViewDescriptor::default());
@@ -1422,7 +1603,33 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          #[cfg(not(target_family = "wasm"))]
          if core.atlas.take_dropped_textures() {
              core.atlas.schedule_reclaim_poll();
-@@ -1276,6 +1578,8 @@
+@@ -1190,14 +1515,17 @@
+         let dual_source_blending = context.supports_dual_source_blending();
+         let bind_group_layouts =
+             Self::create_bind_group_layouts(&device, uses_texture_instance_data);
+-        let pipelines = Self::create_pipelines(
+-            &device,
+-            &bind_group_layouts,
+-            target_format,
+-            alpha_mode,
+-            dual_source_blending,
+-            uses_texture_instance_data,
+-        );
++        // Another window's do for this one, too.
++        let mut kept = context.pipelines.lock();
++        let pipelines = match &*kept {
++            Some((format, alpha, made)) if (*format, *alpha) == (target_format, alpha_mode) => made.clone(),
++            _ => {
++                let made = Self::create_pipelines(&device, &bind_group_layouts, target_format, alpha_mode, dual_source_blending, uses_texture_instance_data);
++                *kept = Some((target_format, alpha_mode, made.clone()));
++                made
++            }
++        };
++        drop(kept);
+         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+             label: Some("atlas_sampler"),
+             mag_filter: wgpu::FilterMode::Linear,
+@@ -1276,6 +1604,8 @@
              ],
          });
          let max_texture_size = device.limits().max_texture_dimension_2d;
@@ -1431,7 +1638,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
  
          Self {
              resources: WgpuResources {
-@@ -1301,6 +1605,10 @@
+@@ -1301,6 +1631,10 @@
              transient_attachments: context.supports_transient_attachments(),
              adapter_info: context.adapter.get_info(),
              depth_texture: None,
@@ -1442,7 +1649,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
              #[cfg(all(
                  not(target_family = "wasm"),
                  any(test, feature = "bench-support", feature = "test-support")
-@@ -1319,6 +1627,7 @@
+@@ -1319,6 +1653,7 @@
          surface_format: wgpu::TextureFormat,
          alpha_mode: wgpu::CompositeAlphaMode,
      ) {
@@ -1450,7 +1657,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          self.resources.pipelines = Self::create_pipelines(
              &self.resources.device,
              &self.resources.bind_group_layouts,
-@@ -1327,6 +1636,8 @@
+@@ -1327,6 +1662,8 @@
              self.dual_source_blending,
              self.uses_texture_instance_data,
          );
@@ -1459,7 +1666,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      }
  
      fn resources_mut(&mut self) -> &mut WgpuResources {
-@@ -1383,7 +1694,7 @@
+@@ -1383,7 +1720,7 @@
          mut queries: Option<&mut (dyn FrameQueries + 'static)>,
      ) -> Result<()> {
          let mut instance_offset = 0;
@@ -1468,7 +1675,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
              .write_instances(scene, &mut instance_offset)
              .with_context(|| {
                  format!(
-@@ -1397,6 +1708,7 @@
+@@ -1397,6 +1734,7 @@
                      scene.polychrome_sprites.len(),
                  )
              })?;
@@ -1476,7 +1683,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          let depth_scale = quad_depth_scale(scene.quads.len());
          let globals = GlobalParams {
              viewport_size: [size.width.0 as f32, size.height.0 as f32],
-@@ -1405,7 +1717,7 @@
+@@ -1405,7 +1743,7 @@
              depth_scale,
              quad_count: scene.quads.len() as u32,
              premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
@@ -1485,7 +1692,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          };
          self.resources().queue.write_buffer(
              &self.resources().globals_buffer,
-@@ -1413,6 +1725,43 @@
+@@ -1413,6 +1751,43 @@
              bytemuck::bytes_of(&globals),
          );
          self.prepare_texture_bind_groups(scene);
@@ -1529,7 +1736,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          self.ensure_depth_texture(size);
          let depth_view = &self
              .depth_texture
-@@ -1431,14 +1780,50 @@
+@@ -1431,14 +1806,50 @@
                      label: Some("main_encoder"),
                  });
  
@@ -1586,7 +1793,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                      resolve_target: None,
                      ops: wgpu::Operations {
                          load: wgpu::LoadOp::Clear(clear_color),
-@@ -1447,7 +1832,7 @@
+@@ -1447,7 +1858,7 @@
                      depth_slice: None,
                  })],
                  depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1595,7 +1802,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
                      depth_ops: Some(wgpu::Operations {
                          load: wgpu::LoadOp::Clear(0.0),
                          store: wgpu::StoreOp::Discard,
-@@ -1455,126 +1840,423 @@
+@@ -1455,126 +1866,423 @@
                      stencil_ops: None,
                  }),
                  ..Default::default()
@@ -1840,9 +2047,9 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +        let sheet = GlassKit::sheet(&self.resources, self.surface_format, size, 0);
 +        self.render_frame(was, &sheet.view, size, wgpu::Color::TRANSPARENT, None)?;
 +        self.glass.get_or_insert_with(|| GlassKit::new(&self.resources, self.surface_format, &mut self.glass_comes)).kept = Some((was.clone(), sheet));
-         Ok(())
-     }
- 
++        Ok(())
++    }
++
 +    /// Whether a quad is a shade over the whole window.
 +    fn is_veil(scene: &Scene, quad: usize, size: Size<DevicePixels>) -> bool {
 +        let q = &scene.quads[quad];
@@ -2021,9 +2228,9 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
 +            self.render_frame(&page, &sheet.view, size, wgpu::Color::TRANSPARENT, None)?;
 +            self.leaves.kept.push((page, sheet));
 +        }
-+        Ok(())
-+    }
-+
+         Ok(())
+     }
+ 
 +    fn write_glasses<'a>(&mut self, scene: &Scene, batches: impl Iterator<Item = &'a PrimitiveBatch>, veils: &[Option<usize>], instance_offset: &mut u64, size: Size<DevicePixels>) -> Result<InstanceBinding> {
 +        let of = |b: &gpui::Bounds<gpui::ScaledPixels>| [b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0];
 +        // One for each surface, so that these are counted alike, and one for all of the screen behind those of each batch.
@@ -2125,7 +2332,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
      fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
          let width = size.width.0 as u32;
          let height = size.height.0 as u32;
-@@ -1648,6 +2330,7 @@
+@@ -1648,6 +2356,7 @@
                  instance_offset,
                  &scene.polychrome_sprites,
              )?,
@@ -2133,7 +2340,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_renderer.rs gpui_renderer_wgpu/src/wgpu_re
          })
      }
  
-@@ -1689,9 +2372,26 @@
+@@ -1689,9 +2398,26 @@
              }
          }
  
@@ -2275,7 +2482,25 @@ diff -ruN gpui_renderer_wgpu/src/leaf.wgsl gpui_renderer_wgpu/src/leaf.wgsl
 diff -ruN gpui_renderer_wgpu/src/wgpu_context.rs gpui_renderer_wgpu/src/wgpu_context.rs
 --- gpui_renderer_wgpu/src/wgpu_context.rs
 +++ gpui_renderer_wgpu/src/wgpu_context.rs
-@@ -472,7 +472,8 @@
+@@ -19,6 +19,9 @@
+     dual_source_blending: bool,
+     color_texture_format: wgpu::TextureFormat,
+     errors: Arc<DeviceErrorState>,
++    /// What the windows are drawn with.
++    #[cfg(not(target_family = "wasm"))]
++    pub(crate) pipelines: Arc<Mutex<Option<(wgpu::TextureFormat, wgpu::CompositeAlphaMode, crate::wgpu_renderer::WgpuPipelines)>>>,
+ }
+ 
+ /// Errors reported by wgpu's device-wide callbacks.
+@@ -319,6 +322,7 @@
+             dual_source_blending,
+             color_texture_format,
+             errors,
++            pipelines: Default::default(),
+         }
+     }
+ 
+@@ -472,7 +476,8 @@
                  label: Some("gpui_device"),
                  required_features,
                  required_limits,
@@ -2285,7 +2510,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_context.rs gpui_renderer_wgpu/src/wgpu_con
                  trace: wgpu::Trace::Off,
                  experimental_features: wgpu::ExperimentalFeatures::disabled(),
                  default_queue: wgpu::QueueDescriptor::default(),
-@@ -491,7 +492,7 @@
+@@ -491,7 +496,7 @@
      #[cfg(not(target_family = "wasm"))]
      pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
          wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -2294,7 +2519,7 @@ diff -ruN gpui_renderer_wgpu/src/wgpu_context.rs gpui_renderer_wgpu/src/wgpu_con
              flags: wgpu::InstanceFlags::default(),
              backend_options: wgpu::BackendOptions::default(),
              memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-@@ -644,8 +645,10 @@
+@@ -644,8 +649,10 @@
                  wgpu::DeviceType::Cpu => 4,
              };
              let backend_priority: u8 = match info.backend {
