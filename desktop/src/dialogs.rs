@@ -25,6 +25,7 @@ pub enum Dialog {
     /// Which of them are shown: all, or those of `SHOWN`.
     Transfers(usize),
     About,
+    Welcome(crate::welcome::Welcome),
     /// Sites books are got from.
     Browse(crate::browser::Sources),
     /// What a newer version brings.
@@ -282,6 +283,7 @@ impl Readest {
             Dialog::Delete(books, way) => self.render_delete(books, *way, cx),
             &Dialog::Transfers(shown) => self.render_transfers(shown, cx),
             Dialog::About => self.render_about(cx),
+            Dialog::Welcome(w) => self.render_welcome(w, cx),
             Dialog::Update => self.render_update(cx),
             Dialog::Peek => return self.render_peek(cx),
             Dialog::Palette(p) => self.render_palette(p, cx),

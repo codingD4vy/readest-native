@@ -94,6 +94,7 @@ mod vim;
 mod sweep;
 mod vocabulary;
 mod voices;
+mod welcome;
 mod widgets;
 mod windows;
 mod words;
@@ -473,6 +474,8 @@ impl Readest {
         if locked {
             this.blink(cx);
             this.recognize();
+        } else if own && !this.alone {
+            this.welcome_once(cx);
         }
         this
     }

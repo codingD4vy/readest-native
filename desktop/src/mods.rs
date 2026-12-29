@@ -10,6 +10,8 @@ use std::{cell::Cell, path::Path};
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Mods {
+    /// The first start is over (`welcome`).
+    pub welcomed: bool,
     /// How large everything but the book's own text is.
     pub interface_size: f32,
     pub animations: bool,
@@ -223,7 +225,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
+        Self { welcomed: false, interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -271,7 +273,7 @@ fn size() -> f32 {
 }
 
 impl Readest {
-    fn change_mods(&mut self, change: impl FnOnce(&mut Mods), cx: &mut Context<Self>) {
+    pub fn change_mods(&mut self, change: impl FnOnce(&mut Mods), cx: &mut Context<Self>) {
         let mut new = mods();
         change(&mut new);
         if new.animations && !mods().animations {
@@ -299,7 +301,7 @@ impl Readest {
     }
 
     pub fn reset_mods(&mut self, cx: &mut Context<Self>) {
-        self.change_mods(|m| *m = Mods::default(), cx);
+        self.change_mods(|m| *m = Mods { welcomed: true, ..Default::default() }, cx);
     }
 
     fn mod_switch(&self, label: &'static str, note: &'static str, on: bool, cx: &mut Context<Self>, set: fn(&mut Mods, bool)) -> AnyElement {
@@ -388,8 +390,10 @@ impl Readest {
             self.mod_switch("Hide Empty Sidebar", "For books without contents", m.no_empty_sidebar, cx, |m, on| m.no_empty_sidebar = on),
             self.mod_switch("Invert Image in View Options", "In the open book's menu, not in Settings", m.invert_in_menu, cx, |m, on| m.invert_in_menu = on),
         ];
+        let start = ui::plate("Show", t.text.opacity(0.06), t.text, t).on_click(cx.listener(|this, _, _, cx| this.welcome(cx)));
         div()
-            .child(ui::heading("Look", t).mt_0()).child(ui::card(looks, t))
+            .child(ui::card([ui::noted("Essentials", "The best ones to start with", start, t)], t))
+            .child(ui::heading("Look", t)).child(ui::card(looks, t))
             .child(ui::heading("Reading", t)).child(ui::card(reads, t))
             .child(ui::heading("Declutter", t)).child(ui::card(tidy, t))
     }
@@ -524,7 +528,7 @@ pub struct Look(Theme, Mods, Option<String>, [bool; 2]);
 
 /// Whether it looks different now, and is to go over into that.
 pub fn differs(was: &mut Option<Look>, t: &Theme, s: &Settings, reading: bool) -> bool {
-    let m = Mods { glass_tint: 0., glass_blur: 0., animation_speed: 1., more_animations: true, timing_report: false, ..mods() };
+    let m = Mods { welcomed: true, glass_tint: 0., glass_blur: 0., animation_speed: 1., more_animations: true, timing_report: false, ..mods() };
     let behind = if reading { Some(s.background_texture_id.clone()) } else { s.library_background_texture_id.clone() };
     let now = Look(Theme { boxes: 1., ..*t }, m, behind, [s.show_pagination_buttons, s.show_footer]);
     let differs = was.replace(now.clone()).is_some_and(|was| was != now);
