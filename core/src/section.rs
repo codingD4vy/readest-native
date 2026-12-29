@@ -1172,7 +1172,7 @@ impl Section {
     }
 
     /// Its links in the chapter's coordinates, unless there are very many.
-    pub(crate) fn links(&mut self) -> &[(NodeId, Vec<Rect>)] {
+    fn links(&mut self) -> &[(NodeId, Vec<Rect>)] {
         if self.links.is_none() {
             self.scroll_to(0);
             let all = self.doc.query_selector_all("a[href]").unwrap_or_default();

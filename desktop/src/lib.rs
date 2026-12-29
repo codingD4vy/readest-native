@@ -475,12 +475,7 @@ impl Readest {
             session::Launch::Usual
         };
         match launch {
-            session::Launch::Resume(hash, state, preview) => {
-                this.open_book_with_session(&hash, Some(state), window, cx);
-                if let Some(r) = this.reader.as_mut().filter(|r| r.book.hash == hash && r.book.format == "PDF" && r.read_at == state.read_at) {
-                    r.reflow = preview.and_then(reflow::Preview::resume);
-                }
-            }
+            session::Launch::Resume(hash, state) => this.open_book_with_session(&hash, Some(state), window, cx),
             session::Launch::Library => this.here = false,
             session::Launch::Usual => match book.or_else(last) {
                 Some(hash) => this.open_book(&hash, window, cx),
@@ -501,10 +496,14 @@ impl Readest {
         this
     }
 
+    fn set_frame(&self, reading: bool) {
+        READS.set(reading);
+        LIFT.set(if self.settings.show_header { px((16. - self.settings.margin_top_px).max(0.)) } else { px(f32::MAX) });
+    }
+
     /// Which of Readest's layouts the window has room for.
     fn measure(&mut self, window: &Window) {
-        READS.set(self.reader.is_some());
-        LIFT.set(if self.settings.show_header { px((16. - self.settings.margin_top_px).max(0.)) } else { px(f32::MAX) });
+        self.set_frame(self.reader.is_some());
         let room = Self::room(window);
         (self.tall, self.room) = (f32::from(window.viewport_size().height - device::around().keyboard), room);
         ui::fit(f32::from(room.width), f32::from(room.height + device::around().keyboard));
@@ -850,6 +849,10 @@ impl Readest {
             let mut library = lock(&self.library);
             let opened = readest_core::timed!(library.open_book(hash), "reads what is known of the book");
             self.settings = readest_core::timed!(library.settings_in(opened.as_ref().ok().map(|o| o.hash.as_str())), "reads its settings");
+        }
+        // Restore against the page's full viewport, before the first reader frame.
+        if resume.is_some() {
+            self.set_frame(true);
         }
         let opened = match self.playing.take_if(|_| plays) {
             Some(reader) => Ok(reader),

@@ -6,7 +6,7 @@ use readest_core::{library::Library, reader::Resume};
 pub enum Launch {
     Usual,
     Library,
-    Resume(String, Resume, Option<crate::reflow::Saved>),
+    Resume(String, Resume),
 }
 
 pub fn launch(saved: &str, enabled: bool) -> Launch {
@@ -15,9 +15,13 @@ pub fn launch(saved: &str, enabled: bool) -> Launch {
         "" => Launch::Usual,
         _ if !enabled => Launch::Usual,
         "!library" => Launch::Library,
-        _ => match serde_json::from_str::<(String, Resume, Option<crate::reflow::Saved>)>(saved) {
-            Ok((hash, state, preview)) => Launch::Resume(hash, state, preview),
-            Err(_) => Launch::Library,
+        _ => match serde_json::from_str::<(String, Resume)>(saved) {
+            Ok((hash, state)) => Launch::Resume(hash, state),
+            // Old tasks carried the image preview separately. Its offset was in PDF space.
+            Err(_) => match serde_json::from_str::<(String, Resume, serde::de::IgnoredAny)>(saved) {
+                Ok((hash, state, _)) => Launch::Resume(hash, state),
+                Err(_) => Launch::Library,
+            },
         },
     }
 }
@@ -44,7 +48,7 @@ mod android {
     enum Current {
         Disabled,
         Library,
-        Reading(String, Resume, Option<crate::reflow::Saved>),
+        Reading(String, Resume),
     }
 
     static CURRENT: Mutex<Current> = Mutex::new(Current::Library);
@@ -57,12 +61,10 @@ mod android {
             *current = Current::Disabled;
         } else if let Some(reader) = reader {
             let state = Resume { read_at: reader.read_at, viewport: reader.page.as_ref().map(|p| p.viewport) };
-            let preview = reader.reflow.as_ref().and_then(|v| v.checkpoint());
-            if let Current::Reading(hash, saved, view) = &mut *current && *hash == reader.book.hash {
+            if let Current::Reading(hash, saved) = &mut *current && *hash == reader.book.hash {
                 *saved = state;
-                *view = preview;
             } else {
-                *current = Current::Reading(reader.book.hash.clone(), state, preview);
+                *current = Current::Reading(reader.book.hash.clone(), state);
             }
         } else {
             *current = Current::Library;
@@ -76,7 +78,7 @@ mod android {
             let session = match current {
                 Current::Disabled => String::new(),
                 Current::Library => "!library".into(),
-                Current::Reading(hash, state, preview) => serde_json::to_string(&(hash, state, preview)).unwrap_or_else(|_| "!library".into()),
+                Current::Reading(hash, state) => serde_json::to_string(&(hash, state)).unwrap_or_else(|_| "!library".into()),
             };
             env.new_string(session)
         }).resolve::<jni::errors::LogErrorAndDefault>()
@@ -86,8 +88,8 @@ mod android {
 #[test]
 fn interrupted_task_is_independent_of_an_ordinary_launch() {
     let state = Resume { read_at: 30, viewport: None };
-    let saved = serde_json::to_string(&("hash", state, None::<crate::reflow::Saved>)).unwrap();
-    assert!(matches!(launch(&saved, true), Launch::Resume(hash, s, None) if hash == "hash" && s.read_at == 30));
+    let saved = serde_json::to_string(&("hash", state)).unwrap();
+    assert!(matches!(launch(&saved, true), Launch::Resume(hash, s) if hash == "hash" && s.read_at == 30));
     assert!(matches!(launch(&saved, false), Launch::Usual));
     assert!(matches!(launch("!library", true), Launch::Library));
     assert!(matches!(launch("malformed", true), Launch::Library));

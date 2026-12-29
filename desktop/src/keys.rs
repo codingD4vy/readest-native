@@ -286,10 +286,6 @@ impl Readest {
             }
             return cx.notify();
         }
-        if pressed.as_deref() == Some(ESCAPE) && self.menu.is_none() && self.dialog.is_none() && self.close_preview() {
-            cx.stop_propagation();
-            return cx.notify();
-        }
         // A phone's Back. What nobody takes leaves the app, as the system has it.
         if crate::phone() && pressed.as_deref() == Some(ESCAPE) {
             if self.leaves(window, cx) {

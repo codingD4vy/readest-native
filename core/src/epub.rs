@@ -12,7 +12,7 @@ use zip::ZipArchive;
 const MAX_FILE: u64 = 256 << 20;
 
 /// Bytes of text to a page, in Readest's page numbers.
-const LOCATION: u64 = 1500;
+pub(crate) const LOCATION: u64 = 1500;
 
 pub struct Book {
     pub title: String,

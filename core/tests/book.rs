@@ -401,7 +401,7 @@ fn interrupted_task_restores_a_zoomed_pdf_without_writing_a_new_position() {
 
 #[test]
 fn interrupted_task_restores_scroll_across_a_page_boundary_and_an_epub_passage() {
-    for path in [PAPER, ALICE] {
+    for (path, reflow) in [(PAPER, false), (PAPER, true), (ALICE, false)] {
         let (dir, mut shelf) = library();
         let book = library::copy_in(&dir, Path::new(path)).unwrap();
         let hash = book.hash.clone();
@@ -410,7 +410,10 @@ fn interrupted_task_restores_scroll_across_a_page_boundary_and_an_epub_passage()
         look.settings.scrolled = true;
         look.height = 490.0;
         let ui = open(&mut shelf, &hash, look.clone());
-        let first = ui.page();
+        let mut first = ui.page();
+        if reflow {
+            first = ui.ask(Ask::Reflow(Some(Default::default())));
+        }
         let by = if path == ALICE {
             ui.ask(Ask::Contents(5));
             730.0
@@ -421,7 +424,8 @@ fn interrupted_task_restores_scroll_across_a_page_boundary_and_an_epub_passage()
         ui.close();
         let opened = shelf.open_book(&hash).unwrap();
         let state = reader::Resume { read_at: opened.config().reading_time(), viewport: Some(left.viewport) };
-        let ui = reopen(&mut shelf, &hash, look.clone(), Some(state));
+        let saved = serde_json::to_string(&state).unwrap();
+        let ui = reopen(&mut shelf, &hash, look.clone(), serde_json::from_str(&saved).unwrap());
         let again = ui.page();
         assert_eq!(left.number, again.number);
         assert!((left.tiles[0].rect.y - again.tiles[0].rect.y).abs() < 1.0);
@@ -1593,7 +1597,7 @@ fn printed(pages: &[Vec<(f32, f32, f32, String)>]) -> PathBuf {
 
 #[test]
 fn reflow_anchors_follow_the_printed_marker_and_leave_unmatched_notes_alone() {
-    use pdf::reflow::{Notes, Options, render_with};
+    use pdf::reflow::{Notes, Options, book};
     let mut lines = (0..24).map(|i| (12., 60., 65. + i as f32 * 16., format!("Observation {i} was recorded at the station."))).collect::<Vec<_>>();
     lines.extend([
         (12., 60., 470., "This is a reliable observation.".into()),
@@ -1602,21 +1606,69 @@ fn reflow_anchors_follow_the_printed_marker_and_leave_unmatched_notes_alone() {
         (9., 60., 570., "17 The first record is complete.".into()),
         (9., 60., 582., "18 Another record is incomplete.".into()),
     ]);
-    let path = printed(&[lines]);
-    let pdf = Pdf::open(&path).unwrap();
+    let path = printed(&[lines, vec![(12., 60., 110., "A new page of observations.".into())]]);
+    let pdf = Arc::new(Pdf::open(&path).unwrap());
     for width in [320., 704.] {
         let mut style = PageStyle { width, height: 400., ..style() };
         style.settings.default_font_size = 20.;
+        style.settings.max_column_count = 1;
+        let fonts = readest_core::fonts::of(&style.settings);
         for notes in [Notes::Auto, Notes::Inline, Notes::None, Notes::Popup] {
-            let page = render_with(&pdf, 0, style.clone(), Options { notes, ..Default::default() }).unwrap();
-            assert_eq!(page.links.len(), usize::from(notes == Notes::Popup), "{notes:?}, {width}");
-            if let Some(link) = page.links.first() {
-                assert_eq!((&*link.number, &*link.text), ("17", "The first record is complete."));
-                let r = link.rect;
-                let height = page.tiles.iter().map(|p| p.height).sum::<u32>() as f32;
-                assert!(r.x >= 0. && r.x + r.width <= width && r.y > 0. && r.y + r.height <= height);
-                if width == 320. { assert!(r.y > style.height, "a marker after the first tile"); }
+            let options = Options { notes, ..Default::default() };
+            let book = book(pdf.clone(), options);
+            let mut page = Section::load(&book, 0, &style, &fonts).unwrap();
+            let point = page.point_of_fragment("ref-17");
+            assert_eq!(point.is_some(), notes == Notes::Popup);
+            assert_eq!(page.every("Another").len(), 1, "{notes:?}");
+            let Some(at) = point else { continue };
+            let tile = page.tile_of(at);
+            if width == 320. { assert!(tile > 0); }
+            let (a, b) = page.every("Observation")[0];
+            let word = page.rects(0, a, b)[0];
+            let (ui, dir) = opened(path.to_str().unwrap(), style.clone());
+            ui.page();
+            let mut screen = ui.ask(Ask::Reflow(Some(options)));
+            let rect = screen.tiles[0].rect;
+            ui.0.send(Ask::SelectWord(rect.x + word.x + 6., rect.y + word.y + word.height / 2.)).unwrap();
+            let selection = ui.until(|t| if let Tell::Selection(Some(s)) = t { Some(s) } else { None });
+            assert_eq!(selection.text, "Observation");
+            assert!(!selection.cfi.is_empty());
+            let marked = ui.ask(Ask::Highlight("highlight".into(), "yellow".into(), String::new()));
+            assert_eq!(marked.highlights.len(), 1);
+            for _ in 0..tile {
+                screen = ui.ask(Ask::Turn(1));
             }
+            let link = page.every("17").into_iter().find_map(|(a, b)| {
+                page.rects(tile, a, b).into_iter().find(|r| page.link_at(tile, r.x + 2., r.y + 2.).is_some())
+            }).expect("tappable superscript");
+            let rect = screen.tiles[0].rect;
+            let popup = ui.ask(Ask::Tap(rect.x + link.x + 2., rect.y + link.y + 2.)).note.expect("native EPUB footnote");
+            assert!(!popup.tiles.is_empty());
+            ui.ask(Ask::CloseNote);
+            for _ in tile..page.tiles() {
+                screen = ui.ask(Ask::Turn(1));
+            }
+            assert!(screen.progress >= 0.5);
+            let original = ui.ask(Ask::Reflow(None));
+            assert_eq!(original.number, 2);
+            ui.ask(Ask::Reflow(Some(options)));
+            let hit = Spot::Letters(0, pdf.text(0).find("Observation").unwrap());
+            let found = ui.ask(Ask::Go(hit.clone()));
+            assert!(!found.found.is_empty());
+            assert_eq!(found.highlights[0].id, marked.highlights[0].id);
+            let results = ui.ask(Ask::Results(Arc::new(vec![(0, vec![hit])])));
+            assert_eq!(results.results, Some((0, 0)));
+            style.settings.default_font_size += 3.;
+            let resized = ui.ask(Ask::Style(Box::new(style.clone())));
+            assert!(!resized.found.is_empty() && !resized.highlights.is_empty());
+            ui.0.send(Ask::Aloud(Aloud::Start(Box::new(voicing_at(Arc::default(), 10_000))))).unwrap();
+            let heard = ui.heard(|_| true);
+            assert!(heard.lines[heard.line].starts_with("Observation"));
+            ui.until(|t| match t { Tell::Page(p) if !p.spoken.is_empty() => Some(()), Tell::Spoken(r, _) if !r.is_empty() => Some(()), _ => None });
+            ui.0.send(Ask::Reflow(None)).unwrap();
+            ui.until(|t| matches!(t, Tell::Aloud(None)).then_some(()));
+            ui.close();
+            std::fs::remove_dir_all(dir).unwrap();
         }
     }
     drop(pdf);

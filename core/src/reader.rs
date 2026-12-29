@@ -52,8 +52,8 @@ pub use media::{Look, Picture, Table};
 pub use note::Popup;
 
 pub enum Ask {
-    /// Prepare this PDF page without moving or modifying the original book.
-    Reflow(u64, usize, Box<PageStyle>, pdf::reflow::Options),
+    /// Read the PDF through its generated EPUB spine, or return to the printed pages.
+    Reflow(Option<pdf::reflow::Options>),
     Style(Box<PageStyle>),
     /// Screens on (1) or back (-1).
     Turn(isize),
@@ -217,7 +217,6 @@ pub enum Under {
 }
 
 pub enum Tell<P> {
-    Reflow(u64, Result<pdf::reflow::Page<P>>),
     /// `printed`: it says itself where the pages of the printed book are.
     Opened { contents: Vec<TocItem>, sheets: Option<Sheets>, printed: bool, languages: Vec<String>, narrated: bool, sections: usize },
     /// A page as a small picture.
@@ -292,6 +291,8 @@ pub enum Tell<P> {
 /// its synced reading position. No text, rendered tiles or file paths are kept.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Viewport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reflow: Option<pdf::reflow::Options>,
     section: usize,
     part: f64,
     zoom: f32,
@@ -509,14 +510,10 @@ pub fn open_at<P: Clone + Send + 'static>(
     let (sender, asks) = mpsc::channel();
     let run = move || {
         let run = || -> Result<()> {
-            let pdf = if crate::formats::is_fixed(&path) { Some(crate::timed!(Pdf::open(&path)?, "opens the file")) } else { None };
-            let doc = match &pdf {
-                Some(pdf) => Doc::Pdf { pdf, texts: HashMap::new() },
-                None => Doc::Epub(Arc::new(crate::timed!(Book::open(&path)?, "opens the file"))),
-            };
+            let pdf = if crate::formats::is_fixed(&path) { Some(Arc::new(crate::timed!(Pdf::open(&path)?, "opens the file"))) } else { None };
             thread::scope(|scope| {
-                let painting = painting::Painting::new(scope, pdf.as_ref(), &picture);
-                crate::timed!(Reader::new(doc, path.clone().into(), painting, open, style, resume, &picture, &tell)?, "gets the first page").run(asks);
+                let painting = painting::Painting::new(scope, pdf.as_deref(), &picture);
+                crate::timed!(Reader::new(pdf.as_ref(), path.clone().into(), painting, open, style, resume, &picture, &tell)?, "gets the first page").run(asks);
                 Ok(())
             })
         };
@@ -562,7 +559,14 @@ enum Doc<'a> {
     Pdf { pdf: &'a Pdf, texts: HashMap<usize, Text> },
 }
 
-impl Doc<'_> {
+impl<'a> Doc<'a> {
+    fn pdf(pdf: &'a Arc<Pdf>, reflow: Option<pdf::reflow::Options>) -> Self {
+        match reflow {
+            Some(options) => Self::Epub(pdf::reflow::book(pdf.clone(), options)),
+            None => Self::Pdf { pdf, texts: HashMap::new() },
+        }
+    }
+
     /// The chapter or page that a place is in.
     fn section_of(&self, cfi: &str) -> Option<usize> {
         match self {
@@ -614,6 +618,8 @@ enum Run {
 
 struct Reader<'a, P> {
     doc: Doc<'a>,
+    source: Option<&'a Arc<Pdf>>,
+    reflow: Option<pdf::reflow::Options>,
     painting: painting::Painting<P>,
     open: Open,
     // A sync can already have changed the shared config while this reader is
@@ -703,14 +709,19 @@ struct Reader<'a, P> {
 
 impl<'a, P: Clone> Reader<'a, P> {
     #[allow(clippy::too_many_arguments)]
-    fn new(doc: Doc<'a>, file: Arc<PathBuf>, painting: painting::Painting<P>, open: Open, style: PageStyle, resume: Option<Resume>, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
+    fn new(source: Option<&'a Arc<Pdf>>, file: Arc<PathBuf>, painting: painting::Painting<P>, open: Open, style: PageStyle, resume: Option<Resume>, picture: &'a dyn Fn(Image) -> P, tell: &'a dyn Fn(Tell<P>)) -> Result<Self> {
+        let reflow = resume.and_then(|r| r.viewport?.reflow).filter(|_| source.is_some_and(|p| !p.is_comic()));
+        let doc = match source {
+            Some(pdf) => Doc::pdf(pdf, reflow),
+            None => Doc::Epub(Arc::new(crate::timed!(Book::open(&file)?, "opens the file"))),
+        };
         tell(Self::opened(&doc, &style));
-        let vertical = matches!(&doc, Doc::Epub(book) if crate::timed!(Section::vertical(book, &style, &fonts::of(&style.settings)), "looks which way the lines go"));
+        let vertical = source.is_none() && matches!(&doc, Doc::Epub(book) if crate::timed!(Section::vertical(book, &style, &fonts::of(&style.settings)), "looks which way the lines go"));
         let style = Self::laid(&doc, vertical, style);
         let look = Self::look(&doc, &style);
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
-            doc, file, narrates: false, paired: None, painting, open, read_at: 0, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
+            doc, source, reflow, file, narrates: false, paired: None, painting, open, read_at: 0, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), names: Names::default(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
             run: None, moving: false, went: false, aside: None, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), cast: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), beside: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), vertical, picture, tell,
@@ -869,14 +880,29 @@ impl<'a, P: Clone> Reader<'a, P> {
         let goes_on = run.is_some() && self.run == run;
         self.run = run;
         match ask {
-            Ask::Reflow(id, page, style, options) => {
-                let result = match &mut self.doc {
-                    Doc::Pdf { pdf, texts } => pdf::reflow::render_cached(pdf, page, *style, texts, options)
-                        .map(|p| pdf::reflow::Page { tiles: p.tiles.into_iter().map(self.picture).collect(), links: p.links }),
-                    _ => Err("Reflow needs a PDF".into()),
-                };
-                self.say(Tell::Reflow(id, result));
-                Ok(())
+            Ask::Reflow(options) => {
+                let Some(pdf) = self.source.filter(|pdf| !pdf.is_comic()) else { return Ok(()) };
+                if self.reflow == options {
+                    return Ok(());
+                }
+                if self.moving {
+                    self.keep_place()?;
+                }
+                let here = self.here()?;
+                // A switch back to the same page can recover its exact text position.
+                let here = self.location().filter(|c| self.fixed() && c.contains('!') && cfi::section(c) == cfi::section(&here)).unwrap_or(here);
+                if self.aloud.is_some() {
+                    self.aloud(Aloud::Stop)?;
+                }
+                self.select(None)?;
+                (self.press, self.fixed, self.dragged, self.reached) = (None, None, None, None);
+                self.alone = Default::default();
+                self.wide = Default::default();
+                self.doc = Doc::pdf(pdf, options);
+                self.reflow = options;
+                self.zoom = if self.fixed() { (self.style.settings.zoom_level / 100.).clamp(0.5, 5.) } else { 1. };
+                self.say(Self::opened(&self.doc, &self.style));
+                self.relayout(self.style.clone(), Some(here))
             }
             Ask::Style(style) => self.restyle(*style),
             Ask::Turn(by) => self.turn(by),
@@ -952,6 +978,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::KoWhere => {
                 let all = self.numbers().max(1);
                 let progress = match &self.doc {
+                    _ if self.reflow.is_some() => (self.stand()?.0 + 1).to_string(),
                     Doc::Pdf { .. } => (self.at.0 + 1).to_string(),
                     Doc::Epub(_) => {
                         let (section, place) = self.first_text()?;
@@ -1241,6 +1268,10 @@ impl<'a, P: Clone> Reader<'a, P> {
     }
 
     fn restyle(&mut self, style: PageStyle) -> Result<()> {
+        self.relayout(style, None)
+    }
+
+    fn relayout(&mut self, style: PageStyle, switched: Option<String>) -> Result<()> {
         // What is made anew may be one that lies already.
         let style = if style.vertical { PageStyle { vertical: false, beside: false, width: style.height, height: style.width, ..style } } else { style };
         let style = Self::laid(&self.doc, self.vertical, style);
@@ -1250,11 +1281,11 @@ impl<'a, P: Clone> Reader<'a, P> {
             self.say(Self::opened(&self.doc, &style));
         }
         self.style = style;
-        if self.look == look {
+        if switched.is_none() && self.look == look {
             self.over_page = None;
             return self.show();
         }
-        let moves = self.look.0 != look.0;
+        let moves = switched.is_some() || self.look.0 != look.0;
         self.look = look;
         if !moves {
             // The page stays as it is.
@@ -1277,7 +1308,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         self.results_in.clear();
         (self.selected, self.found, self.over_page, self.ended) = (None, None, None, None);
         // From where the reader last went, not from this page: sizes tried on the way don't add up.
-        let location = self.location();
+        let location = switched.or_else(|| self.location());
         match location {
             Some(cfi) => self.go_to_cfi(&cfi)?,
             None => self.at.1 = self.at.1.min(self.tiles(self.at.0)? - 1),
@@ -1949,7 +1980,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     /// Goes to where another app was. False when only about there.
     fn go_to_ko(&mut self, remote: &crate::kosync::Progress) -> Result<bool> {
         let progress = crate::xpointer::plain(&remote.progress.clone().unwrap_or_default());
-        if let (Doc::Pdf { pdf, .. }, Ok(page)) = (&self.doc, progress.parse::<usize>()) {
+        if let (Some(pdf), Ok(page)) = (self.source, progress.parse::<usize>()) {
             let page = page.clamp(1, pdf.pages()) - 1;
             self.go_to_place(page, None)?;
             return Ok(true);
@@ -1978,9 +2009,16 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let found = if matches!(self.doc, Doc::Epub(_)) && cfi.contains(',') { self.section(i)?.find(cfi) } else { None };
                 self.found = found.map(|(a, b)| Part::Epub(i, a, b));
             }
-            Spot::Letters(page, range) => {
+            Spot::Letters(page, range) if self.fixed() => {
                 self.go_to_letters(*page, range)?;
                 self.found = Some(Part::Pdf(*page, range.clone()));
+            }
+            Spot::Letters(page, range) => {
+                let Some(pdf) = self.source else { return Ok(()) };
+                let text = pdf.text(*page);
+                let found = reflow_range(self.section(*page)?, &text, range);
+                self.go_to_place(*page, found.map(|p| p.0))?;
+                self.found = found.map(|(a, b)| Part::Epub(*page, a, b));
             }
             Spot::Note(id) => {
                 let note = self.open.config().booknotes.iter().find(|n| n.id == *id).cloned();
@@ -1992,6 +2030,15 @@ impl<'a, P: Clone> Reader<'a, P> {
                         let part = self.marks[&page].iter().find(|m| m.id == *id).map(|m| m.part.clone());
                         let letters = if let Some(Part::Pdf(_, range)) = part { range } else { 0..0 };
                         self.go_to_letters(page, &letters)?;
+                    }
+                    (_, Some(page)) if self.reflow.is_some() && note.cfi.is_empty() => {
+                        let page = page.min(self.sections_of_book() - 1);
+                        self.find_marks(page)?;
+                        let place = self.marks[&page].iter().find(|m| m.id == *id).and_then(|m| match m.part {
+                            Part::Epub(_, a, _) => Some(a),
+                            _ => None,
+                        });
+                        self.go_to_place(page, place)?;
                     }
                     _ => self.go_to_cfi(&note.cfi)?,
                 }
@@ -2833,7 +2880,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let is_pdf = matches!(self.doc, Doc::Pdf { .. });
         let notes: Vec<Note> = self.open.config().booknotes.iter()
             .filter(|n| n.is_shown() && matches!(n.kind.as_str(), "annotation" | "bookmark"))
-            .filter(|n| if is_pdf { page_of(n) == Some(i) } else { self.doc.section_of(&n.cfi) == Some(i) })
+            .filter(|n| if self.source.is_some() { page_of(n) == Some(i) } else { self.doc.section_of(&n.cfi) == Some(i) })
             .cloned().collect();
         let mut marks = Vec::new();
         for note in notes {
@@ -2847,8 +2894,15 @@ impl<'a, P: Clone> Reader<'a, P> {
                     .or_else(|| if note.kind == "bookmark" { Some(0..0) } else { text.find(wanted) });
                 range.map(|range| Mark { id: note.id, part: Part::Pdf(i, range), tiles: 0..1, copy: false })
             } else {
+                let from_pdf = self.reflow.is_some() && note.cfi.is_empty();
                 let section = self.section(i)?;
-                section.find(&note.cfi).map(|(a, b)| marked(section, note.id, a, b, false))
+                let range = if from_pdf {
+                    let matches = section.every(note.text.as_deref().unwrap_or_default());
+                    match matches.as_slice() { [only] => Some(*only), _ => None }
+                } else {
+                    section.find(&note.cfi)
+                };
+                range.map(|(a, b)| marked(section, note.id, a, b, false))
             };
             marks.extend(mark);
         }
@@ -2921,19 +2975,26 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let results = self.results.clone();
                 let from = results.partition_point(|r| r.0 < i);
                 let mut all = Vec::new();
+                let raw = std::cell::OnceCell::new();
                 for (k, (_, spots)) in results.iter().enumerate().skip(from).take_while(|(_, r)| r.0 == i) {
                     for spot in spots {
-                        match spot {
-                            Spot::Letters(page, range) => all.push((k, Part::Pdf(*page, range.clone()), 0..1)),
-                            Spot::Cfi(cfi) => {
-                                let section = self.section(i)?;
-                                let Some((a, b)) = section.find(cfi) else { continue };
-                                let first = section.tile_of_place(a).unwrap_or(0);
-                                let last = section.tile_of_place(b).unwrap_or(first).max(first);
-                                all.push((k, Part::Epub(i, a, b), first..last + 1));
+                        let range = match spot {
+                            Spot::Letters(page, range) if self.fixed() => {
+                                all.push((k, Part::Pdf(*page, range.clone()), 0..1));
+                                continue;
                             }
-                            Spot::Note(_) => {}
-                        }
+                            Spot::Letters(_, range) => {
+                                let Some(pdf) = self.source else { continue };
+                                reflow_range(self.section(i)?, raw.get_or_init(|| pdf.text(i)), range)
+                            }
+                            Spot::Cfi(cfi) => self.section(i)?.find(cfi),
+                            Spot::Note(_) => None,
+                        };
+                        let Some((a, b)) = range else { continue };
+                        let section = self.section(i)?;
+                        let first = section.tile_of_place(a).unwrap_or(0);
+                        let last = section.tile_of_place(b).unwrap_or(first).max(first);
+                        all.push((k, Part::Epub(i, a, b), first..last + 1));
                     }
                 }
                 self.results_in.insert(i, all);
@@ -3239,7 +3300,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         };
         let fraction = |n: f32, of: f32| if of > 0.0 { (n / of).clamp(0.0, 1.0) } else { 0.0 };
         let viewport = Viewport {
-            section: i, part, zoom: self.zoom, size: (self.style.width, self.style.height),
+            reflow: self.reflow, section: i, part, zoom: self.zoom, size: (self.style.width, self.style.height),
             strip: self.flows().then_some((self.at, self.over.1)),
             pan: (fraction(self.over.0, if self.sideways() { beyond.1 } else { beyond.0 }), fraction(self.over.1, beyond.1)),
         };
@@ -3372,6 +3433,18 @@ impl<'a, P: Clone> Reader<'a, P> {
             self.say(Tell::Failed(e));
         }
         true
+    }
+}
+
+/// Search indexes the original file. Translate a hit to text in the live chapter,
+/// never interpret PDF byte offsets as EPUB coordinates.
+fn reflow_range(section: &Section, page: &Text, range: &Range<usize>) -> Option<(Place, Place)> {
+    let hit = page.content.get(range.clone())?;
+    let matches = section.every(hit);
+    match matches.as_slice() {
+        [] => None,
+        [only] => Some(*only),
+        several => several.get(page.content[..range.start].matches(hit).count()).copied(),
     }
 }
 
