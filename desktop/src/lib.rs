@@ -372,6 +372,10 @@ impl Readest {
             let active = window.is_window_active();
             if active {
                 mods::look_around();
+                // A phone comes back to the app more often than it starts it.
+                if own {
+                    this.look_for_update(false, cx);
+                }
                 if this.reader.is_none() {
                     this.look_in_folders(window, cx);
                 }

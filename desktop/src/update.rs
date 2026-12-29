@@ -18,7 +18,7 @@ pub enum Update {
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl Readest {
-    /// As the app starts, at most once a day; or since the reader asked.
+    /// As the app starts or is come back to, at most once a day; or since the reader asked.
     pub fn look_for_update(&mut self, asked: bool, cx: &mut Context<Self>) {
         if !asked && !self.settings.auto_check_updates {
             return;
