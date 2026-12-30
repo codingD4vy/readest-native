@@ -42,6 +42,6 @@ done
 plutil -convert binary1 -o "$app/Info.plist" ios/Info.plist
 xcrun --sdk "$sdk" clang -target "$triple" -isysroot "$sdkroot" -fobjc-arc -fblocks \
     ios/main.m "$out/libreadest_ios.a" -F"$ORT_IOS_XCFWK_PATH/$slice" "${libs[@]}" -framework UIKit -framework QuartzCore \
-    -framework Metal -framework Foundation -framework UniformTypeIdentifiers -lc++ \
+    -framework Metal -framework Foundation -framework UniformTypeIdentifiers -framework Network -lz -lsqlite3 -lc++ \
     -Wl,-dead_strip,-no_adhoc_codesign -o "$app/Readest"
 echo "Unsigned app at $app"

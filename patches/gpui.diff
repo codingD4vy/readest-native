@@ -2031,7 +2031,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
  pub enum PrimitiveBatch {
      Shadows(Range<usize>),
      Quads(Range<usize>),
-@@ -1164,12 +1580,151 @@
+@@ -1164,12 +1580,153 @@
      }
  }
  
@@ -2180,8 +2180,11 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
 +    pub glass: Option<Glass>,
 +    /// A page that turns.
 +    pub leaf: Option<std::sync::Arc<Leaf>>,
-     #[cfg(any(target_os = "macos", target_os = "ios"))]
+-    #[cfg(any(target_os = "macos", target_os = "ios"))]
++    #[cfg(target_os = "macos")]
      pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
++    #[cfg(target_os = "ios")]
++    pub image_buffer: Option<objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>>,
  }
 diff -ruN gpui/src/style.rs gpui/src/style.rs
 --- gpui/src/style.rs
@@ -2200,7 +2203,7 @@ diff -ruN gpui/src/style.rs gpui/src/style.rs
  
          window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
  
-+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
++        #[cfg(not(target_os = "macos"))]
 +        if let Some(glass) = self.glass {
 +            window.paint_glass(bounds, corner_radii, glass);
 +        }
@@ -3559,24 +3562,27 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
      /// Paint a surface into the scene for the next frame at the current z-index.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -6047,10 +6690,63 @@
+@@ -6047,10 +6690,69 @@
              order: 0,
              bounds,
              content_mask,
 +            glass: None,
 +            leaf: None,
++            #[cfg(target_os = "macos")]
              image_buffer,
++            #[cfg(target_os = "ios")]
++            image_buffer: Some(image_buffer),
          });
      }
  
 +    /// The Mac's renderer has no glass yet, and paints nothing for it.
-+    #[cfg(any(target_os = "macos", target_os = "ios"))]
++    #[cfg(target_os = "macos")]
 +    pub fn paint_glass(&mut self, _: Bounds<Pixels>, _: Corners<Pixels>, _: crate::Glass) {}
 +
 +    /// Paints glass through which is seen what was painted before. A renderer that can't do that paints nothing.
 +    ///
 +    /// This method should only be called as part of the paint phase of element drawing.
-+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
++    #[cfg(not(target_os = "macos"))]
 +    pub fn paint_glass(&mut self, bounds: Bounds<Pixels>, radii: Corners<Pixels>, mut glass: crate::Glass) {
 +        self.invalidator.debug_assert_paint();
 +        let around = Pixels(4. + glass.shadow_blur + glass.shadow_y);
@@ -3588,7 +3594,10 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
 +        glass.alpha *= self.element_opacity();
 +        let bounds = self.snap_bounds(bounds.dilate(around));
 +        let content_mask = self.snapped_content_mask();
-+        self.next_frame.scene.insert_primitive(crate::PaintSurface { order: 0, bounds, content_mask, glass: Some(glass), leaf: None });
++        self.next_frame.scene.insert_primitive(crate::PaintSurface { order: 0, bounds, content_mask, glass: Some(glass), leaf: None,
++            #[cfg(target_os = "ios")]
++            image_buffer: None,
++        });
 +    }
 +
 +    /// Whether the renderer can paint a page as it bends.
