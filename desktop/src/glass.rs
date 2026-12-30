@@ -35,10 +35,6 @@ const VIBRANCE: f32 = 1.24;
 const CONTRAST: f32 = 0.55;
 
 fn wants(kind: Kind) -> bool {
-    // UIKit owns native glass on iOS. Leave other GPUI surfaces in their base style.
-    if cfg!(target_os = "ios") {
-        return false;
-    }
     let m = mods();
     let on = match kind { Kind::Bar => m.glass_bars, Kind::Menu => m.glass_menus, Kind::Button => m.glass_buttons };
     m.liquid_glass && !m.material && on

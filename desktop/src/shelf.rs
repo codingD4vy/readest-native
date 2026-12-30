@@ -635,7 +635,15 @@ impl Readest {
         let (picking, apart, low) = (shelf.picked.is_some(), crate::glass::library(&t), self.search_is_low());
         // Buttons that belong together share a capsule.
         let group = move || if apart { crate::glass::group(div(), if slim { 40. } else { 36. }, 32., &t).occlude().gap_2() } else { div().flex().items_center() };
-        let actions = (apart && !shelf.all.on).then(|| group().children(self.shelf_actions(t.text, cx)));
+        let actions = (apart && !shelf.all.on).then(|| {
+            #[cfg(target_os = "ios")]
+            if !picking && self.use_native_buttons() {
+                return div().flex().gap_2()
+                    .child(native_button(1, "Import Books").size_9())
+                    .child(native_button(2, "Select Books").size_9());
+            }
+            group().children(self.shelf_actions(t.text, cx))
+        });
         // The name that was large goes up into the bar as that scrolls away.
         let name = low.then(|| {
             let gone = if self.floats(cx) > 0. { (-f32::from(shelf.scroll.offset().y) / 40.).clamp(0., 1.) } else { 1. };
@@ -1022,8 +1030,8 @@ impl Readest {
     fn empty_import_action(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         #[cfg(target_os = "ios")]
-        if let Some(button) = self.native_import_button() {
-            return button;
+        if self.use_native_buttons() {
+            return native_button(0, "Import Books").mt_12().h_11().w(px(320.)).max_w_full().into_any_element();
         }
         ui::plate("Import Books", t.primary, t.on_primary(), &t)
             .mt_12()
@@ -1921,7 +1929,7 @@ impl Fallback {
 unsafe extern "C" {
     fn readest_begin_controls();
     fn readest_supports_glass() -> bool;
-    fn readest_place_import(title: *const std::ffi::c_char, x: f32, y: f32, width: f32, height: f32);
+    fn readest_place_control(action: i32, title: *const std::ffi::c_char, x: f32, y: f32, width: f32, height: f32);
 }
 
 #[cfg(target_os = "ios")]
@@ -1932,20 +1940,22 @@ pub fn begin_native_controls() {
 
 #[cfg(target_os = "ios")]
 impl Readest {
-    fn native_import_button(&self) -> Option<AnyElement> {
+    fn use_native_buttons(&self) -> bool {
         let m = crate::mods::mods();
-        if !m.liquid_glass || !m.glass_buttons || !m.glass_library || m.material || self.theme.eink
-            || self.shelf.flights.borrow().rests || self.menu.is_some() || self.dialog.is_some()
-            || self.toast.is_some() || self.adding != 0 || self.cover.is_some() || self.going.is_some()
-            || !unsafe { readest_supports_glass() }
-        {
-            return None;
-        }
-        let title = std::ffi::CString::new(crate::words::label("Import Books")).ok()?;
-        // Reserve the same slot as the regular action. The UIKit child handles its own taps.
-        Some(gpui::canvas(|_, _, _| (), move |bounds, _, _, _| unsafe {
-            readest_place_import(title.as_ptr(), bounds.origin.x.into(), bounds.origin.y.into(),
-                bounds.size.width.into(), bounds.size.height.into());
-        }).mt_12().h_11().w(px(320.)).max_w_full().into_any_element())
+        m.liquid_glass && m.true_liquid_glass && m.glass_buttons && m.glass_library && !m.material && !self.theme.eink
+            && !self.shelf.flights.borrow().rests && self.menu.is_none() && self.dialog.is_none()
+            && self.toast.is_none() && self.adding == 0 && self.cover.is_none() && self.going.is_none()
+            && self.reader.is_none() && self.lock.is_none() && unsafe { readest_supports_glass() }
     }
+}
+
+#[cfg(target_os = "ios")]
+fn native_button(action: i32, label: &'static str) -> impl IntoElement + Styled {
+    let title = std::ffi::CString::new(crate::words::label(label)).unwrap_or_default();
+    let scale = crate::mods::size();
+    // GPUI's interface zoom changes layout units. UIKit still measures in points.
+    gpui::canvas(|_, _, _| (), move |bounds, _, _, _| unsafe {
+        readest_place_control(action, title.as_ptr(), f32::from(bounds.origin.x) * scale, f32::from(bounds.origin.y) * scale,
+            f32::from(bounds.size.width) * scale, f32::from(bounds.size.height) * scale);
+    })
 }

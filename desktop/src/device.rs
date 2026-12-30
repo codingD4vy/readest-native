@@ -247,9 +247,28 @@ fn a_dim_room_is_told_from_a_light_one() {
 
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
-extern "C" fn readest_import_books() {
+extern "C" fn readest_insets(top: f32, right: f32, bottom: f32, left: f32, keyboard: f32) {
+    let cutout = Edges { top: px(top), right: px(right), bottom: px(bottom), left: px(left) };
+    let mut current = AROUND.lock().unwrap();
+    if current.cutout == cutout && current.keyboard == px(keyboard) {
+        return;
+    }
+    *current = Around { cutout, keyboard: px(keyboard), ..Default::default() };
+    drop(current);
+    let _ = WORDS.0.unbounded_send(("around".into(), String::new()));
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+extern "C" fn readest_library_action(action: i32) {
     // Queue the action on GPUI's foreground task instead of reentering it from UIKit.
-    told("importBooks".into(), String::new());
+    let name = match action {
+        0 => "importBooks",
+        1 => "importMenu",
+        2 => "selectBooks",
+        _ => return,
+    };
+    told(name.into(), String::new());
 }
 
 /// From the activity: what happened, and to what.
@@ -576,8 +595,12 @@ impl Readest {
                     let files = || value.lines().map(Into::into).collect();
                     match &*what {
                         #[cfg(target_os = "ios")]
-                        "importBooks" if this.reader.is_none() && this.lock.is_none() && this.dialog.is_none() && this.menu.is_none() => {
-                            this.choose_files(false, window, cx);
+                        "importBooks" | "importMenu" | "selectBooks" if this.reader.is_none() && this.lock.is_none() && this.dialog.is_none() && this.menu.is_none() => {
+                            match &*what {
+                                "importBooks" => this.choose_files(false, window, cx),
+                                "importMenu" => this.menu = Some(crate::Menu::Import(false)),
+                                _ => this.pick_mode(true),
+                            }
                         }
                         "open" => this.add_all(files(), true, window, cx),
                         "add" => this.add_all(files(), false, window, cx),

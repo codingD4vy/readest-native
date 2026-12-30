@@ -24,6 +24,13 @@ pub unsafe extern "C" fn readest_start(support: *const c_char) -> *mut c_void {
     readest_core::begin();
     ffi::gpui_ios_set_embedded();
     readest_native::run(Some(root), Vec::new());
+    #[cfg(target_abi = "sim")]
+    if std::env::var_os("READEST_CHECK_REFLOW").is_some() {
+        std::thread::spawn(|| match readest_core::pdf::model::check_simulator() {
+            Ok(()) => eprintln!("High Accuracy inference passed"),
+            Err(error) => eprintln!("High Accuracy inference failed {error}"),
+        });
+    }
     // Acquired just now, on the same thread. GPUI also accepts a null handle.
     unsafe { ffi::gpui_ios_view_controller(ffi::gpui_ios_get_window()) }
 }

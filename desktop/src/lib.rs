@@ -984,6 +984,8 @@ impl Readest {
         if phone() {
             let (around, read) = (device::around(), READS.get());
             let (cutout, buttons) = (around.cutout, around.buttons);
+            // UIKit keeps its status bar and home indicator visible while reading.
+            if cfg!(target_os = "ios") { return cutout; }
             // A page is as large with the system's bars as without them.
             return if read { Edges { top: (cutout.top - LIFT.get()).max(px(0.)), ..cutout } } else {
                 Edges { top: cutout.top.max(around.status), right: cutout.right.max(buttons.right), bottom: cutout.bottom.max(buttons.bottom), left: cutout.left.max(buttons.left) }

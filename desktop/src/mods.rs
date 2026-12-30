@@ -25,6 +25,7 @@ pub struct Mods {
     /// Says what took how long as a book opens.
     pub timing_report: bool,
     pub liquid_glass: bool,
+    pub true_liquid_glass: bool,
     /// Not both.
     pub material: bool,
     pub material_from: Source,
@@ -238,7 +239,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
+        Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, true_liquid_glass: true, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -282,7 +283,7 @@ pub fn begin(dir: &Path, window: &mut Window, cx: &mut App) {
     window.set_interface_size(size(), cx);
 }
 
-fn size() -> f32 {
+pub(crate) fn size() -> f32 {
     mods().interface_size.clamp(0.7, 1.6)
 }
 
@@ -440,6 +441,8 @@ impl Readest {
             Sub::Look if m.liquid_glass => page("Glass", cx)
                 .child(ui::heading("Parts", t).mt_0())
                 .child(ui::card([
+                    #[cfg(target_os = "ios")]
+                    self.mod_switch("True Liquid Glass", "Use Apple’s glass for supported library buttons on iOS 26 and later", m.true_liquid_glass, cx, |m, on| m.true_liquid_glass = on),
                     self.mod_switch("Glass Library", "Search and buttons float over your books", m.glass_library, cx, |m, on| m.glass_library = on),
                     self.mod_switch("Glass Bars", "They float over the page", m.glass_bars, cx, |m, on| m.glass_bars = on),
                     self.mod_switch("Glass Menus and Dialogs", "", m.glass_menus, cx, |m, on| m.glass_menus = on),

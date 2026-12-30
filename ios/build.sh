@@ -16,15 +16,32 @@ sdkroot=$(xcrun --sdk "$sdk" --show-sdk-path) || {
 export CARGO_TARGET_DIR="$PWD/target"
 out="$CARGO_TARGET_DIR/$target/quick"
 mkdir -p "$out"
+# ort-sys selects the static framework. Only model data is optional at runtime.
+ort="$CARGO_TARGET_DIR/onnxruntime-ios"
+mkdir -p "$ort"
+package="$ort/onnxruntime.nupkg"
+checksum=a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db
+if ! echo "$checksum  $package" | shasum -a 256 -c - 2>/dev/null; then
+    curl -fsSL --retry 3 --proto '=https' 'https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg' -o "$package"
+    echo "$checksum  $package" | shasum -a 256 -c -
+fi
+export ORT_IOS_XCFWK_PATH="$ort/onnxruntime.xcframework"
+slice=ios-arm64
+if [[ "$sdk" == iphonesimulator ]]; then slice=ios-arm64_x86_64-simulator; fi
+unzip -p "$package" runtimes/ios/native/onnxruntime.xcframework.zip > "$out/ios.zip"
+unzip -qo "$out/ios.zip" "onnxruntime.xcframework/$slice/*" -d "$ort"
 cargo rustc --color never --locked --profile quick -p readest-ios --target "$target" -- --print native-static-libs 2>&1 | tee "$out/link.log"
 flags=$(sed -n 's/^note: native-static-libs: //p' "$out/link.log" | tail -1)
 test -n "$flags" || { echo 'Missing native libraries from rustc' >&2; exit 1; }
 read -r -a libs <<< "$flags"
 app="$out/Readest.app"
 mkdir -p "$app"
+for file in LICENSE ThirdPartyNotices.txt; do
+    unzip -p "$package" "$file" > "$app/onnxruntime-$file"
+done
 plutil -convert binary1 -o "$app/Info.plist" ios/Info.plist
 xcrun --sdk "$sdk" clang -target "$triple" -isysroot "$sdkroot" -fobjc-arc -fblocks \
-    ios/main.m "$out/libreadest_ios.a" "${libs[@]}" -framework UIKit -framework QuartzCore \
+    ios/main.m "$out/libreadest_ios.a" -F"$ORT_IOS_XCFWK_PATH/$slice" "${libs[@]}" -framework UIKit -framework QuartzCore \
     -framework Metal -framework Foundation -framework UniformTypeIdentifiers -lc++ \
     -Wl,-dead_strip,-no_adhoc_codesign -o "$app/Readest"
 echo "Unsigned app at $app"

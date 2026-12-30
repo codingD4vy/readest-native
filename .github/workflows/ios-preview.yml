@@ -52,6 +52,10 @@ jobs:
           plutil -lint "$app/Info.plist"
           test "$(plutil -extract UIDeviceFamily.1 raw "$app/Info.plist")" = 2
           test -x "$app/Readest"
+          test -s "$app/onnxruntime-LICENSE"
+          test -s "$app/onnxruntime-ThirdPartyNotices.txt"
+          xcrun nm "$app/Readest" > "$RUNNER_TEMP/symbols"
+          grep -E ' [Tt] _OrtGetApiBase$' "$RUNNER_TEMP/symbols"
           xcrun lipo "$app/Readest" -verify_arch arm64
           xcrun vtool -show-build "$app/Readest" | grep -E 'platform +IOS$'
           test ! -e "$app/embedded.mobileprovision"
@@ -85,13 +89,18 @@ jobs:
           udid=$(xcrun simctl list -j devices available | python3 -c '
           import json, sys
           devices = json.load(sys.stdin)["devices"]
-          print(next(d["udid"] for key in sorted(devices, reverse=True)
-              if ".iOS-26-" in key for d in devices[key] if d["name"].startswith("iPad")))')
+          pads = [d for key in sorted(devices, reverse=True)
+              if ".iOS-26-" in key for d in devices[key] if d["name"].startswith("iPad")]
+          print(next((d for d in pads if "A16" in d["name"]), pads[0])["udid"])')
           trap 'xcrun simctl shutdown "$udid" || true' EXIT
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "$app"
           bundle=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
-          export SIMCTL_CHILD_RUST_BACKTRACE=1
+          data=$(xcrun simctl get_app_container "$udid" "$bundle" data)
+          root="$data/Library/Application Support/Readest"
+          mkdir -p "$root"
+          echo '{"welcomed":true,"liquidGlass":true}' > "$root/mods.json"
+          export SIMCTL_CHILD_READEST_CHECK_REFLOW=1 SIMCTL_CHILD_RUST_BACKTRACE=1
           pid=$(xcrun simctl launch --stdout="$RUNNER_TEMP/reader.out" --stderr="$RUNNER_TEMP/reader.err" "$udid" "$bundle" | awk '{print $NF}')
           sleep 12
           xcrun simctl io "$udid" screenshot iPad.png
@@ -118,7 +127,21 @@ jobs:
           }
           print("Distinct central intensities", colors.count)
           precondition(colors.count >= 12, "No visible interface")
+          // Sample away from the status bar icons and the home indicator.
+          for y in [4, h-5] {
+              let c = image.colorAt(x: w/4, y: y)!.usingColorSpace(.deviceRGB)!
+              precondition(max(c.redComponent, c.greenComponent, c.blueComponent) > 0.03, "Black edge")
+          }
           SWIFT
+          for i in {1..90}; do
+            grep -q 'High Accuracy inference' "$RUNNER_TEMP/reader.err" && break
+            kill -0 "$pid" || break
+            sleep 2
+          done
+          tail -30 "$RUNNER_TEMP/reader.err"
+          kill -0 "$pid"
+          grep -F 'UIKit glass button 1 created' "$RUNNER_TEMP/reader.err"
+          grep -F 'High Accuracy inference passed' "$RUNNER_TEMP/reader.err"
       - if: always() && matrix.target == 'aarch64-apple-ios-sim'
         uses: actions/upload-artifact@v4
         with:

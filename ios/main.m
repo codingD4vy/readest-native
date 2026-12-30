@@ -1,12 +1,14 @@
-// UIKit hosts the GPUI Metal view and the optional native library action.
+// UIKit hosts the GPUI Metal view and the optional native library actions.
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <stdbool.h>
+#include <stdio.h>
 
 extern void *readest_start(const char *);
 extern void *gpui_ios_get_window(void);
 extern void *gpui_ios_view_controller(void *);
-extern void readest_import_books(void);
+extern void readest_library_action(int);
+extern void readest_insets(float, float, float, float, float);
 extern void gpui_ios_layout_view(void *);
 extern bool gpui_ios_request_frame(void *);
 extern void gpui_ios_set_frame_waker(void *, void (*)(void *), void *);
@@ -28,51 +30,63 @@ void readest_awake(bool enabled) {
     });
 }
 
-// Main-thread only. A single scene owns this control. Hide it after the
-// current GPUI paint unless the empty shelf explicitly reserved its slot.
-static UIButton *importButton;
-static BOOL placed;
+// GPUI reserves space and owns navigation. Retire unused controls each frame so a
+// native button cannot stay above a menu, a book or the lock screen.
+enum { ImportBooks, ImportMenu, SelectBooks, ControlCount };
+static UIButton *controls[ControlCount];
+static unsigned placed;
 void readest_begin_controls(void) {
-    if (!importButton || importButton.hidden) return;
-    placed = NO;
+    if (!placed) return;
+    placed = 0;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!placed) importButton.hidden = YES;
+        for (int i = 0; i < ControlCount; i++) {
+            if (!(placed & (1u << i))) controls[i].hidden = YES;
+        }
     });
 }
 
 bool readest_supports_glass(void) {
     if (@available(iOS 26.0, *)) {
-        return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
-            && !UIAccessibilityIsReduceTransparencyEnabled()
+        return !UIAccessibilityIsReduceTransparencyEnabled()
             && !UIAccessibilityDarkerSystemColorsEnabled()
             && gpui_ios_view_controller(gpui_ios_get_window()) != NULL;
     }
     return false;
 }
 
-void readest_place_import(const char *label, float x, float y, float width, float height) {
+void readest_place_control(int action, const char *label, float x, float y, float width, float height) {
     if (@available(iOS 26.0, *)) {
         UIViewController *reader = (__bridge UIViewController *)gpui_ios_view_controller(gpui_ios_get_window());
-        if (!reader || width <= 0 || height <= 0) return;
+        if (!reader || action < 0 || action >= ControlCount || width <= 0 || height <= 0) return;
         NSString *title = [NSString stringWithUTF8String:label];
-        if (!importButton) {
-            UIButtonConfiguration *config = [UIButtonConfiguration prominentGlassButtonConfiguration];
-            config.title = title;
-            importButton = [UIButton buttonWithConfiguration:config primaryAction:nil];
-            UIAction *open = [UIAction actionWithHandler:^(UIAction *action) {
-                readest_import_books();
-            }];
-            [importButton addAction:open forControlEvents:UIControlEventPrimaryActionTriggered];
-        } else if (![importButton.configuration.title isEqualToString:title]) {
-            UIButtonConfiguration *config = importButton.configuration;
-            config.title = title;
-            importButton.configuration = config;
+        UIButton *button = controls[action];
+        if (!button) {
+            UIButtonConfiguration *config = action == ImportBooks
+                ? [UIButtonConfiguration prominentGlassButtonConfiguration]
+                : [UIButtonConfiguration glassButtonConfiguration];
+            if (action != ImportBooks) {
+                config.image = [UIImage systemImageNamed:action == ImportMenu ? @"plus" : @"checkmark.circle"];
+                config.contentInsets = NSDirectionalEdgeInsetsZero;
+            }
+            button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+            [button addAction:[UIAction actionWithHandler:^(UIAction *sender) {
+                readest_library_action(action);
+            }] forControlEvents:UIControlEventPrimaryActionTriggered];
+            controls[action] = button;
+#if TARGET_OS_SIMULATOR
+            fprintf(stderr, "UIKit glass button %d created\n", action);
+#endif
         }
-        // GPUI's iOS window reports its view's bounds in UIKit points.
-        if (importButton.superview != reader.view) [reader.view addSubview:importButton];
-        importButton.frame = CGRectMake(x, y, width, height);
-        importButton.hidden = NO;
-        placed = YES;
+        if (action == ImportBooks && ![button.configuration.title isEqualToString:title]) {
+            UIButtonConfiguration *config = button.configuration;
+            config.title = title;
+            button.configuration = config;
+        }
+        button.accessibilityLabel = title;
+        if (button.superview != reader.view) [reader.view addSubview:button];
+        button.frame = CGRectMake(x, y, width, height);
+        button.hidden = NO;
+        placed |= 1u << action;
     }
 }
 
@@ -88,17 +102,23 @@ void readest_place_import(const char *label, float x, float y, float width, floa
     UIView *view = self.reader.view;
     view.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:view];
-    UILayoutGuide *area = self.view.safeAreaLayoutGuide;
+    UIView *area = self.view;
     [NSLayoutConstraint activateConstraints:@[
         [view.leadingAnchor constraintEqualToAnchor:area.leadingAnchor],
         [view.trailingAnchor constraintEqualToAnchor:area.trailingAnchor],
         [view.topAnchor constraintEqualToAnchor:area.topAnchor],
-        [view.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor]
+        [view.bottomAnchor constraintEqualToAnchor:area.bottomAnchor],
+        [view.bottomAnchor constraintGreaterThanOrEqualToAnchor:area.keyboardLayoutGuide.topAnchor]
     ]];
     [self.reader didMoveToParentViewController:self];
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    // Draw through the safe area. Only the content moves above the docked keyboard.
+    UIEdgeInsets edge = self.view.safeAreaInsets;
+    CGRect keyboard = self.view.keyboardLayoutGuide.layoutFrame;
+    CGFloat covered = CGRectIsEmpty(keyboard) ? 0 : CGRectGetMaxY(self.view.bounds) - CGRectGetMinY(keyboard);
+    readest_insets(edge.top, edge.right, edge.bottom, edge.left, MAX(0, covered - edge.bottom));
     gpui_ios_layout_view(gpui_ios_get_window());
 }
 - (UIViewController *)childViewControllerForStatusBarStyle { return self.reader; }
