@@ -91,10 +91,17 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "$app"
           bundle=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
-          pid=$(xcrun simctl launch "$udid" "$bundle" | awk '{print $NF}')
+          export SIMCTL_CHILD_RUST_BACKTRACE=1
+          pid=$(xcrun simctl launch --stdout="$RUNNER_TEMP/reader.out" --stderr="$RUNNER_TEMP/reader.err" "$udid" "$bundle" | awk '{print $NF}')
           sleep 12
           xcrun simctl io "$udid" screenshot iPad.png
-          kill -0 "$pid"
+          if ! kill -0 "$pid"; then
+            echo "::error::Readest quit during startup"
+            tail -n 80 "$RUNNER_TEMP/reader.out" "$RUNNER_TEMP/reader.err" || true
+            xcrun simctl spawn "$udid" log show --last 20s --style compact --predicate 'process == "Readest" AND (messageType == error OR messageType == fault)' | tail -30 || true
+            find "$HOME/Library/Logs/DiagnosticReports" -name 'Readest-*.ips' -mmin -5 -exec head -c 8000 {} \; || true
+            exit 1
+          fi
           # Ignore simulator chrome. A plain launch surface cannot pass this check.
           swift - <<'SWIFT'
           import AppKit
