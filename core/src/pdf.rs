@@ -25,6 +25,7 @@ use std::{cmp::Ordering, collections::{HashMap, HashSet}, fs::File, ops::Range, 
 use unicode_segmentation::UnicodeSegmentation;
 
 pub mod furniture;
+pub mod model;
 pub mod plans;
 pub mod reflow;
 

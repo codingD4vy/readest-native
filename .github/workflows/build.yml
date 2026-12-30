@@ -46,6 +46,7 @@ jobs:
       - if: runner.os == 'Windows'
         run: cargo test --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && cargo build --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && mkdir -p "target/$PROFILE" && cp target/explorer/release/readest_thumbnail.dll "target/$PROFILE/"
       - run: cargo build --profile "$PROFILE" --locked -p readest-native
+      - run: python3 .github/onnx.py "target/$PROFILE"
       # Whether it starts at all is seen by starting it; Linux has no screen here.
       - if: runner.os != 'Linux'
         run: bash .github/start.sh "target/$PROFILE/readest-native"
@@ -65,5 +66,8 @@ jobs:
             target/${{ env.PROFILE }}/readest-browser
             target/${{ env.PROFILE }}/readest-browser.exe
             target/${{ env.PROFILE }}/readest_thumbnail.dll
+            target/${{ env.PROFILE }}/libonnxruntime.so
+            target/${{ env.PROFILE }}/onnxruntime.dll
+            target/${{ env.PROFILE }}/onnxruntime-*
             target/${{ env.PROFILE }}/readest-native-mac.zip
       - run: cargo test --profile "$PROFILE" --locked

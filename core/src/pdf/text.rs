@@ -14,6 +14,7 @@ pub(super) struct Letter {
 
 /// A piece of the text, which has an element of its own in Readest: a part of a line, or a wide space.
 pub(super) struct Piece {
+    pub face: Option<u64>,
     pub text: Range<usize>,
     letters: Range<usize>,
     /// From along its line, and below it, to the page. In points.
@@ -610,7 +611,7 @@ impl TextReader {
             width = stand_in.of(only) * now.height;
             self.text.letters[now.letters].to = width;
         }
-        self.text.pieces.push(Piece { text, letters: now.letters..self.text.letters.len(), place: self.placed(now.place), size: now.height, width, stand_in, line: self.line, invisible: now.invisible, ink: now.ink });
+        self.text.pieces.push(Piece { face: (!self.font.2).then_some(self.font.0), text, letters: now.letters..self.text.letters.len(), place: self.placed(now.place), size: now.height, width, stand_in, line: self.line, invisible: now.invisible, ink: now.ink });
     }
 
     /// From along and below the line that starts at `at` to the page, in points.
@@ -623,7 +624,7 @@ impl TextReader {
         let Some(at) = at else { return };
         let (from, letters, width) = (self.text.content.len(), self.text.letters.len(), self.font.1.of(' ') * self.now.height);
         self.push(" ", 0.0, width);
-        self.text.pieces.push(Piece { text: from..from + 1, letters: letters..letters + 1, place: self.placed(at), size: self.now.height, width, stand_in: self.font.1, line: self.line, invisible: self.now.invisible, ink: None });
+        self.text.pieces.push(Piece { face: (!self.font.2).then_some(self.font.0), text: from..from + 1, letters: letters..letters + 1, place: self.placed(at), size: self.now.height, width, stand_in: self.font.1, line: self.line, invisible: self.now.invisible, ink: None });
     }
 
     fn end_line(&mut self) {

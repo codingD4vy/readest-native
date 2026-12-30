@@ -67,6 +67,12 @@ A few things work differently from Readest:
 - **Arabic, Hebrew and Persian** are written from right to left, but the screens aren't mirrored.
 - **Not there:** iCloud sync, scripts in books, and Readest's experimental AI search (Reedy).
 
+### PDF reflow in the preview
+
+Open a PDF and choose **View Options → Reflow (Preview)**. Change **Quality** in Reflow options for this PDF, or set the default in Mods. Fast works without a download. High Accuracy uses [PP-DocLayoutV4](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx) (Apache 2.0, 130.5 MiB) on your device to help separate printed formulas, figures and tables. Selection and Read Aloud can use the surrounding prose in either mode. Complex notation stays in the picture and may appear as an ellipsis when copied.
+
+Use **Mods → Manage Reflows** to prepare a book, pause, resume, clear either mode, or remove the model. Removing the model keeps prepared pages. Keep the source PDF available. Unprepared pages use Fast when the model is absent.
+
 ## Download
 
 Get it from the **[latest release](https://github.com/codingD4vy/readest-native/releases/latest)**. The app tells you when there is a newer one.
@@ -84,6 +90,7 @@ Your library is kept in a folder of its own. Readest's isn't touched.
 
 ```sh
 sh vendor.sh                              # once: fetches the page engine and patches it
+python3 .github/onnx.py target/release    # desktop High Accuracy runtime
 cargo run --release -p readest-native     # add  -- book.epub  to open a book
 cargo test --release
 ```

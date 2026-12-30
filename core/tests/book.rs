@@ -2795,3 +2795,108 @@ fn reflow_preserves_printed_ink_under_hidden_notation() {
     drop(flow);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn printed_region_selection_uses_the_reader() {
+    let path = printed_with(&[vec![
+        (12., 48., 72., "A regular opening sentence gives the reader a position.".into()),
+        (12., 48., 118., "Printed words remain available beside the sum x + y.".into()),
+        (12., 48., 162., "sin x + cos y = sin z".into()),
+        (12., 48., 244., "A regular paragraph follows the source region.".into()),
+        (12., 48., 302., "This paragraph also keeps ordinary text.".into()),
+        (12., 48., 340., "More readable material to identify the prose.".into()),
+    ]], |_| "BT /F 12 Tf 3 Tr 48 490 Td (Invisible counterfeit text must never be spoken.) Tj ET\n".into());
+    let book = pdf::reflow::book(Arc::new(Pdf::open(&path).unwrap()), Default::default());
+    for scrolled in [true, false] {
+        let mut style = style();
+        style.settings.scrolled = scrolled;
+        style.settings.max_column_count = 1;
+        let fonts = readest_core::fonts::of(&style.settings);
+        let (ui, dir) = opened(path.to_str().unwrap(), style.clone());
+        ui.page();
+        let first = ui.ask(Ask::Reflow(Some(Default::default())));
+        let tile = first.tiles[0].rect;
+        let mut section = Section::load(&book, 0, &style, &fonts).unwrap();
+        let mut point = |word: &str, frac: f32| {
+            let (a, b) = section.every(word)[0];
+            let r = section.rects(0, a, b)[0];
+            (tile.x + r.x + r.width * frac, tile.y + r.y + r.height * 0.5)
+        };
+        let (x, y) = point("available", 0.5);
+        ui.0.send(Ask::SelectWord(x, y)).unwrap();
+        let text = ui.until(|t| {
+            if let Tell::Selection(Some(s)) = t {
+                Some(s.text)
+            } else {
+                None
+            }
+        });
+        assert_eq!(text, "available");
+        let a = point("Printed", 0.04);
+        let b = point("beside", 0.96);
+        for (start, end) in [(a, b), (b, a)] {
+            assert_eq!(
+                ui.select(start, end),
+                "Printed words remain available beside"
+            );
+        }
+        let c = point("paragraph", 0.99);
+        for (start, end) in [(a, c), (c, a)] {
+            let copy = ui.select(start, end);
+            assert!(
+                copy.starts_with("Printed words remain available beside the sum")
+                    && copy.ends_with("A regular paragraph"),
+                "{copy:?}"
+            );
+            assert!(!copy.contains("counterfeit") && !copy.contains("sin"));
+            assert_eq!(copy.matches('…').count(), 1, "{copy:?}");
+            assert!(!copy.contains('\u{fffc}'), "{copy:?}");
+        }
+        drop(ui);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    drop(book);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn printed_region_distinguishes_a_tilted_symbol_from_a_rotated_label() {
+    let rows = vec![
+        (
+            12.,
+            48.,
+            112.,
+            "An ordinary opening paragraph starts the page.".into(),
+        ),
+        (12., 48., 165., "Printed words beside the sum x + y.".into()),
+        (
+            12.,
+            48.,
+            228.,
+            "A regular paragraph follows the picture.".into(),
+        ),
+        (
+            12.,
+            48.,
+            274.,
+            "Additional body text for the reader.".into(),
+        ),
+    ];
+    let path = printed_with(&[rows.clone(), rows], |i| {
+        let mark = if i == 0 { "Z" } else { "Tilted label" };
+        format!("BT /F 16 Tf 0.98 -0.2 0.2 0.98 245 535 Tm ({mark}) Tj ET\n")
+    });
+    let book = pdf::reflow::book(Arc::new(Pdf::open(&path).unwrap()), Default::default());
+    for i in 0..2 {
+        let html = String::from_utf8(book.read(&format!("{i}/page.xhtml")).unwrap()).unwrap();
+        assert!(html.contains("<img "), "{html}");
+        assert_eq!(
+            html.contains("Printed words beside the sum"),
+            i == 0,
+            "{html}"
+        );
+        assert!(!html.contains("Tilted") && !html.contains('Z'));
+    }
+    drop(book);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

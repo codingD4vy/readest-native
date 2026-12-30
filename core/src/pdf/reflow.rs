@@ -23,13 +23,25 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
+mod printed;
+mod guided;
+
 const ORIGINAL: &str = "This page is best read in its original layout.";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Options {
+    pub quality: Quality,
     pub math: Math,
     pub notes: Notes,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Quality {
+    #[default]
+    Fast,
+    HighAccuracy,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -607,8 +619,18 @@ fn digits(s: &str) -> String {
         .collect()
 }
 
-static LABEL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\[?([0-9¹²³⁰⁴-⁹]{1,3})[\].:]?\s+(.+)$").unwrap());
+fn note_label(line: &str) -> Option<(&str, &str)> {
+    static LABEL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\[?([0-9¹²³⁰⁴-⁹]{1,3})[\].:]?\s+(.+)$").unwrap());
+    if let Some(caps) = LABEL.captures(line) {
+        return Some((caps.get(1)?.as_str(), caps.get(2)?.as_str()));
+    }
+    // A raised marker can touch the first word. Ordinary digits still need a separator.
+    let text = line.trim_start_matches(raised);
+    let number = &line[..line.len() - text.len()];
+    ((1..=3).contains(&number.chars().count()) && text.starts_with(char::is_alphabetic))
+        .then_some((number, text))
+}
 
 // Only move a complete, numbered note after a unique, raised reference.
 // A cut sentence, duplicate number or ambiguous label stays put.
@@ -620,11 +642,10 @@ fn pair_notes(blocks: &[Block]) -> Vec<Pair> {
     for (i, block) in blocks.iter().enumerate() {
         match block {
             Block::Note(line) => {
-                if let Some(caps) = LABEL.captures(&line.text) {
-                    let text = caps.get(2).unwrap().as_str();
+                if let Some((number, text)) = note_label(&line.text) {
                     let complete = !is_cut(text) && text.chars().any(char::is_alphabetic);
                     notes
-                        .entry(digits(&caps[1]))
+                        .entry(digits(number))
                         .and_modify(|v| *v = None)
                         .or_insert(complete.then_some(i));
                 }
@@ -651,7 +672,7 @@ fn pair_notes(blocks: &[Block]) -> Vec<Pair> {
             if body >= note
                 || counts[&number] != 1
                 || blocks.get(note + 1).is_some_and(|next| match next {
-                    Block::Note(line) => !LABEL.is_match(&line.text),
+                    Block::Note(line) => note_label(&line.text).is_none(),
                     Block::Source(..) => true,
                     _ => false,
                 })
@@ -697,8 +718,8 @@ fn join(left: &[Block], right: &[Block], here: &mut [Block], on_left: bool) {
         && let Some(j) = right.iter().position(|b| matches!(b, Block::Note(_)))
         && j > 0
         && let Block::Note(b) = &right[j]
-        && LABEL.is_match(&a.text)
-        && !LABEL.is_match(&b.text)
+        && note_label(&a.text).is_some()
+        && note_label(&b.text).is_none()
         && !is_cut(&b.text)
         && can_join(a, b)
     {
@@ -874,6 +895,7 @@ fn physical(
 
 #[derive(Default)]
 struct Cache {
+    detector: super::model::Detector,
     texts: HashMap<usize, Text>,
     plans: HashMap<usize, Arc<Vec<Block>>>,
     pages: VecDeque<(usize, Files)>,
@@ -921,8 +943,18 @@ impl Cache {
         let (blocks, image) = if let Some(plan) = saved.filter(|b| valid(b, pdf, page)) {
             (plan, None)
         } else {
-            let (blocks, image) = physical(pdf, page, &mut self.texts, options)?;
-            if let Some(store) = &self.store {
+            let (mut blocks, image) = physical(pdf, page, &mut self.texts, options)?;
+            // A partial book remains readable offline. A temporary Fast page
+            // must never be saved as a completed High Accuracy page.
+            let mut persist = true;
+            if options.quality == Quality::HighAccuracy && guided::needed(&blocks, &image) {
+                match self.detector.detect(&image) {
+                    Ok(rows) => blocks = guided::split(&image, blocks, &rows),
+                    Err(e) if self.preparing => return Err(e),
+                    Err(_) => persist = false,
+                }
+            }
+            if persist && let Some(store) = &self.store {
                 let original = matches!(blocks.as_slice(), [Block::Source(..)]);
                 // A read can always continue when the disk is full. An
                 // explicit preparation request must report the failure.
@@ -966,7 +998,7 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
         && (matches!(blocks.first(), Some(Block::Paragraph(p)) if goes_on(&p.text))
             || blocks
                 .iter()
-                .any(|b| matches!(b, Block::Note(p) if !LABEL.is_match(&p.text))))
+                .any(|b| matches!(b, Block::Note(p) if note_label(&p.text).is_none())))
         && let Ok((before, _)) = cache.load(pdf, page - 1, options)
     {
         join(&before, &original, &mut blocks, false);
@@ -989,6 +1021,16 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
     let mut html = String::from(
         r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title/></head><body>"#,
     );
+    if cache.texts.len() > 32 {
+        cache.texts.retain(|&i, _| i.abs_diff(page) < 12);
+    }
+    let faces = std::cell::OnceCell::new();
+    let mut used = Vec::new();
+    for block in &blocks {
+        if let Block::Paragraph(p) | Block::Note(p) = block {
+            used.extend(p.runs.iter().chain(&p.lifted).filter(|r| r[1] == page).map(|r| r[2]..r[2] + r[3]));
+        }
+    }
     for (i, block) in blocks.iter().enumerate() {
         match block {
             Block::Paragraph(s) => {
@@ -1043,7 +1085,14 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
                 )
                 .map_err(|e| e.to_string())?;
                 let width = x.len() as f32 / scale / 11.;
-                html.push_str(&format!(r#"<div style="text-align:center"><img src="{path}" style="width:{width}em;max-width:100%;height:auto"/></div>"#));
+                // The whole-page fallback has no reliable reading order.
+                let layer = if x.len() == image.width as usize && y.len() == image.height as usize {
+                    String::new()
+                } else {
+                    let text = cache.texts.entry(page).or_insert_with(|| pdf.extract_text(page, true));
+                    printed::layer(text, page, i, scale, x, y, &mut used, &faces)
+                };
+                html.push_str(&format!(r#"<div style="text-align:center"><img id="ink-{i}" src="{path}" style="width:{width}em;max-width:100%;height:auto"/>{layer}</div>"#));
                 files.insert(path, bytes);
             }
         }
@@ -1093,17 +1142,16 @@ pub(crate) fn stored(
         cache.pages.push_back((page, files));
         bytes
     });
-    Arc::new(
-        Made {
-            metadata: Metadata::default(),
-            kind: Kind::Epub,
-            toc,
-            cover: None,
-            spine,
-            read,
-        }
-        .into(),
-    )
+    let mut book: Book = Made {
+        metadata: Metadata::default(),
+        kind: Kind::Epub,
+        toc,
+        cover: None,
+        spine,
+        read,
+    }.into();
+    book.pdf_reflow = true;
+    Arc::new(book)
 }
 
 #[cfg(test)]
@@ -1286,6 +1334,20 @@ mod tests {
         blocks[0] = Block::Paragraph("We measured x².".into());
         blocks.push(Block::Note("2 A footnote.".into()));
         assert_eq!(pair_notes(&blocks).len(), 1);
+    }
+
+    #[test]
+    fn only_raised_note_numbers_may_touch_the_first_word() {
+        for (note, linked) in [
+            ("¹⁷See the discussion.", true),
+            ("¹⁷See the next", false),
+            ("17See the discussion.", false),
+            ("¹⁷²³See the discussion.", false),
+            ("[17] See the discussion.", true),
+        ] {
+            let blocks = [Block::Paragraph("The observation.¹⁷".into()), Block::Note(note.into())];
+            assert_eq!(!pair_notes(&blocks).is_empty(), linked, "{note}");
+        }
     }
 
     #[test]

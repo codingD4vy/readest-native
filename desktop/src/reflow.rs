@@ -2,13 +2,14 @@
 use crate::{Readest, dialogs::bytes, integrations::apart, mods, ui};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AnyElement, Context, Div, FontWeight, Role, div, prelude::*, px};
-use readest_core::{cfi, library::{Book, lock}, pdf::{plans, reflow::{Math, Notes, Options}}, reader::Ask};
+use readest_core::{cfi, library::{Book, lock}, pdf::{model, plans, reflow::{Math, Notes, Options, Quality}}, reader::Ask};
 use std::{cell::{Cell, RefCell}, collections::HashMap, fs, io, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}}, time::{Duration, Instant}};
 
+pub const QUALITY: [(Quality, &str); 2] = [(Quality::Fast, "Fast"), (Quality::HighAccuracy, "High Accuracy")];
 pub const MATH: [(Math, &str); 3] = [(Math::Auto, "Automatic"), (Math::Original, "As printed"), (Math::Text, "Prefer text")];
 pub const NOTES: [(Notes, &str); 4] = [(Notes::Auto, "Automatic"), (Notes::Inline, "On the page"), (Notes::Popup, "Pop-ups"), (Notes::None, "No footnotes")];
 
-// Local to this copy of the book. Only the two choices are stored, never the notes.
+// Local to this copy of the book. Only the choices are stored, never the notes.
 fn read_options(file: &Path) -> Option<Options> {
     serde_json::from_slice(&fs::read(file).ok()?).ok()
 }
@@ -32,8 +33,9 @@ pub struct Panel {
 #[derive(Default)]
 pub struct Saved {
     known: RefCell<HashMap<String, (u64, bool)>>,
-    books: Option<Vec<(Arc<Book>, Option<plans::Summary>)>>,
-    active: Option<(String, Arc<AtomicBool>)>,
+    books: Option<Vec<(Arc<Book>, Quality, Option<plans::Summary>)>>,
+    transfer: Option<(Arc<AtomicBool>, u64)>,
+    active: Option<(String, Quality, Arc<AtomicBool>)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -82,11 +84,17 @@ impl Readest {
                 library.on_shelf().filter(|b| b.format == "PDF" && b.downloaded_at.is_some())
                     .map(|b| (b.clone(), library.book_dir(&b.hash))).collect()
             };
-            let mut rows: Vec<_> = books.into_iter().filter_map(|(book, dir)| {
-                let saved = plans::summary(&dir);
-                (saved.is_some() || Some(&book.hash) == current.as_ref()).then_some((book, saved))
-            }).collect();
-            rows.sort_by_key(|(b, _)| (Some(&b.hash) != current.as_ref(), b.title.to_lowercase()));
+            let mut rows = Vec::new();
+            let installed = model::installed();
+            for (book, dir) in books {
+                for (quality, _) in QUALITY {
+                    let saved = plans::summary_for(&dir, quality);
+                    if saved.is_some() || (Some(&book.hash) == current.as_ref() && (quality == Quality::Fast || installed)) {
+                        rows.push((book.clone(), quality, saved));
+                    }
+                }
+            }
+            rows.sort_by_key(|(b, _, _)| (Some(&b.hash) != current.as_ref(), b.title.to_lowercase()));
             rows
         });
         cx.spawn(async move |this, cx| {
@@ -98,12 +106,12 @@ impl Readest {
         }).detach();
     }
 
-    fn run_reflow(&mut self, hash: String, action: Action, cx: &mut Context<Self>) {
+    fn run_reflow(&mut self, hash: String, quality: Quality, action: Action, cx: &mut Context<Self>) {
         if BUSY.swap(true, Relaxed) {
             return self.say("A reflow is already in progress.", false, cx);
         }
         let stop = Arc::new(AtomicBool::new(false));
-        self.shelf.reflows.active = Some((hash.clone(), stop.clone()));
+        self.shelf.reflows.active = Some((hash.clone(), quality, stop.clone()));
         let (library, defaults) = (self.library.clone(), mods::mods().reflow);
         let here = self.reader.as_ref().filter(|r| r.book.hash == hash).and_then(|r| cfi::section(&r.place));
         let (tell, mut updates) = mpsc::unbounded();
@@ -114,16 +122,20 @@ impl Readest {
                 let start = here.or_else(|| library.peek_book(&hash).config().location.as_deref().and_then(cfi::section)).unwrap_or(0);
                 (library.book_dir(&hash), library.book_path(book), start)
             };
+            if action != Action::Clear && quality == Quality::HighAccuracy && !model::installed() {
+                return Err("Download High Accuracy to prepare more pages.".into());
+            }
             if action != Action::Prepare {
-                plans::clear(&dir).map_err(|e| e.to_string())?;
+                plans::clear_mode(&dir, quality).map_err(|e| e.to_string())?;
             }
             if action == Action::Clear { return Ok(()) }
-            let options = read_options(&dir.join("reflow.json")).unwrap_or(defaults);
+            let mut options = read_options(&dir.join("reflow.json")).unwrap_or(defaults);
+            options.quality = quality;
             let last = Cell::new(Instant::now());
             plans::prepare(&dir, &file, options, start, || {
                 if last.get().elapsed() >= Duration::from_millis(500) {
                     last.set(Instant::now());
-                    let _ = tell.unbounded_send(plans::summary(&dir));
+                    let _ = tell.unbounded_send(plans::summary_for(&dir, quality));
                 }
                 stop.load(Relaxed)
             })
@@ -132,9 +144,9 @@ impl Readest {
             while let Some(saved) = updates.next().await {
                 let _ = this.update(cx, |this, cx| {
                     let state = &mut this.shelf.reflows;
-                    if let Some((hash, _)) = &state.active && let Some(books) = &mut state.books
-                        && let Some(row) = books.iter_mut().find(|(b, _)| b.hash == *hash) {
-                        row.1 = saved;
+                    if let Some((hash, quality, _)) = &state.active && let Some(books) = &mut state.books
+                        && let Some(row) = books.iter_mut().find(|(b, q, _)| b.hash == *hash && q == quality) {
+                        row.2 = saved;
                         cx.notify();
                     }
                 });
@@ -153,22 +165,91 @@ impl Readest {
         cx.notify();
     }
 
+    fn change_model(&mut self, remove: bool, cx: &mut Context<Self>) {
+        if BUSY.swap(true, Relaxed) {
+            return self.say("Wait for the current reflow or download to finish.", false, cx);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.shelf.reflows.transfer = Some((stop.clone(), 0));
+        let (tx, mut progress) = mpsc::unbounded();
+        let done = apart(move || {
+            if remove { return model::remove() }
+            let mut last = Instant::now();
+            model::download(|n| {
+                if last.elapsed() >= Duration::from_millis(250) {
+                    let _ = tx.unbounded_send(n);
+                    last = Instant::now();
+                }
+                !stop.load(Relaxed)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(n) = progress.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some((_, bytes)) = &mut this.shelf.reflows.transfer {
+                        *bytes = n;
+                        cx.notify();
+                    }
+                });
+            }
+            let result = done.await.unwrap_or_else(|_| Err("Model transfer stopped.".into()));
+            BUSY.store(false, Relaxed);
+            let _ = this.update(cx, |this, cx| {
+                this.shelf.reflows.transfer = None;
+                if let Err(message) = result {
+                    this.say(message, true, cx);
+                } else if !remove && let Some(reader) = &this.reader {
+                    reader.ask(Ask::ReflowModelReady);
+                }
+                this.look_at_reflows(cx);
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    fn model_controls(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let installed = model::installed();
+        let mut card = div().px_4().py_3();
+        if let Some((stop, n)) = &self.shelf.reflows.transfer {
+            let stop = stop.clone();
+            card = card.child(format!("{} of {}", bytes(*n), bytes(model::BYTES)))
+                .child(ui::plate("Cancel download", t.base200, t.text, &t).mt_2()
+                    .on_click(cx.listener(move |_, _, _, cx| { stop.store(true, Relaxed); cx.notify(); })));
+        } else {
+            let label = if installed { "Remove model" } else { "Download model" };
+            card = card.child(ui::plate(label, t.base200, t.text, &t).px_3()
+                .on_click(cx.listener(move |this, _, _, cx| this.change_model(installed, cx))));
+        }
+        card.child(div().text_sm().mt_2().text_color(t.quiet).child(if installed {
+            "Removing the model keeps your prepared pages, notes and reading position."
+        } else {
+            "Optional 130.5 MiB download. Saved High Accuracy pages still work. Other pages use Fast until you install the model."
+        }))
+    }
+
     pub fn render_reflows(&self, cx: &mut Context<Self>) -> Div {
         let (state, t) = (&self.shelf.reflows, self.theme);
         let hint = |s: &'static str| div().px_4().mt_2().text_sm().text_color(t.quiet).child(s);
-        let Some(books) = &state.books else { return hint("Checking saved pages…") };
+        let panel = div().child(ui::heading("High Accuracy", &t).mt_0()).child(self.model_controls(cx));
+        let Some(books) = &state.books else { return panel.child(hint("Checking saved pages…")) };
         if books.is_empty() {
-            return hint("Open a PDF and choose Reflow in View Options. Pages are saved on this device as you read.");
+            return panel.child(hint("Open a PDF and choose Reflow in View Options. Pages are saved on this device as you read."));
         }
-        let total: u64 = books.iter().filter_map(|(_, s)| s.as_ref()).map(|s| s.bytes).sum();
-        let rows = books.iter().enumerate().map(|(i, (book, saved))| {
+        let total: u64 = books.iter().filter_map(|(_, _, s)| s.as_ref()).map(|s| s.bytes).sum();
+        let installed = model::installed();
+        let rows = books.iter().enumerate().map(|(i, (book, quality, saved))| {
+            let quality = *quality;
+            let label = if quality == Quality::Fast { "Fast" } else { "High Accuracy" };
+            let ready = quality == Quality::Fast || installed;
             let button = |label: &'static str, action, cx: &mut Context<Self>| {
                 let hash = book.hash.clone();
-                ui::plate(label, t.base200, t.text, &t).px_3().on_click(cx.listener(move |this, _, _, cx| this.run_reflow(hash.clone(), action, cx)))
+                ui::plate(label, t.base200, t.text, &t).px_3().on_click(cx.listener(move |this, _, _, cx| this.run_reflow(hash.clone(), quality, action, cx)))
             };
             let actions = div().flex().flex_wrap().gap_2().mt_2();
             let actions = match &state.active {
-                Some((hash, stop)) if *hash == book.hash => {
+                Some((hash, q, stop)) if *hash == book.hash && *q == quality => {
                     let stop = stop.clone();
                     actions.child(ui::plate(if stop.load(Relaxed) { "Pausing…" } else { "Pause" }, t.base200, t.text, &t).on_click(cx.listener(move |_, _, _, cx| {
                         stop.store(true, Relaxed);
@@ -177,15 +258,16 @@ impl Readest {
                 }
                 Some(_) => actions,
                 None => actions
-                    .when(saved.as_ref().is_none_or(|s| s.saved < s.total), |el| el.child(button(if saved.is_some() { "Resume" } else { "Prepare" }, Action::Prepare, cx)))
-                    .when(saved.is_some(), |el| el.child(button("Regenerate", Action::Regenerate, cx)).child(button("Clear", Action::Clear, cx))),
+                    .when(ready && saved.as_ref().is_none_or(|s| s.saved < s.total), |el| el.child(button(if saved.is_some() { "Resume" } else { "Prepare" }, Action::Prepare, cx)))
+                    .when(ready && saved.is_some(), |el| el.child(button("Regenerate", Action::Regenerate, cx)))
+                    .when(saved.is_some(), |el| el.child(button("Clear", Action::Clear, cx))),
             };
             div().id(("saved-pdf", i)).w_full().py_3()
                 .child(div().line_clamp(2).font_weight(FontWeight::MEDIUM).child(book.title.clone()))
-                .child(div().mt_1().text_sm().text_color(t.quiet).child(description(saved.as_ref())))
+                .child(div().mt_1().text_sm().text_color(t.quiet).child(format!("{label} · {}", description(saved.as_ref()))))
                 .child(actions).into_any_element()
         });
-        div().child(ui::heading(format!("{} on this device", bytes(total)), &t).mt_0())
+        panel.child(ui::heading(format!("{} on this device", bytes(total)), &t).mt_0())
             .child(ui::card(rows, &t))
             .child(hint("Preparation starts near your reading position and continues through the whole book. Clearing saved pages keeps your PDF, reading position and notes."))
     }
@@ -236,11 +318,20 @@ impl Readest {
                 .when(on, |el| el.child(ui::icon("MdCheck", 20., t.tint(t.primary, 1.))))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_reflow_options(Some(option), cx))).into_any_element()
         };
+        let quality = QUALITY.map(|(quality, label)| row("Quality", label, Options { quality, ..options }, cx));
         let math = MATH.map(|(math, label)| row("Math", label, Options { math, ..options }, cx));
         let notes = NOTES.map(|(notes, label)| row("Footnotes", label, Options { notes, ..options }, cx));
         let hint = |text: &'static str| div().mt_2().text_sm().text_color(t.quiet).child(text);
         let content = div()
             .child(hint(if local.is_some() { "Saved for this PDF on this device." } else { "Using defaults from Mods. Changes apply only to this PDF." }))
+            .child(ui::heading("Quality", &t).mt_3()).child(ui::full_card(quality, &t))
+            .when(options.quality == Quality::HighAccuracy, |el| {
+                if model::installed() {
+                    el.child(hint("Use on-device layout detection for formulas, tables and figures."))
+                } else {
+                    el.child(self.model_controls(cx))
+                }
+            })
             .child(ui::heading("Math", &t).mt_3()).child(ui::full_card(math, &t))
             .child(hint(match options.math {
                 Math::Auto => "Keep complex formulas as printed and reflow ordinary text.",
@@ -295,7 +386,7 @@ fn per_book_preferences_survive_reopening_and_can_follow_mods_again() {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     fs::create_dir(&dir).unwrap();
     let file = dir.join("reflow.json");
-    let options = Options { math: Math::Original, notes: Notes::Popup };
+    let options = Options { math: Math::Original, notes: Notes::Popup, quality: Quality::HighAccuracy };
     assert_eq!(read_options(&file), None);
     write_options(&file, Some(options)).unwrap();
     assert_eq!(read_options(&file), Some(options));

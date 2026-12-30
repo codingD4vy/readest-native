@@ -55,6 +55,8 @@ pub use note::Popup;
 pub enum Ask {
     /// Read the PDF through its generated EPUB spine, or return to the printed pages.
     Reflow(Option<pdf::reflow::Options>),
+    /// Discard any temporary Fast pages once the optional model is installed.
+    ReflowModelReady,
     Style(Box<PageStyle>),
     /// Screens on (1) or back (-1).
     Turn(isize),
@@ -909,11 +911,13 @@ impl<'a, P: Clone> Reader<'a, P> {
         let goes_on = run.is_some() && self.run == run;
         self.run = run;
         match ask {
-            Ask::Reflow(options) => {
+            Ask::Reflow(_) | Ask::ReflowModelReady => {
                 let Some(pdf) = self.source.filter(|pdf| !pdf.is_comic()) else { return Ok(()) };
-                if self.reflow == options {
-                    return Ok(());
-                }
+                let options = match ask {
+                    Ask::Reflow(options) if options != self.reflow => options,
+                    Ask::ReflowModelReady if self.reflow.is_some_and(|o| o.quality == pdf::reflow::Quality::HighAccuracy) => self.reflow,
+                    _ => return Ok(()),
+                };
                 if self.moving {
                     self.keep_place()?;
                 }

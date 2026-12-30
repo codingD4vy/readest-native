@@ -2,6 +2,7 @@
 //! are painted one by one: painting them, and mapping between points, text and tiles.
 
 mod anchors;
+mod printed;
 
 use crate::{
     Result,
@@ -344,6 +345,7 @@ pub struct Section {
     /// Its links, and where their lines are.
     links: Option<Vec<(NodeId, Vec<Rect>)>>,
     base_cfi: String,
+    printed: Vec<printed::Layer>,
     pdf_spans: std::sync::OnceLock<Vec<anchors::Span>>,
     /// Its paragraphs that can be translated, once they were asked for.
     sources: Option<Vec<Source>>,
@@ -635,7 +637,8 @@ impl Section {
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
         let height = strip.map_or(g.high, |length| length.min((g.high * style.scale).round() / style.scale));
         let base_cfi = book.spine[index].cfi.clone();
-        Self { index, doc, width: g.tile, height, scale: style.scale, vertical: style.vertical, stands: None, wide, strip, fragments: HashMap::new(), links: None, base_cfi, pdf_spans: Default::default(), sources: None }
+        let printed = if book.pdf_reflow { printed::layers(&doc) } else { Vec::new() };
+        Self { index, doc, width: g.tile, height, scale: style.scale, vertical: style.vertical, stands: None, wide, strip, fragments: HashMap::new(), links: None, base_cfi, pdf_spans: Default::default(), printed, sources: None }
     }
 
     /// How many tiles the chapter takes.
@@ -748,6 +751,7 @@ impl Section {
     }
 
     fn place_on(&self, tile: usize, x: f32, y: f32) -> Option<Place> {
+        if let Some((_, _, caret)) = self.ink_hit(tile, x, y) { return Some(caret) }
         let (x, y) = self.inside(tile, x, y);
         let (node, offset) = self.doc.caret_position_from_point(x, y)?;
         Some(Place { node, offset })
@@ -757,6 +761,7 @@ impl Section {
     pub fn word_at(&mut self, tile: usize, x: f32, y: f32) -> Option<(Place, Place)> {
         self.scroll_to(tile);
         let (x, y) = self.own(x, y);
+        if let Some((a, b, _)) = self.ink_hit(tile, x, y) { return Some((a, b)) }
         let (across, down) = self.inside(tile, x, y);
         let (node, offset) = self.doc.caret_position_on_text(across, down)?;
         // The caret is at the nearer edge of a letter: at a word's end it could be in the next one.
@@ -779,8 +784,12 @@ impl Section {
         let (width, height) = (self.width, self.height);
         self.text_between(start, end)
             .into_iter()
-            .flat_map(|(node, a, b)| self.doc.text_rects(node, a, b).into_iter().map(move |r| (node, r)))
-            .filter_map(|(node, r)| self.within(node, Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 }))
+            .flat_map(|(node, a, b)| {
+                let boxes = self.ink_rects(node, a..b).unwrap_or_else(|| self.doc.text_rects(node, a, b).into_iter()
+                    .map(|r| Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 }).collect());
+                boxes.into_iter().map(move |r| (node, r))
+            })
+            .filter_map(|(node, r)| self.within(node, r))
             .filter(|r| r.width > 0.0 && r.x + r.width > 0.0 && r.x < width && r.y + r.height > 0.0 && r.y < height)
             .map(|r| self.given(r))
             .collect()
@@ -838,6 +847,10 @@ impl Section {
         let (width, height) = (self.width, self.height);
         let mut all: Vec<(Rect, f32)> = Vec::new();
         for (node, a, b) in self.text_between(start, end) {
+            if let Some(rects) = self.ink_rects(node, a..b) {
+                all.extend(rects.into_iter().map(|r| (r, 0.)));
+                continue;
+            }
             let size = self.doc.get_node(node).and_then(|n| n.primary_styles().or(self.doc.get_node(n.parent?)?.primary_styles()).map(|s| s.get_font().font_size.computed_size().px()));
             let rects = self.doc.line_rects(node, a, b).into_iter().filter(|r| r.width > 0.0);
             all.extend(rects.filter_map(|r| Some((self.within(node, Rect { x: r.x as f32, y: r.y as f32, width: r.width as f32, height: r.height as f32 })?, size.unwrap_or_default()))));
@@ -994,6 +1007,10 @@ impl Section {
     /// Where a place is in the chapter: the top left of its letter.
     pub fn point_of_place(&mut self, place: Place) -> Option<(f32, f32)> {
         self.scroll_to(0);
+        if let Some(rects) = self.ink_rects(place.node, place.offset..usize::MAX) {
+            let r = self.given_of_all(*rects.first()?);
+            return Some((r.x, r.y));
+        }
         // The text from there on: a place in collapsed white space has no box of its own.
         let texts = self.texts(self.doc.root_element().id);
         let first = if self.text(place.node).is_some() { place.node } else { *self.texts(place.node).first().unwrap_or(&place.node) };
@@ -1039,6 +1056,9 @@ impl Section {
         let texts = self.texts(self.doc.root_element().id);
         // Whether one goes on to there; None for one that isn't seen.
         let reaches = |node: NodeId| {
+            if self.printed.iter().any(|layer| layer.node == node) {
+                return Some(self.printed_start(node, from as f32).is_some());
+            }
             let rects = self.doc.text_rects(node, 0, self.text(node)?.len());
             rects.iter().filter(|r| r.width > 0.0).map(|r| self.end_of(r)).reduce(f64::max).map(|end| end > from)
         };
@@ -1060,6 +1080,7 @@ impl Section {
         }
         texts[low.saturating_sub(BESIDE)..].iter().copied().filter(|n| reaches(*n) == Some(true)).find_map(|node| {
             let content = self.text(node)?;
+            if let Some(first) = self.printed_start(node, from as f32) { return Some(first) }
             // The first letter not on an earlier tile: letters go on through the tiles in order.
             let letters: Vec<usize> = content.char_indices().map(|(i, _)| i).collect();
             let at = letters.partition_point(|&i| {
@@ -1088,6 +1109,7 @@ impl Section {
     pub fn line_at(&mut self, tile: usize, x: f32, y: f32) -> Option<Rect> {
         self.scroll_to(tile);
         let (x, y) = self.own(x, y);
+        if let Some((a, b, _)) = self.ink_hit(tile, x, y) { return self.rects(tile, a, b).first().copied() }
         let (across, down) = self.inside(tile, x, y);
         let (node, offset) = self.doc.caret_position_on_text(across, down)?;
         let content = self.text(node)?;
@@ -1330,6 +1352,7 @@ impl Section {
     /// Whether there is text at a point.
     pub fn is_text(&self, tile: usize, x: f32, y: f32) -> bool {
         let (x, y) = self.own(x, y);
+        if self.ink_hit(tile, x, y).is_some() { return true }
         let (x, y) = self.inside(tile, x, y);
         self.doc.caret_position_on_text(x, y).is_some()
     }

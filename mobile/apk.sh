@@ -16,6 +16,8 @@ export "BINDGEN_EXTRA_CLANG_ARGS_$under=--sysroot=$ndk/sysroot" ANDROID_NDK_HOME
 export "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
 cargo build --locked --profile "$profile" --target "$target" -p readest-android ${FEATURES:+--features "$FEATURES"}
 out=target/apk/$arch; rm -rf "$out"; mkdir -p "$out/classes" "$out/dex" "$out/lib/$abi"
+python3 .github/onnx.py "$out/lib/$abi" "$abi"
+cp licenses/onnxruntime-LICENSE "$out/"
 "$ndk/bin/llvm-strip" -o "$out/lib/$abi/libreadest_android.so" "target/$target/$profile/libreadest_android.so"
 # Its number has to grow with every build: ten minutes each. Before the Java, which knows the resources by numbers made here.
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' mobile/Cargo.toml | head -1)
@@ -25,7 +27,7 @@ java=$(cargo metadata --format-version 1 --locked | python3 -c "import json,sys,
 # On a computer with only what runs Java, JAVAC can be "java -jar ecj.jar".
 ${JAVAC:-javac} -nowarn -proc:none -source 8 -target 8 -bootclasspath "$platform:$tools/core-lambda-stubs.jar" -d "$out/classes" "$java"/android/java/dev/gpui/mobile/{GpuiInputActivity,GpuiPathPicker,GpuiPlatformView}.java "$java"/packages/clipboard/java/dev/gpui/mobile/*.java mobile/java/com/readest/native_app/*.java "$out"/r/com/readest/native_app/R.java
 "$tools/d8" --release --min-api $least --lib "$platform" --output "$out/dex" $(find "$out/classes" -name '*.class')
-cp "$out/dex/classes.dex" "$out/"; (cd "$out" && python3 - classes.dex "lib/$abi/libreadest_android.so") <<'P'
+cp "$out/dex/classes.dex" "$out/"; (cd "$out" && python3 - classes.dex "lib/$abi/libreadest_android.so" "lib/$abi/libonnxruntime.so" onnxruntime-LICENSE) <<'P'
 import sys, zipfile
 with zipfile.ZipFile("bare.apk") as bare, zipfile.ZipFile("all.apk", "w", zipfile.ZIP_DEFLATED) as z:
     for entry in bare.infolist():

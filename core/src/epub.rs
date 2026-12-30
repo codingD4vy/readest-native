@@ -30,6 +30,7 @@ pub struct Book {
     slots: Vec<usize>,
     /// The chapters that aren't the story, as its cover and its contents; and those it begins with (`true`).
     pub landmarks: Vec<(usize, bool)>,
+    pub(crate) pdf_reflow: bool,
     files: Files,
 }
 
@@ -72,7 +73,7 @@ impl From<Made> for Book {
         // foliate-js numbers sections without a CFI of their own.
         let spine = made.spine.into_iter().enumerate().map(|(i, s)| SpineItem { path: s.path, xhtml: s.xhtml, cfi: format!("/6/{}", (i + 1) * 2), size: s.size, overlay: None }).collect();
         let author = list_names(&made.metadata.authors, made.metadata.languages.first().map_or("en", |l| l));
-        Self { title: made.metadata.title.clone(), author, metadata: made.metadata, spine, toc: made.toc, pages: Vec::new(), cover: made.cover, kind: made.kind, rtl: None, slots: Vec::new(), landmarks: Vec::new(), files: Files::Made(made.read) }
+        Self { title: made.metadata.title.clone(), author, metadata: made.metadata, spine, toc: made.toc, pages: Vec::new(), cover: made.cover, kind: made.kind, rtl: None, slots: Vec::new(), landmarks: Vec::new(), pdf_reflow: false, files: Files::Made(made.read) }
     }
 }
 
@@ -254,7 +255,7 @@ impl Book {
         }
         let title = metadata.title.clone();
         let author = list_names(&metadata.authors, metadata.languages.first().map_or("en", |l| l));
-        Ok(Self { title, author, metadata, spine, toc, pages, cover, kind: Kind::Epub, rtl, slots: Vec::new(), landmarks, files: Files::Zip(Box::new(Mutex::new(zip))) })
+        Ok(Self { title, author, metadata, spine, toc, pages, cover, kind: Kind::Epub, rtl, slots: Vec::new(), landmarks, pdf_reflow: false, files: Files::Zip(Box::new(Mutex::new(zip))) })
     }
 
     /// What its narrator reads of a chapter. Nothing where the book lacks the recording.

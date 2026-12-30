@@ -13,6 +13,7 @@ profiler = ["report"]
 report = []
 
 [dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-31"] }
 minijinja = { version = "2", default-features = false, features = ["builtins", "macros", "serde"] }
 blitz-dom = { path = "../vendor/blitz/packages/blitz-dom", default-features = false, features = ["floats", "svg", "woff", "system-fonts", "parallel-construct"] }
 blitz-html = { path = "../vendor/blitz/packages/blitz-html", default-features = false }

@@ -1,7 +1,7 @@
 //! What Readest can't do: all of it is off until the reader wants it, and what they want stays on this device, as
 //! Readest's servers know nothing of it.
 
-use crate::{Readest, motion, reflow::{MATH, NOTES}, settings::{Sub, Tab}, theme::Theme, ui, windows};
+use crate::{Readest, motion, reflow::{MATH, NOTES, QUALITY}, settings::{Sub, Tab}, theme::Theme, ui, windows};
 use gpui::{AnyElement, App, Context, Div, Window, div, prelude::*, px};
 use readest_core::{library::{Settings, lock}, speech::skips::Skips};
 use serde::{Deserialize, Serialize};
@@ -260,6 +260,7 @@ pub fn mods() -> Mods {
 
 /// Reads them once, and has a window that opens go by them.
 pub fn begin(dir: &Path, window: &mut Window, cx: &mut App) {
+    readest_core::pdf::model::configure(dir);
     if MODS.get().is_none() {
         let said = std::fs::read_to_string(dir.join(FILE)).ok();
         MODS.set(Some(said.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()));
@@ -392,6 +393,14 @@ impl Readest {
             self.mod_switch("Quick Pinch to 100%", "Pinch out fast, below 100%, and the page fits again", m.zoom_back, cx, |m, on| m.zoom_back = on),
         ];
         let reflow = [
+            ui::row("Quality", self.value(true, "Reflow Quality", named(&QUALITY, m.reflow.quality), QUALITY.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                if let Some((quality, _)) = QUALITY.iter().find(|s| s.1 == name) {
+                    this.change_mods(|m| m.reflow.quality = *quality, cx);
+                    if *quality == readest_core::pdf::reflow::Quality::HighAccuracy && !readest_core::pdf::model::installed() {
+                        this.say("Download the model in Manage Reflows. Saved High Accuracy pages still work.", false, cx);
+                    }
+                }
+            })),
             ui::row("Math", self.value(true, "Reflow Math", named(&MATH, m.reflow.math), MATH.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
                 if let Some((math, _)) = MATH.iter().find(|s| s.1 == name) {
                     this.change_mods(|m| m.reflow.math = *math, cx);
