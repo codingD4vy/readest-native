@@ -43,11 +43,17 @@ pub fn open(source: &str, name: &str, zip: Option<(Zip, String)>) -> Made {
 /// The block of a few facts that a file may begin with: `key: value`, and lists.
 fn front(text: &str) -> (Fields, &str) {
     static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z][\w-]*)[ \t]*:[ \t]*(.*)$").unwrap());
+    // Find the closing quote before looking for a trailing comment. A hash
+    // inside a quoted value belongs to the metadata, including in block lists.
+    static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?:\s+#.*)?$"#).unwrap());
     static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+#.*$").unwrap());
     let plain = |raw: &str| {
         let v = raw.trim();
-        let quoted = ['"', '\''].iter().find_map(|q| v.strip_prefix(*q)?.strip_suffix(*q));
-        quoted.map_or_else(|| COMMENT.replace(v, "").trim().to_owned(), str::to_owned)
+        if let Some(quoted) = QUOTED.captures(v) {
+            let value = &quoted[1];
+            return value[1..value.len() - 1].to_owned();
+        }
+        COMMENT.replace(v, "").trim().to_owned()
     };
     let text = text.trim_start_matches('\u{feff}');
     let Some((block, rest)) = text.strip_prefix("---").and_then(|t| t.split_once('\n')).filter(|t| t.0.trim().is_empty()).and_then(|(_, t)| {
@@ -78,6 +84,15 @@ fn front(text: &str) -> (Fields, &str) {
         }
     }
     (fields, rest)
+}
+
+#[test]
+fn front_matter_distinguishes_quoted_hashes_from_comments() {
+    let (fields, text) = front("---\ntitle: \"Volume #3\" # title\nauthor:\n - 'A # B' # author\n - O'Brien # other\nseries: C# # language\n---\nBody");
+    assert_eq!(fields["title"], ["Volume #3"]);
+    assert_eq!(fields["author"], ["A # B", "O'Brien"]);
+    assert_eq!(fields["series"], ["C#"]);
+    assert_eq!(text, "Body");
 }
 
 /// `^[a note]` becomes a mark and a note of its own at the end.

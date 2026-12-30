@@ -2733,6 +2733,115 @@ fn reflow_joins_printed_pages_once_for_speech_and_split_footnotes() {
 }
 
 #[test]
+fn reflow_keeps_a_printed_highlight_on_the_right_search_result() {
+    let path = printed(&[
+        vec![(12., 60., 105., "The experiment began.".into())],
+        vec![
+            (12., 60., 105., "The first reading was low.".into()),
+            (12., 60., 185., "The next reading was high.".into()),
+        ],
+    ]);
+    let query = search::Query::new("reading", &Default::default()).unwrap();
+    let mut hits = Vec::new();
+    search::search(&path, &query, None, search::MOST, true, |chapter, _| {
+        if let Some(c) = chapter {
+            hits.extend(c.found.into_iter().map(|f| (c.section, f.marked())));
+        }
+        true
+    }).unwrap();
+    assert_eq!(hits.len(), 2);
+    let second = hits[1].1[0].clone();
+    let (ui, dir) = opened(path.to_str().unwrap(), style());
+    ui.page();
+    ui.ask(Ask::Results(Arc::new(hits)));
+    let original = ui.ask(Ask::Go(second));
+    assert_eq!((original.number, original.results), (2, Some((0, 1))));
+    let r = original.found[1];
+    ui.0.send(Ask::SelectWord(r.x + r.width / 2., r.y + r.height / 2.)).unwrap();
+    let text = ui.until(|t| if let Tell::Selection(Some(s)) = t { Some(s.text) } else { None });
+    assert_eq!(text, "reading");
+    let marked = ui.ask(Ask::Highlight("highlight".into(), "yellow".into(), "Check units".into()));
+    let id = marked.highlights[0].id.clone();
+    for options in [Some(Default::default()), None] {
+        let page = ui.ask(Ask::Reflow(options));
+        assert_eq!((page.number, page.results), (2, Some((0, 1))));
+        assert_eq!(page.highlights.len(), 1);
+        let mark = &page.highlights[0];
+        assert_eq!((&mark.id, mark.note.as_str()), (&id, "Check units"));
+        assert!(page.found[0].y < page.found[1].y);
+        assert_eq!(mark.rects[0].y, page.found[1].y);
+        if options.is_some() {
+            ui.0.send(Ask::SelectMark(id.clone())).unwrap();
+            let selection = ui.until(|t| if let Tell::Selection(Some(s)) = t { Some(s) } else { None });
+            assert_eq!(selection.text, "reading");
+            assert!(selection.around.0.ends_with("next "));
+        }
+    }
+    assert_eq!(ui.ask(Ask::Back).number, 1);
+    assert_eq!(ui.ask(Ask::Forward).number, 2);
+    assert!(ui.ask(Ask::Results(Arc::default())).found.is_empty());
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn reflow_interrupted_task_yields_to_a_newer_cloud_position() {
+    use pdf::reflow::{Math, Notes, Options};
+    let path = printed(&["The experiment began.", "The results were recorded."].map(|s| vec![(12., 60., 105., s.into())]));
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, &path).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let open_book = shelf.open_book(&hash).unwrap();
+    let options = Options { math: Math::Text, notes: Notes::Inline, ..Default::default() };
+    let ui = open(&mut shelf, &hash, style());
+    ui.page();
+    ui.ask(Ask::Reflow(Some(options)));
+    let left = ui.ask(Ask::Turn(1));
+    ui.close();
+    let before = open_book.config().clone();
+    assert_eq!(before.sync.pdf_position.as_ref().map(|p| p.1), Some(1));
+    let state = reader::Resume { read_at: before.reading_time(), viewport: Some(left.viewport) };
+    let saved = serde_json::to_string(&(&hash, state)).unwrap();
+    let (task_book, state): (String, reader::Resume) = serde_json::from_str(&saved).unwrap();
+    assert_eq!(task_book, hash);
+    let ui = reopen(&mut shelf, &hash, style(), Some(state));
+    let page = ui.page();
+    assert_eq!((page.number, page.viewport.reflow), (2, Some(options)));
+    assert_eq!(open_book.config().reading_time(), state.read_at);
+
+    // Deliver the merged config while the restored task is open, then restart
+    // from the same stale checkpoint with that config already on disk.
+    let at = state.read_at + 1;
+    {
+        let mut config = open_book.config();
+        config.go(&Config { location: Some(reader::page_cfi(0)), progress: Some((1., 2.)), updated_at: at, ..Default::default() });
+        config.sync.saw(at);
+    }
+    open_book.save().unwrap();
+    ui.0.send(Ask::RestoreSynced(at)).unwrap();
+    ui.until(|t| matches!(t, Tell::Synced).then_some(()));
+    let page = ui.page();
+    assert_eq!((page.number, page.read_at, page.viewport.reflow), (1, at, Some(options)));
+    ui.close();
+    drop(open_book);
+    drop(shelf);
+    let mut shelf = Library::open(dir.clone()).unwrap();
+    let ui = reopen(&mut shelf, &hash, style(), Some(state));
+    let page = ui.page();
+    assert_eq!((page.number, page.read_at, page.viewport.reflow), (1, at, Some(options)));
+    assert_eq!(ui.ask(Ask::Reflow(None)).number, 1);
+    ui.close();
+    let after = shelf.open_book(&hash).unwrap().config().clone();
+    assert_eq!((after.reading_time(), after.location.as_deref()), (at, Some(reader::page_cfi(0).as_str())));
+    assert!(after.sync.pdf_position.is_none() && !after.position_to_push());
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn reflow_locations_survive_repeated_words_and_a_split_word() {
     let path = printed(&[
         vec![

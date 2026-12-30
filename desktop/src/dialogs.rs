@@ -126,10 +126,13 @@ pub fn plain(html: &str) -> String {
             (Some(name), c) => name.push(c),
         }
     }
-    for (from, to) in [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'"), ("&amp;", "&")] {
-        out = out.replace(from, to);
-    }
-    out.trim().to_owned()
+    readest_core::formats::unescape_html(&out).trim().replace('\u{a0}', " ")
+}
+
+#[test]
+fn descriptions_decode_entities_once_after_removing_markup() {
+    assert_eq!(plain("<p>Caf&eacute;&nbsp;&amp; &#x3B1;</p><p>&ldquo;It&#8217;s&rdquo; &lt;b&gt;</p>"), "Café & α\n“It’s” <b>");
+    assert_eq!(plain("R&D &unknown; &amp;lt;"), "R&D &unknown; &lt;");
 }
 
 pub fn goodreads(book: &Book) -> String {

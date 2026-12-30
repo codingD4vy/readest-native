@@ -1,8 +1,8 @@
 //! Folders of the reader's own that books come from: read where they are or copied, and looked through again for new ones
 //! (Readest's ImportFromFolderDialog, services/bookService.ts and app/library/page.tsx).
 
-use crate::library::{Library, Settings};
-use std::{collections::HashSet, fs, path::{Path, PathBuf}};
+use crate::{bookshelves::renamed, library::{Library, Settings}};
+use std::{collections::{BTreeMap, HashSet}, fs, path::{Path, PathBuf}};
 
 /// Formats as the dialog has them: an id, what it is called, and the endings.
 pub const FORMATS: [(&str, &str, &[&str]); 7] = [
@@ -99,7 +99,42 @@ pub fn found(folder: &Path, files: Vec<PathBuf>, flat: bool, in_place: bool) -> 
     files.into_iter().map(|path| Found { group: Some(if flat { None } else { group(&path, folder) }), path, in_place }).collect()
 }
 
+/// Find the most specific renamed ancestor. A renamed subfolder can now
+/// be outside its former parent, and its own descendants still follow it.
+fn mapped_group(names: &BTreeMap<String, String>, original: &str) -> String {
+    let mut prefix = original;
+    loop {
+        if let Some(to) = names.get(prefix) {
+            return format!("{to}{}", &original[prefix.len()..]);
+        }
+        let Some((parent, _)) = prefix.rsplit_once('/') else { return original.to_owned() };
+        prefix = parent;
+    }
+}
+
 impl Settings {
+    pub fn rename_watched_group(&mut self, from: &str, to: &str) {
+        for folder in &self.auto_import_folders {
+            let Some(root) = Path::new(folder).file_name().and_then(|n| n.to_str()) else { continue };
+            let mut names = self.auto_import_folder_groups.remove(folder).unwrap_or_default();
+            // Reverse the current names to find the original physical subfolder.
+            let sources: Vec<_> = names.iter().map(|(a, b)| (a.as_str(), b.as_str())).chain([(root, root)])
+                .filter_map(|(source, current)| renamed(from, current, source))
+                .filter(|source| mapped_group(&names, source) == from).collect();
+            for current in names.values_mut() {
+                if let Some(new) = renamed(current, from, to) {
+                    *current = new;
+                }
+            }
+            for source in sources {
+                names.insert(source, to.to_owned());
+            }
+            if !names.is_empty() {
+                self.auto_import_folder_groups.insert(folder.clone(), names);
+            }
+        }
+    }
+
     pub fn reads_in_place(&self, folder: &str) -> bool {
         self.external_library_folders.iter().any(|f| same(f, folder))
     }
@@ -131,6 +166,7 @@ impl Settings {
             self.auto_import_folders.retain(|f| !same(f, folder));
             self.auto_import_folder_formats.remove(&name);
             self.auto_import_folder_min_sizes.remove(&name);
+            self.auto_import_folder_groups.remove(&name);
             return;
         }
         if listed.is_none() {
@@ -166,7 +202,15 @@ pub fn news(library: &crate::library::Shared, failed: &HashSet<PathBuf>) -> Vec<
         // One that isn't there now is looked at another time.
         let Ok(mut files) = scan(Path::new(folder), &endings, least) else { continue };
         files.retain(|f| !failed.contains(f) && known.insert(plain(&f.to_string_lossy())));
-        out.extend(found(Path::new(folder), files, settings.is_flat(folder), true));
+        let mut books = found(Path::new(folder), files, settings.is_flat(folder), true);
+        if let Some(names) = settings.auto_import_folder_groups.get(folder) {
+            for book in &mut books {
+                if let Some(Some(group)) = &mut book.group {
+                    *group = mapped_group(names, group);
+                }
+            }
+        }
+        out.extend(books);
     }
     out
 }
@@ -212,6 +256,24 @@ pub(crate) fn written(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watched_folder_follows_nested_group_renames_until_unwatched() {
+        let mut s = Settings::default();
+        s.watch("/x/Books", true, false, None);
+        s.watch("/x/Bookshelf", true, false, None);
+        s.rename_watched_group("Books", "Library");
+        s.rename_watched_group("Library/Science", "Library/Research");
+        s.rename_watched_group("Library", "Reading");
+        s.rename_watched_group("Reading/Research", "Reference");
+        let names = &s.auto_import_folder_groups["/x/Books"];
+        assert_eq!(mapped_group(names, "Books/Science/New"), "Reference/New");
+        assert_eq!(mapped_group(names, "Books/Sciences"), "Reading/Sciences");
+        assert_eq!(mapped_group(names, "Books"), "Reading");
+        assert!(!s.auto_import_folder_groups.contains_key("/x/Bookshelf"));
+        s.watch("/x/Books/", false, false, None);
+        assert!(s.auto_import_folder_groups.is_empty());
+    }
 
     #[test]
     fn folders_make_groups_and_hidden_ones_are_passed_over() {

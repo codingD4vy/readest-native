@@ -81,6 +81,7 @@ impl Readest {
         }
         device.push(self.toggle("Gamepad Support", s.gamepad_enabled, cx, |s, on| s.gamepad_enabled = on));
         device.push(self.toggle("Keep Screen Awake", s.screen_wake_lock, cx, |s, on| s.screen_wake_lock = on));
+        device.push(self.toggle("Keep Screen Awake During Read Aloud", s.tts_screen_wake_lock, cx, |s, on| s.tts_screen_wake_lock = on));
         if !phone() {
             device.push(self.toggle("Auto-hide Cursor", s.autohide_cursor, cx, |s, on| s.autohide_cursor = on));
         }

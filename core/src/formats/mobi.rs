@@ -167,8 +167,24 @@ pub fn unescape(s: &str) -> String {
     static ENTITY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|(\w+));").unwrap());
     ENTITY.replace_all(s, |c: &Captures| {
         let code = c.get(1).and_then(|n| n.as_str().parse().ok()).or_else(|| u32::from_str_radix(c.get(2)?.as_str(), 16).ok());
-        let named = c.get(3).and_then(|n| Some(match n.as_str() { "amp" => '&', "lt" => '<', "gt" => '>', "quot" => '"', "apos" => '\'', "nbsp" => '\u{a0}', "ndash" => '–', "mdash" => '—', "hellip" => '…', "lsquo" => '‘', "rsquo" => '’', "ldquo" => '“', "rdquo" => '”', "copy" => '©', _ => return None }));
-        code.and_then(char::from_u32).or(named).map_or_else(|| c[0].to_owned(), String::from)
+        if let Some(letter) = code.and_then(char::from_u32) {
+            return letter.to_string();
+        }
+        // CommonMark has the full HTML entity table. Only parse the reference,
+        // never any surrounding punctuation or markup in the description.
+        match c.get(3).map(|n| n.as_str()) {
+            Some("amp") => "&".into(),
+            Some("lt") => "<".into(),
+            Some("gt") => ">".into(),
+            Some("quot") => "\"".into(),
+            Some("apos") => "'".into(),
+            Some("nbsp") => "\u{a0}".into(),
+            Some(_) => pulldown_cmark::Parser::new(&c[0]).filter_map(|event| match event {
+                pulldown_cmark::Event::Text(text) => Some(text.to_string()),
+                _ => None,
+            }).collect(),
+            None => c[0].to_owned(),
+        }
     }).into_owned()
 }
 

@@ -40,19 +40,24 @@ impl Words {
         Some((std::str::from_utf8(&self.file[from..end]).unwrap_or_default(), self.file.get(end + 1..end + 1 + self.more)?))
     }
 
-    /// All that are written so, whichever way their letters are: a word can be there several times. The same way comes first.
+    fn start(&self, asked: &str, key: fn(&str) -> String) -> usize {
+        let (mut low, mut high) = (0, self.starts().len());
+        while low < high {
+            let middle = (low + high) / 2;
+            if self.at(middle).is_some_and(|w| key(w.0).as_str() < asked) { low = middle + 1 } else { high = middle }
+        }
+        low
+    }
+
+    /// StarDict folds only ASCII before comparing UTF-8. Some writers fold all letters instead.
     fn find(&self, word: &str) -> Vec<(&str, &[u8])> {
-        let key = |s: &str| s.to_lowercase();
-        let (asked, all) = (key(word), self.starts().len());
-        let first = {
-            let (mut low, mut high) = (0, all);
-            while low < high {
-                let middle = (low + high) / 2;
-                if self.at(middle).is_some_and(|w| key(w.0) < asked) { low = middle + 1 } else { high = middle }
-            }
-            low
-        };
-        let mut out: Vec<_> = (first..all).map_while(|i| self.at(i).filter(|w| key(w.0) == asked)).collect();
+        let mut out = Vec::new();
+        for key in [str::to_ascii_lowercase as fn(&str) -> String, str::to_lowercase] {
+            let asked = key(word);
+            let first = self.start(&asked, key);
+            out.extend((first..self.starts().len()).map_while(|i| self.at(i).filter(|w| key(w.0) == asked)));
+        }
+        // look_up deduplicates the two searches by article offset and length.
         out.sort_by_key(|w| w.0 != word);
         out
     }
@@ -82,6 +87,11 @@ impl StarDict {
 }
 
 impl Dictionary for StarDict {
+    fn nearby(&self, word: &str, span: usize) -> Vec<String> {
+        let at = self.words.start(&word.to_ascii_lowercase(), str::to_ascii_lowercase);
+        (at.saturating_sub(span)..(at + span).min(self.words.starts().len())).filter_map(|i| Some(self.words.at(i)?.0.to_owned())).collect()
+    }
+
     fn look_up(&self, word: &str, _: &str) -> Result<Option<Entry>> {
         let mut found = self.words.find(word);
         if found.is_empty() && let Some(synonyms) = &self.synonyms {
@@ -119,7 +129,8 @@ fn every_entry_of_a_word_is_shown() {
     let place = |i: usize| [texts[..i].iter().map(|t| t.len() as u32).sum::<u32>().to_be_bytes(), (texts[i].len() as u32).to_be_bytes()].concat();
     let line = |word: &str, more: Vec<u8>| [word.as_bytes(), &[0], &more].concat();
     // "lime" stands for the fourth, which has another name.
-    fs::write(dir.join("w.idx"), [line("chalk", place(3)), line("Polish", place(1)), line("polish", place(0)), line("polish", place(2)), line("polish", place(0))].concat()).unwrap();
+    fs::write(dir.join("w.idx"), [line("chalk", place(3)), line("Polish", place(1)), line("polish", place(0)), line("polish", place(2)), line("polish", place(0)),
+        line("Éclat", place(2)), line("à", place(0)), line("éclat", place(1))].concat()).unwrap();
     fs::write(dir.join("w.syn"), line("lime", 0u32.to_be_bytes().to_vec())).unwrap();
     fs::write(dir.join("w.dict"), texts.concat()).unwrap();
     fs::write(dir.join("w.ifo"), "StarDict's dict ifo file\nversion=2.4.2\nbookname=W\nsametypesequence=m\n").unwrap();
@@ -129,6 +140,8 @@ fn every_entry_of_a_word_is_shown() {
     let it = super::open(&made[0].id, &made, &dir.join("own")).unwrap();
     let texts = |word: &str| it.look_up(word, "en").unwrap().map(|e| e.html.split("<pre").skip(1).map(|p| p.split(['>', '<']).nth(1).unwrap().to_owned()).collect::<Vec<_>>()).unwrap_or_default();
     assert_eq!(texts("polish"), ["to make bright", "a shine", "of Poland"]);
+    assert_eq!(texts("Éclat"), ["a shine", "of Poland"]);
+    assert_eq!(texts("à"), ["to make bright"]);
     assert_eq!((texts("Polish")[0].as_str(), texts("lime"), texts("none").len()), ("of Poland", vec!["calx".to_owned()], 0));
     fs::remove_dir_all(dir).unwrap();
 }

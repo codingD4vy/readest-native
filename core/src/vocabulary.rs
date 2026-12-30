@@ -83,11 +83,14 @@ impl Entry {
     }
 }
 
+pub(crate) fn without_edges(word: &str) -> std::borrow::Cow<'_, str> {
+    static EDGES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$").unwrap());
+    EDGES.replace_all(word, "")
+}
+
 /// Without what stands around it, in small letters.
 pub fn key(word: &str) -> String {
-    static EDGES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$").unwrap());
-    let word = word.replace(['’', '‘'], "'");
-    EDGES.replace_all(&word, "").to_lowercase()
+    without_edges(&word.replace(['’', '‘'], "'")).to_lowercase()
 }
 
 pub fn id(lang: &str, key: &str) -> String {

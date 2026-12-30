@@ -46,6 +46,7 @@ struct Shown {
     /// The recordings that go with it.
     files: readest_core::sheet::Files,
     source: String,
+    neighbors: [Option<String>; 2],
 }
 
 impl Shown {
@@ -70,6 +71,7 @@ pub struct Lookup {
     at: Vec<Rect>,
     asked_of: (Option<&'static str>, Passage),
     cards: Vec<(String, Card)>,
+    similar: Vec<String>,
     /// Which of them the reader opened or folded.
     toggled: HashMap<String, bool>,
     scroll: ScrollHandle,
@@ -112,7 +114,21 @@ pub fn opened_as(opened: &Opened, id: &str, own: &[dictionary::Imported], root: 
 
 fn painted(entry: dictionary::Entry, look: &Look) -> Shown {
     let sheet = entry.sheet(look, &fonts::of(&readest_core::library::Settings::default()));
-    Shown { height: sheet.height, fold: sheet.fold, links: sheet.links, files: entry.files, parts: sheet.parts.into_iter().map(picture).collect(), source: entry.source }
+    Shown { height: sheet.height, fold: sheet.fold, links: sheet.links, files: entry.files, parts: sheet.parts.into_iter().map(picture).collect(), source: entry.source, neighbors: [None, None] }
+}
+
+fn adjacent(word: &str, words: &[String]) -> [Option<String>; 2] {
+    let key = word.to_lowercase();
+    let Some(i) = words.iter().position(|w| w.to_lowercase() == key) else { return [None, None] };
+    [i.checked_sub(1).map(|j| words[j].clone()), words[i..].iter().find(|w| w.to_lowercase() != key).cloned()]
+}
+
+#[test]
+fn adjacent_entries_skip_homographs_and_stop_at_the_ends() {
+    let words = ["paint", "Polish", "polish", "polish", "post"].map(str::to_owned);
+    assert_eq!(adjacent("polish", &words), [Some("paint".into()), Some("post".into())]);
+    assert_eq!(adjacent("paint", &words)[0], None);
+    assert_eq!(adjacent("post", &words)[1], None);
 }
 
 fn xray_entry(all: &xray::XRay, one: &xray::Entity) -> dictionary::Entry {
@@ -149,6 +165,7 @@ impl Readest {
             return self.dock_xray(text.trim().to_owned(), cx);
         }
         if only.is_none() && cfg!(any(target_os = "android", target_os = "macos")) && self.settings.dictionary_settings.is_on(dictionary::SYSTEM) {
+            let text = text.replace('\u{ad}', "");
             let text = text.trim();
             if cfg!(target_os = "macos") {
                 cx.open_url(&format!("dict://{}", readest_core::web::encoded(text)));
@@ -287,11 +304,12 @@ impl Readest {
         let known = self.reader.as_ref().and_then(|r| r.xray.all.clone());
         for id in asked.clone() {
             let (own, root, opened, look, sender) = (own.clone(), root.clone(), self.dictionaries.clone(), look.clone(), sender.clone());
-            let (word, lang) = (words.last().cloned().unwrap_or_default(), lang.clone());
+            let (word, lang) = (words.last().map_or(String::new(), |w| w.replace('\u{ad}', "")), lang.clone());
             let (cloud, passage, prompt, ai, known) = (self.sync.cloud.clone(), passage.clone(), prompt.clone(), ai.clone(), known.clone());
             std::thread::spawn(move || {
                 let shown = |entry| painted(entry, &look);
-                let find = || -> Result<Option<Shown>, String> {
+                let mut similar = Vec::new();
+                let mut find = || -> Result<Option<Shown>, String> {
                     if id == CONTEXT {
                         // What goes wrong is said there: it is asked for, and has its price.
                         let entry = context::explain(&cloud, ai.as_ref(), &passage, prompt.as_deref(), most).unwrap_or_else(|e| dictionary::Entry::says(&format!("Context Dictionary failed: {e}")));
@@ -303,8 +321,13 @@ impl Readest {
                     let it = opened_as(&opened, &id, &own, &root)?;
                     for form in dictionary::candidates(&word, &lang) {
                         if let Some(entry) = it.look_up(&form, &lang)? {
-                            return Ok(Some(shown(entry)));
+                            let mut card = shown(entry);
+                            card.neighbors = adjacent(&form, &it.nearby(&form, 12));
+                            return Ok(Some(card));
                         }
+                    }
+                    if !id.starts_with("builtin:") && word.chars().count() <= 64 {
+                        similar = dictionary::closest(&word, it.nearby(&word, 500));
                     }
                     Ok(None)
                 };
@@ -316,19 +339,23 @@ impl Readest {
                         Card::Nothing
                     }
                 };
-                let _ = sender.unbounded_send((id, card));
+                let _ = sender.unbounded_send((id, card, similar));
             });
         }
         // Of several only the first says it by itself.
         let plays = all.auto_play_pronunciation.then(|| asked.iter().find(|id| own.iter().any(|d| d.id == **id && d.kind == "mdict")).cloned()).flatten();
         let task = cx.spawn(async move |this, cx| {
-            while let Some((id, card)) = found.next().await {
+            while let Some((id, card, similar)) = found.next().await {
                 let told = this.update(cx, |this, cx| {
                     if let Some(Over::Words(l)) = this.over_mut()
                         && let Some(c) = l.cards.iter_mut().find(|c| c.0 == id)
                     {
                         let sounds = match &card { Card::Found(s) if plays.as_deref() == Some(&*id) => s.sounds(), _ => None };
                         c.1 = card;
+                        if !similar.is_empty() {
+                            let word = l.words.last().map_or(String::new(), |w| w.replace('\u{ad}', ""));
+                            l.similar = dictionary::closest(&word, std::mem::take(&mut l.similar).into_iter().chain(similar));
+                        }
                         l.plays = sounds.map(|(files, names)| player::recorded(files, names, player::device(), |_| ()));
                     }
                     cx.notify();
@@ -340,7 +367,7 @@ impl Readest {
         });
         let cards = asked.into_iter().map(|id| (id, Card::Loading)).collect();
         let hands_back = matches!(self.over(), Some(Over::Words(l)) if l.hands_back);
-        let it = Some(Over::Words(Lookup { words, lang, at, asked_of: (only, passage), cards, toggled: HashMap::new(), scroll: ScrollHandle::new(), place, is: Rc::default(), speaks: None, plays: None, hands_back, filed, hint: None, look, _task: task }));
+        let it = Some(Over::Words(Lookup { words, lang, at, asked_of: (only, passage), cards, similar: Vec::new(), toggled: HashMap::new(), scroll: ScrollHandle::new(), place, is: Rc::default(), speaks: None, plays: None, hands_back, filed, hint: None, look, _task: task }));
         if again && let Some(v) = &mut self.vocabulary {
             v.over = it;
         } else if let Some(r) = &mut self.reader {
@@ -443,7 +470,8 @@ impl Readest {
                 _ => Err(e),
             })
         });
-        l.speaks = Some(player::preview(say, player::device(), l.words.last().cloned().unwrap_or_default(), lang, voice, move |t| drop(sender.unbounded_send(t))));
+        let word = l.words.last().map_or(String::new(), |w| w.replace('\u{ad}', ""));
+        l.speaks = Some(player::preview(say, player::device(), word, lang, voice, move |t| drop(sender.unbounded_send(t))));
         cx.spawn(async move |this, cx| {
             while let Some(told) = told.next().await {
                 if told == Ok(true) {
@@ -657,11 +685,20 @@ impl Readest {
         let over = |title: &'static str| div().mb_2().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.6)).child(title.to_uppercase());
         let found = l.cards.iter().filter(|c| matches!(c.1, Card::Found(_))).count();
         let cards: Vec<_> = l.cards.iter().filter(|c| !matches!(c.1, Card::Nothing)).map(|(id, card)| self.render_card_of(id, card, *l.toggled.get(id).unwrap_or(&(found <= 3)), window, cx)).collect();
-        let dictionaries = (!cards.is_empty()).then(|| div().child(over("Dictionaries")).child(div().flex().flex_col().gap_3().children(cards)));
+        let missed = !l.cards.is_empty() && cards.is_empty();
+        let suggest = !l.similar.is_empty() && l.cards.iter().all(|(id, c)| id.starts_with("builtin:") || matches!(c, Card::Nothing));
+        let dictionaries = (!l.cards.is_empty()).then(|| div().child(over("Dictionaries"))
+            .when(missed, |el| el.child(div().text_sm().text_color(t.faint(0.7)).child("No dictionary entry found.")))
+            .when(suggest, |el| el.child(div().py_2().child(over("Similar words")).child(div().flex().flex_wrap().gap_2().children(l.similar.iter().enumerate().map(|(i, word)| {
+                let word = word.clone();
+                div().id(("similar", i)).role(Role::Button).cursor_pointer().text_sm().text_color(t.primary).child(word.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| this.next_word(Some(word.clone()), window, cx)))
+            })))))
+            .child(div().flex().flex_col().gap_3().children(cards)));
         let all = &self.settings.dictionary_settings;
         let on: Vec<&String> = all.provider_order.iter().filter(|id| all.is_on(id)).collect();
         let web: Vec<_> = on.iter().filter(|_| l.asked_of.0 != Some(XRAY)).filter_map(|id| all.web(id)).map(|(name, template)| {
-            let (word, hover) = (l.words.last().cloned().unwrap_or_default(), t.base200.opacity(0.4));
+            let (word, hover) = (l.words.last().map_or(String::new(), |w| w.replace('\u{ad}', "")), t.base200.opacity(0.4));
             div().id(gpui::SharedString::from(name.clone())).role(Role::Link).aria_label(name.clone()).px_2().py_3().flex().items_center().justify_between().rounded_md().text_sm().cursor_pointer().hover(move |s| s.bg(hover))
                 .child(name).child(icon("MdChevronRight", 18., t.faint(0.6)))
                 .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&dictionary::address(&template, &word))))
@@ -712,7 +749,15 @@ impl Readest {
                     .child(gpui::canvas(move |b, _, _| measured.set(b), |_, _, _, _| ()).absolute().inset_0())
                     .children(parts),
             )
-            .child(div().mt_2().pb_2().mr(px(-16.)).border_b_1().border_color(t.faint(0.1)).text_size(px(12.)).text_color(t.faint(0.6)).child(s.source.clone()))
+            .child(div().mt_2().pb_2().border_b_1().border_color(t.faint(0.1)).text_size(px(12.)).text_color(t.faint(0.6)).flex().items_center()
+                .child(div().flex_1().min_w_0().truncate().child(s.source.clone()))
+                .children(s.neighbors.iter().zip(["MdChevronLeft", "MdChevronRight"]).filter_map(|(word, icon)| {
+                    let word = word.clone()?;
+                    Some(ui::button(icon, ui::exact(18.), word.clone(), &t).size_6().on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.next_word(Some(word.clone()), window, cx);
+                    })))
+                })))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if let Some(to) = on_link(&links, e.position() - place.get().origin).filter(|_| place.get().contains(&e.position())) {
                     return this.follow(&to, &files, window, cx);

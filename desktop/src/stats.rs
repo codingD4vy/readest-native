@@ -11,6 +11,7 @@ use crate::{
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, PathBuilder, Role, SharedString, Stateful, Window, canvas, div, point, prelude::*, px, relative};
 use jiff::civil::Date;
 use readest_core::{
+    fonts, quote,
     library::Book,
     stats::{Days, Pace, Range, Tongue, Total, between, change, day, long, streaks, today},
     sync::Do,
@@ -126,6 +127,30 @@ fn months_of(range: Range, start: Date) -> String {
             }
         }
     }
+}
+
+/// Use the chart's calendar dates and totals. No book titles or account details
+/// leave the library with a recap.
+fn weekly_recap(start: Date, read: &[u64]) -> quote::Card {
+    let days = read.iter().filter(|&&s| s > 0).count();
+    let total = read.iter().sum::<u64>();
+    let duration = if total < 60 { format!("{total}s") } else { time(total) };
+    let unit = if days == 1 { "day" } else { "days" };
+    quote::Card {
+        text: format!("{duration} of reading\n{days} {unit} read"),
+        title: "Weekly Reading Recap".into(),
+        date: months_of(Range::Week, start),
+        ..quote::Card::default()
+    }
+}
+
+#[test]
+fn weekly_recap_matches_the_displayed_week_across_new_year() {
+    let start = Date::new(2024, 12, 29).unwrap();
+    let card = weekly_recap(start, &[0, 3600, 0, 1800, 0, 0, 0]);
+    assert_eq!(card.text, "1h 30m of reading\n2 days read");
+    assert_eq!(card.date, "Dec 29, 2024 – Jan 4, 2025");
+    assert_eq!(weekly_recap(start, &[0, 0, 45, 0, 0, 0, 0]).text, "45s of reading\n1 day read");
 }
 
 fn named_part(range: Range, date: Date) -> String {
@@ -394,6 +419,30 @@ impl Readest {
             .into_any_element()
     }
 
+    fn save_weekly_recap(&mut self, start: Date, card: quote::Card, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        let image = cx.background_spawn(async move {
+            let looks = quote::Looks {
+                layout: "centered".into(), shape: "square".into(), colors: quote::COLORS[0].1,
+                family: readest_core::style::family_of(&settings, false), info: true, code: false,
+            };
+            let (image, cut) = quote::draw(&card, &looks, &fonts::of(&settings));
+            if cut { None } else { quote::png(&image) }
+        });
+        cx.spawn(async move |this, cx| {
+            let png = image.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(png) = png else { return this.say("Could not create the weekly recap", true, cx) };
+                let name = format!("Readest-week-{start}.png");
+                if crate::phone() {
+                    this.share_picture(Arc::new(png), "png", name, cx);
+                } else {
+                    this.save_picture(Arc::new(png), "png", name, cx);
+                }
+            });
+        }).detach();
+    }
+
     fn stats_chart(&self, s: &Showing, days: &Days<u64>, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let now = today();
@@ -433,6 +482,12 @@ impl Readest {
                     .child(div().h_32().flex().items_end().gap(px(gap)).border_b_1().border_color(t.base300).children(bars))
                     .child(div().mt_1().flex().gap(px(gap)).text_size(px(10.5)).line_height(px(15.)).text_color(t.faint(0.7)).children(parts.iter().enumerate().map(|(i, p)| div().flex_1().min_w_0().flex().justify_center().whitespace_nowrap().child(under(range, p.0, i))).collect::<Vec<_>>())),
             )))
+            .when(range == Range::Week && total > 0, |el| {
+                let label = if crate::phone() { "Share Weekly Recap" } else { "Save Weekly Recap as Image" };
+                el.child(ui::link(label, t.primary).on_click(cx.listener(move |this, _, _, cx| {
+                    this.save_weekly_recap(start, weekly_recap(start, &read), cx);
+                })))
+            })
     }
 
     /// A year's days, each as dark as it was read long.

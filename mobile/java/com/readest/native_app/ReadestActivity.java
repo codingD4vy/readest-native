@@ -63,7 +63,7 @@ public class ReadestActivity extends GpuiInputActivity {
     private static volatile ReadestActivity now;
     private static volatile boolean takesVolumeKeys;
     private android.net.wifi.WifiManager.MulticastLock hears;
-    private int tookKey;
+    private int tookKey = -1;
 
     static native void tell(String what, String value);
 
@@ -229,7 +229,7 @@ public class ReadestActivity extends GpuiInputActivity {
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int key = event.getKeyCode();
         if (event.getAction() == KeyEvent.ACTION_UP && key == tookKey) {
-            tookKey = 0;
+            tookKey = -1;
             return true;
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN && takesVolumeKeys && (key == KeyEvent.KEYCODE_VOLUME_UP || key == KeyEvent.KEYCODE_VOLUME_DOWN)) {
@@ -312,19 +312,33 @@ public class ReadestActivity extends GpuiInputActivity {
         if (intent == null) return;
         List<Uri> uris = new ArrayList<>();
         String action = String.valueOf(intent.getAction());
-        String link = action.equals(Intent.ACTION_SEND) ? intent.getStringExtra(Intent.EXTRA_TEXT) : action.equals(Intent.ACTION_VIEW) ? intent.getDataString() : null;
-        if (link != null && !intent.hasExtra(Intent.EXTRA_STREAM) && !link.startsWith("content:") && !link.startsWith("file:")) {
-            tell("link", link);
-        } else if (action.equals(Intent.ACTION_VIEW) && intent.getData() != null) {
-            uris.add(intent.getData());
-        } else if (action.equals(Intent.ACTION_SEND)) {
-            uris.add(intent.getParcelableExtra(Intent.EXTRA_STREAM));
-        } else if (action.equals(Intent.ACTION_SEND_MULTIPLE)) {
-            List<Uri> all = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
-            if (all != null) uris.addAll(all);
+        boolean view = action.equals(Intent.ACTION_VIEW);
+        if (view && intent.getData() != null) {
+            Uri uri = intent.getData();
+            if ("content".equals(uri.getScheme()) || "file".equals(uri.getScheme())) uris.add(uri);
+            else tell("link", uri.toString());
+        } else if (action.equals(Intent.ACTION_SEND) || action.equals(Intent.ACTION_SEND_MULTIPLE)) {
+            if (action.equals(Intent.ACTION_SEND)) {
+                Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (uri != null) uris.add(uri);
+            } else {
+                List<Uri> all = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (all != null) for (Uri uri : all) if (uri != null) uris.add(uri);
+            }
+            // Some providers supply only ClipData. Others duplicate EXTRA_STREAM there.
+            ClipData clip = intent.getClipData();
+            CharSequence link = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            if (uris.isEmpty() && clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    ClipData.Item item = clip.getItemAt(i);
+                    Uri uri = item.getUri();
+                    if (uri != null && "content".equals(uri.getScheme())) uris.add(uri);
+                    else if (link == null) link = uri == null ? item.getText() : uri.toString();
+                }
+            }
+            if (uris.isEmpty() && link != null) tell("link", link.toString());
         }
-        uris.removeIf(uri -> uri == null);
-        if (!uris.isEmpty()) new Thread(() -> take(uris, action.equals(Intent.ACTION_VIEW) ? "open" : "add")).start();
+        if (!uris.isEmpty()) new Thread(() -> take(uris, view ? "open" : "add")).start();
     }
 
     private void take(List<Uri> uris, String for_) {
@@ -336,7 +350,7 @@ public class ReadestActivity extends GpuiInputActivity {
                 tell("failed", String.valueOf(e.getMessage()));
             }
         }
-        tell(for_, paths.toString().trim());
+        if (paths.length() > 0 || uris.isEmpty()) tell(for_, paths.toString().trim());
     }
 
     private static void empty(File folder) {
@@ -437,13 +451,17 @@ public class ReadestActivity extends GpuiInputActivity {
         }
         if (name == null) name = uri.getLastPathSegment();
         // The name is another app's: only a name, never a path.
-        name = new File(name == null ? "book" : name).getName().replace('\n', ' ');
+        name = new File(name == null ? "book" : name).getName().replace('\n', ' ').replace('\r', ' ').trim();
         if (name.isEmpty() || name.equals(".") || name.equals("..")) name = "book";
         File folder = new File(getCacheDir(), "taken/" + System.nanoTime());
         if (!folder.mkdirs()) throw new Exception("No room for " + name);
         File to = new File(folder, name);
         try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(to)) {
+            if (in == null) throw new Exception("Could not open " + name);
             copy(in, out);
+        } catch (Exception e) {
+            empty(folder);
+            throw e;
         }
         return to.getPath();
     }

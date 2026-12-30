@@ -196,7 +196,10 @@ impl Readest {
             library.set_group(&[hash], Some(&to));
         }
         drop(library);
-        self.set(|s| bookshelves::rename_in_orders(s, was, name, &folders));
+        self.set(|s| {
+            bookshelves::rename_in_orders(s, was, name, &folders);
+            s.rename_watched_group(was, name);
+        });
         self.grouped(window, cx);
     }
 

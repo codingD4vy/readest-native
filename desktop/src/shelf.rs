@@ -1059,7 +1059,6 @@ impl Readest {
                     ui::link("Sign in to sync your library", t.faint(0.7))
                         .mt_6()
                         .font_weight(FontWeight::MEDIUM)
-                        .underline()
                         .on_click(cx.listener(|this, _, window, cx| this.sign_in(window, cx))),
                 )
             })
@@ -1842,8 +1841,7 @@ impl Readest {
                     this.pick_mode(false);
                 }))
                 .when(!self.can_be_read_aloud(&picked).is_empty(), |el| {
-                    let audio = act("TbMusicDown", "Audio", true, cx, |this, picked, window, cx| this.audio_books(picked, window, cx));
-                    el.child(audio.when(!self.sync.cloud.is_premium(), |el| el.child(div().h_5().px_2().flex().items_center().rounded_full().bg(t.base100).child("Premium"))))
+                    el.child(act("TbMusicDown", "Audio", true, cx, |this, picked, window, cx| this.audio_books(picked, window, cx)))
                 })
                 .when(crate::phone(), |el| el.child(act("IoShareSocialOutline", "Send", one, cx, |this, picked, _, cx| this.send_book(&picked[0], cx))))
                 .when(self.settings.localsend_enabled, |el| el.child(act("MdWifiTethering", "Nearby", any, cx, |this, picked, _, cx| this.drop_books(picked, cx))))

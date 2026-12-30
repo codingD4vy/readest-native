@@ -111,7 +111,7 @@ impl Query {
                     }
                 }
                 if query.words.len() < 2 {
-                    return Err("Enter at least two words".into());
+                    return Err("Enter at least two different words".into());
                 }
             }
             Mode::Fuzzy => {
@@ -604,7 +604,9 @@ mod tests {
         assert_eq!(found(text, "cafe closed", Rules { nearby_words: 5, ..of(Mode::NearbyWords) }), ["Café|closed"]);
         assert_eq!(found(text, "closed old", Rules { nearby_words: 5, ..of(Mode::NearbyWords) }), Vec::<String>::new());
         assert_eq!(found("She recieved it, and he received that.", "received", of(Mode::Fuzzy)).len(), 2);
-        assert_eq!(Query::new("one", &of(Mode::NearbyWords)).err().unwrap(), "Enter at least two words");
+        for text in ["one", "one one", "Café cafe"] {
+            assert_eq!(Query::new(text, &of(Mode::NearbyWords)).err().unwrap(), "Enter at least two different words");
+        }
         assert_eq!(Query::new("(", &of(Mode::Regex)).err().unwrap(), "Invalid regular expression");
         let results = Query::new("closed", &Rules::default()).unwrap().results(text, 9);
         assert_eq!((results[0].before.as_str(), results[0].parts[0].0.as_str(), results[0].after.starts_with(". A")), ("The Café was ", "closed", true));

@@ -804,7 +804,15 @@ impl Readest {
             div().mb_2().text_size(px(md(72., if wide >= 640. { 60. } else { 48. }))).line_height(px(md(72., if wide >= 640. { 60. } else { 48. }))).font_weight(FontWeight::BOLD).text_color(accent).opacity(if t.eink { 1. } else { k }).child(n.to_string())
         });
         // As wide as the window, so that the letter to look at stays in its middle.
-        let middle = div().flex_1().min_h_0().w_full().py(px(md(24., 16.))).flex().flex_col().items_center().child(guide()).children(beat).child(word).child(guide());
+        let middle = div().flex_1().min_h_0().w_full().py(px(md(24., 16.))).flex().flex_col().items_center().child(guide()).children(beat).child(word).child(guide())
+            .id("speed word").on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                match f32::from(e.position().x) / wide {
+                    x if x < 0.25 => this.flash_step(false),
+                    x if x > 0.75 => this.flash_step(true),
+                    _ => this.flash_toggle(cx),
+                }
+                cx.notify();
+            }));
 
         let done = if all.is_empty() { 0. } else { at as f32 / all.len() as f32 };
         let left = if all.is_empty() { String::new() } else { format!(" · {} left", flash::left(all.len() - at, speed)) };

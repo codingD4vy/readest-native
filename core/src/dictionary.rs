@@ -218,6 +218,48 @@ impl Look {
 pub trait Dictionary: Send + Sync {
     /// None when it doesn't have the word.
     fn look_up(&self, word: &str, lang: &str) -> Result<Option<Entry>>;
+
+    /// A bounded window around a headword in an ordered index, without loading definitions.
+    fn nearby(&self, _word: &str, _span: usize) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Offer a few similar spellings, keeping the first capitalization seen.
+pub fn closest(word: &str, near: impl IntoIterator<Item = String>) -> Vec<String> {
+    let fold = |s: &str| s.nfc().collect::<String>().to_lowercase();
+    let wanted: Vec<char> = fold(word).chars().collect();
+    if wanted.is_empty() || wanted.len() > 64 {
+        return Vec::new();
+    }
+    let limit = (wanted.len() / 3).max(1);
+    let mut seen = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for headword in near {
+        if headword.len() > 4 * (wanted.len() + limit) {
+            continue;
+        }
+        let key = fold(&headword);
+        let n = key.chars().count();
+        if n.abs_diff(wanted.len()) > limit || !seen.insert(key.clone()) {
+            continue;
+        }
+        // Levenshtein distance, retaining only the previous row.
+        let mut row: Vec<_> = (0..=wanted.len()).collect();
+        for (i, c) in key.chars().enumerate() {
+            let mut diagonal = std::mem::replace(&mut row[0], i + 1);
+            for (j, &other) in wanted.iter().enumerate() {
+                let cost = (diagonal + usize::from(c != other)).min(row[j].min(row[j + 1]) + 1);
+                diagonal = std::mem::replace(&mut row[j + 1], cost);
+            }
+        }
+        let distance = row[wanted.len()];
+        if (1..=limit).contains(&distance) {
+            found.push((distance, n, headword));
+        }
+    }
+    found.sort_by_key(|w| (w.0, w.1));
+    found.into_iter().take(8).map(|w| w.2).collect()
 }
 
 fn no_files() -> Files {
@@ -246,16 +288,18 @@ pub fn open(id: &str, own: &[Imported], root: &Path) -> Result<Box<dyn Dictionar
 
 /// The word, and other forms of it that a dictionary may have, in the order to try them in.
 pub fn candidates(word: &str, lang: &str) -> Vec<String> {
+    let word = word.replace('\u{ad}', "");
     let word = word.trim();
-    let mut out: Vec<String> = Vec::new();
     if word.is_empty() {
-        return out;
+        return Vec::new();
     }
+    // Try "etc." itself first, but "Running" and "run" before the variants of "Running,".
+    let mut out = vec![word.to_owned()];
     let mut add = |spelling: &str| {
         let mut push = |s: String| if !out.contains(&s) { out.push(s) };
         let lower = spelling.to_lowercase();
         let mut rest = lower.chars();
-        let first: String = spelling.chars().take(1).collect();
+        let first: String = spelling.chars().take(1).flat_map(char::to_uppercase).collect();
         rest.next();
         let variants = [spelling.to_owned(), lower.clone(), first + rest.as_str(), spelling.to_uppercase()];
         variants.iter().for_each(|v| push(v.clone()));
@@ -268,18 +312,27 @@ pub fn candidates(word: &str, lang: &str) -> Vec<String> {
             }
         }
     };
-    add(word);
-    // Without the marks on Latin letters.
-    let mut folded = String::new();
-    for c in word.nfd() {
-        let mark = unicode_normalization::char::is_combining_mark(c);
-        if !(mark && folded.chars().last().is_some_and(|l| l.is_ascii_alphabetic())) {
-            folded.push(c);
+    let plain = crate::vocabulary::without_edges(word);
+    for spelling in [plain.as_ref(), word] {
+        if spelling.is_empty() {
+            continue;
         }
-    }
-    let folded: String = folded.nfc().collect();
-    if folded != word.nfc().collect::<String>() {
-        add(&folded);
+        add(spelling);
+        // Without the marks on Latin letters.
+        let mut folded = String::new();
+        for c in spelling.nfd() {
+            let mark = unicode_normalization::char::is_combining_mark(c);
+            if !(mark && folded.chars().last().is_some_and(|l| l.is_ascii_alphabetic())) {
+                folded.push(c);
+            }
+        }
+        let folded: String = folded.nfc().collect();
+        if folded != spelling.nfc().collect::<String>() {
+            add(&folded);
+        }
+        if spelling == word {
+            break;
+        }
     }
     out
 }
@@ -372,6 +425,27 @@ pub fn import(files: &[std::path::PathBuf], root: &Path) -> Result<(Vec<Imported
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_rank_nearby_spellings_without_repeating_a_word() {
+        let near = |word: &str, list: &[&str]| closest(word, list.iter().map(|s| s.to_string()));
+        assert_eq!(near("dispersive", &["dispensary", "dispersion", "disperse", "displace"]), ["disperse", "dispersion"]);
+        assert_eq!(near("cafe", &["café", "CAFÉ", "cafe", "cab"]), ["café"]);
+        assert_eq!(near("lookup", &["looker", "look-up"])[0], "look-up");
+        assert!(near(&"passage ".repeat(100), &["passage"]).is_empty());
+    }
+
+    #[test]
+    fn selected_spelling_then_the_word_without_surrounding_punctuation() {
+        let all = candidates("  “Run\u{ad}ning,” ", "en");
+        assert_eq!(&all[..2], ["“Running,”", "Running"]);
+        assert!(all.contains(&"run".to_owned()));
+        assert_eq!(&candidates("—peut-être…", "fr")[..2], ["—peut-être…", "peut-être"]);
+        assert_eq!(&candidates("「図書館」。", "ja")[..2], ["「図書館」。", "図書館"]);
+        assert_eq!(candidates("etc.", "fr"), ["etc.", "etc", "Etc", "ETC", "Etc.", "ETC."]);
+        assert_eq!(candidates("…", "en"), ["…"]);
+        assert!(candidates(" \u{ad}", "en").is_empty());
+    }
 
     #[test]
     fn other_forms_of_a_word() {

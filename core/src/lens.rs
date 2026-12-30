@@ -248,7 +248,7 @@ fn share_meaning(a: &str, b: &str) -> bool {
 type Token = (usize, usize);
 
 fn tokens(text: &str, source: &str, pack: &Pack) -> Vec<Token> {
-    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{L}[\p{L}\p{M}’'-]*").unwrap());
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{L}[\p{L}\p{M}’'\u00AD-]*").unwrap());
     let words = WORD.find_iter(text).map(|m| (m.start(), m.end()));
     if source != "zh" {
         return words.collect();
@@ -284,12 +284,20 @@ fn plan(text: &str, source: &str, level: f32, pack: &Pack, same: bool, marks: &M
     };
     let mut phrases: Vec<(usize, usize, String)> = Vec::new();
     for (phrase, hint) in &learning {
-        let words: Vec<String> = phrase.split_whitespace().map(|w| regex::escape(w).replace('\'', "['’‘]")).collect();
-        let gloss = if words.len() > 1 { taught(hint, pack.look_up(phrase)) } else { String::new() };
-        let Some(found) = Regex::new(&format!("(?i){}", words.join(r"\s+"))).ok().filter(|_| !gloss.is_empty()) else { continue };
+        if phrase.split_whitespace().nth(1).is_none() {
+            continue;
+        }
+        let gloss = taught(hint, pack.look_up(phrase));
+        if gloss.is_empty() {
+            continue;
+        }
+        let words: Vec<String> = phrase.split_whitespace().map(|w| {
+            w.chars().filter(|&c| c != '\u{ad}').map(|c| regex::escape(&c.to_string())).collect::<Vec<_>>().join("\u{ad}?").replace('\'', "['’‘]")
+        }).collect();
+        let Ok(found) = Regex::new(&format!("(?i){}", words.join(r"\s+"))) else { continue };
         for m in found.find_iter(text) {
             let begins = source == "zh" || all.iter().any(|t| t.0 == m.start());
-            let ends = source == "zh" || all.iter().any(|t| t.1 == m.end() || text[t.0..t.1].trim_end_matches(['’', '\'', '-']).len() + t.0 == m.end());
+            let ends = source == "zh" || all.iter().any(|t| t.1 == m.end() || text[t.0..t.1].trim_end_matches(['’', '\'', '-', '\u{ad}']).len() + t.0 == m.end());
             if begins && ends && whole(m.start(), m.end()) {
                 phrases.push((m.start(), m.end(), gloss.clone()));
             }
@@ -306,14 +314,23 @@ fn plan(text: &str, source: &str, level: f32, pack: &Pack, same: bool, marks: &M
         if phrases.get(next).is_some_and(|p| p.0 < to) || !whole(from, to) {
             continue;
         }
-        let low = text[from..to].to_lowercase();
+        // Keep the original offsets for ruby and CFIs, even in books with discretionary breaks.
+        let mut low = text[from..to].to_lowercase();
+        low.retain(|c| c != '\u{ad}');
         let entry = pack.look_up(&low);
-        let names: Vec<String> = [Some(key(&low)), pack.lemma(&low)].into_iter().flatten().filter(|k| !k.is_empty()).collect();
-        if names.iter().any(|n| mastered.contains(n)) {
-            continue;
-        }
-        let gloss = if let Some(name) = names.iter().find(|n| learning.contains_key(*n)) {
-            taught(&learning[name], entry.or_else(|| pack.look_up(name)))
+        let personal = if learning.is_empty() && mastered.is_empty() {
+            None
+        } else {
+            let original = &text[from..to];
+            let names = [original.contains('\u{ad}').then(|| key(original)), Some(key(&low)), pack.lemma(&low)];
+            let mut names = names.iter().flatten().filter(|n| !n.is_empty());
+            if names.clone().any(|n| mastered.contains(n)) {
+                continue;
+            }
+            names.find_map(|name| learning.get(name).map(|hint| taught(hint, entry.or_else(|| pack.look_up(name)))))
+        };
+        let gloss = if let Some(own) = personal {
+            own
         } else if let Some(e) = entry.filter(|e| e.r >= least && (source != "en" || pack.rank(&low, e) >= least)) {
             clean(&e.g, same)
         } else {
@@ -432,6 +449,18 @@ mod tests {
         let own = |all: &[(&str, &str)]| all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
         assert_eq!(found(&Marks::default()), own(&[("Obscure", "模糊的；不出名的"), ("hardly", "几乎不")]));
         assert_eq!(found(&marks), own(&[("Obscure", "模糊的；不出名的"), ("run", "to move fast"), ("the lazy", "they")]));
+    }
+
+    #[test]
+    fn discretionary_breaks_keep_the_original_word_and_phrase_ranges() {
+        let text = "So ob\u{ad}scure, the la\u{ad}zy dog is run\u{ad}ning.";
+        let marks = Marks { learning: [("the lazy".into(), Some("phrase".into())), ("run".into(), Some("fast".into()))].into(), ..Marks::default() };
+        let hints = |m: &Marks| plan(text, "en", 3.0, &pack(), false, m, |_, _| true).into_iter()
+            .map(|(a, b, g)| (&text[a..b], g)).collect::<Vec<_>>();
+        assert_eq!(hints(&marks), [("ob\u{ad}scure", "模糊的；不出名的".to_owned()), ("the la\u{ad}zy", "phrase".to_owned()), ("run\u{ad}ning", "fast".to_owned())]);
+        for spelling in ["obscure", "ob\u{ad}scure"] {
+            assert!(hints(&Marks { mastered: [spelling.to_owned()].into(), ..Marks::default() }).is_empty());
+        }
     }
 
     #[test]

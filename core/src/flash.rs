@@ -149,11 +149,13 @@ pub fn left(words: usize, speed: u32) -> String {
     if minutes < 1.0 {
         return format!("{}s", (minutes * 60.0).ceil());
     }
-    if minutes < 60.0 {
-        let (m, s) = (minutes.floor(), ((minutes - minutes.floor()) * 60.0).round());
-        return if s > 0.0 { format!("{m}m {s}s") } else { format!("{m}m") };
+    let seconds = (minutes * 60.0).round() as u64;
+    if seconds < 3600 {
+        let (m, s) = (seconds / 60, seconds % 60);
+        return if s > 0 { format!("{m}m {s}s") } else { format!("{m}m") };
     }
-    format!("{}h {}m", (minutes / 60.0).floor(), (minutes % 60.0).round())
+    let minutes = minutes.round() as u64;
+    format!("{}h {}m", minutes / 60, minutes % 60)
 }
 
 #[cfg(test)]
@@ -181,6 +183,9 @@ mod tests {
         let s = Flashing { warm_up: true, longer_for_long: true, ..s };
         assert_eq!(ms("1914", 300, 100, 4.0, &s), 260.0);
         assert_eq!(ms("word", 300, 100, 0.0, &s), 286.0);
+        for (words, expected) in [(594, "1m 59s"), (599, "2m"), (17_999, "1h 0m"), (35_999, "2h 0m")] {
+            assert_eq!(left(words, 300), expected);
+        }
         assert_eq!((left(150, 300), left(2340, 300), left(36_000, 300)), ("30s".into(), "7m 48s".into(), "2h 0m".into()));
     }
 }
