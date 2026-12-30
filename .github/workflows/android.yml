@@ -4,6 +4,12 @@ on:
   push:
     branches: [android, reflow-preview]
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      ANDROID_KEY:
+        required: true
+      ANDROID_KEY_PASS:
+        required: true
 permissions:
   contents: read
 concurrency:
@@ -20,6 +26,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: 8bc3f2f8be988430f44ed5d170d69fb2f962c93c
+          persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup target add ${{ matrix.arch }}-linux-android && rustc --version
       - run: sh vendor.sh && find vendor -exec touch -t 202001010000 {} +
       - uses: actions/cache@v4

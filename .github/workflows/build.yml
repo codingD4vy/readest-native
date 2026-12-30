@@ -1,18 +1,13 @@
 # Builds the app for Windows, Linux and Macs with an Apple chip, then tests it. Get it from the run's Artifacts.
-name: Build
+name: Release v0.3.0
 on:
   push:
-    branches-ignore: [android]
-  workflow_dispatch:
+    branches: [ship-v0.3.0]
 permissions:
   contents: read
-# A newer push takes the place of a build that isn't done, but not of a release.
-concurrency:
-  group: ${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
 env:
-  # A push is built with the quick profile, a tag or a run by hand as a release. Tests share it, so nothing is built twice.
-  PROFILE: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && 'release' || 'quick' }}
+  VERSION_SHA: 8bc3f2f8be988430f44ed5d170d69fb2f962c93c
+  PROFILE: release
   CARGO_INCREMENTAL: 0
 jobs:
   app:
@@ -26,6 +21,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: 8bc3f2f8be988430f44ed5d170d69fb2f962c93c
+          persist-credentials: false
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev fonts-dejavu
       - id: rust
@@ -71,3 +69,88 @@ jobs:
             target/${{ env.PROFILE }}/onnxruntime-*
             target/${{ env.PROFILE }}/readest-native-mac.zip
       - run: cargo test --profile "$PROFILE" --locked
+  android:
+    uses: ./.github/workflows/android.yml
+    secrets:
+      ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
+      ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+
+  packages:
+    needs: [app, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: readest-native-*
+          path: builds
+      - name: Check Android upgrade compatibility and assemble all four downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir dist
+          prefix=readest-native-0.3.0
+          apk=builds/readest-native-android-aarch64/readest-native-aarch64.apk
+          sdk=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$sdk/apksigner" verify --print-certs "$apk" > cert.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 933f88d254017a49b235bfee2e6ebaf1b3dc7977ee9edb593df62d62f3b1d02d' cert.txt
+          "$sdk/aapt2" dump badging "$apk" > package.txt
+          grep -E "^package: name='com.readest.native_app' versionCode='[0-9]+' versionName='0.3.0'" package.txt
+          code=$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" package.txt)
+          test "$code" -gt 2997513
+          unzip -tq "$apk"
+          unzip -Z1 "$apk" > contents.txt
+          for lib in libreadest_android.so libonnxruntime.so; do grep -Fx "lib/arm64-v8a/$lib" contents.txt; done
+          cp "$apk" "dist/$prefix-android-arm64.apk"
+          cp builds/readest-native-macOS/readest-native-mac.zip "dist/$prefix-mac-arm64.zip"
+          unzip -tq "dist/$prefix-mac-arm64.zip"
+          python3 - <<'PY'
+          import zipfile, plistlib
+          with zipfile.ZipFile('dist/readest-native-0.3.0-mac-arm64.zip') as z:
+              root = 'Readest Native.app/Contents/'
+              info = plistlib.loads(z.read(root + 'Info.plist'))
+              assert info['CFBundleVersion'] == info['CFBundleShortVersionString'] == '0.3.0'
+              for name in ['readest-native','readest-browser','libonnxruntime.dylib']:
+                  assert z.getinfo(root + 'MacOS/' + name).file_size > 0
+              assert z.getinfo(root + 'MacOS/readest-native').external_attr >> 16 & 0o111
+          PY
+          (cd builds/readest-native-Linux
+           chmod 755 readest-native readest-browser
+           tar czf "../../dist/$prefix-linux-x86_64.tar.gz" readest-native readest-browser libonnxruntime.so onnxruntime-LICENSE onnxruntime-ThirdPartyNotices.txt)
+          tar tzf "dist/$prefix-linux-x86_64.tar.gz"
+          (cd builds/readest-native-Windows
+           zip -q -MM "../../dist/$prefix-windows-x86_64.zip" readest-native.exe readest-browser.exe readest_thumbnail.dll onnxruntime.dll onnxruntime-LICENSE onnxruntime-ThirdPartyNotices.txt)
+          unzip -tq "dist/$prefix-windows-x86_64.zip"
+          (cd dist && sha256sum readest-native-* > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-packages
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: packages
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-packages
+          path: dist
+      - name: Publish the checked packages against the version commit on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$VERSION_SHA"
+          test "$(gh release view --json tagName --jq .tagName)" = v0.2.0
+          test "$(find dist -type f | wc -l)" -eq 5
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          gh release create v0.3.0 dist/* --target "$VERSION_SHA" --title 'Readest Native v0.3.0' --notes-file .github/v0.3.0.md --latest
+          gh release view v0.3.0 --json url,tagName,isDraft,assets --jq '{url,tagName,isDraft,assets:[.assets[].name]}'
