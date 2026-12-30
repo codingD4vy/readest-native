@@ -4,6 +4,7 @@ use super::{Dictionary, Entry, Imported, no_files};
 use crate::{Result, sheet::escape};
 use flate2::read::ZlibDecoder;
 use std::{fs::File, io::{Read, Seek, SeekFrom}, path::Path, sync::Mutex};
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 pub struct Slob {
     pub name: String,
@@ -18,6 +19,12 @@ struct Key {
     text: String,
     part: usize,
     item: usize,
+}
+
+// Approximate the base-letter order of slob.py's ICU index. This is only for
+// positioning the search. "cafe" and "café" still have different definitions.
+fn order(word: &str) -> String {
+    word.nfd().filter(|&c| !is_combining_mark(c) && c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 fn read(file: &mut File, at: u64, size: usize) -> Result<Vec<u8>> {
@@ -103,26 +110,34 @@ impl Slob {
         Ok(Key { text: b.text(2), part: b.number(4), item: b.number(2) })
     }
 
-    fn find(&self, file: &mut File, word: &str) -> Result<Option<Key>> {
-        let word = word.to_lowercase();
+    fn start(&self, file: &mut File, asked: &str) -> Result<usize> {
         let (mut low, mut high) = (0, self.keys.len());
         while low < high {
             let middle = (low + high) / 2;
             let key = self.key(file, middle)?;
-            match word.cmp(&key.text.to_lowercase()) {
-                std::cmp::Ordering::Equal => return Ok(Some(key)),
-                std::cmp::Ordering::Greater => low = middle + 1,
-                std::cmp::Ordering::Less => high = middle,
-            }
+            if order(&key.text).as_str() < asked { low = middle + 1 } else { high = middle }
         }
-        // They may be in the order of a language, not of their bytes.
-        for i in low.saturating_sub(8)..(low + 9).min(self.keys.len()) {
+        Ok(low)
+    }
+
+    fn find(&self, file: &mut File, word: &str) -> Result<Vec<Key>> {
+        let (asked, lower) = (order(word), word.to_lowercase());
+        let low = self.start(file, &asked)?;
+        // Some files use a different locale. Keep looking a few entries either side.
+        let mut keys = Vec::new();
+        for i in low.saturating_sub(8)..self.keys.len() {
             let key = self.key(file, i)?;
-            if key.text.to_lowercase() == word {
-                return Ok(Some(key));
+            if i > low + 8 && order(&key.text) != asked {
+                break;
+            }
+            if key.text.to_lowercase() == lower {
+                keys.push(key);
             }
         }
-        Ok(None)
+        keys.sort_by_key(|k| k.text != word);
+        let mut seen = std::collections::HashSet::new();
+        keys.retain(|k| seen.insert((k.part, k.item)));
+        Ok(keys)
     }
 
     fn body(&self, file: &mut File, key: &Key) -> Result<(String, Vec<u8>)> {
@@ -144,21 +159,32 @@ impl Slob {
 }
 
 impl Dictionary for Slob {
+    fn nearby(&self, word: &str, span: usize) -> Vec<String> {
+        let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(at) = self.start(&mut file, &order(word)) else { return Vec::new() };
+        (at.saturating_sub(span)..(at + span).min(self.keys.len())).filter_map(|i| self.key(&mut file, i).ok().map(|k| k.text))
+            .filter(|k| !k.starts_with("~/")).collect()
+    }
+
     fn look_up(&self, word: &str, _: &str) -> Result<Option<Entry>> {
         // These are its own files.
         if word.starts_with("~/") {
             return Ok(None);
         }
         let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(key) = self.find(&mut file, word)?.filter(|k| !k.text.starts_with("~/")) else { return Ok(None) };
-        let (kind, body) = self.body(&mut file, &key)?;
-        let (kind, body) = (kind.split(';').next().unwrap_or_default().trim().to_lowercase(), String::from_utf8_lossy(&body).into_owned());
-        let body = match kind.as_str() {
-            "text/html" => format!("<div class='mt-2 text-sm'>{body}</div>"),
-            "text/plain" | "" => format!("<pre class='mt-2 text-sm'>{}</pre>", escape(&body)),
-            _ => return Err(format!("Slob content type \"{kind}\" is not supported")),
-        };
-        Ok(Some(Entry { html: format!("<h1>{}</h1>{body}", escape(&key.text)), source: self.name.clone(), files: no_files() }))
+        let mut html = String::new();
+        for key in self.find(&mut file, word)? {
+            let (kind, body) = self.body(&mut file, &key)?;
+            let (kind, body) = (kind.split(';').next().unwrap_or_default().trim().to_lowercase(), String::from_utf8_lossy(&body));
+            let tag = if html.is_empty() { "h1" } else { "h2" };
+            html += &format!("<{tag}>{}</{tag}>", escape(&key.text));
+            html += &match kind.as_str() {
+                "text/html" => format!("<div class='mt-2 text-sm'>{body}</div>"),
+                "text/plain" | "" => format!("<pre class='mt-2 text-sm'>{}</pre>", escape(&body)),
+                _ => return Err(format!("Slob content type \"{kind}\" is not supported")),
+            };
+        }
+        Ok((!html.is_empty()).then(|| Entry { html, source: self.name.clone(), files: no_files() }))
     }
 }
 
@@ -190,7 +216,10 @@ mod tests {
         zip.write_all(&raw).unwrap();
         let zip = zip.finish().unwrap();
         let part = [&2u32.to_be_bytes()[..], &[0, 1], &(zip.len() as u32).to_be_bytes(), &zip].concat();
-        let (keys, store) = (list(vec![key("Apple", 0), key("pear", 1)]), list(vec![part]));
+        let mut keys = vec![key("Apple", 0), key("café", 1), key("Café", 0), key("Café", 0)];
+        keys.extend((0..24).map(|i| key(&format!("handball{i:02}"), 0)));
+        keys.extend([key("hand over", 1), key("handsome", 0), key("pear", 1)]);
+        let (keys, store) = (list(keys), list(vec![part]));
         let kinds = ["text/html;charset=utf-8", "text/plain"].map(|k| [&(k.len() as u16).to_be_bytes()[..], k.as_bytes()].concat()).concat();
         let head = [&b"!-1SLOB\x1f"[..], &[0; 16], &tiny("utf-8"), &tiny("zlib"), &[1], &tiny("label"), &tiny("Fruit\0\0"), &[2], &kinds, &2u32.to_be_bytes()].concat();
         let from = (head.len() + 16 + keys.len()) as u64;
@@ -204,6 +233,9 @@ mod tests {
         assert_eq!(html("apple").unwrap(), "<h1>Apple</h1><div class='mt-2 text-sm'><b>1</div>");
         assert_eq!(html("PEAR").unwrap(), "<h1>pear</h1><pre class='mt-2 text-sm'>one &lt;2</pre>");
         assert_eq!(html("plum"), None);
+        assert_eq!(html("cafe"), None);
+        assert_eq!(html("Café").unwrap(), "<h1>Café</h1><div class='mt-2 text-sm'><b>1</div><h2>café</h2><pre class='mt-2 text-sm'>one &lt;2</pre>");
+        assert!(html("hand over").unwrap().contains("one &lt;2"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

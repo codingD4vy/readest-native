@@ -52,7 +52,7 @@ pub struct Saved {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Action { Prepare, Regenerate, Clear }
+enum Action { Prepare, Regenerate, Refresh, Page, Clear }
 
 enum Finished { Model, Book(String, Quality) }
 
@@ -67,7 +67,8 @@ fn preparable(book: &Book, current: Option<&str>) -> bool {
 fn description(saved: Option<&plans::Summary>) -> String {
     let Some(s) = saved else { return "No pages saved".into() };
     let original = if s.original > 0 { format!(" · {} original layout", s.original) } else { String::new() };
-    format!("{} of {} pages{original} · {}", s.saved, s.total, bytes(s.bytes))
+    let older = if s.older.is_empty() { String::new() } else { format!(" · {} older", s.older.len()) };
+    format!("{} of {} pages{original}{older} · {}", s.saved, s.total, bytes(s.bytes))
 }
 
 fn prepare_label(saved: Option<&plans::Summary>, options: Options) -> Option<&'static str> {
@@ -228,7 +229,7 @@ impl Readest {
             if action != Action::Clear && quality == Quality::HighAccuracy && !model::installed() {
                 return Err("Download High Accuracy to prepare more pages.".into());
             }
-            if action != Action::Prepare {
+            if matches!(action, Action::Regenerate | Action::Clear) {
                 plans::clear_mode(&dir, quality).map_err(|e| e.to_string())?;
             }
             if action == Action::Clear { return Ok(false) }
@@ -236,15 +237,20 @@ impl Readest {
             let mut options = read_options(&dir.join("reflow.json")).unwrap_or(defaults);
             options.quality = quality;
             let last = Cell::new(Instant::now());
-            plans::prepare(&dir, &file, options, start, || {
+            let cancelled = || {
                 if last.get().elapsed() >= Duration::from_millis(500) {
                     last.set(Instant::now());
                     let _ = tell.unbounded_send(plans::summary_for(&dir, quality));
                 }
                 stop.load(Relaxed)
-            })?;
+            };
+            if matches!(action, Action::Page | Action::Refresh) {
+                plans::refresh(&dir, &file, options, start, action == Action::Page, cancelled)?;
+            } else {
+                plans::prepare(&dir, &file, options, start, cancelled)?;
+            }
             let saved = plans::summary_for(&dir, quality);
-            let finished = complete(saved.as_ref(), options, stop.load(Relaxed));
+            let finished = action != Action::Page && complete(saved.as_ref(), options, stop.load(Relaxed));
             let _ = tell.unbounded_send(saved);
             Ok(finished)
         });
@@ -392,7 +398,10 @@ impl Readest {
             let label = if stop.load(Relaxed) { "Pausing…" } else if *q == quality { "Pause" }
                 else if *q == Quality::Fast { "Pause Fast" } else { "Pause High Accuracy" };
             let stop = stop.clone();
-            let part = saved.map_or(0., |s| fraction(s.saved as u64, s.total as u64));
+            if *action == Action::Page { return div().child(hint("Refreshing this page…")) }
+            let part = saved.map_or(0., |s| if *action == Action::Refresh {
+                fraction(s.saved.saturating_sub(s.older.len()) as u64, s.saved as u64)
+            } else { fraction(s.saved as u64, s.total as u64) });
             return div().when(*q == quality, |el| el.child(self.reflow_progress("book preparation", part, None)))
                 .child(ui::plate(label, t.base200, t.text, &t).mt_2()
                     .on_click(cx.listener(move |_, _, _, cx| { stop.store(true, Relaxed); cx.notify(); })));
@@ -406,11 +415,15 @@ impl Readest {
                 .on_click(cx.listener(move |this, _, _, cx| this.run_reflow(hash.clone(), quality, action, cx)))
         };
         let primary = prepare_label(saved, options).filter(|_| ready);
+        let same = saved.filter(|s| s.options == options);
+        let older = same.is_some_and(|s| !s.older.is_empty());
+        let here = self.reader.as_ref().filter(|r| r.book.hash == hash).and_then(|r| cfi::section(&r.place));
         let actions = div().flex().items_center().gap_2().mt_2()
-            .when(ready && saved.is_some_and(|s| s.saved == s.total && s.options == options), |el| {
+            .when(ready && !older && same.is_some_and(|s| s.saved == s.total), |el| {
                 el.child(ui::icon("MdCheck", 18., t.tint(t.primary, 1.))).child("Ready")
             })
             .when_some(primary, |el, label| el.child(button(label, Action::Prepare, cx)))
+            .when(ready && older && primary.is_none(), |el| el.child(button("Refresh older pages", Action::Refresh, cx)))
             .when(saved.is_some(), |el| {
                 let hash = hash.to_owned();
                 el.child(ui::button("IoEllipsisVertical", 18., "Manage saved pages", &t).ml_auto().size(px(44.))
@@ -428,7 +441,14 @@ impl Readest {
             .when(saved.is_some_and(|s| s.options != options), |el| el.child(hint("Saved with different settings. Rebuild to replace these pages.")))
             .child(actions)
             .child(ui::at_times(SharedString::from(format!("saved pages {hash} {quality:?}")), (more && saved.is_some()).then(|| {
-                div().child(div().flex().flex_wrap().gap_2().mt_2()
+                div().when(older, |el| {
+                    let pages = &same.unwrap().older;
+                    let mut list = pages.iter().take(10).map(|n| (n + 1).to_string()).collect::<Vec<_>>().join(", ");
+                    if pages.len() > 10 { list.push_str(", …"); }
+                    el.child(div().mt_2().text_sm().text_color(t.quiet).child(format!("Earlier reflow engine · Pages {list}")))
+                }).child(div().flex().flex_wrap().gap_2().mt_2()
+                    .when(ready && same.is_some() && here.is_some(), |el| el.child(button("Refresh this page", Action::Page, cx)))
+                    .when(ready && older && primary.is_some(), |el| el.child(button("Refresh older pages", Action::Refresh, cx)))
                     .when(ready, |el| el.child(button("Rebuild", Action::Regenerate, cx)))
                     .child(button("Clear", Action::Clear, cx)))
                     .child(hint("Clearing this version keeps your notes and place in the original PDF."))

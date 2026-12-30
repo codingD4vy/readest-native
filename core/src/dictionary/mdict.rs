@@ -164,12 +164,20 @@ impl Texts {
         (first..self.words.len()).take_while(|&i| self.word(i) == word).map(|i| self.text(self.words[i].2)).collect()
     }
 
-    fn text(&self, at: u64) -> Result<Vec<u8>> {
-        let &(place, size, begin, end) = self.blocks.get(self.blocks.partition_point(|b| b.3 <= at)).ok_or(DAMAGED)?;
-        let block = unpack(self.file.get(place..place + size).ok_or(DAMAGED)?, (end - begin) as usize)?;
-        // ponytail: looks through all words for the next text. An order by place would make it faster, and larger.
-        let next = self.words.iter().map(|w| w.2).filter(|&n| n > at).min().unwrap_or(end).min(end);
-        Ok(block.get((at - begin) as usize..(next - begin) as usize).ok_or(DAMAGED)?.to_vec())
+    fn text(&self, mut at: u64) -> Result<Vec<u8>> {
+        let first = self.blocks.partition_point(|b| b.3 <= at);
+        let next = self.words.iter().map(|w| w.2).filter(|&n| n > at).min().unwrap_or(self.blocks.last().ok_or(DAMAGED)?.3);
+        // A record (even one UTF-8 letter) can straddle compressed blocks. Join before decoding.
+        let mut out = Vec::new();
+        for &(place, size, begin, end) in &self.blocks[first..] {
+            let block = unpack(self.file.get(place..place + size).ok_or(DAMAGED)?, (end - begin) as usize)?;
+            out.extend_from_slice(block.get((at - begin) as usize..(next.min(end) - begin) as usize).ok_or(DAMAGED)?);
+            if next <= end {
+                return Ok(out);
+            }
+            at = end;
+        }
+        Err(DAMAGED.into())
     }
 }
 
@@ -245,6 +253,12 @@ impl Mdict {
 }
 
 impl Dictionary for Mdict {
+    fn nearby(&self, word: &str, span: usize) -> Vec<String> {
+        let t = &self.texts;
+        let at = t.words.partition_point(|w| &t.letters[w.0 as usize..w.1 as usize] < word);
+        (at.saturating_sub(span)..(at + span).min(t.words.len())).map(|i| t.word(i).to_owned()).collect()
+    }
+
     fn look_up(&self, word: &str, _: &str) -> Result<Option<Entry>> {
         let html = self.html(word, 5)?;
         if html.trim().is_empty() {
@@ -291,7 +305,15 @@ mod tests {
             keys.extend([big(texts.len()), name(word), vec![0; end]].concat());
             texts.extend_from_slice(text);
         }
-        let (keys_packed, texts_packed) = (pack(&keys), pack(&texts));
+        let keys_packed = pack(&keys);
+        let mut blocks = Vec::new();
+        let mut texts_packed = Vec::new();
+        for block in texts.chunks(7) {
+            let packed = pack(block);
+            blocks.extend(big(packed.len()));
+            blocks.extend(big(block.len()));
+            texts_packed.extend(packed);
+        }
         let ends = [words[0].0, words[words.len() - 1].0].map(|w| [((w.chars().count()) as u16).to_be_bytes().to_vec(), name(w), vec![0; end]].concat());
         let about = [big(words.len()), ends.concat(), big(keys_packed.len()), big(keys.len())].concat();
         let mut about_packed = pack(&about);
@@ -307,7 +329,7 @@ mod tests {
         [
             (header.len() as u32).to_be_bytes().to_vec(), header, vec![0; 4],
             big(1), big(words.len()), big(about.len()), big(about_packed.len()), big(keys_packed.len()), vec![0; 4], about_packed, keys_packed,
-            big(1), big(words.len()), big(16), big(texts_packed.len()), big(texts_packed.len()), big(texts.len()), texts_packed,
+            big(blocks.len() / 16), big(words.len()), big(blocks.len()), big(texts_packed.len()), blocks, texts_packed,
         ].concat()
     }
 
@@ -316,16 +338,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("readest-mdict-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         for scrambled in [false, true] {
-            fs::write(dir.join("w.mdx"), build(&[("Alice", b"a `1`girl\r\n\0"), ("alices", b"@@@LINK=take off\r\n\0"), ("take off", b"@@@LINK=Alice\r\n\0"), ("zebra", "ein Ze\u{df}bra\0".as_bytes())], false, scrambled)).unwrap();
+            fs::write(dir.join("w.mdx"), build(&[("Alice", b"a `1`girl\r\n\0"), ("alices", b"@@@LINK=take off\r\n\0"), ("take off", b"@@@LINK=Alice\r\n\0"), ("zebra", "ein Ze\u{df}bra\0".as_bytes()), ("zebra", b"another sense\0")], false, scrambled)).unwrap();
             fs::write(dir.join("w.mdd"), build(&[("\\img\\a.png", b"PNG")], true, false)).unwrap();
             let files = ["mdx", "mdd"].map(|e| dir.join(format!("w.{e}")));
             let (made, left) = super::super::import(&files, &dir.join("own")).unwrap();
             assert!(left.is_empty() && made.len() == 1 && made[0].name == "A & B", "{made:?} {left:?}");
             let it = super::super::open(&made[0].id, &made, &dir.join("own")).unwrap();
             let found = it.look_up("alices", "en").unwrap().unwrap();
+            assert_eq!(it.nearby("alices", 2), ["Alice", "alices", "take off"]);
             assert!(found.html.contains("a <b>girl</b>"), "{}", found.html);
             assert_eq!((found.files)("img/a.png").unwrap(), b"PNG");
-            assert!(it.look_up("zebra", "").unwrap().unwrap().html.contains("ein Zeßbra"));
+            let zebra = it.look_up("zebra", "").unwrap().unwrap().html;
+            assert!(zebra.contains("ein Zeßbra") && zebra.contains("another sense"));
             assert!(it.look_up("Zebra", "").unwrap().is_none());
         }
         fs::remove_dir_all(dir).unwrap();

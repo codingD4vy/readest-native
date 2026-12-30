@@ -74,11 +74,12 @@ fn source(o: Option<&Occurrence>, at: u64) -> String {
 
 impl Readest {
     pub fn show_vocabulary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let search = cx.new(|cx| Field::new("Search words", cx));
+        let search = cx.new(|cx| Field::new("Search or look up a word", cx));
         let _typed = cx.subscribe_in(&search, window, |this, field, typed: &Typed, window, cx| {
             let text = field.read(cx).text().to_owned();
             match (typed, &mut this.vocabulary) {
                 (Typed::Changed, Some(v)) => v.filter.text = text,
+                (Typed::Enter, Some(_)) => this.look_up_typed(window, cx),
                 (Typed::Escape, Some(_)) if !text.is_empty() => field.update(cx, |f, cx| f.set("", cx)),
                 (Typed::Escape, _) => if !this.leave_word() { this.close_dialog(window, cx) },
                 _ => {}
@@ -237,8 +238,9 @@ impl Readest {
                 .child(self.word_filters(v, l, side, cx))
                 .child(self.word_list(v, l, window, cx))
         } else {
-            div().size_full().flex().flex_col().gap_4().items_center().justify_center().px_6().text_center().text_sm().text_color(t.faint(0.7)).child("Words you look up while reading appear here.")
-                .when(v.anki.there, |el| el.child(ui::plate("Import from Anki", t.text, t.base100, &t).h_8().px_3().on_click(cx.listener(|this, _, window, cx| this.import_anki(window, cx)))))
+            div().size_full().px(px(side)).flex().flex_col().child(self.word_search(v, l, cx))
+                .child(div().flex_1().flex().flex_col().gap_4().items_center().justify_center().text_center().text_sm().text_color(t.faint(0.7)).child("Words you look up while reading appear here.")
+                    .when(v.anki.there, |el| el.child(ui::plate("Import from Anki", t.text, t.base100, &t).h_8().px_3().on_click(cx.listener(|this, _, window, cx| this.import_anki(window, cx))))))
         };
         let over = v.over.as_ref().and_then(|o| if let Over::Words(l) = o { Some(self.render_word_again(l, window, cx)) } else { None });
         if self.slim {
@@ -287,6 +289,21 @@ impl Readest {
         ui::round(name, 40., 20., label, &self.theme).bg(self.theme.base200)
     }
 
+    fn look_up_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = &self.vocabulary else { return };
+        let word = v.search.read(cx).text().trim().to_owned();
+        if word.is_empty() || v.over.is_some() {
+            return;
+        }
+        let lang = if v.filter.lang.is_empty() {
+            vocabulary::lang(self.reader.as_ref().and_then(|r| r.languages.first().map(String::as_str)))
+        } else {
+            v.filter.lang.clone()
+        };
+        self.focus.focus(window, cx);
+        self.look_up_again(word, &lang, window, cx);
+    }
+
     fn word_search(&self, v: &Vocabulary, l: &Listed, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let typed = !v.search.read(cx).text().is_empty();
@@ -304,7 +321,14 @@ impl Readest {
         div().flex_none().pb_3().flex().items_center().gap_2()
             .child(
                 div().id("search").flex_1().min_w_0().h_10().px(px(14.)).flex().items_center().gap_2().rounded_full().bg(t.base200).lined(&t)
-                    .child(icon("MdSearch", 20., t.faint(0.5)))
+                    .map(|el| if typed {
+                        el.child(ui::button("PiBookOpenText", 20., "Look up in dictionaries", &t).size_6().on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.look_up_typed(window, cx);
+                        })))
+                    } else {
+                        el.child(icon("MdSearch", 20., t.faint(0.5)))
+                    })
                     .child(div().flex_1().min_w_0().h_5().line_height(px(20.)).text_sm().child(field))
                     .when(typed, |el| {
                         el.child(div().id("Clear").role(Role::Button).aria_label("Clear").mr(px(-8.)).size_8().flex_none().flex().items_center().justify_center().cursor_pointer().child(icon("IoMdCloseCircle", 16., t.faint(0.5))).on_click(cx.listener(|this, _, _, cx| {

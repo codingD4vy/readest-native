@@ -104,6 +104,22 @@ fn interrupted_task_is_independent_of_an_ordinary_launch() {
 }
 
 #[test]
+fn reflow_checkpoint_keeps_the_viewport_and_accepts_older_pdf_tasks() {
+    let mut task = serde_json::json!(["book", {"read_at": 30, "viewport": {
+        "section": 4, "part": 0.5, "zoom": 1.0, "pan": [0.0, 0.0],
+        "size": [412.0, 840.0], "strip": [[4, 2], 42.5],
+        "reflow": {"quality": "fast", "math": "text", "notes": "inline"}
+    }}]);
+    let Launch::Resume(hash, state) = launch(&task.to_string(), true) else { panic!("missing reflow task") };
+    assert_eq!(serde_json::to_value((hash, state)).unwrap(), task);
+    assert!(matches!(launch(&task.to_string(), false), Launch::Usual));
+    task[1]["viewport"].as_object_mut().unwrap().remove("reflow");
+    task.as_array_mut().unwrap().push(serde_json::json!({"offset": 42.5}));
+    let Launch::Resume(_, old) = launch(&task.to_string(), true) else { panic!("missing older task") };
+    assert!(old.viewport.unwrap().reflow.is_none());
+}
+
+#[test]
 fn interrupted_task_requires_a_local_available_book() {
     use std::path::Path;
     use readest_core::library::copy_in;

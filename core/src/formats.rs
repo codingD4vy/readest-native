@@ -7,6 +7,7 @@ pub(crate) mod html;
 mod markdown;
 pub(crate) mod mobi;
 pub mod plain;
+pub use mobi::unescape as unescape_html;
 
 use crate::{Result, epub::{Made, decode}};
 use regex::Regex;

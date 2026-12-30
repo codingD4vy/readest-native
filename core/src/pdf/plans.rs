@@ -4,7 +4,7 @@ use super::{Pdf, reflow::{self, Options, Quality}};
 use crate::{Result, library};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{fs, io::{self, Read}, path::{Path, PathBuf}, sync::{Mutex, atomic::{AtomicU64, Ordering::Relaxed}}};
+use std::{collections::BTreeSet, fs, io::{self, Read}, path::{Path, PathBuf}, sync::{Mutex, atomic::{AtomicU64, Ordering::Relaxed}}};
 
 // Keep the original directory and schema for previously saved Fast pages.
 // High Accuracy plans also depend on the detector and splitting algorithm.
@@ -15,6 +15,8 @@ fn folder(dir: &Path, quality: Quality) -> PathBuf {
     })
 }
 const VERSION: u32 = 3;
+// A compatible analysis change should never discard readable offline pages.
+const ENGINE: u32 = 1;
 static WRITES: Mutex<()> = Mutex::new(());
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
@@ -32,6 +34,10 @@ struct Source {
 struct Index {
     source: Source,
     generation: String,
+    #[serde(default)]
+    engine: u32,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    older: BTreeSet<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -40,6 +46,7 @@ pub struct Summary {
     pub saved: usize,
     pub total: usize,
     pub original: usize,
+    pub older: BTreeSet<usize>,
     pub bytes: u64,
 }
 
@@ -68,7 +75,11 @@ pub fn summary_for(dir: &Path, quality: Quality) -> Option<Summary> {
         info.bytes += entry.metadata().map_or(0, |m| m.len());
         let original = path.extension().is_some_and(|s| s == "original");
         if (original || path.extension().is_some_and(|s| s == "plan"))
-            && path.file_stem()?.to_str()?.parse::<usize>().is_ok_and(|n| n < info.total) {
+            && let Some(n) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<usize>().ok())
+            && n < info.total {
+            if index.engine < ENGINE || index.older.contains(&n) {
+                info.older.insert(n);
+            }
             info.saved += 1;
             info.original += usize::from(original);
         }
@@ -102,10 +113,15 @@ fn remove(folder: &Path) -> io::Result<()> {
 pub(crate) struct Store {
     folder: PathBuf,
     generation: String,
+    refresh: bool,
 }
 
 impl Store {
     pub(crate) fn open(dir: &Path, file: &Path, total: usize, options: Options) -> io::Result<Self> {
+        Self::open_for(dir, file, total, options, false)
+    }
+
+    fn open_for(dir: &Path, file: &Path, total: usize, options: Options, refresh: bool) -> io::Result<Self> {
         let meta = file.metadata()?;
         let source = Source {
             version: VERSION, total, options, size: meta.len(), modified: meta.modified()?,
@@ -115,17 +131,18 @@ impl Store {
         let _guard = library::lock(&WRITES);
         let generation = match index(&folder) {
             Some(old) if old.source == source => old.generation,
+            _ if refresh => return Err(io::Error::other("The PDF or its reflow settings changed. Rebuild to replace the saved version.")),
             Some(_) if options.quality == Quality::HighAccuracy && !super::model::installed() => {
                 return Err(io::Error::other("Install High Accuracy before replacing saved pages."));
             }
             _ => {
                 remove(&folder)?;
                 let generation = uuid::Uuid::new_v4().to_string();
-                library::store(&folder.join("index.json"), &Index { source, generation: generation.clone() }).map_err(io::Error::other)?;
+                library::store(&folder.join("index.json"), &Index { source, generation: generation.clone(), engine: ENGINE, older: BTreeSet::new() }).map_err(io::Error::other)?;
                 generation
             }
         };
-        Ok(Self { folder, generation })
+        Ok(Self { folder, generation, refresh })
     }
 
     // A clear or a change of options invalidates even a worker already painting.
@@ -134,6 +151,7 @@ impl Store {
     }
 
     pub(super) fn load<T: DeserializeOwned>(&self, page: usize) -> Option<T> {
+        if self.refresh { return None }
         let file = {
             let _guard = library::lock(&WRITES);
             if !self.is_current() { return None }
@@ -151,12 +169,24 @@ impl Store {
         serde_json::to_writer(&mut encoder, plan)?;
         let compressed = encoder.finish()?;
         let _guard = library::lock(&WRITES);
-        if !self.is_current() { return Err(io::Error::other("Saved reflow was cleared or replaced")) }
+        let mut current = index(&self.folder).filter(|i| i.generation == self.generation)
+            .ok_or_else(|| io::Error::other("Saved reflow was cleared or replaced"))?;
+        let migrate = current.engine < ENGINE;
+        if migrate {
+            current.older = summary_for(self.folder.parent().unwrap(), current.source.options.quality)
+                .map_or_else(BTreeSet::new, |s| s.older);
+            current.engine = ENGINE;
+        }
         let path = self.folder.join(format!("{page}.plan"));
         let other = path.with_extension("original");
         let (wanted, old) = if original { (other, path) } else { (path, other) };
         library::store_text(&wanted, &compressed).map_err(io::Error::other)?;
         let _ = fs::remove_file(old);
+        // Commit the new analysis first. An interruption can leave a page
+        // marked old, but never removes a good page before its replacement.
+        if current.older.remove(&page) || migrate {
+            library::store(&self.folder.join("index.json"), &current).map_err(io::Error::other)?;
+        }
         let flag = self.folder.join("saved");
         if !flag.is_file() {
             fs::File::create(flag)?;
@@ -183,6 +213,22 @@ pub fn prepare(dir: &Path, file: &Path, options: Options, start: usize, cancelle
     reflow::prepare(&pdf, options, &store, pages)
 }
 
+/// Replace just the current page or the pages made by an older engine.
+pub fn refresh(dir: &Path, file: &Path, options: Options, start: usize, single: bool, cancelled: impl Fn() -> bool) -> Result<()> {
+    if cancelled() { return Ok(()) }
+    if options.quality == Quality::HighAccuracy && !super::model::installed() {
+        return Err("Install High Accuracy before refreshing saved pages.".into());
+    }
+    let pdf = Pdf::open(file)?;
+    let store = Store::open_for(dir, file, pdf.pages(), options, true).map_err(|e| e.to_string())?;
+    let older = summary_for(dir, options.quality).ok_or("No saved pages to refresh.")?.older;
+    let pages = nearby(start, pdf.pages())
+        .take(if single { 1 } else { pdf.pages() })
+        .filter(|p| single || older.contains(p))
+        .take_while(|_| !cancelled() && store.is_current());
+    reflow::prepare(&pdf, options, &store, pages)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +246,37 @@ mod tests {
         assert_eq!(previous.quality, Quality::Fast);
         assert_eq!(previous.math, reflow::Math::Text);
         assert_eq!(previous.notes, reflow::Notes::Popup);
+    }
+
+    #[test]
+    fn refresh_preserves_other_pages_and_rejects_changed_options() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sample-paper.pdf");
+        let options = Options::default();
+        prepare(&dir, &file, options, 0, || false).unwrap();
+        let folder = folder(&dir, Quality::Fast);
+        let path = folder.join("index.json");
+        let mut old: serde_json::Value = library::load(&path).unwrap().unwrap();
+        old.as_object_mut().unwrap().remove("engine");
+        library::store(&path, &old).unwrap();
+        let pages = summary(&dir).unwrap().older;
+        assert!(pages.len() >= 2);
+        let changed = Options { math: reflow::Math::Text, ..options };
+        assert!(refresh(&dir, &file, changed, 1, true, || false).is_err());
+        refresh(&dir, &file, options, 1, true, || true).unwrap();
+        assert_eq!(summary(&dir).unwrap().older, pages);
+        let other = folder.join("0.plan");
+        let other = if other.is_file() { other } else { other.with_extension("original") };
+        let bytes = fs::read(&other).unwrap();
+        refresh(&dir, &file, options, 1, true, || false).unwrap();
+        let info = summary(&dir).unwrap();
+        assert_eq!(info.saved, pages.len());
+        assert_eq!(info.older.len(), pages.len() - 1);
+        assert!(!info.older.contains(&1));
+        assert_eq!(bytes, fs::read(other).unwrap());
+        refresh(&dir, &file, options, 0, false, || false).unwrap();
+        assert!(summary(&dir).unwrap().older.is_empty());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

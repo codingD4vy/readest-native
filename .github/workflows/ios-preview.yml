@@ -8,7 +8,11 @@ concurrency:
   group: ios-preview-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  device:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-ios, aarch64-apple-ios-sim]
     runs-on: macos-26
     timeout-minutes: 100
     env:
@@ -35,10 +39,11 @@ jobs:
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
       - name: Prepare locked Rust dependencies
         run: |
-          rustup toolchain install stable --profile minimal --target aarch64-apple-ios
+          rustup toolchain install stable --profile minimal --target "${{ matrix.target }}"
           rustc --version
           sh vendor.sh
       - name: Build and verify unsigned arm64 device bundle
+        if: matrix.target == 'aarch64-apple-ios'
         shell: bash
         run: |
           set -euo pipefail
@@ -55,11 +60,61 @@ jobs:
             echo "::error::Expected an unsigned binary"
             exit 1
           fi
-          ditto -c -k --keepParent "$app" Readest-iPad-unsigned.zip
+          mkdir Payload
+          ditto "$app" Payload/Readest.app
+          zip -qr Readest-iPad-unsigned.ipa Payload
+          unzip -tq Readest-iPad-unsigned.ipa
+          unzip -Z1 Readest-iPad-unsigned.ipa | grep -Fx Payload/Readest.app/Readest
       - uses: actions/upload-artifact@v4
+        if: matrix.target == 'aarch64-apple-ios'
         with:
           name: Readest-iPad-unsigned
-          path: Readest-iPad-unsigned.zip
+          path: Readest-iPad-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Launch on an iPad simulator and check the first screen
+        if: matrix.target == 'aarch64-apple-ios-sim'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ios/build.sh simulator
+          app=target/aarch64-apple-ios-sim/quick/Readest.app
+          xcrun vtool -show-build "$app/Readest" | grep -E 'platform +IOSSIMULATOR$'
+          codesign --force --sign - "$app"
+          udid=$(xcrun simctl list -j devices available | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for key in sorted(devices, reverse=True)
+              if ".iOS-26-" in key for d in devices[key] if d["name"].startswith("iPad")))')
+          trap 'xcrun simctl shutdown "$udid" || true' EXIT
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          bundle=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+          pid=$(xcrun simctl launch "$udid" "$bundle" | awk '{print $NF}')
+          sleep 12
+          xcrun simctl io "$udid" screenshot iPad.png
+          kill -0 "$pid"
+          # Ignore simulator chrome. A plain launch surface cannot pass this check.
+          swift - <<'SWIFT'
+          import AppKit
+          let data = try Data(contentsOf: URL(fileURLWithPath: "iPad.png"))
+          let image = NSBitmapImageRep(data: data)!
+          let w = image.pixelsWide, h = image.pixelsHigh
+          var colors = Set<Int>()
+          for y in stride(from: h/10, to: 9*h/10, by: 4) {
+              for x in stride(from: w/10, to: 9*w/10, by: 4) {
+                  if let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
+                      colors.insert(Int((c.redComponent + c.greenComponent + c.blueComponent) * 85))
+                  }
+              }
+          }
+          print("Distinct central intensities", colors.count)
+          precondition(colors.count >= 12, "No visible interface")
+          SWIFT
+      - if: always() && matrix.target == 'aarch64-apple-ios-sim'
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPad-first-screen
+          path: iPad.png
+          retention-days: 7

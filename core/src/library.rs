@@ -555,6 +555,11 @@ pub struct UserColor {
 }
 
 impl Settings {
+    /// Read Aloud can continue on the shelf, or be paused with a book open.
+    pub fn keeps_screen_awake(&self, reading: bool, speaking: bool) -> bool {
+        (self.screen_wake_lock && reading) || (self.tts_screen_wake_lock && speaking)
+    }
+
     /// Whether it is light or dark, and the theme, of the books or of the shelf.
     pub fn theme(&self, reading: bool) -> (&str, &str) {
         let mode = self.library_theme_mode.as_deref().filter(|_| !reading).unwrap_or(&self.theme_mode);
@@ -868,6 +873,7 @@ settings! {
     hide_bookshelf_page_buttons: bool = true,
     // Device
     screen_wake_lock: bool = false,
+    tts_screen_wake_lock: bool = false,
     /// `auto`, `portrait` or `landscape`, for books.
     screen_orientation: String = "auto".into(),
     always_show_status_bar: bool = false,
@@ -1052,6 +1058,8 @@ settings! {
     auto_import_flatten_folders: Vec<String> = Vec::new(),
     auto_import_folder_formats: BTreeMap<String, Vec<String>> = BTreeMap::new(),
     auto_import_folder_min_sizes: BTreeMap<String, u64> = BTreeMap::new(),
+    /// Original and current group paths, by watched folder on this device.
+    auto_import_folder_groups: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new(),
     folder_choice: crate::folders::Choice = Default::default(),
     last_open_book: Option<String> = None,
     /// A book opened as a file goes into the library.
@@ -2179,6 +2187,22 @@ fn preferred(identifiers: &[epub::Identifier]) -> Vec<String> {
 /// everywhere, so only where they start counts.
 pub(crate) fn is_ahead(cloud: &str, here: Option<&str>) -> bool {
     here.is_none_or(|here| cfi::compare(&cfi::start(here), &cfi::start(cloud)).is_lt())
+}
+
+#[test]
+fn read_aloud_screen_lock_is_independent_of_the_book_lock() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.keeps_screen_awake(true, true));
+    settings.put("ttsScreenWakeLock", &Value::Bool(true));
+    assert!(settings.keeps_screen_awake(true, true));
+    assert!(settings.keeps_screen_awake(false, true));
+    assert!(!settings.keeps_screen_awake(true, false));
+    settings.screen_wake_lock = true;
+    assert!(settings.keeps_screen_awake(true, false));
+    assert!(!settings.keeps_screen_awake(false, false));
+    settings.tts_screen_wake_lock = false;
+    assert!(settings.keeps_screen_awake(true, false));
+    assert!(!settings.keeps_screen_awake(false, true));
 }
 
 #[test]

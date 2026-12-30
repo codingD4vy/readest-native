@@ -278,14 +278,16 @@ fn told(what: String, value: String) {
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-extern "C" fn Java_com_readest_native_1app_ReadestActivity_tell(_: *mut std::ffi::c_void, _: *mut std::ffi::c_void, what: jni::sys::jobject, value: jni::sys::jobject) {
-    use gpui_mobile::android::jni::{get_string, with_env};
-    let _ = with_env(|env| {
-        // SAFETY: both are the strings Java calls this with, which live as long as the call.
-        let [what, value] = [what, value].map(|s| unsafe { jni::objects::JObject::from_raw(env, s) });
+extern "system" fn Java_com_readest_native_1app_ReadestActivity_tell<'a>(
+    mut env: jni::EnvUnowned<'a>, _: jni::objects::JClass<'a>, what: jni::objects::JObject<'a>, value: jni::objects::JObject<'a>,
+) {
+    // The launch intent can arrive before GPUI has installed its AndroidApp.
+    // Use this callback's environment so the event always reaches WORDS.
+    use gpui_mobile::android::jni::get_string;
+    env.with_env(|env| {
         told(get_string(env, &what), get_string(env, &value));
-        Ok(())
-    });
+        Ok::<_, jni::errors::Error>(())
+    }).resolve::<jni::errors::LogErrorAndDefault>()
 }
 
 /// Asks the activity for something, and for its answer; one that starts with `!` says what went wrong.

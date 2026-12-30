@@ -119,9 +119,15 @@ impl Rule {
         }).collect()
     }
 
-    fn change(&self, regex: &Regex, text: &str) -> Option<String> {
+    fn change(&self, regex: &Regex, text: &str, left: &mut usize) -> Result<Option<String>, ()> {
         let found = self.finds(regex, text);
-        (!found.is_empty()).then(|| {
+        // Readest counts UTF-16 code units. Check before allocating an
+        // amplified replacement, including when rules feed each other.
+        let removed: usize = found.iter().map(|m| text[m.clone()].encode_utf16().count()).sum();
+        let added = self.replacement.encode_utf16().count().checked_mul(found.len()).ok_or(())?;
+        let length = (text.encode_utf16().count() - removed).checked_add(added).ok_or(())?;
+        *left = left.checked_sub(length).ok_or(())?;
+        Ok((!found.is_empty()).then(|| {
             let (mut out, mut at) = (String::new(), 0);
             for m in found {
                 out += &text[at..m.start];
@@ -129,8 +135,12 @@ impl Rule {
                 at = m.end;
             }
             out + &text[at..]
-        })
+        }))
     }
+}
+
+fn limit(len: usize) -> usize {
+    len.saturating_add(len.max(100_000))
 }
 
 /// Rules in use, those of one place first and every book's last.
@@ -155,7 +165,8 @@ pub(crate) fn merge(ours: &[Rule], theirs: Vec<Rule>) -> Vec<Rule> {
 
 /// Changes the texts of a chapter before it is laid out.
 pub fn apply(doc: &mut HtmlDocument, rules: &[Rule], is_here: impl Fn(&str) -> bool) {
-    for rule in in_turn(rules, false) {
+    let mut maximum = None;
+    'rules: for rule in in_turn(rules, false) {
         let Some(regex) = rule.regex() else { continue };
         if rule.scope == "selection" {
             let Some(own) = rule.cfi.as_deref().filter(|c| is_here(c)) else { continue };
@@ -170,7 +181,18 @@ pub fn apply(doc: &mut HtmlDocument, rules: &[Rule], is_here: impl Fn(&str) -> b
         let changed: Vec<(NodeId, String)> = {
             let dom = Dom(doc);
             let in_text = |n: NodeId| !dom.up(n).any(|n| ["script", "style", "head"].contains(&dom.tag(n)));
-            dom.texts(root).into_iter().filter(|(n, t)| !t.trim().is_empty() && in_text(*n)).filter_map(|(n, t)| Some((n, rule.change(&regex, t)?))).collect()
+            let nodes: Vec<_> = dom.texts(root).into_iter().filter(|(n, t)| !t.trim().is_empty() && in_text(*n)).collect();
+            let mut left = *maximum.get_or_insert_with(|| limit(nodes.iter().map(|(_, t)| t.encode_utf16().count()).sum()));
+            let mut edits = Vec::new();
+            for (n, t) in nodes {
+                // A rule applies to all its nodes or none of them.
+                match rule.change(&regex, t, &mut left) {
+                    Ok(Some(s)) => edits.push((n, s)),
+                    Ok(None) => {}
+                    Err(()) => continue 'rules,
+                }
+            }
+            edits
         };
         let mut change = doc.mutate();
         for (n, text) in changed {
@@ -181,7 +203,11 @@ pub fn apply(doc: &mut HtmlDocument, rules: &[Rule], is_here: impl Fn(&str) -> b
 
 /// What is said for a text, by the rules that are only for that.
 pub fn said(rules: &[Rule], text: &str) -> String {
-    in_turn(rules, true).fold(text.to_owned(), |text, r| r.regex().and_then(|x| r.change(&x, &text)).unwrap_or(text))
+    let max = limit(text.encode_utf16().count());
+    in_turn(rules, true).fold(text.to_owned(), |text, r| {
+        let mut left = max;
+        r.regex().and_then(|x| r.change(&x, &text, &mut left).ok()?).unwrap_or(text)
+    })
 }
 
 pub(crate) const RULES: &str = "proofreadRules";
@@ -266,7 +292,7 @@ mod tests {
 
     #[test]
     fn words_are_replaced_as_a_whole() {
-        let does = |r: Rule, text: &str| r.change(&r.regex().unwrap(), text).unwrap_or_else(|| text.into());
+        let does = |r: Rule, text: &str| r.change(&r.regex().unwrap(), text, &mut limit(text.len())).unwrap().unwrap_or_else(|| text.into());
         assert_eq!(does(rule("cat", "dog"), "A cat, a concat, the Cat."), "A dog, a concat, the Cat.");
         assert_eq!(does(Rule { case_sensitive: false, ..rule("cat", "dog") }, "Cat cats"), "dog cats");
         assert_eq!(does(rule("“Well,", "“Oh,"), "“Well, well"), "“Oh, well");
@@ -284,6 +310,16 @@ mod tests {
         let at = |pattern: &str, updated_at, deleted_at| Rule { updated_at, deleted_at, ..rule(pattern, "x") };
         let all = merge(&[at("a", 5, None), at("b", 1, None), at("c", 2, Some(2))], vec![at("a", 4, None), at("b", 3, Some(3)), at("c", 1, None), at("d", 1, None)]);
         assert_eq!(all.iter().map(|r| (&*r.pattern, r.updated_at, r.deleted_at)).collect::<Vec<_>>(), [("a", 5, None), ("b", 3, Some(3)), ("c", 2, Some(2)), ("d", 1, None)]);
+    }
+
+    #[test]
+    fn oversized_replacements_skip_the_whole_rule_but_keep_later_edits() {
+        let mut doc = HtmlDocument::from_html("<p>cat</p><p>cat</p>", DocumentConfig::default());
+        let big = rule("cat", &"🐈".repeat(26_000));
+        apply(&mut doc, &[big.clone(), rule("cat", "dog")], |_| false);
+        assert_eq!(Dom(&doc).text(doc.root_element().id).trim(), "dogdog");
+        let voice = Rule { only_for_tts: true, ..big };
+        assert_eq!(said(&[voice], "cat cat"), "cat cat");
     }
 
     #[test]

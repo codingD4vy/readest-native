@@ -25,19 +25,39 @@ fn tags(book: &Book) -> impl Iterator<Item = &str> {
     book.tags.iter().flatten().map(|t| t.trim()).filter(|t| !t.is_empty())
 }
 
+/// Count a tag at most once per chosen book, even after importing duplicate tags.
+fn selected_tags<'a>(books: impl Iterator<Item = &'a Book>) -> std::collections::HashMap<&'a str, On> {
+    let mut counts = std::collections::HashMap::new();
+    let mut total = 0;
+    let mut seen = std::collections::HashSet::new();
+    for book in books {
+        total += 1;
+        seen.clear();
+        for tag in tags(book).filter(|t| seen.insert(*t)) {
+            *counts.entry(tag).or_insert(0) += 1;
+        }
+    }
+    counts.into_iter().map(|(tag, count)| (tag, if count == total { On::All } else { On::Some })).collect()
+}
+
+#[test]
+fn tag_counts_are_per_book() {
+    let a = Book { tags: Some(["A", " A ", "B", " "].map(str::to_owned).into()), ..Book::default() };
+    let b = Book { tags: Some(vec!["B".into()]), ..Book::default() };
+    let selected = selected_tags([&a, &b].into_iter());
+    assert!(selected.len() == 2 && selected["A"] == On::Some && selected["B"] == On::All);
+    assert!(selected_tags(std::iter::empty()).is_empty());
+}
+
 impl Readest {
     pub fn tag_books(&mut self, books: Vec<String>, cx: &mut Context<Self>) {
         let library = lock(&self.library);
         let mut all: Vec<String> = library.books().flat_map(tags).map(str::to_owned).collect();
         all.sort_by_key(|t| (t.to_lowercase(), t.clone()));
         all.dedup();
-        let picked: Vec<&Book> = books.iter().filter_map(|h| library.book(h)).collect();
+        let picked = selected_tags(books.iter().filter_map(|h| library.book(h)));
         let tags = all.into_iter().map(|tag| {
-            let on = match picked.iter().filter(|b| tags(b).any(|t| t == tag)).count() {
-                0 => On::None,
-                n if n == picked.len() => On::All,
-                _ => On::Some,
-            };
+            let on = picked.get(tag.as_str()).copied().unwrap_or(On::None);
             (tag, on, on)
         }).collect();
         drop(library);

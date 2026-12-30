@@ -1400,12 +1400,17 @@ impl Render for Readest {
         if let Some(e) = lock(&self.library).failure() {
             self.toast = Some(Toast { message: e.into(), kind: Said::Failed, goes: false, fade: motion::Fade::eased(0., true), _gone: Task::ready(()) });
         }
-        // While a book is open, if the reader wants that.
-        if (self.settings.screen_wake_lock && self.reader.is_some()) != self.awake.is_some() {
+        // One lock covers both the open book and Read Aloud, including playback over the shelf.
+        let reading = self.reader.is_some();
+        let speaking = self.reader.iter().chain(&self.playing).any(|r| r.listening.heard.as_ref().is_some_and(|h| h.playing));
+        if self.settings.keeps_screen_awake(reading, speaking) != self.awake.is_some() {
             self.awake = match self.awake.take() {
                 Some(_) => None,
                 None => status::Awake::new().map_err(|e| {
-                    self.set(|s| s.screen_wake_lock = false);
+                    self.set(|s| {
+                        if reading { s.screen_wake_lock = false; }
+                        if speaking { s.tts_screen_wake_lock = false; }
+                    });
                     self.say(e, true, cx);
                 }).ok(),
             };
