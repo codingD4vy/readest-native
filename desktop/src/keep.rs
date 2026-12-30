@@ -365,7 +365,7 @@ impl Readest {
         let t = self.theme;
         match &t.material {
             Some(m) => crate::material::wavy(id, part, &t, m).into_any_element(),
-            None => div().h_2().w_full().rounded_full().overflow_hidden().bg(t.base200).child(ui::grows(id, part, 300., div().h_full().rounded_full().bg(t.primary), &t)).into_any_element(),
+            None => div().h_2().w_full().rounded_full().overflow_hidden().bg(t.base200).child(ui::grows(id, part, if crate::motion::redux().is_some() { 450. } else { 300. }, div().h_full().rounded_full().bg(t.primary), &t)).into_any_element(),
         }
     }
 

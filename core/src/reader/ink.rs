@@ -532,6 +532,8 @@ impl<P: Clone> Reader<'_, P> {
 
     /// The strokes on the screen by what they move with: where that is, and they from there.
     fn sheets_of_ink(&mut self) -> Result<Vec<((f32, f32), Vec<Trace>)>> {
+        // PDF strokes are anchored to the printed page, never to a generated chapter.
+        if self.reflow.is_some() { return Ok(Vec::new()) }
         self.read_ink();
         self.part_spreads();
         if self.ink.strokes.is_empty() {
@@ -880,6 +882,7 @@ impl<P: Clone> Reader<'_, P> {
 
     /// What Undo would take back, or Redo do again, on the pages that show.
     pub(super) fn next_change(&mut self, again: bool) -> Result<Option<usize>> {
+        if self.reflow.is_some() { return Ok(None) }
         let screen = self.screen(self.at)?;
         let shows = |c: &Change| c.was.iter().chain(&c.is).any(|k| screen.iter().any(|at| at.0 == k.section));
         Ok(if again { &self.ink.redo } else { &self.ink.undo }.iter().rposition(|changes| changes.iter().any(shows)))
@@ -931,10 +934,9 @@ impl<P: Clone> Reader<'_, P> {
     }
 
     /// The pen is taken up, or put down: then the notes beside the text are laid out anew.
-    pub(super) fn take_pen(&mut self, on: bool) -> Result<()> {
+    pub(super) fn take_pen(&mut self, on: bool) {
         (self.ink.on, self.ink.last, self.ink.draft) = (on, None, None);
         self.ink.picked.clear();
-        self.show()
     }
 
     /// Writes what changed into the notes, as changes: what another device drew meanwhile stays.

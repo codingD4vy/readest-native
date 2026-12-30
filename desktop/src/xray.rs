@@ -516,7 +516,7 @@ impl Readest {
                     }
                     cx.notify();
                 })))
-            .children(inside).children(mentions)).into_any_element()
+            .child(ui::at_times(SharedString::from(format!("facts {name}")), inside.map(|body| div().child(body).children(mentions))))).into_any_element()
     }
 
     /// The panel's tab: who and what the book is about.

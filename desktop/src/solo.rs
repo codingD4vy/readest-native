@@ -767,7 +767,7 @@ impl Readest {
                 })),
         );
         let shown: Vec<usize> = if all.is_empty() { Vec::new() } else { (at..flash::end(&all, at, once)).collect() };
-        let context = if s.no_context || all.is_empty() { context } else { context.child(self.render_context(&all, &shown, accent, face.clone(), high, window, cx)) };
+        let context = context.child(ui::at_times("speed context", (!s.no_context && !all.is_empty()).then(|| self.render_context(&all, &shown, accent, face.clone(), high, window, cx))));
 
         let size = flash::SIZES[s.size.min(flash::SIZES.len() - 1)];
         let whole = |word: &str| flash::is_right_to_left(word) || s.whole_word && flash::is_unspaced(word);

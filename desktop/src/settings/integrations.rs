@@ -492,10 +492,7 @@ impl Readest {
         div().id("Advanced").role(Role::Button).aria_label("Advanced").py(px(3.5)).flex().items_center().gap_1().text_sm().line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.7)).cursor_pointer().hover(move |s| s.text_color(t.text)).fades_in(t, 150.)
             .child(icon("MdExpandMore", 16., t.faint(0.7)).with_transformation(gpui::Transformation::rotate(gpui::percentage(turned / 2.)))).child("Advanced")
             .on_click(cx.listener(|this, _, _, cx| {
-                let on = !this.is_unfolded("Advanced");
-                for fade in this.unfolded.entry("Advanced").or_insert_with(|| crate::motion::Fade::folds(false)) {
-                    fade.show(on);
-                }
+                this.toggle_fold("Advanced", cx);
                 cx.notify();
             }))
     }
@@ -537,10 +534,10 @@ impl Readest {
             return div().child(page).child(about).child(
                 div().flex().flex_col().gap_4()
                     .child(self.labeled("Access Token", &form.fields[0], false, cx))
-                    .child(div().child(self.advanced(cx)).when(self.is_unfolded("Advanced"), |el| {
-                        el.child(div().pt_3().flex().flex_col().gap_3().child(self.labeled("Custom URL", &form.fields[1], false, cx))
-                            .child(self.tips(&["Leave blank to use the official Readwise API. Set a custom URL only to target a self-hosted, Readwise-compatible service."])))
-                    }))
+                    .child(div().child(self.advanced(cx)).child(ui::at_times("readwise-advanced", self.is_unfolded("Advanced").then(|| {
+                        div().pt_3().flex().flex_col().gap_3().child(self.labeled("Custom URL", &form.fields[1], false, cx))
+                            .child(self.tips(&["Leave blank to use the official Readwise API. Set a custom URL only to target a self-hosted, Readwise-compatible service."]))
+                    }))))
                     .children(self.wrong())
                     .child(self.connects(!typed(form, 0, cx).is_empty(), cx)),
             );

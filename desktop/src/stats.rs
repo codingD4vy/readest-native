@@ -894,14 +894,14 @@ impl Readest {
             .child(
                 div().id("Book Statistics").role(Role::Button).aria_label("Reading Statistics").py_3().flex().items_center().justify_between().cursor_pointer()
                     .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(t.tint(t.quiet, 0.85)).child("Reading Statistics"))
-                    .child(icon(if folded { "MdExpandMore" } else { "MdExpandLess" }, 20., t.text))
+                    .child(ui::turns("fold", icon("MdExpandMore", 20., t.text), if folded { 0. } else { 0.5 }, &t))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set(|s| s.metadata_stats_collapsed = !folded);
                         cx.notify();
                     })),
             )
-            .when(!folded, |el| {
-                el.map(|el| match total {
+            .child(ui::at_times("book statistics", (!folded).then(|| {
+                div().map(|el| match total {
                     Some(b) => el.child(div().flex().child(cell("Reading Time", time(b.seconds))).child(cell("Pages Read", number(b.pages as f64))).child(cell("Last Read", day(b.last).strftime("%B %-d, %Y").to_string()))),
                     None => el.child(div().text_color(t.quiet).child("No reading statistics yet")),
                 })
@@ -911,7 +911,7 @@ impl Readest {
                             .on_click(cx.listener(move |this, _, _, cx| this.open_stats(Some(to.clone()), cx))),
                     ),
                 )
-            })
+            })))
     }
 
     pub fn end_stats(&mut self) {

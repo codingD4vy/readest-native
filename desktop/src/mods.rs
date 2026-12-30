@@ -78,6 +78,7 @@ pub struct Mods {
     pub player_end: bool,
     /// The bar at the bottom of a phone is lower, and of glass or Material no wider than its buttons.
     pub compact_bar: bool,
+    pub reflow_button: bool,
     /// Its button for colors is pulled to other themes, and the one for the progress to other pages; and what that does if held.
     pub color_swipes: bool,
     pub page_swipes: bool,
@@ -218,6 +219,14 @@ mod names {
 }
 
 #[test]
+fn reflow_shortcut_is_opt_in_even_for_existing_compact_bars() {
+    let mut old: Mods = serde_json::from_str(r#"{"compactBar":true,"pageSwipes":true}"#).unwrap();
+    assert!(old.compact_bar && old.page_swipes && !old.reflow_button);
+    old.reflow_button = true;
+    assert!(serde_json::from_str::<Mods>(&serde_json::to_string(&old).unwrap()).unwrap() == old);
+}
+
+#[test]
 fn hidden_features_are_kept_by_name() {
     let some = Mods { hidden: 1 | 1 << 9, ..Default::default() };
     let text = serde_json::to_string(&some).unwrap();
@@ -229,7 +238,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
+        Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -375,56 +384,35 @@ impl Readest {
             }, cx);
         }))];
         if m.material {
-            looks.push(self.leads("Material Options", format!("{}, {}", named(&STYLES, m.material_style), named(&SOURCES, m.material_from)), cx, Sub::Look));
+            looks.push(self.leads("Material", format!("{}, {}", named(&STYLES, m.material_style), named(&SOURCES, m.material_from)), cx, Sub::Look));
         } else if m.liquid_glass {
-            looks.push(self.leads("Glass Options", format!("{}% tint, {} px blur", m.glass_tint, m.glass_blur), cx, Sub::Look));
+            looks.push(self.leads("Glass", format!("{}% tint, {} px blur", m.glass_tint, m.glass_blur), cx, Sub::Look));
         }
         looks.push(self.leads("Motion", if m.animations { "Redux" } else { "Readest" }, cx, Sub::Motion));
         looks.push(ui::noted("Interface Size", "Book text stays the same", size, t));
         let reads = [
+            self.leads("PDF Reflow", format!("{} · Model and saved pages", named(&QUALITY, m.reflow.quality)), cx, Sub::Reflows),
+            self.leads("Read Aloud", if m.clean_aloud { "Player and text filtering" } else { "Player and spoken text" }, cx, Sub::Aloud),
             #[cfg(target_os = "android")]
-            self.mod_switch("Restore Interrupted Session", "Return to your book and position after Android reclaims memory", m.restore_interrupted_session, cx, |m, on| m.restore_interrupted_session = on),
-            self.leads("Contents", named(&CONTENTS, m.contents), cx, Sub::Contents),
-            self.leads("Read Aloud", if m.clean_aloud { "Only the text" } else { "All there is" }, cx, Sub::Aloud),
-            self.leads("Manage Reflows", "Saved PDF pages on this device", cx, Sub::Reflows),
-            self.leads("Bottom Bar", if m.compact_bar { "Compact" } else { "Readest" }, cx, Sub::Bar),
-            self.mod_switch("Zoom Toward the Center", "Not toward your fingers or the pointer", m.zoom_center, cx, |m, on| m.zoom_center = on),
-            self.mod_switch("Snap to 100%", "Zooming stops there; go a little further to pass", m.zoom_snaps, cx, |m, on| m.zoom_snaps = on),
-            self.mod_switch("Quick Pinch to 100%", "Pinch out fast, below 100%, and the page fits again", m.zoom_back, cx, |m, on| m.zoom_back = on),
+            self.mod_switch("Restore Interrupted Session", "Resume after Android frees memory", m.restore_interrupted_session, cx, |m, on| m.restore_interrupted_session = on),
         ];
-        let reflow = [
-            ui::row("Quality", self.value(true, "Reflow Quality", named(&QUALITY, m.reflow.quality), QUALITY.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
-                if let Some((quality, _)) = QUALITY.iter().find(|s| s.1 == name) {
-                    this.change_mods(|m| m.reflow.quality = *quality, cx);
-                    if *quality == readest_core::pdf::reflow::Quality::HighAccuracy && !readest_core::pdf::model::installed() {
-                        this.say("Download the model in Manage Reflows. Saved High Accuracy pages still work.", false, cx);
-                    }
-                }
-            })),
-            ui::row("Math", self.value(true, "Reflow Math", named(&MATH, m.reflow.math), MATH.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
-                if let Some((math, _)) = MATH.iter().find(|s| s.1 == name) {
-                    this.change_mods(|m| m.reflow.math = *math, cx);
-                }
-            })),
-            ui::row("Footnotes", self.value(true, "Reflow Footnotes", named(&NOTES, m.reflow.notes), NOTES.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
-                if let Some((notes, _)) = NOTES.iter().find(|s| s.1 == name) {
-                    this.change_mods(|m| m.reflow.notes = *notes, cx);
-                }
-            })),
+        let navigation = [
+            self.leads("Bottom Bar", if m.reflow_button { "PDF Reflow button enabled" } else { "Layout, buttons and swipes" }, cx, Sub::Bar),
+            self.leads("Contents", format!("{} · Sidebar and chapter list", named(&CONTENTS, m.contents)), cx, Sub::Contents),
+            self.leads("Zoom", "Center, snap and pinch", cx, Sub::Zoom),
         ];
         let off = m.hidden.count_ones();
-        let tidy = [
-            self.leads("Features", if off == 0 { "All shown".to_owned() } else { format!("{off} hidden") }, cx, Sub::Features),
-            self.mod_switch("Hide Empty Sidebar", "For books without contents", m.no_empty_sidebar, cx, |m, on| m.no_empty_sidebar = on),
-            self.mod_switch("Invert Image in View Options", "In the open book's menu, not in Settings", m.invert_in_menu, cx, |m, on| m.invert_in_menu = on),
-        ];
         let start = ui::plate("Show", t.text.opacity(0.06), t.text, t).on_click(cx.listener(|this, _, _, cx| this.welcome(cx)));
+        let customize = [
+            self.leads("Features", if off == 0 { "All shown".to_owned() } else { format!("{off} hidden") }, cx, Sub::Features),
+            self.mod_switch("Invert Image in View Options", "Move the control to the reader menu", m.invert_in_menu, cx, |m, on| m.invert_in_menu = on),
+            ui::noted("Essentials", "Revisit the initial setup", start, t),
+        ];
         div()
-            .child(ui::card([ui::noted("Essentials", "The best ones to start with", start, t)], t))
-            .child(ui::heading("Look", t)).child(ui::card(looks, t))
-            .child(ui::heading("Reading", t)).child(ui::card(reads, t))
-            .child(ui::heading("PDF Reflow Defaults", t)).child(ui::card(reflow, t))
-            .child(ui::heading("Declutter", t)).child(ui::card(tidy, t))
+            .child(ui::heading("Reading", t).mt_0()).child(ui::card(reads, t))
+            .child(ui::heading("Navigation", t)).child(ui::card(navigation, t))
+            .child(ui::heading("Appearance", t)).child(ui::card(looks, t))
+            .child(ui::heading("Customization", t)).child(ui::card(customize, t))
     }
 
     /// A page that the tab leads to.
@@ -483,7 +471,13 @@ impl Readest {
                     .when(m.animations && t.eink && !cx.reduce_motion(), |el| el.child(says("Nothing moves in E-Ink Mode.")))
                     .when(cfg!(feature = "report"), |el| el.child(ui::card([self.mod_switch("Timing Report", "Open a book, and what took how long is copied, to paste where you report that it lags. Nothing of the book is in it", m.timing_report, cx, |m, on| m.timing_report = on)], t)))
             }
+            Sub::Zoom => page("Zoom", cx).child(ui::card([
+                self.mod_switch("Zoom Toward the Center", "Keep the page centered as you zoom", m.zoom_center, cx, |m, on| m.zoom_center = on),
+                self.mod_switch("Snap to 100%", "Pause at 100% as you zoom past it", m.zoom_snaps, cx, |m, on| m.zoom_snaps = on),
+                self.mod_switch("Quick Pinch to 100%", "Pinch quickly below 100% to fit the page", m.zoom_back, cx, |m, on| m.zoom_back = on),
+            ], t)),
             Sub::Contents => page("Contents", cx).child(ui::card([
+                self.mod_switch("Hide Empty Sidebar", "For books without contents", m.no_empty_sidebar, cx, |m, on| m.no_empty_sidebar = on),
                 ui::noted("Contents Style", "Theme: Apple’s own with Liquid Glass, Google’s own with Material 3 Expressive, or else Readest’s", self.value(true, "Contents Style", named(&CONTENTS, m.contents), CONTENTS.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
                     this.change_mods(|m| m.contents = CONTENTS.iter().find(|s| s.1 == name).map_or(Contents::Readest, |s| s.0), cx);
                 }), t),
@@ -493,6 +487,7 @@ impl Readest {
             ], t)),
             Sub::Bar => {
                 let mut pulls = vec![
+                    self.mod_switch("PDF Reflow", "Tap to switch. Hold for settings.", m.reflow_button, cx, |m, on| m.reflow_button = on),
                     self.mod_switch("Swipe the Sun for Themes", "Theme, and light or dark", m.color_swipes, cx, |m, on| m.color_swipes = on),
                     self.mod_switch("Swipe the Slider for Pages", "By a page, or more if held", m.page_swipes, cx, |m, on| m.page_swipes = on),
                 ];
@@ -503,7 +498,7 @@ impl Readest {
                 }
                 page("Bottom Bar", cx)
                     .child(ui::card([self.mod_switch("Compact Bottom Bar", "Its buttons stand closer together", m.compact_bar, cx, |m, on| m.compact_bar = on)], t))
-                    .child(ui::heading("Buttons", t)).child(ui::card(pulls, t)).child(says("The bar under the page on a phone, or in a narrow window. Pull the sun left or right for another theme, and up or down for light, dark or auto. Pull the slider, the button in the middle, left or right for another page, and hold it there to go further."))
+                    .child(ui::heading("Buttons", t)).child(ui::card(pulls, t)).child(says("The bar under the page on a phone, or in a narrow window. Pull the sun left or right for another theme, and up or down for light, dark or auto. Pull the slider left or right for another page, and hold it there to go further."))
             }
             Sub::Aloud => {
                 let clean = self.mod_switch("Clean Read Aloud", "Whole sentences, from page to page", m.clean_aloud, cx, |m, on| m.clean_aloud = on);
@@ -527,7 +522,29 @@ impl Readest {
                     self.mod_switch("Footnotes", "", m.aloud_notes, cx, |m, on| m.aloud_notes = on),
                 ], t))
             }
-            Sub::Reflows => page("Manage Reflows", cx).child(self.render_reflows(cx)),
+            Sub::Reflows => {
+                let reflow = [
+                    ui::row("Quality", self.value(true, "Reflow Quality", named(&QUALITY, m.reflow.quality), QUALITY.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                        if let Some((quality, _)) = QUALITY.iter().find(|s| s.1 == name) {
+                            this.change_mods(|m| m.reflow.quality = *quality, cx);
+                        }
+                    })),
+                    ui::row("Math", self.value(true, "Reflow Math", named(&MATH, m.reflow.math), MATH.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                        if let Some((math, _)) = MATH.iter().find(|s| s.1 == name) {
+                            this.change_mods(|m| m.reflow.math = *math, cx);
+                        }
+                    })),
+                    ui::row("Footnotes", self.value(true, "Reflow Footnotes", named(&NOTES, m.reflow.notes), NOTES.map(|s| (s.1.into(), s.1.into())).to_vec(), cx, |this, name, cx| {
+                        if let Some((notes, _)) = NOTES.iter().find(|s| s.1 == name) {
+                            this.change_mods(|m| m.reflow.notes = *notes, cx);
+                        }
+                    })),
+                ];
+                page("PDF Reflow", cx)
+                    .child(ui::heading("Defaults", t).mt_0()).child(ui::card(reflow, t))
+                    .child(says("Applies to PDFs without their own settings."))
+                    .child(self.render_reflows(cx))
+            }
             Sub::Features => self.features_page(cx),
             // Of a look that isn't on any more.
             _ => self.mods_tab(cx),

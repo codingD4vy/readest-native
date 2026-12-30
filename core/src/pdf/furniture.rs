@@ -136,6 +136,9 @@ impl<'a> Sheet<'a> {
     fn is_furniture(&self, i: usize, low: bool, others: &[&Sheet], usual: &Usual) -> bool {
         let band = &self.bands[i];
         let (mine, alone) = numbers(&band.words);
+        if low && !alone && band.em <= 0.93 * usual.em && self.referenced_note(i, usual) {
+            return false;
+        }
         // A number that goes up as the pages do, wherever on them it is; by two where the file has two pages of a book on each.
         let counts = |o: &&&Sheet| {
             let by = self.page as i64 - o.page as i64;
@@ -183,7 +186,7 @@ impl<'a> Sheet<'a> {
             let l = &self.lines[i];
             !is_large(l) && !level.iter().map(|&k| &self.lines[k]).any(|q| is_large(q) && q.base > l.base && over(q, l))
         }).collect();
-        let first: Vec<&Printed> = small.iter().map(|&i| &self.lines[i]).filter(|l| self.starts_note(l)).collect();
+        let first: Vec<&Printed> = small.iter().map(|&i| &self.lines[i]).filter(|l| self.note_mark(l).is_some()).collect();
         small.into_iter().filter(|&i| {
             let l = &self.lines[i];
             // ponytail: a note that goes on from the page before is told by that one's last not having ended.
@@ -191,11 +194,30 @@ impl<'a> Sheet<'a> {
         }).collect()
     }
 
-    fn starts_note(&self, l: &Printed) -> bool {
+    // A reference in larger text outweighs a number that happens to count
+    // up with the pages. Follow wrapped lines back to the start of the note.
+    fn referenced_note(&self, i: usize, usual: &Usual) -> bool {
+        for k in (0..=i).rev() {
+            let band = &self.bands[k];
+            if k < i && (!is_cut(&band.words) || self.apart(k + 1, true, usual)
+                || (band.em - self.bands[i].em).abs() > 0.06 * band.em) {
+                break;
+            }
+            if let Some(label) = band.lines.iter().find_map(|&n| self.note_mark(&self.lines[n])) {
+                let mut marks = Vec::new();
+                self.marks(Skips { marks: true, ..Default::default() }, &mut marks);
+                return marks.iter().any(|r| self.text.content[r.clone()].trim() == label
+                    && self.lines.iter().any(|l| l.base < band.base && l.em > 0.93 * usual.em && l.text.contains(&r.start)));
+            }
+        }
+        false
+    }
+
+    fn note_mark(&self, l: &Printed) -> Option<&'a str> {
         let text = self.text.content[l.text.clone()].trim_start();
         let end = text.find(|c: char| c.is_whitespace() || c.is_alphabetic()).unwrap_or(text.len());
         let mark = text[..end].trim_end_matches(['.', ':']);
-        !mark.is_empty() && is_mark(mark) && text[end..].chars().any(char::is_alphabetic)
+        (!mark.is_empty() && is_mark(mark) && text[end..].chars().any(char::is_alphabetic)).then_some(mark)
     }
 
     /// The marks of notes in its text: small, and above the line; or in brackets.

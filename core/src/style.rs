@@ -195,6 +195,12 @@ impl Geometry {
         if s.show_header { s.margin_top_px.max(16.0) } else { 0.0 }
     }
 
+    /// A paginated PDF leaves room for the header. A scrolling PDF passes
+    /// underneath it, just as in Readest.
+    pub fn pdf_header(style: &PageStyle) -> f32 {
+        if style.settings.scrolled { 0.0 } else { Self::band(&style.settings).min((style.height - 50.0).max(0.0)) }
+    }
+
     /// How high the line below a strip is, which the strip ends above: 0 when it is over the strip.
     pub fn band_below(s: &Settings) -> f32 {
         if s.footer_band() { s.margin_bottom_px } else { 0.0 }

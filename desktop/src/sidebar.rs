@@ -1052,8 +1052,17 @@ impl Readest {
         if state.item_count() != rows.len() {
             state.splice(state.item_count().min(rows.len())..state.item_count(), rows.len().saturating_sub(state.item_count()));
         }
+        if rows.is_empty() && side.finding.task.is_some() {
+            let line = |width| div().h_2().w(gpui::relative(width)).rounded_full().bg(t.faint(0.14));
+            return div().size_full().px_4().pt_3().overflow_hidden()
+                .child(div().mb_3().px_1().child(line(0.52)))
+                .children([0.64, 0.42, 0.75, 0.53, 0.38].map(|end| {
+                    div().mb_2().p_2().rounded_lg().bg(t.base100).flex().flex_col().gap_2()
+                        .child(line(0.94)).child(line(0.86)).child(line(end))
+                }));
+        }
         if rows.is_empty() {
-            let text = if side.finding.task.is_some() || side.finding.problem.is_some() { "" } else { "No results found" };
+            let text = if side.finding.problem.is_some() { "" } else { "No results found" };
             return div().size_full().px_4().pt_8().text_center().text_color(t.faint(0.6)).child(text);
         }
         let lines = list(

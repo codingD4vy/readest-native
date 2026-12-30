@@ -274,7 +274,7 @@ impl Readest {
             .occlude()
             .flex()
             .flex_col()
-            .bg(t.base100)
+            .bg(t.solid)
             .opacity(t.boxes)
             .child(self.render_shelf_tabs(m, &all, window, cx))
             .child(body)

@@ -213,8 +213,14 @@ pub fn wavy(id: &'static str, part: f32, t: &Theme, m: &Material) -> impl IntoEl
     canvas(|_, _, _| (), move |b, _, window, cx| {
         let state = window.use_keyed_state(id, cx, |_, _| (Glide::at(part), Glide::at(0.)));
         let high = if part > 0.1 && part < 0.95 { 1. } else { 0. };
-        let ((at, _), (high, _)) = state.update(cx, |(at, h), _| (at.go(part, 300., crate::motion::TAILWIND), h.go(high, 500., (0.2, 0., 0., 1.))));
-        window.request_animation_frame();
+        let (at, high) = if cx.reduce_motion() {
+            (part, 0.)
+        } else {
+            let lasts = if crate::motion::redux().is_some() { 450. } else { 300. };
+            let ((at, moves), (high, waves)) = state.update(cx, |(at, h), _| (at.go(part, lasts, crate::motion::TAILWIND), h.go(high, 500., (0.2, 0., 0., 1.))));
+            if moves || waves || high > 0. { window.request_animation_frame(); }
+            (at, high)
+        };
         let run = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64().fract() as f32;
         let (left, wide, middle) = (f32::from(b.left()) + 2., f32::from(b.size.width) - 4., b.center().y);
         let end = wide * at.clamp(0., 1.);

@@ -69,9 +69,13 @@ A few things work differently from Readest:
 
 ### PDF reflow in the preview
 
-Open a PDF and choose **View Options → Reflow (Preview)**. Change **Quality** in Reflow options for this PDF, or set the default in Mods. Fast works without a download. High Accuracy uses [PP-DocLayoutV4](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx) (Apache 2.0, 130.5 MiB) on your device to help separate printed formulas, figures and tables. Selection and Read Aloud can use the surrounding prose in either mode. Complex notation stays in the picture and may appear as an ellipsis when copied.
+Open a PDF and choose **View Options → Reflow**. Choose **Original PDF** to switch back. The gear beside the switch opens this PDF’s settings in either view. You can change the quality, math and footnotes, download the model, or prepare pages from your reading position. The **⋮** menu lets you rebuild or clear the selected quality.
 
-Use **Mods → Manage Reflows** to prepare a book, pause, resume, clear either mode, or remove the model. Removing the model keeps prepared pages. Keep the source PDF available. Unprepared pages use Fast when the model is absent.
+To add a shortcut, turn on **Settings → Mods → Bottom Bar → PDF Reflow**. In a phone or narrow window, tap the book icon to switch views. Hold or right-click it to open settings. It only appears for PDFs.
+
+Fast works without a download. High Accuracy uses [PP-DocLayoutV4](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx) (Apache 2.0, 130.5 MiB) on your device to help separate printed formulas, figures and tables. Selection and Read Aloud can use the surrounding prose in either mode. Complex notation stays in the picture and may appear as an ellipsis when copied.
+
+Use **Settings → Mods → PDF Reflow** for device defaults, the High Accuracy model and all saved reflows. Removing the model keeps prepared pages. Keep the source PDF available. Unprepared pages use Fast when the model is absent.
 
 ## Download
 

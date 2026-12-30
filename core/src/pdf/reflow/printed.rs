@@ -1,4 +1,76 @@
-use super::{HashMap, Range, Text, escape};
+use super::{Block, HashMap, Image, Math, Prose, Range, Text, escape, ink, inline, plain};
+use super::super::Point;
+
+// A section number can sit a full em away from its title. Chapter
+// openers can share a strip with a graphic. Only recover printed words
+// that agree with a bookmark pointing to this very page.
+pub(super) fn matches_title(text: &str, titles: &[&str]) -> bool {
+    titles.iter().any(|title| {
+        title.split_whitespace().map(|w| w.trim_end_matches(':'))
+            .eq(text.split_whitespace().map(|w| w.trim_end_matches(':')))
+    })
+}
+
+pub(super) fn headings(
+    blocks: &mut Vec<Block>, titles: &[&str], page: usize, text: &Text, image: &Image, scale: f64,
+) {
+    let px = |x: f64| (x * scale).round() as usize;
+    for i in (0..blocks.len()).rev() {
+        let Block::Source(x, y) = &blocks[i] else { continue };
+        let inside = |p: Point| x.contains(&px(p.x)) && y.contains(&px(p.y));
+        let runs = text.layout().runs.iter().filter(|r| inside(r.frame.center()));
+        let mut p = Prose { layout: Some(inline::Layout::Heading), ..Default::default() };
+        let mut right = 0;
+        for run in runs {
+            let piece = &text.pieces[run.piece];
+            let face = text.reflow_face(piece);
+            if piece.invisible || run.angled || face.math || !face.bold {
+                p.text.clear();
+                break;
+            }
+            let raw = &text.content[run.text.clone()];
+            let word = raw.trim();
+            if word.is_empty() { continue }
+            if p.text.is_empty() {
+                p.first = (run.frame.x0, piece.size);
+            } else {
+                p.text.push(' ');
+            }
+            p.last = (run.frame.x0, piece.size);
+            let start = run.text.start + raw.len() - raw.trim_start().len();
+            p.runs.push([p.text.len(), page, start, word.len()]);
+            p.text.push_str(word);
+            right = right.max(px(run.frame.x1));
+        }
+        if !plain(&p.text, Math::Original) || text.protected.iter().copied().any(inside) {
+            continue;
+        }
+        let mut end = i;
+        if !matches_title(&p.text, titles) {
+            // A wrapped final line may already have reflowed on its own.
+            let Some(Block::Paragraph(next)) = blocks.get(i + 1) else { continue };
+            if next.parts.iter().any(inline::Part::is_ink) || next.runs.iter().any(|r| r[1] != page) {
+                continue;
+            }
+            p.append(next);
+            if !matches_title(&p.text, titles) { continue }
+            end += 1;
+        }
+        // Preserve a separate right-hand graphic only across a blank gutter.
+        let em = px(p.first.1).max(1);
+        if x.start.abs_diff(px(p.first.0)) > em / 3 || y.len() > 4 * em { continue }
+        let mut extra = None;
+        if x.end > right + em / 3 {
+            let Some(left) = (right + em / 3..x.end).find(|&col| y.clone().any(|row| {
+                let at = (row * image.width as usize + col) * 4;
+                ink(&image.pixels[at..at + 4])
+            })) else { continue };
+            if left < right + em { continue }
+            extra = Some(Block::Source(left..x.end, y.clone()));
+        }
+        blocks.splice(i..=end, std::iter::once(Block::Paragraph(p)).chain(extra));
+    }
+}
 
 // Derive the selectable layer from native PDF ranges even on a saved page.
 // Group by the PDF's baseline layout before looking at individual words.

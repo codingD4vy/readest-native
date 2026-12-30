@@ -13,7 +13,7 @@ use std::{
 const URL: &str = "https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/resolve/beb3488e0d7f3a3610d5dc9c2277de8fbdf40d1c/inference.onnx";
 const HASH: &str = "47e158c877ba082674a00463e01a52aa84917f3ba5a2c77731688c85eb4b6e75";
 pub const BYTES: u64 = 136_832_715;
-const MISSING: &str = "Download High Accuracy in Mods → Manage Reflows to prepare more pages.";
+const MISSING: &str = "Download High Accuracy in Mods → PDF Reflow to prepare more pages.";
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 static CHANGE: Mutex<()> = Mutex::new(());
 

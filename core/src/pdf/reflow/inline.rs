@@ -355,6 +355,76 @@ fn push_text(p: &mut Prose, text: &Text, a: &Atom, page: usize) {
     }
 }
 
+// A short expression may be the last line of a sentence. Keep its whole
+// printed crop, including the punctuation, but let it travel with the text.
+pub(super) fn wrapped(
+    before: &Prose,
+    text: &Text,
+    scale: f64,
+    page: usize,
+    x: &Range<usize>,
+    y: &Range<usize>,
+) -> Option<Prose> {
+    let &[_, source, start, len] = before.runs.last()?;
+    if source != page || before.layout == Some(Layout::Heading) || !super::is_cut(&before.text) {
+        return None;
+    }
+    let layout = text.layout();
+    let previous = layout.lines.iter().find(|l| {
+        l.runs.iter().any(|&i| layout.runs[i].text.contains(&(start + len - 1)))
+    })?;
+    let mut rows = layout.lines.iter().filter(|l| {
+        let center = l.frame.center();
+        x.contains(&((center.x * scale) as usize)) && y.contains(&((center.y * scale) as usize))
+    });
+    let row = rows.next()?;
+    let em = before.last.1;
+    if rows.next().is_some()
+        || !continues_line(previous.frame, row.frame, em)
+        || (row.frame.x0 * scale - x.start as f64).abs() > em * scale / 3.
+        || (row.frame.x1 * scale - x.end as f64).abs() > em * scale / 3.
+    {
+        return None;
+    }
+    let mut words = atoms(text, &row.runs)?;
+    let stop = words.pop()?;
+    if !matches!(stop.value, "." | "," | ";")
+        || (stop.size - em).abs() > 0.2 * em
+        || !words.first()?.face.math
+        || !formula_groups(&mut words, &[], stop.size, stop.base)
+        || words.iter().any(|w| !w.formula || matches!(w.value, "=" | "≤" | "≥" | "<" | ">"))
+    {
+        return None;
+    }
+    let mut value = alternative(&words, stop.base, stop.size);
+    let at = value.len();
+    value.push_str(stop.value);
+    let clip = Clip {
+        page,
+        x: x.clone(),
+        y: y.clone(),
+        em: (stop.size * scale) as f32,
+        baseline: (stop.base * scale) as f32,
+    };
+    let edge = (row.frame.x0, stop.size);
+    Some(Prose {
+        parts: vec![Part { at: 0..value.len(), kind: Kind::Ink(clip) }],
+        runs: vec![[at, page, stop.source.start, stop.value.len()]],
+        text: value,
+        first: edge,
+        last: edge,
+        ..Default::default()
+    })
+}
+
+fn continues_line(prev: Rect, row: Rect, em: f64) -> bool {
+    prev.width() >= 8. * em
+        && row.width() <= 4. * em
+        && (row.x0 - prev.x0).abs() < 0.4 * em
+        && (0.85 * em..1.6 * em).contains(&(row.y0 - prev.y0))
+        && (0.8 * em..1.35 * em).contains(&row.height())
+}
+
 fn compose(
     text: &Text,
     runs: &[usize],
@@ -688,8 +758,10 @@ pub(super) fn divide(
                 && strip.contains(&l.y.start.midpoint(l.y.end))
         })
         .collect::<Vec<_>>();
+    // Closely spaced notes also share a strip. Split only if every line
+    // belongs to the note area or this was already a mixed formula strip.
     if rows.len() < 2
-        || !rows.iter().any(|l| {
+        || !rows.iter().all(|l| l.role == Role::Note) && !rows.iter().any(|l| {
             l.prose
                 .as_ref()
                 .is_some_and(|p| p.parts.iter().any(Part::is_ink))
@@ -848,6 +920,28 @@ mod tests {
         assert!(crops[0].y.end <= 11 && crops[1].y.start >= 10);
         image.pixels[4 * 40..4 * 80].fill(0);
         assert!(fit(&mixed(), &image, &(0..10)).is_none());
+
+        // The same tight rows may be separate notes. Ordinary text or a
+        // stroke crossing the gap must still keep its printed appearance.
+        for (line, text) in lines.iter_mut().zip(["8 First note.", "9 Second note."]) {
+            line.prose = Some(text.into());
+        }
+        let blocks = |image: &Image, lines: &[Line]| bands(image, lines, 0..40, 0..22, 14);
+        assert!(matches!(&blocks(&image, &lines)[..], [Block::Source(..)]));
+        for line in &mut lines { line.role = Role::Note; }
+        assert!(matches!(&blocks(&image, &lines)[..], [Block::Note(_), Block::Note(_)]));
+        image.pixels[4 * (10 * 40 + 5)..4 * (10 * 40 + 6)].fill(0);
+        assert!(matches!(&blocks(&image, &lines)[..], [Block::Source(..)]));
+    }
+
+    #[test]
+    fn a_wrapped_term_is_aligned_with_the_previous_line() {
+        let prev = Rect::new(30., 10., 290., 20.);
+        let term = |left, top, width| continues_line(prev, Rect::new(left, top, left + width, top + 11.), 10.);
+        assert!(term(30., 22., 24.));
+        assert!(!term(148., 22., 24.)); // centered
+        assert!(!term(30., 33., 24.)); // separately spaced
+        assert!(!term(30., 22., 112.)); // long expression
     }
 
     #[test]

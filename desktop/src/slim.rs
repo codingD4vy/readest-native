@@ -58,7 +58,13 @@ impl Readest {
         let t = self.theme;
         let below = f32::from(self.inset.bottom + self.over_page().bottom);
         let (floats, low, track) = (crate::glass::afloat(&t), below + 12., ui::Track::default());
-        let compact = crate::mods::mods().compact_bar;
+        let mods = crate::mods::mods();
+        let compact = mods.compact_bar;
+        let shortcut = self.reflow_mode().filter(|_| mods.reflow_button);
+        let beside = self.beside(window) > 0.;
+        let count = if beside { 4. } else { 5. } + if shortcut.is_some() { 1. } else { 0. };
+        let width = f32::from(self.room.width);
+        let slot = ((width - 40.) / count).clamp(0., 58.);
         let gone = BAR + if floats { low } else { below };
         let open = self.reader.as_ref().is_some_and(|r| r.bars).then_some(self.tray).flatten();
         let mut panels = Vec::new();
@@ -87,9 +93,10 @@ impl Readest {
         let heard = self.reader.as_ref().is_some_and(|r| r.listening.heard.is_some());
         let button = |name: &'static str, size: f32, label: &'static str, on: bool| {
             ui::mute_button(name, size, label.into(), &Theme { text: if on { t.blue() } else { t.text }, ..t })
+                .when(shortcut.is_some(), |b| b.w(px(slot)).h(px(44.)))
         };
         let tray = |b: Stateful<Div>, to: Tray, cx: &mut Context<Self>| {
-            b.when(floats, |b| b.w(px(if t.material.is_some() { 64. } else { 62. } - if compact { 6. } else { 0. })).h(px(CAPSULE - 10.))).when((floats || t.material.is_some()) && open == Some(to), |b| track.here(b, &t, t.base300)).on_click(cx.listener(move |this, _, _, cx| {
+            b.when(floats && shortcut.is_none(), |b| b.w(px(if t.material.is_some() { 64. } else { 62. } - if compact { 6. } else { 0. })).h(px(CAPSULE - 10.))).when((floats || t.material.is_some()) && open == Some(to), |b| track.here(b, &t, t.base300)).on_click(cx.listener(move |this, _, _, cx| {
                 if this.pulls.was_pulled() {
                     return;
                 }
@@ -97,14 +104,14 @@ impl Readest {
                 cx.notify();
             }))
         };
-        let beside = self.beside(window) > 0.;
         // Where it floats each has as much of it as the others, so that the outer ones are as far from its round ends as from its
         // edges, and more.
-        let cell = |b: AnyElement| if floats { div().flex_1().flex().items_center().justify_center().child(b).into_any_element() } else { b };
-        let wide = f32::from(self.room.width) - 32.;
-        let aside = 16. + if compact { ((wide - 8. - if beside { 4. } else { 5. } * 58.) / 2.).max(0.) } else { 0. };
+        let cell = |b: AnyElement| if floats || shortcut.is_some() { div().flex_1().flex().items_center().justify_center().child(b).into_any_element() } else { b };
+        let inset = if compact { ((width - 40. - count * 58.) / 2.).max(0.) } else { 0. };
+        let aside = 16. + inset;
         let bar = div().absolute().left_0().right_0().bottom_0().h(px(BAR + below)).occlude().px_8().pt_4().flex().map(|el| if compact { el.justify_center().gap(px(28.)) } else { el.justify_between() })
             .border_t_1().border_color(if t.eink { t.text } else { t.base300.opacity(0.5) }).bg(if t.eink { t.base100 } else { t.base200 })
+            .when(shortcut.is_some() && !floats, |el| el.pt_0().pb(px(below)).items_center().gap_0().px(px(12. + inset)))
             // One of glass floats.
             .when(floats, |el| el.left(px(aside)).right(px(aside)).bottom(px(low)).h(px(CAPSULE)).pt_0().px(px(4.)).gap_0().items_center().rounded_full().when(t.material.is_some(), Styled::shadow_lg).glassy(Kind::Bar, &t))
             .children(track.mark("tray picked", open.map_or(9, |o| o as usize), &t, t.base300, CAPSULE / 2. - 4.))
@@ -128,6 +135,29 @@ impl Readest {
                 self.pulls(Swiped::Pages, button, window, cx)
             }))
             .child(cell(tray(button("RiFontFamily", 18., "Font & Layout", open == Some(Tray::Font)), Tray::Font, cx).into_any_element()))
+            .when_some(shortcut, |el, on| {
+                let app = cx.entity().downgrade();
+                let label = if on { "Show original PDF" } else { "Read in Reflow" };
+                let b = button("FiBookOpen", 20., label, on)
+                    .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
+                    .tooltip(ui::tip(format!("{label} · Right-click for settings"), &t))
+                    .when(on, |b| b.bg(t.base300).border_1().border_color(t.blue()))
+                    .child(ui::held(move |e, _, cx| {
+                        e.phase == gpui::TouchPhase::Started && app.update(cx, |this, cx| this.reflow_options(cx)).is_ok()
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.reflow_options(cx);
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.tray = None;
+                        if let Some(r) = &mut this.reader { r.bars = false; }
+                        this.switch_reflow(!on);
+                        cx.notify();
+                    }));
+                el.child(cell(b.into_any_element()))
+            })
             .child(cell(match self.cover_slot(38., cx) {
                 Some(slot) => div().h(px(32.)).flex().items_center().child(slot).into_any_element(),
                 None => button("MdOutlineHeadphones", 20., "Speak", heard).on_click(cx.listener(move |this, _, _, cx| {

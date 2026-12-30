@@ -1,6 +1,40 @@
 use super::*;
 use std::ops::Range;
 
+/// Resample printed strokes once. When shrinking by two or more, widen the
+/// filter so a thin line between sample points cannot disappear.
+pub(super) fn resize(pixels: &[u8], (w, h): (u32, u32), (width, height): (u32, u32)) -> Option<Vec<u8>> {
+    use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images::{Image, ImageRef}};
+    // Bound the temporary allocation even at extreme font sizes and display scales.
+    if !(1..=8192).contains(&width) || !(1..=8192).contains(&height) || width * height > 2048 * 2048 { return None }
+    let src = ImageRef::new(w, h, pixels, PixelType::U8x4).ok()?;
+    let mut dst = Image::new(width, height, PixelType::U8x4);
+    let algorithm = if w / width >= 2 || h / height >= 2 {
+        ResizeAlg::Convolution(FilterType::Lanczos3)
+    } else {
+        ResizeAlg::Interpolation(FilterType::CatmullRom)
+    };
+    // Blitz already stores premultiplied BGRA.
+    let options = ResizeOptions::new().resize_alg(algorithm).use_alpha(false);
+    Resizer::new().resize(&src, &mut dst, &options).ok()?;
+    Some(dst.into_vec())
+}
+
+#[test]
+fn printed_strokes_survive_reduction_and_extreme_sizes_are_bounded() {
+    let mut pixels = vec![255; 32 * 16 * 4];
+    for row in pixels.chunks_exact_mut(32 * 4) {
+        row[4..7].fill(0);
+    }
+    for (w, h) in [(8, 4), (25, 12), (48, 24)] {
+        let out = resize(&pixels, (32, 16), (w, h)).unwrap();
+        assert_eq!(out.len(), (w * h * 4) as usize);
+        assert!(out.chunks_exact(w as usize * 4).all(|row| row.iter().any(|v| *v < 240)));
+    }
+    assert!(resize(&pixels, (32, 16), (u32::MAX, 30)).is_none());
+    assert!(resize(&pixels, (32, 16), (0, 0)).is_none());
+}
+
 pub(super) struct Layer {
     pub(super) node: NodeId,
     picture: NodeId,

@@ -302,12 +302,12 @@ impl Readest {
         let part = |name: &'static str, folded: bool, cx: &mut Context<Self>, set: fn(&mut readest_core::library::Settings, bool), inside: Div| {
             div().w_full()
                 .child(div().id(name).role(gpui::Role::Button).aria_label(name).px_4().py_3().flex().items_center().justify_between().rounded_lg().cursor_pointer().when(folded, |el| el.hover(move |s| s.bg(t.base200))).fades_in(t, 150.)
-                    .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(t.tint(t.quiet, 0.85)).child(name)).child(icon(if folded { "MdExpandMore" } else { "MdExpandLess" }, 20., t.text))
+                    .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(t.tint(t.quiet, 0.85)).child(name)).child(ui::turns("fold", icon("MdExpandMore", 20., t.text), if folded { 0. } else { 0.5 }, &t))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set(|s| set(s, !folded));
                         cx.notify();
                     })))
-                .when(!folded, |el| el.child(inside.px_4().py_1()))
+                .child(ui::at_times(SharedString::from(format!("details {name}")), (!folded).then(|| inside.px_4().py_1())))
         };
         let authors = shelf::authors(book);
         let subjects = edits::all_of(meta.get("subject"));
@@ -326,7 +326,7 @@ impl Readest {
             .child(div().map(|el| if slim { el.w_full() } else { el.w(relative(0.333)).pr_4() }).mb_4().overflow_hidden().child(bold("Identifier")).child(small(div()).mt(px(2.)).truncate().child(or(get("identifier")))))
             .children(meta.get("calibreColumns").and_then(|c| c.as_array()).into_iter().flatten().enumerate().map(|(i, c)| cell(i, c["name"].as_str().unwrap_or_default().to_owned().into(), edits::column(c, published))))
             .child(wide().child(bold(if authors.len() > 1 { "Authors" } else { "Author" })).child(self.chips("author", authors, cx)))
-            .child(wide().child(div().flex().items_center().gap_1().child(bold("Subjects")).when(many, |el| el.child(div().id("All Subjects").role(gpui::Role::Button).aria_label("Subjects").cursor_pointer().child(icon(if all { "MdExpandLess" } else { "MdExpandMore" }, 16., t.text)).on_click(cx.listener(move |this, _, _, cx| {
+            .child(wide().child(div().flex().items_center().gap_1().child(bold("Subjects")).when(many, |el| el.child(div().id("All Subjects").role(gpui::Role::Button).aria_label("Subjects").cursor_pointer().child(ui::turns("fold", icon("MdExpandMore", 16., t.text), if all { 0.5 } else { 0. }, &t)).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(d) = &mut this.details {
                     d.subjects = !all;
                 }

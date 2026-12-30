@@ -194,6 +194,7 @@ fn dot(at: (f32, f32), force: Option<f32>, on: Rect) -> Dot {
 
 impl Readest {
     pub fn toggle_drawing(&mut self, cx: &mut Context<Self>) {
+        if self.reflow_mode() == Some(true) { return }
         let Some(r) = &mut self.reader else { return };
         r.close_popups();
         r.bars = false;

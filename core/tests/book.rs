@@ -649,6 +649,70 @@ fn a_book_is_read_into_its_xray_up_to_the_page() {
 }
 
 #[test]
+fn reflow_scrollbar_keeps_its_range_and_seeks_by_source_page() {
+    let pages: Vec<_> = (0..18).map(|n| (0..(17 + n % 8)).map(|i| {
+        (12., 55., 60. + i as f32 * 20., format!("Observation {i} on sheet {n} was taken under similar conditions."))
+    }).collect()).collect();
+    let mut s = style();
+    s.height = 320.;
+    s.settings.scrolled = true;
+    s.settings.no_continuous_scroll = false;
+    let (ui, dir) = opened(printed(&pages).to_str().unwrap(), s.clone());
+    ui.page();
+    let busy = || ui.until(|t| if let Tell::Reflowing(on) = t { Some(on) } else { None });
+    ui.0.send(Ask::Reflow(Some(Default::default()))).unwrap();
+    assert!(busy());
+    let first = ui.page();
+    assert!(!busy());
+    let room = first.strip_seen.unwrap().1;
+    let (start, length) = first.scrolls.unwrap();
+    assert_eq!(start, 0.);
+    let range = length - room;
+    for target in [0.52, 0.2, 0.86, 1., 0., 0.52] {
+        ui.0.send(Ask::ScrollTo(target * range)).unwrap();
+        assert!(busy());
+        let page = ui.page();
+        assert!(!busy());
+        let (at, of) = page.scrolls.unwrap();
+        assert_eq!(of, length);
+        assert!((at - target * range).abs() < 1., "{at} vs {}", target * range);
+        assert_eq!(json!(page.viewport)["strip"][0][0], ((target * pages.len() as f32) as usize).min(pages.len() - 1));
+        assert_eq!(page.end, target == 1.);
+    }
+    s.settings.no_continuous_scroll = true;
+    let single = ui.ask(Ask::Style(Box::new(s)));
+    assert!(single.scrolls.unwrap().1 < length);
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn drawings_stay_on_the_original_pdf() {
+    let (ui, dir) = opened(PAPER, style());
+    let board = ui.page().board;
+    let (x, y) = (f64::from(board.x + board.width / 2.), f64::from(board.y + board.height / 2.));
+    let draw = || Ask::Draw(vec![Dot::new(x, y), Dot::new(x + 30., y + 10.)], false, "#ff0000".into(), 3.);
+    ui.ask(Ask::Pen(true));
+    let original = ui.ask(draw());
+    assert!(!original.ink.is_empty() && original.undoes.0);
+
+    // A gesture queued before switching modes must not edit the original or the reflow.
+    for ask in [Ask::Reflow(Some(Default::default())), Ask::Pen(true), draw(), Ask::UndoInk] {
+        let page = ui.ask(ask);
+        assert!(page.ink.is_empty() && page.picked.is_none());
+        assert_eq!(page.drawn, original.drawn);
+        assert_eq!(page.undoes, (false, false));
+    }
+    let back = ui.ask(Ask::Reflow(None));
+    assert_eq!(back.ink.len(), original.ink.len());
+    assert_eq!(back.undoes, original.undoes);
+    assert!(ui.ask(Ask::UndoInk).ink.is_empty());
+    assert!(!ui.ask(Ask::RedoInk).ink.is_empty());
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_drawing_stays_with_its_words() {
     let (dir, mut shelf) = library();
     let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
@@ -863,7 +927,14 @@ fn pdfs_have_text_highlights_and_contents() {
     let page = ui.page();
     assert_eq!((page.number, page.numbers, page.tiles.len()), (1, 2, 1));
     let sheet = page.tiles[0].rect;
-    assert!((sheet.width - 600.0).abs() < 1.0 && sheet.height > 770.0 && sheet.y > 5.0, "{sheet:?}");
+    let mut layout = style();
+    assert_eq!(sheet.y, layout.settings.margin_top_px);
+    assert_eq!(sheet.height + sheet.y, layout.height);
+    layout.settings.show_header = false;
+    let without = ui.ask(Ask::Style(Box::new(layout.clone()))).tiles[0].rect;
+    assert!((without.width - 600.0).abs() < 1.0 && without.height > 770.0 && without.y > 5.0, "{without:?}");
+    layout.settings.show_header = true;
+    assert_eq!(ui.ask(Ask::Style(Box::new(layout))).tiles[0].rect.y, sheet.y);
     // Where the text is on the page is where it is in the window.
     let scale = sheet.width / paper.size(0).0;
     let word = text.rects(&range)[0].placed(scale, sheet.x, sheet.y);
@@ -1598,6 +1669,37 @@ fn printed_with(pages: &[Vec<(f32, f32, f32, String)>], extra: impl Fn(usize) ->
     let path = library().0.join("printed.pdf");
     std::fs::write(&path, out).unwrap();
     path
+}
+
+#[test]
+fn numbered_notes_that_count_up_with_pages_are_not_footers() {
+    let pages = (1..=5).map(|number| {
+        let mut lines = (0..20).map(|i| (12., 60., 65. + i as f32 * 16., format!("Observation {i} was recorded at the station."))).collect::<Vec<_>>();
+        lines.extend([
+            (12., 60., 470., "This is a reliable observation.".into()),
+            (7., 202., 466., number.to_string()),
+            (12., 212., 470., "It was repeated.".into()),
+            (8., 60., 30., format!("Field journal | {}", number + 10)),
+        ]);
+        if number % 2 == 0 {
+            lines.push((8., 60., 590., format!("{number} A short citation (1985,")));
+            lines.push((8., 60., 600., "12); another record.".into()));
+        } else {
+            lines.push((8., 60., 600., format!("{number} A short citation.")));
+        }
+        lines
+    }).collect::<Vec<_>>();
+    let path = printed(&pages);
+    let book = pdf::reflow::book(Arc::new(Pdf::open(&path).unwrap()), Default::default());
+    for i in 0..pages.len() {
+        let html = String::from_utf8(book.read(&format!("{i}/page.xhtml")).unwrap()).unwrap();
+        assert_eq!(html.matches("A short citation").count(), 1);
+        if i % 2 == 1 { assert!(html.contains("citation (1985, 12); another record."), "{html}"); }
+        assert!(html.contains(&format!("href=\"#note-{}\"", i + 1)));
+        assert!(!html.contains("Field journal"));
+    }
+    drop(book);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -2386,6 +2488,24 @@ fn ink_is_painted_in_patches() {
 }
 
 #[test]
+fn a_paginated_pdf_keeps_the_zoom_anchor_below_its_header() {
+    for show in [true, false] {
+        let mut s = style();
+        s.settings.show_header = show;
+        let (ui, dir) = opened(PAPER, s);
+        let before = ui.page().tiles[0].rect;
+        let at = (300., 360.);
+        for zoom in [1.25, 1.10, 1.0] {
+            let page = ui.ask(Ask::Zoom(zoom, Some([at, at])));
+            let top = page.tiles[0].rect.y;
+            assert!((top + (at.1 - before.y) * zoom - at.1).abs() <= 1., "{show} {zoom} {top}");
+        }
+        ui.close();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn a_horizontal_pdf_keeps_the_pinch_point_in_both_directions() {
     for rtl in [false, true] {
         let mut s = style();
@@ -2714,6 +2834,20 @@ fn reflow_locations_survive_repeated_words_and_a_split_word() {
         let found = ui.ask(Ask::Go(Spot::Letters(0, start..start+7)));
         assert_eq!(selected.rects[0].y, found.found[0].y);
         assert_eq!(ui.ask(Ask::Go(Spot::Letters(1, suffix.clone()))).number, 1);
+        if regenerate {
+            // A rebuild reloads the open quality. Clearing it should keep the
+            // same marks in the source without writing another plan.
+            let quality = pdf::reflow::Quality::Fast;
+            pdf::plans::clear_mode(&folder, quality).unwrap();
+            let refreshed = ui.ask(Ask::ReflowChanged { quality, cleared: false });
+            assert_eq!(refreshed.highlights.len(), 2);
+            assert!(pdf::plans::available(&folder));
+            pdf::plans::clear_mode(&folder, quality).unwrap();
+            let original = ui.ask(Ask::ReflowChanged { quality, cleared: true });
+            assert_eq!(original.number, 1);
+            assert!(original.highlights.iter().any(|m| m.id == id));
+            assert!(!pdf::plans::available(&folder));
+        }
         ui.close();
     }
     drop(shelf);

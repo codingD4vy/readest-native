@@ -467,16 +467,49 @@ pub fn flat(app: &Readest, page: &Shot, scale: f32, by: f32, sheet: &mut Sheet) 
 pub struct Restyled {
     from: Arc<Shot>,
     way: Spring,
-    /// It is the same page in another size.
-    sized: bool,
+    change: Change,
 }
 
+#[derive(Clone, Copy)]
+enum Change { Fade, Fit, Font(f32), Unveil }
+
 impl Restyled {
-    pub fn new(from: Arc<Shot>, to: &Shot, fixed: bool) -> Self {
-        let sized = fixed && from.size != to.size && from.number == to.number && from.tiles.len() == to.tiles.len() && to.strip.is_none();
+    pub fn new(from: Arc<Shot>, to: &Shot, fixed: bool, previous: Option<&Self>, previewed: bool) -> Self {
+        let reflow = to.viewport.reflow.is_some();
+        if from.viewport.reflow.is_some() != reflow {
+            // The spring tracks how much reflow is visible, even if the switch reverses mid-flight.
+            let mut way = previous.filter(|old| matches!(old.change, Change::Unveil))
+                .map_or_else(|| Spring::at(if reflow { 0. } else { 1. }), |old| old.way);
+            way.aim(if reflow { 1. } else { 0. }, motion::SIDE, 1.);
+            return Self { from, way, change: Change::Unveil };
+        }
+        let (change, lasts, damping) = if previewed && from.font_size != to.font_size {
+            // Both layouts already follow the same font size. Only the line breaks change.
+            (Change::Fade, 140., 1.)
+        } else if !fixed && from.font_size != to.font_size {
+            // Continue from the scale actually visible during repeated key presses.
+            let scale = previous.map_or(1., |old| match old.change {
+                Change::Font(ratio) => 1. + (ratio - 1.) * (1. - old.way.now().0),
+                _ => 1.,
+            });
+            let ratio = (scale * from.font_size / to.font_size.max(1.)).clamp(0.88, 1.12);
+            (Change::Font(ratio), 260., 0.73)
+        } else if fixed && from.size != to.size && from.number == to.number && from.tiles.len() == to.tiles.len() && to.strip.is_none() {
+            (Change::Fit, motion::SIDE, 1.)
+        } else {
+            (Change::Fade, motion::MENU, 1.)
+        };
         let mut way = Spring::at(0.);
-        way.aim(1., if sized { motion::SIDE } else { motion::MENU }, 1.);
-        Self { from, way, sized }
+        way.aim(1., lasts, damping);
+        Self { from, way, change }
+    }
+
+    fn font(&self, el: AnyElement, ratio: f32) -> AnyElement {
+        let way = self.way;
+        ui::on_its_way(el, move |at| Rc::new(move || {
+            let (there, _, moves) = way.now();
+            (Motion { scale: 1. + (ratio - 1.) * (1. - there), around: at.center(), ..Default::default() }, moves)
+        })).into_any_element()
     }
 
     // The paper can be transparent. Fade both layers together without a blank frame between them.
@@ -563,13 +596,31 @@ impl Readest {
     }
 
     /// The page, on its way from what it was if that had another look.
-    pub fn render_restyled(&mut self, page: Option<Arc<Shot>>) -> AnyElement {
+    pub fn render_restyled(&mut self, page: Option<Arc<Shot>>, window: &Window) -> AnyElement {
         let r = self.reader.as_mut().expect("an open book");
         r.restyled.take_if(|l| !l.way.now().2 || motion::redux().is_none());
         let now = self.keeps_middle(page.as_deref(), self.render_page(page.clone(), false));
         let (Some(l), Some(page)) = (self.reader.as_ref().and_then(|r| r.restyled.as_ref()), page) else { return now };
         let way = l.way;
-        if !l.sized {
+        if let Change::Font(ratio) = l.change {
+            return l.font(now, ratio);
+        }
+        if matches!(l.change, Change::Unveil) {
+            // Peel back the printed sheet. Both pages stay at their final
+            // coordinates, so neither the text nor its highlights stretch.
+            let was = self.render_page(Some(l.from.clone()), true).into_any_element();
+            let (text, paper) = if page.viewport.reflow.is_some() { (now, was) } else { (was, now) };
+            let part = way.now().0.clamp(0., 1.);
+            let cut = px((page.size.1 * part).round());
+            let dark = gpui::linear_color_stop(gpui::black().opacity(0.18 * (part - way.to).abs()), 0.);
+            let clear = gpui::linear_color_stop(gpui::transparent_black(), 1.);
+            let sheet = div().absolute().top(cut).bottom_0().left_0().right_0().overflow_hidden().bg(self.theme.page)
+                .child(div().absolute().top(-cut).bottom_0().left_0().right_0().child(paper))
+                .child(div().absolute().top_0().left_0().right_0().h(px(24.)).bg(gpui::linear_gradient(180., dark, clear)));
+            window.request_animation_frame();
+            return div().relative().size_full().child(text).child(sheet).into_any_element();
+        }
+        if matches!(l.change, Change::Fade) {
             let layer = |page: AnyElement| div().absolute().inset_0().child(page);
             let (goes, comes) = (l.shows(false), l.shows(true));
             let was = self.keeps_middle(Some(&l.from), self.render_page(Some(l.from.clone()), true));
@@ -589,7 +640,18 @@ impl Readest {
     /// pulled wider: so it does all the way, also as long as it is still laid out for the room there was.
     fn keeps_middle(&self, page: Option<&Shot>, el: impl IntoElement) -> AnyElement {
         let r = self.reader.as_ref().expect("an open book");
-        let Some(page) = page.filter(|_| !r.fixed && self.parallel.cell.is_none()) else { return el.into_any_element() };
+        let Some(page) = page.filter(|_| !r.fixed) else { return el.into_any_element() };
+        let mut el = el.into_any_element();
+        if let Some((size, _)) = r.font_zoom {
+            let laid_out = page.font_size.max(1.);
+            el = ui::on_its_way(el, move |at| Rc::new(move || {
+                let (font, _, moves) = size.now();
+                // Ease large jumps into the margins instead of clipping the first line.
+                let scale = 1. + 0.14 * ((font / laid_out - 1.) / 0.14).tanh();
+                (Motion { scale, around: point(at.center().x, at.origin.y), ..Default::default() }, moves)
+            })).into_any_element();
+        }
+        if self.parallel.cell.is_some() { return el }
         let own = page.size.0;
         ui::aside(el, move |at, _, _| {
             let by = (f32::from(at.size.width) - own) / 2.;
@@ -601,8 +663,12 @@ impl Readest {
     pub fn goes_with_page(&self, el: impl IntoElement) -> AnyElement {
         let r = self.reader.as_ref().expect("an open book");
         let el = self.keeps_middle(r.page.as_deref(), el);
-        match r.restyled.as_ref().filter(|l| !l.sized) {
-            Some(l) => { let comes = l.shows(true); ui::on_its_way(el, move |_| comes).into_any_element() }
+        match &r.restyled {
+            Some(l) => match l.change {
+                Change::Font(ratio) => l.font(el, ratio),
+                Change::Fade => { let comes = l.shows(true); ui::on_its_way(el, move |_| comes).into_any_element() }
+                _ => el,
+            },
             None => el,
         }
     }
@@ -610,7 +676,10 @@ impl Readest {
     /// The page; one that `moves` isn't where the pointer takes it to be.
     pub fn render_page(&self, page: Option<Arc<Shot>>, moves: bool) -> impl IntoElement + use<> {
         let r = self.reader.as_ref().expect("an open book");
-        let (area, fixed) = (r.area.clone(), r.fixed);
+        let area = r.area.clone();
+        let pdf = r.book.format == "PDF" && page.as_ref().is_some_and(|p| p.viewport.reflow.is_none());
+        let fixed = pdf || r.fixed;
+        let header = if pdf { readest_core::style::Geometry::pdf_header(&r.style) } else { 0. };
         let mut marks = self.marks(page.as_deref());
         let lines = r.drawing.as_ref().map(|d| d.over(&self.settings, page.as_ref().map_or(r.style.width, |p| p.board.width)).0).unwrap_or_default();
         let below = px(readest_core::style::Geometry::band_below(&r.style.settings));
@@ -624,7 +693,7 @@ impl Readest {
             let Some(page) = &page else { return };
             let origin = bounds.origin;
             // A strip goes under the line above it, and the one below if that has its own room.
-            let top = px(page.strip.unwrap_or(0.));
+            let top = px(page.strip.unwrap_or(header));
             let seen = match page.strip_seen {
                 // One that goes to the left, between those at the sides.
                 Some((from, room)) if page.vertical => Bounds::new(origin + point(bounds.size.width - px(from + room), px(0.)), size(px(room), bounds.size.height)),
@@ -777,15 +846,18 @@ impl Readest {
                 }
             });
         });
-        let point_at = |tip: f32, from: f32, room: f32| px(tip.clamp(from + 12., (from + room - 12.).max(from + 12.)) - from - 7.);
-        // What is above the link where a line goes across is on its right where that goes down.
-        let arrow = match (vertical, above) {
-            (true, true) => arrow_aside(false, fore).top(point_at(tip.1, f.y, f.height)).left(px(-6.)),
-            (true, false) => arrow_aside(true, fore).top(point_at(tip.1, f.y, f.height)).right(px(-6.)),
-            (false, true) => arrow(true, fore).left(point_at(tip.0, f.x, f.width)).bottom(px(-6.)),
-            (false, false) => arrow(false, fore).left(point_at(tip.0, f.x, f.width)).top(px(-6.)),
+        // Anchor the same Redux transition as the selection menu at the actual arrow.
+        let (at, start, room) = if vertical { (tip.1, f.y, f.height) } else { (tip.0, f.x, f.width) };
+        let middle = (at - start).clamp(12., (room - 12.).max(12.));
+        let offset = px(middle - 7.);
+        let (arrow, how) = if vertical {
+            let arrow = arrow_aside(!above, fore).top(offset);
+            (if above { arrow.left(px(-6.)) } else { arrow.right(px(-6.)) }, ui::How::Side(middle, !above))
+        } else {
+            let arrow = arrow(above, fore).left(offset);
+            (if above { arrow.bottom(px(-6.)) } else { arrow.top(px(-6.)) }, ui::How::Tip(middle, above))
         };
-        Some(
+        Some(ui::moves("footnote", how, motion::MENU,
             div()
                 .absolute()
                 .left(px(f.x))
@@ -810,9 +882,8 @@ impl Readest {
                 })
                 .when(r.note().is_some_and(|n| n.can_go_there), |el| {
                     el.child(there.on_click(cx.listener(|this, _, _, _| this.ask(Ask::GoToNote))))
-                })
-                .into_any_element(),
-        )
+                }),
+        ))
     }
 
     /// The same on a page that turns, only to be seen.

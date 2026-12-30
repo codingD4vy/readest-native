@@ -36,6 +36,7 @@ struct Index {
 
 #[derive(Clone, Debug, Default)]
 pub struct Summary {
+    pub options: Options,
     pub saved: usize,
     pub total: usize,
     pub original: usize,
@@ -61,7 +62,7 @@ pub fn summary(dir: &Path) -> Option<Summary> {
 pub fn summary_for(dir: &Path, quality: Quality) -> Option<Summary> {
     let folder = folder(dir, quality);
     let index = index(&folder)?;
-    let mut info = Summary { total: index.source.total, ..Default::default() };
+    let mut info = Summary { options: index.source.options, total: index.source.total, ..Default::default() };
     for entry in fs::read_dir(folder).ok()?.flatten() {
         let path = entry.path();
         info.bytes += entry.metadata().map_or(0, |m| m.len());

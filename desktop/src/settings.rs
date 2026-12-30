@@ -1,7 +1,7 @@
 //! The settings dialog, as in Readest: its frame, and the rows its pages are made of.
 
 mod behavior;
-mod colors;
+pub(crate) mod colors;
 pub mod flow;
 mod font;
 mod inbox;
@@ -78,6 +78,7 @@ pub enum Sub {
     Contents,
     Aloud,
     Bar,
+    Zoom,
     Reflows,
 }
 
@@ -506,13 +507,17 @@ impl Readest {
         let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + deep * 10 } else { 0 });
         let foot = self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx));
         // The pages of a tab are further on than the tab, and so are the tabs after it.
-        let (place, seen) = ((tab as usize, id.1), window.use_keyed_state("place", cx, |_, _| ((tab as usize, id.1), gpui::ScrollHandle::new())));
+        let (place, seen) = ((tab as usize, id.1), window.use_keyed_state("place", cx, |_, _| ((tab as usize, id.1), gpui::ScrollHandle::new(), ui::How::Goes)));
         // The tab has its place again when one comes back from what it leads to.
-        let (was, tab_at) = seen.update(cx, |(s, at), _| {
+        // The first page comes in with the dialog. Only navigation turns a page.
+        let (was, tab_at, how) = seen.update(cx, |(s, at, how), _| {
+            if *s != place {
+                *how = ui::How::Turns;
+            }
             if s.0 != place.0 {
                 *at = Default::default();
             }
-            (std::mem::replace(s, place), at.clone())
+            (std::mem::replace(s, place), at.clone(), *how)
         });
         if was != place {
             // Into what a tab leads to, and back; or from tab to tab.
@@ -520,7 +525,7 @@ impl Readest {
             crate::motion::WAY.set(if place > was { far } else { -far });
         }
         let page = ui::scrolls(div().flex_1(), div().id(id).px(px(self.side())).pt(px(if self.slim { 24. } else { 16. })).pb_6().child(page)).pages().at((id.1 < 10).then_some(tab_at));
-        let page = ui::moves(("page", id.1), ui::How::Turns, crate::motion::PAGE, page);
+        let page = ui::moves(("page", id.1), how, crate::motion::PAGE, page);
         if self.slim {
             return self.sheet_dialog(part, t.base200, div().flex_1().min_h_0().flex().flex_col().child(bar).child(page).children(foot), cx);
         }

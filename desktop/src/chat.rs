@@ -193,12 +193,12 @@ impl Readest {
                         }
                         cx.notify();
                     })),
-            ).children(open.then(|| div().flex().flex_col().gap_1().children(c.sources.iter().enumerate().map(|(i, s)| {
+            ).child(ui::at_times("source list", open.then(|| div().flex().flex_col().gap_1().children(c.sources.iter().enumerate().map(|(i, s)| {
                 let to = s.cfi.clone();
                 div().id(("source", i)).role(Role::Button).aria_label("Jump to quote").px_2().py_1().rounded_md().cursor_pointer().hover(move |st| st.bg(t.base300.opacity(0.6)))
                     .child(div().font_weight(FontWeight::MEDIUM).truncate().child(ui::said(s.chapter.clone()))).child(div().text_color(t.faint(0.7)).truncate().child(ui::said(s.text.replace('\n', " "))))
                     .on_click(cx.listener(move |this, _, _, cx| this.go_to_quote(to.clone(), cx)))
-            }))))
+            })))))
         });
         let body = if talk.is_empty() { empty("Ask about this book", "It knows the book up to your page, unless you turn spoiler protection off in AI Services.").into_any_element() } else {
             ui::scrolls(div().size_full(), div().id("chat").track_scroll(&c.scroll).size_full().px_1().py_2().flex().flex_col().gap_2().children(talk)

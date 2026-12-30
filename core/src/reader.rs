@@ -55,8 +55,9 @@ pub use note::Popup;
 pub enum Ask {
     /// Read the PDF through its generated EPUB spine, or return to the printed pages.
     Reflow(Option<pdf::reflow::Options>),
-    /// Discard any temporary Fast pages once the optional model is installed.
-    ReflowModelReady,
+    /// Reload the affected view after a model download or rebuild. Clearing
+    /// returns to the source so opening the page won't immediately save it again.
+    ReflowChanged { quality: pdf::reflow::Quality, cleared: bool },
     Style(Box<PageStyle>),
     /// Screens on (1) or back (-1).
     Turn(isize),
@@ -228,6 +229,8 @@ pub enum Tell<P> {
     Numbers { contents: Vec<u64>, ticks: Vec<f64> },
     /// About what these will be, at once: so there is room for them.
     Guesses(Vec<u64>),
+    /// A foreground request is waiting for a reflowed page, independently of prefetch.
+    Reflowing(bool),
     Page(Box<Page<P>>),
     /// None where the book ends.
     Peek(isize, Option<Box<Page<P>>>),
@@ -295,7 +298,7 @@ pub enum Tell<P> {
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Viewport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    reflow: Option<pdf::reflow::Options>,
+    pub reflow: Option<pdf::reflow::Options>,
     section: usize,
     part: f64,
     zoom: f32,
@@ -315,6 +318,8 @@ pub struct Resume {
 #[derive(Clone)]
 pub struct Page<P> {
     pub viewport: Viewport,
+    /// The size used for this layout, which can trail rapid wheel input.
+    pub font_size: f32,
     /// Reading timestamp of this frame, independent of pending sync messages.
     pub read_at: u64,
     pub tiles: Vec<Tile<P>>,
@@ -882,7 +887,14 @@ impl<'a, P: Clone> Reader<'a, P> {
                 )
             });
             let ask = if self.style.vertical { ask.laid_down(self.style.height) } else { ask };
-            if !superseded && let Err(e) = crate::timed!(self.answer(ask), "answers") {
+            if superseded { continue }
+            let preparing = matches!(ask, Ask::Reflow(Some(_))) || self.reflow.is_some() && matches!(ask,
+                Ask::Number(_) | Ask::Fraction(_) | Ask::Contents(_) | Ask::Go(_) | Ask::Section(_) | Ask::ScrollTo(_)
+                | Ask::Turn(_) | Ask::Pages(_) | Ask::Back | Ask::Forward | Ask::Tap(..) | Ask::Along(..));
+            if preparing { self.say(Tell::Reflowing(true)); }
+            let result = crate::timed!(self.answer(ask), "answers");
+            if preparing { self.say(Tell::Reflowing(false)); }
+            if let Err(e) = result {
                 self.say(Tell::Failed(e));
             }
         }
@@ -911,11 +923,13 @@ impl<'a, P: Clone> Reader<'a, P> {
         let goes_on = run.is_some() && self.run == run;
         self.run = run;
         match ask {
-            Ask::Reflow(_) | Ask::ReflowModelReady => {
+            Ask::Reflow(_) | Ask::ReflowChanged { .. } => {
                 let Some(pdf) = self.source.filter(|pdf| !pdf.is_comic()) else { return Ok(()) };
                 let options = match ask {
                     Ask::Reflow(options) if options != self.reflow => options,
-                    Ask::ReflowModelReady if self.reflow.is_some_and(|o| o.quality == pdf::reflow::Quality::HighAccuracy) => self.reflow,
+                    Ask::ReflowChanged { quality, cleared } if self.reflow.is_some_and(|o| o.quality == quality) => {
+                        if cleared { None } else { self.reflow }
+                    }
                     _ => return Ok(()),
                 };
                 if self.moving {
@@ -929,6 +943,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 (self.press, self.fixed, self.dragged, self.reached) = (None, None, None, None);
                 self.alone = Default::default();
                 self.wide = Default::default();
+                self.take_pen(false);
                 self.doc = Doc::pdf(pdf, options, &self.open, &self.file);
                 self.reflow = options;
                 self.zoom = if self.fixed() { (self.style.settings.zoom_level / 100.).clamp(0.5, 5.) } else { 1. };
@@ -1105,7 +1120,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                         self.scroll(by * (y - top) - (to.1 - top))?;
                     } else {
                         self.over.0 = by * (x - corner.x) - to.0;
-                        self.over.1 = by * (y - corner.y) - to.1;
+                        // The pan is relative to the page area, but both fingers are in window coordinates.
+                        self.over.1 = self.pdf_header() + by * (y - corner.y) - to.1;
                     }
                 }
                 self.keep_over()?;
@@ -1186,6 +1202,19 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.show()
             }
             Ask::CloseNote => self.close_note(),
+            Ask::ScrollTo(to) if let Some((pages, room)) = self.reflow_strip() => {
+                // Seek straight to the requested sheet without laying out the intervening ones.
+                let position = (to / room).clamp(0., pages as f32);
+                let page = (position as usize).min(pages - 1);
+                let mut part = position - page as f32;
+                if page + 1 == pages {
+                    let length = self.section(page)?.strip().0.max(1.);
+                    part *= (length - room).max(0.) / length;
+                }
+                self.go_to_part(page, f64::from(part))?;
+                self.moving = true;
+                self.show()
+            }
             Ask::ScrollTo(to) => match self.scrolled()? {
                 Some((at, _)) => self.answer(if self.sideways() { Ask::Scroll(if self.rtl() { at - to } else { to - at }, 0.0) } else { Ask::Scroll(0.0, to - at) }),
                 None => Ok(()),
@@ -1228,11 +1257,17 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.look.0.clear();
                 self.restyle(self.style.clone())
             }
+            // A pen gesture may still be queued when the original PDF switches to reflow.
+            Ask::Pen(_) | Ask::Draw(..) | Ask::Erase(..) | Ask::UndoInk | Ask::RedoInk | Ask::PickInk(_)
+            | Ask::WidenNote(..) | Ask::ColorInk(_) | Ask::RemoveInk if self.reflow.is_some() => self.show(),
             Ask::Draw(dots, marker, color, width) => self.draw(dots, marker, color, width),
             Ask::Erase(way, radius) => self.erase(&way, radius),
             Ask::UndoInk => self.redo_ink(false),
             Ask::RedoInk => self.redo_ink(true),
-            Ask::Pen(on) => self.take_pen(on),
+            Ask::Pen(on) => {
+                self.take_pen(on);
+                self.show()
+            }
             Ask::WidenNote(px, done) => self.widen_note(px, done),
             Ask::PickInk(room) => self.pick_ink(room),
             Ask::ColorInk(color) => self.color_picked(&color),
@@ -1302,9 +1337,10 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let beside = (s.translation_enabled.then(|| s.translated_in()), &s.convert_chinese_variant, s.replace_quotation_marks, s.word_lens_enabled.then_some((s.word_lens_level.round() as u8, &s.word_lens_hint_lang)));
                 (format!("{g:?} {beside:?} {} {} {} {} {} {colors:?} {rules:?} {sheet}", style.height, style.scale, style.dark, s.hyphenation, s.minimum_font_size), String::new())
             }
-            Doc::Pdf { .. } => (
+            Doc::Pdf { pdf, .. } => (
                 format!(
-                    "{} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                    "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                    if pdf.is_comic() { 0.0 } else { Geometry::pdf_header(style) },
                     s.writing_mode, s.split_wide_pages, s.scrolled_direction, s.trim_p_d_f_margins, s.trim_comic_margins, s.webtoon_mode, style.width, style.height, style.scale, s.zoom_mode, s.spread_mode, s.keep_cover_spread, s.scrolled, s.scrolled_zoom_mode,
                 ),
                 format!("{} {:?}", s.contrast, (s.apply_theme_to_p_d_f.then_some((style.paper, style.ink)), style.dark && s.invert_img_color_in_dark)),
@@ -1546,7 +1582,11 @@ impl<'a, P: Clone> Reader<'a, P> {
         let places = self.places(&screen);
         let seen = screen.iter().zip(&places).map(|(at, p)| self.cropped(*at, p));
         let size = if self.flows() || down { seen.map(|r| if down { r.height } else { r.width }).fold(0.0, f32::max) } else { seen.map(|r| r.width).sum() };
-        Ok(size - if down { self.style.height } else { self.style.width })
+        Ok(size - if down { self.style.height - self.pdf_header() } else { self.style.width })
+    }
+
+    fn pdf_header(&self) -> f32 {
+        if matches!(self.doc, Doc::Pdf { pdf, .. } if !pdf.is_comic()) { Geometry::pdf_header(&self.style) } else { 0.0 }
     }
 
     /// Where the window on the strip starts in the page area, and how high it is; or how wide, where the strip goes sideways.
@@ -1559,7 +1599,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             return (g.top, g.high);
         }
         let s = &self.style.settings;
-        let top = if matches!(self.doc, Doc::Pdf { .. }) { 0.0 } else { Geometry::band(s) };
+        let top = if self.fixed() { self.pdf_header() } else { Geometry::band(s) };
         (top, self.style.height - top - Geometry::band_below(s))
     }
 
@@ -1752,6 +1792,14 @@ impl<'a, P: Clone> Reader<'a, P> {
         (0..self.tiles(page)?).map(|half| self.height_of((page, half))).sum()
     }
 
+    // Every source sheet gets one window of scrollbar travel. The number of
+    // generated chapters in memory changes as the reader prepares its neighbors.
+    fn reflow_strip(&self) -> Option<(usize, f32)> {
+        if self.reflow.is_none() || !self.flows() || self.by_chapter() { return None }
+        let pages = self.sections_of_book();
+        (pages > 1).then(|| (pages, self.window().1.max(1.)))
+    }
+
     /// How far the strip is scrolled, and how long it is: all of a PDF's, and of a book the chapters around this one
     /// that are laid out, as in Readest.
     fn scrolled(&mut self) -> Result<Option<(f32, f32)>> {
@@ -1759,6 +1807,13 @@ impl<'a, P: Clone> Reader<'a, P> {
             return Ok(None);
         }
         let here = self.at.0;
+        if let Some((pages, room)) = self.reflow_strip() {
+            let (length, tile) = self.section(here)?.strip();
+            let travel = if here + 1 == pages { length - room } else { length };
+            let before = tile * self.at.1 as f32 + self.over.1;
+            let position = if self.at_end()? { pages as f32 } else { here as f32 + (before / travel.max(1.)).clamp(0., 1.) };
+            return Ok(Some((position * room, (pages + 1) as f32 * room)));
+        }
         let mut around = here..here + 1;
         match &self.doc {
             Doc::Pdf { pdf, .. } => around = 0..pdf.pages(),
@@ -2306,8 +2361,8 @@ impl<'a, P: Clone> Reader<'a, P> {
             return (0..screen.len()).map(|k| (rect(if rtl { g.columns.max(1) - 1 - k } else { k }), 1.0)).collect();
         }
         let s = &self.style;
-        // As high as the window, as in Readest.
-        let room = s.height;
+        let header = self.pdf_header();
+        let room = s.height - header;
         let sizes: Vec<_> = screen.iter().map(|&at| self.crop(at)).collect();
         // Pages of a pair are as high as each other.
         let highest = sizes.iter().map(|s| s.height).fold(1.0, f32::max);
@@ -2321,7 +2376,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let scale = fit * self.zoom;
         let (all_width, all_height) = (width * scale, highest * scale);
         let x = if all_width <= s.width { (s.width - all_width) / 2.0 } else { -self.over.0 };
-        let y = if all_height <= room + 1.0 { (room - all_height) / 2.0 } else { -self.over.1 };
+        let y = header + if all_height <= room + 1.0 { (room - all_height) / 2.0 } else { -self.over.1 };
         let (mut left, rtl) = (x, self.rtl());
         even.iter().zip(screen).map(|(&(width, stretch), &at)| {
             let from = if rtl { 2.0 * x + all_width - left - width * scale } else { left };
@@ -3484,7 +3539,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             pan: (fraction(self.over.0, if self.sideways() { beyond.1 } else { beyond.0 }), fraction(self.over.1, beyond.1)),
         };
         Ok(Page {
-            viewport, read_at: self.read_at, selected,
+            viewport, font_size: self.style.settings.default_font_size, read_at: self.read_at, selected,
             ink, picked, drawn: self.ink.drawn, board: self.board()?, undoes: (self.next_change(false)?.is_some(), self.next_change(true)?.is_some()), tiles, number, numbers, printed, left, progress, found, results, reached, spoken, ahead, columns, wide, back,
             note: self.popup(),
             contents,

@@ -75,6 +75,7 @@ pub struct Pinch {
     /// Where the pages were at first, all together, and how large their part of the window is.
     pages: Rect,
     view: Point,
+    header: f32,
     /// In a strip there are more pages, down or sideways.
     strip: Option<Strip>,
     /// Where they were seen as the last step was made, and when.
@@ -106,9 +107,9 @@ impl Stretched {
 }
 
 impl Pinch {
-    fn new(shot: &Shot, view: Point, at: Point) -> Self {
+    fn new(shot: &Shot, view: Point, header: f32, at: Point) -> Self {
         let (pages, strip) = Self::bounds(shot);
-        Self { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: at, to: at, meant: false, pages, view, strip, glides: None, asked: None, settles: None }
+        Self { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: at, to: at, meant: false, pages, view, header, strip, glides: None, asked: None, settles: None }
     }
 
     fn bounds(shot: &Shot) -> (Rect, Option<Strip>) {
@@ -136,7 +137,10 @@ impl Pinch {
         };
         let (p, v) = (&self.pages, self.view);
         let (across, down) = match self.strip { Some(Strip::Down) => (None, self.strip), _ => (self.strip, None) };
-        [start(p.x, p.width, v.0, self.from.0, self.to.0, across), start(p.y, p.height, v.1, self.from.1, self.to.1, down), self.ratio]
+        // Match the final PDF layout, including the space reserved for its header.
+        let h = self.header;
+        let y = h + start(p.y - h, p.height, v.1 - h, self.from.1 - h, self.to.1 - h, down);
+        [start(p.x, p.width, v.0, self.from.0, self.to.0, across), y, self.ratio]
     }
 
     pub fn now(&self) -> Stretched {
@@ -215,7 +219,8 @@ impl Reader {
 
     fn begins_pinch(&mut self, at: Point) {
         let view = (self.style.width, self.style.height);
-        self.pinch = self.page.as_ref().map(|p| Pinch::new(p, view, at));
+        let header = if self.book.format == "PDF" { readest_core::style::Geometry::pdf_header(&self.style) } else { 0. };
+        self.pinch = self.page.as_ref().map(|p| Pinch::new(p, view, header, at));
     }
 }
 
@@ -371,7 +376,7 @@ mod tests {
     #[test]
     fn a_zoom_is_caught_at_100_percent_and_goes_on() {
         let pages = Rect { x: 0., y: 0., width: 600., height: 600. };
-        let mut p = Pinch { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: (0., 0.), to: (0., 0.), meant: true, pages, view: (600., 600.), strip: None, glides: None, asked: None, settles: None };
+        let mut p = Pinch { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: (0., 0.), to: (0., 0.), meant: true, pages, view: (600., 600.), header: 0., strip: None, glides: None, asked: None, settles: None };
         // The page is made at 200%, so 100% is half of that.
         let mut at = |fingers: f32| { p.fingers = fingers; (p.snaps(2., false), p.ratio) };
         assert_eq!([at(0.8), at(0.52), at(0.49), at(0.45), at(0.4)], [(false, 0.8), (true, 0.5), (false, 0.5), (false, 0.5), (false, 0.4)]);
@@ -384,7 +389,7 @@ mod tests {
     #[test]
     fn what_is_under_the_pointer_stays_there() {
         let pages = Rect { x: 0., y: 0., width: 600., height: 600. };
-        let mut p = Pinch { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: (150., 90.), to: (150., 90.), meant: true, pages, view: (600., 600.), strip: None, glides: None, asked: None, settles: None };
+        let mut p = Pinch { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: (150., 90.), to: (150., 90.), meant: true, pages, view: (600., 600.), header: 0., strip: None, glides: None, asked: None, settles: None };
         let seen = |p: &Pinch, x: f32, y: f32| { let mut r = Rect { x, y, width: 0., height: 0. }; p.now().place(&mut r); (r.x, r.y) };
         p.step(2., (150., 90.), false);
         assert_eq!(seen(&p, 150., 90.), (150., 90.));
@@ -397,12 +402,19 @@ mod tests {
         p.step(0.25, (0., 0.), false);
         let (left, top) = seen(&p, 0., 0.);
         assert!((left - 75.).abs() < 0.01 && (top - 75.).abs() < 0.01, "{left} {top}");
+        // Adding a header above the same reading area moves the centered page down by exactly its height.
+        p.header = 44.;
+        p.view.1 += p.header;
+        assert!((p.end()[1] - 119.).abs() < 0.01);
+        p.ratio = 2.;
+        p.to.1 = 600.;
+        assert_eq!(p.end()[1], p.header);
     }
 
     #[test]
     fn a_horizontal_pinch_stops_at_the_ends_before_release() {
         let pages = Rect { x: -90., y: -180., width: 3000., height: 900. };
-        let mut p = Pinch { ratio: 0.6, fingers: 0.6, begun: Instant::now(), apart: 1., snapped: false, armed: false, from: (500., 320.), to: (500., 320.), meant: true, pages, view: (600., 600.), strip: Some(Strip::Across { rtl: false }), glides: None, asked: None, settles: None };
+        let mut p = Pinch { ratio: 0.6, fingers: 0.6, begun: Instant::now(), apart: 1., snapped: false, armed: false, from: (500., 320.), to: (500., 320.), meant: true, pages, view: (600., 600.), header: 0., strip: Some(Strip::Across { rtl: false }), glides: None, asked: None, settles: None };
         let check = |p: &Pinch, left: f32| {
             let [x, y, _] = p.end();
             assert!((x - left).abs() < 0.01 && (y - 30.).abs() < 0.01, "{x} {y}");

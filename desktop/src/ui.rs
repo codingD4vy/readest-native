@@ -383,6 +383,9 @@ pub fn grows(id: impl Into<ElementId>, part: f32, lasts: f32, bar: Div, t: &Them
 
 impl RenderOnce for Grows {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.lasts == 0. || cx.reduce_motion() {
+            return self.bar.w(gpui::relative(self.part));
+        }
         let glide = window.use_keyed_state(self.id, cx, |_, _| Glide::at(self.part));
         let (part, moves) = glide.update(cx, |g, _| g.go(self.part, self.lasts, TAILWIND));
         if moves {
@@ -1194,6 +1197,44 @@ struct Rolling {
     fade: Fade,
 }
 
+fn glide(roll: Entity<Roll>, at: ScrollHandle, window: &Window) {
+    window.on_next_frame(move |window, cx| {
+        let (by, on) = roll.update(cx, |r, _| (r.step(), r.rolls()));
+        at.set_offset(point((at.offset().x - px(by)).clamp(-at.max_offset().x.max(px(0.)), px(0.)), px(0.)));
+        if !window.rolled(&at, at.offset()) { window.refresh(); }
+        if on {
+            glide(roll, at, window);
+        }
+    });
+}
+
+fn roll_across(roll: &Entity<Roll>, at: &ScrollHandle, by: f32, window: &Window, cx: &mut App) {
+    let start = roll.update(cx, |r, _| {
+        let end = r.left() - f32::from(at.offset().x);
+        let was = r.rolls();
+        r.push((end + by).clamp(0., f32::from(at.max_offset().x).max(0.)) - end);
+        !was && r.rolls()
+    });
+    if start { glide(roll.clone(), at.clone(), window); }
+}
+
+/// Handle wheel notches before the enclosing library's vertical scrollbar. A trackpad already glides.
+pub fn carousel_wheel(at: ScrollHandle) -> impl IntoElement {
+    let strip = at.clone();
+    canvas(move |_, window, _| window.insert_hitbox(strip.bounds(), HitboxBehavior::Normal), move |_, hitbox, window, cx| {
+        let roll = window.use_keyed_state("carousel wheel", cx, |_, _| Roll::default());
+        window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) { return }
+            let ScrollDelta::Lines(lines) = e.delta else {
+                return roll.update(cx, |r, _| *r = Roll::default());
+            };
+            let across = if e.modifiers.shift && lines.x == 0. { lines.y } else if lines.x.abs() > lines.y.abs() { lines.x } else { return };
+            roll_across(&roll, &at, -across * NOTCH, window, cx);
+            cx.stop_propagation();
+        });
+    }).size_0()
+}
+
 /// A row of tabs that may be longer than its room, with a button that goes on along it.
 pub fn strip(id: &'static str, tabs: impl IntoIterator<Item = impl IntoElement>, t: &Theme, window: &mut Window, cx: &mut App) -> Div {
     let (more, roll) = (window.use_keyed_state((id, 0usize), cx, |_, _| false), window.use_keyed_state((id, 1usize), cx, |_, _| Roll::default()));
@@ -1207,27 +1248,10 @@ pub fn strip(id: &'static str, tabs: impl IntoIterator<Item = impl IntoElement>,
             window.on_next_frame(|window, _| window.refresh());
         }
     });
-    fn glide(roll: Entity<Roll>, at: ScrollHandle, window: &Window) {
-        window.on_next_frame(move |window, cx| {
-            let (by, on) = roll.update(cx, |r, _| (r.step(), r.rolls()));
-            at.set_offset(point((at.offset().x - px(by)).clamp(-at.max_offset().x.max(px(0.)), px(0.)), px(0.)));
-            window.refresh();
-            if on {
-                glide(roll, at, window);
-            }
-        });
-    }
     let row = div().id(id).flex_1().min_w_0().h_10().flex().items_center().gap_1().overflow_x_scroll().track_scroll(&handle).children(tabs);
     div().flex_1().min_w_0().flex().items_center().child(row).child(looks.size_0()).when(*more.read(cx), |el| {
         el.child(mute_button("MdChevronRight", 20., "Scroll tabs".into(), t).rounded_full().tooltip(tip("Scroll tabs", t)).on_click(move |_, window, cx| {
-            let was = roll.update(cx, |r, _| {
-                let was = r.rolls();
-                r.push(f32::from(handle.bounds().size.width) * 0.7);
-                was
-            });
-            if !was {
-                glide(roll.clone(), handle.clone(), window);
-            }
+            roll_across(&roll, &handle, f32::from(handle.bounds().size.width) * 0.7, window, cx);
         }))
     })
 }
@@ -1511,10 +1535,7 @@ impl Readest {
             .pr(px(10.))
             .child(self::icon("MenuArrow", 10., self.theme.text).with_transformation(arrow))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let on = !this.is_unfolded(key);
-                for fade in this.unfolded.entry(key).or_insert_with(|| Fade::folds(false)) {
-                    fade.show(on);
-                }
+                let on = this.toggle_fold(key, cx);
                 match key {
                     "Group by..." => this.set(|s| s.library_group_by_expanded = on),
                     "Sort by..." => this.set(|s| s.library_sort_by_expanded = on),
@@ -1522,6 +1543,17 @@ impl Readest {
                 }
                 cx.notify();
             }))
+    }
+
+    pub fn toggle_fold(&mut self, key: &'static str, cx: &App) -> bool {
+        let on = !self.is_unfolded(key);
+        let fades = self.unfolded.entry(key).or_insert_with(|| Fade::folds(false));
+        if self.theme.eink || cx.reduce_motion() {
+            *fades = Fade::folds(on);
+        } else {
+            for fade in fades { fade.show(on); }
+        }
+        on
     }
 
     pub fn is_unfolded(&self, key: &str) -> bool {
@@ -2367,7 +2399,8 @@ pub fn turns(id: impl Into<ElementId>, picture: Svg, to: f32, t: &Theme) -> Turn
 impl RenderOnce for Turns {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let glide = window.use_keyed_state(self.id, cx, |_, _| Glide::at(self.to));
-        let (at, moves) = glide.update(cx, |g, _| g.go(self.to, if self.still { 0. } else { 150. }, TAILWIND));
+        let lasts = if self.still || cx.reduce_motion() { 0. } else if motion::redux().is_some() { motion::MENU } else { 150. };
+        let (at, moves) = glide.update(cx, |g, _| g.go(self.to, lasts, TAILWIND));
         if moves {
             window.request_animation_frame();
         }

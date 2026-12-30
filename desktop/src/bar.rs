@@ -54,6 +54,11 @@ impl Readest {
         // From right to left it starts at the right.
         let back = across && r.rtl();
         let grip = if back { Grip { at: room - grip.at - grip.long, ..grip } } else { grip };
+        // Keep the grip under the pointer while a distant PDF page is being prepared.
+        let grip = match r.grip {
+            Some((_, at)) if page.viewport.reflow.is_some() => Grip { at: at.clamp(ARROW, ARROW + grip.way), ..grip },
+            _ => grip,
+        };
         let color = self.theme.text.opacity(0.35);
         let held = r.grip.is_some();
         let this = cx.entity().downgrade();
@@ -95,7 +100,7 @@ impl Readest {
             // Chromium: an arrow goes 40 px, and beside the grip it is most of a window.
             let step = if at < ARROW { -40. } else if at > room - ARROW { 40. } else if at < grip.at { -room * 0.875 } else if at > grip.at + grip.long { room * 0.875 } else { 0. };
             if step == 0. {
-                r.grip = Some(at - grip.at);
+                r.grip = Some((at - grip.at, grip.at));
             } else if across {
                 r.across.push(step);
             } else {
@@ -110,10 +115,13 @@ impl Readest {
 
     fn pull_bar(&mut self, at: f32, grip: Grip, held: bool, cx: &mut Context<Self>) {
         let Some(r) = &mut self.reader else { return };
-        match r.grip.filter(|_| held) {
-            Some(from) if r.rtl() && r.page.as_ref().is_some_and(|p| p.sideways) => r.ask(Ask::ScrollTo(grip.of - grip.place(at - from))),
-            Some(from) => r.ask(Ask::ScrollTo(grip.place(at - from))),
-            None => r.grip = None,
+        if let Some((from, _)) = r.grip.filter(|_| held) {
+            r.grip = Some((from, at - from));
+            let to = grip.place(at - from);
+            let back = r.rtl() && r.page.as_ref().is_some_and(|p| p.sideways);
+            r.ask(Ask::ScrollTo(if back { grip.of - to } else { to }));
+        } else {
+            r.grip = None;
         }
         cx.notify();
     }

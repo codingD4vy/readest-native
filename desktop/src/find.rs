@@ -24,6 +24,8 @@ pub type Step = Box<dyn Fn(&mut Readest, &mut Window, &mut Context<Readest>)>;
 #[derive(Default)]
 pub struct Finding {
     pub chapters: Arc<Vec<Chapter>>,
+    // Time results by arrival so scrolling a virtualized list never replays the entrance.
+    arrived: Vec<motion::Moment>,
     /// 0 to 1.
     pub progress: f32,
     pub problem: Option<String>,
@@ -261,7 +263,10 @@ impl Readest {
                     if let Some(r) = &mut this.reader {
                         for (chapter, progress) in some {
                             r.side.finding.progress = (progress as f32).min(0.999);
-                            Arc::make_mut(&mut r.side.finding.chapters).extend(chapter);
+                            if let Some(chapter) = chapter {
+                                r.side.finding.arrived.push(motion::Moment::now());
+                                Arc::make_mut(&mut r.side.finding.chapters).push(chapter);
+                            }
                         }
                     }
                     cx.notify();
@@ -393,7 +398,7 @@ impl Readest {
         let Some(found) = finding.chapters.get(chapter).and_then(|c| c.found.get(k)) else { return div().into_any_element() };
         let i = finding.first_of(chapter) + k;
         let here = r.page.as_ref().and_then(|p| p.results).is_some_and(|(a, b)| (a..=b).contains(&i));
-        div()
+        let row = div()
             .id(("found", i))
             .my_1()
             .p_2()
@@ -404,7 +409,15 @@ impl Readest {
             .font_weight(FontWeight::LIGHT)
             .child(div().line_clamp(3).text_ellipsis().child(excerpt(found, 20, &t)))
             .on_click(cx.listener(move |this, _, _, cx| this.go_to_result(i, cx)))
-            .into_any_element()
+            .into_any_element();
+        let (Some(&since), Some(speed)) = (finding.arrived.get(chapter), motion::redux()) else { return row };
+        let part = move || motion::part(since, k.min(5) as f32 * 18. / speed, 180. / speed);
+        if part() >= 1. { return row }
+        ui::on_its_way(row, move |_| std::rc::Rc::new(move || {
+            let t = part();
+            let opacity = motion::curve(motion::EASE_OUT, t);
+            (gpui::Motion { opacity, by: gpui::point(px(0.), px(6. * (1. - opacity))), ..Default::default() }, t < 1.)
+        })).into_any_element()
     }
 
     /// The bar over the page with the way to the next result and the one before.
@@ -834,7 +847,8 @@ impl Readest {
             }
         }
         // ponytail: all lines of an open book are laid out, at most 500 of them.
-        div().rounded_xl().border_1().border_color(t.base200).bg(t.base100).child(head).when(open, |el| el.child(div().pb(px(6.)).children(lines)))
+        div().rounded_xl().border_1().border_color(t.base200).bg(t.base100).child(head)
+            .child(ui::at_times(SharedString::from(format!("matches {hash}")), open.then(|| div().pb(px(6.)).children(lines))))
     }
 
     /// Opens a book at what was found in it.

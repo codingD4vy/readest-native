@@ -14,6 +14,8 @@ pub enum Tint {
     Invert,
     /// Black on white becomes ink of this color on nothing: a letter drawn as a picture, or a diagram.
     Ink(Color),
+    /// An antialiased mark rendered by the PDF reader on white.
+    Coverage(Color),
     /// Its white becomes the paper.
     Paper(Color),
     /// Inverted, its black becomes the paper.
@@ -29,8 +31,13 @@ fn times(a: u8, b: u8) -> u8 {
 
 impl Tint {
     /// Of a picture on the page, or none.
-    pub fn of(dom: Dom, img: NodeId, style: &PageStyle, monochrome: impl Fn() -> bool) -> Option<Self> {
+    pub fn of(dom: Dom, img: NodeId, style: &PageStyle, pixels: &[u8], (width, height): (u32, u32)) -> Option<Self> {
         let s = &style.settings;
+        if s.transparent_image_background && dom.attr(dom.0.root_element().id, "data-pdf-reflow").is_some() && printed_ink(pixels) {
+            let ink = if !style.dark { [0; 3] } else if s.invert_img_color_in_dark { [255; 3] } else { style.ink };
+            return Some(Tint::Coverage(ink));
+        }
+        let monochrome = || is_monochrome(pixels, width, height);
         let letter = dom.attr(img, "data-in-line").is_some() || dom.attr(img, "class").is_some_and(|c| c.contains("gaiji"));
         let alone_in_sized = dom.parent(img).is_some_and(|p| {
             dom.tag(p) == "p" && dom.attr(p, "width").is_some() && dom.attr(p, "height").is_some() && dom.children(p).count() == 1
@@ -60,6 +67,9 @@ impl Tint {
         let light = |r: u8, g: u8, b: u8, w: [i32; 3]| (i32::from(r) * w[0] + i32::from(g) * w[1] + i32::from(b) * w[2]) / 1000;
         match self {
             Tint::Invert => ([255 - r, 255 - g, 255 - b], 255),
+            // On white, a half-covered black stroke is gray. Carry its
+            // coverage through resizing instead of retaining an opaque fringe.
+            Tint::Coverage(ink) => (ink, 255 - light(r, g, b, [299, 587, 114]) as u8),
             Tint::Clear(_) if r.min(g).min(b) >= 245 => ([0; 3], 0),
             Tint::Clear(invert) => (if invert { [255 - r, 255 - g, 255 - b] } else { [r, g, b] }, 255),
             Tint::InvertPaper(p) => {
@@ -145,6 +155,19 @@ fn color(name: &str) -> Color {
     }
 }
 
+// PDF rasterization can leave a few levels of chroma even in black type.
+// Require actual white paper and check every pixel so small colored marks survive.
+fn printed_ink(pixels: &[u8]) -> bool {
+    let pixels = pixels.as_chunks::<4>().0;
+    let mut white = 0;
+    for &[b, g, r, a] in pixels {
+        let low = r.min(g).min(b);
+        if a != 255 || r.max(g).max(b) - low > 6 { return false }
+        white += usize::from(low >= 235);
+    }
+    white > pixels.len() / 2
+}
+
 /// Whether a picture is black on white: a diagram, a formula, a table. Not a photo, nor what is
 /// white on black already.
 pub fn is_monochrome(pixels: &[u8], width: u32, height: u32) -> bool {
@@ -222,6 +245,20 @@ mod tests {
         assert!((115..125).contains(&half[3]), "{half:?}");
         // Seen through already, it stays so.
         assert_eq!(ink.picture(&[0, 0, 0, 100])[3], 100);
+    }
+
+    #[test]
+    fn printed_strokes_keep_their_coverage_on_transparent_paper() {
+        let mut ramp = vec![255; 256 * 4];
+        for value in 0..=255u8 { ramp.extend([value, value, value, 255]); }
+        assert!(printed_ink(&ramp));
+        for (i, p) in Tint::Coverage([0; 3]).picture(&ramp)[256 * 4..].chunks_exact(4).enumerate() {
+            assert_eq!(p, [0, 0, 0, 255 - i as u8]);
+        }
+        assert_eq!(Tint::Coverage([255; 3]).picture(&[128, 128, 128, 255]), [127; 4]);
+        ramp.extend([0, 0, 220, 255]);
+        assert!(!printed_ink(&ramp));
+        assert!(!printed_ink(&[128, 128, 128, 255]));
     }
 
     #[test]

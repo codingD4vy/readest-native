@@ -1414,7 +1414,7 @@ impl Render for Readest {
         let framed = !phone() && frame != Edges::default();
         window.set_client_inset(px(if framed { SHADOW } else { 0. }));
         self.hush();
-        if self.sheet.moves() {
+        if self.sheet.moves() || self.unfolded.values().flatten().any(|f| f.now().1) {
             window.request_animation_frame();
         }
         let screen = match self.lock.take() {

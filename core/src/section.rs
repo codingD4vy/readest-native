@@ -13,7 +13,7 @@ use crate::{
     footnote::{self, Reference},
     pdf::By,
     style::{self, Geometry, PageStyle},
-    tint::{self, Tint},
+    tint::Tint,
 };
 use anyrender::{ImageRenderer, PaintScene, Scene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
@@ -256,7 +256,7 @@ fn tint_pictures(doc: &mut HtmlDocument, style: &PageStyle) {
     for img in images {
         let picture = |doc: &HtmlDocument| doc.get_node(img)?.element_data()?.raster_image_data().cloned();
         let Some(picture) = picture(doc) else { continue };
-        let Some(tint) = Tint::of(Dom(doc), img, style, || tint::is_monochrome(picture.data.as_ref(), picture.width, picture.height)) else { continue };
+        let Some(tint) = Tint::of(Dom(doc), img, style, picture.data.as_ref(), (picture.width, picture.height)) else { continue };
         let data = match done.iter().find(|d| d.0 == picture.data.id() && d.1 == tint) {
             Some(d) => d.2.clone(),
             None => {
@@ -294,18 +294,27 @@ fn shrunk(pixels: &[u8], width: usize, height: usize, by: usize) -> Vec<u8> {
 
 /// Pictures that show at half their size or less are made that small well, once: as they are painted, only a few of their
 /// pixels would be looked at. What is laid out stays as it is, and a chapter's pictures take less memory.
-fn shrink_pictures(doc: &mut HtmlDocument, scale: f32) {
+fn shrink_pictures(doc: &mut HtmlDocument, scale: f32, reflow: bool) {
     for img in doc.query_selector_all("img").unwrap_or_default().to_vec() {
         let Some(node) = doc.get_node(img) else { continue };
         let (size, Some(picture)) = (node.final_layout().size, node.element_data().and_then(|e| e.raster_image_data())) else { continue };
         let by = (picture.width as f32 / (size.width * scale).max(1.0)).min(picture.height as f32 / (size.height * scale).max(1.0)) as usize;
         let (w, h) = (picture.width as usize, picture.height as usize);
-        if by < 2 || size.width < 1.0 || size.height < 1.0 || picture.data.as_ref().len() < w * h * 4 || doc.resolved_style_value(img, "object-fit") == "none" {
+        if (!reflow && by < 2) || size.width < 1.0 || size.height < 1.0 || picture.data.as_ref().len() < w * h * 4 || doc.resolved_style_value(img, "object-fit") == "none" {
             continue;
         }
-        let small = Blob::new(Arc::new(shrunk(picture.data.as_ref(), w, h, by)));
+        let (pixels, width, height) = if reflow {
+            // Use the same whole device pixels as Blitz's image box. Do this once per layout,
+            // not once per tile, and keep the selectable text layer in its original coordinates.
+            let (width, height) = ((size.width * scale) as u32, (size.height * scale) as u32);
+            if (width, height) == (picture.width, picture.height) { continue }
+            let Some(pixels) = printed::resize(picture.data.as_ref(), (picture.width, picture.height), (width, height)) else { continue };
+            (pixels, width, height)
+        } else {
+            (shrunk(picture.data.as_ref(), w, h, by), (w / by) as u32, (h / by) as u32)
+        };
         if let Some(p) = doc.get_node_mut(img).and_then(|n| n.element_data_mut()).and_then(|e| e.raster_image_data_mut()) {
-            (p.data, p.width, p.height) = (small, (w / by) as u32, (h / by) as u32);
+            (p.data, p.width, p.height) = (Blob::new(Arc::new(pixels)), width, height);
         }
     }
 }
@@ -632,7 +641,7 @@ impl Section {
             settle(&mut doc);
         }
         tint_pictures(&mut doc, style);
-        shrink_pictures(&mut doc, style.scale);
+        shrink_pictures(&mut doc, style.scale, book.pdf_reflow);
         // Tiles and strips end on whole device pixels, or the letters of the next would be drawn differently.
         let strip = g.scrolled.then(|| (doc.root_element().final_layout().size.height.max(1.0) * style.scale).ceil() / style.scale);
         let height = strip.map_or(g.high, |length| length.min((g.high * style.scale).round() / style.scale));
@@ -1292,7 +1301,7 @@ impl Section {
         let (width, height) = all.dimensions();
         let times = |c: u8, a: u8| (u32::from(c) * u32::from(a) / 255) as u8;
         let mut pixels: Vec<u8> = all.into_raw().as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [times(b, a), times(g, a), times(r, a), a]).collect();
-        if self.dom().tag(n) == "img" && let Some(tint) = Tint::of(self.dom(), n, style, || tint::is_monochrome(&pixels, width, height)) {
+        if self.dom().tag(n) == "img" && let Some(tint) = Tint::of(self.dom(), n, style, &pixels, (width, height)) {
             pixels = tint.picture(&pixels);
         }
         // Blue and red are the other way round there.

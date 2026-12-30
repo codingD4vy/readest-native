@@ -48,11 +48,10 @@ const PACE: f32 = 5.;
 
 pub type Shot = Page<Arc<RenderImage>>;
 
-/// The bookmark's button as it is pressed: it fills with a bounce while a ring goes out from it, or drops off.
-fn pops_in(pops: motion::Spring, marked: bool, t: &Theme) -> Vec<AnyElement> {
-    let red = crate::theme::hsla(0xf44336);
+/// An icon bounces in with an expanding ring, or drops away.
+pub(crate) fn pops_in(pops: motion::Spring, marked: bool, name: &'static str, ink: gpui::Hsla, tint: gpui::Hsla) -> Vec<AnyElement> {
     let middle = || div().absolute().inset_0().flex().items_center().justify_center();
-    let fill = ui::on_its_way(middle().child(ui::icon("RiBookmarkFill", ui::big(18.), t.text)), move |b| Rc::new(move || {
+    let fill = ui::on_its_way(middle().child(ui::icon(name, ui::big(18.), ink)), move |b| Rc::new(move || {
         let (at, _, moves) = pops.now();
         let around = b.center();
         (match marked {
@@ -60,7 +59,7 @@ fn pops_in(pops: motion::Spring, marked: bool, t: &Theme) -> Vec<AnyElement> {
             false => gpui::Motion { scale: 1. - 0.3 * at, around, by: gpui::point(px(0.), px(9. * at)), opacity: (1. - at).clamp(0., 1.), ..Default::default() },
         }, moves)
     }));
-    let ring = marked.then(|| ui::on_its_way(middle().child(div().size_8().rounded_full().border_2().border_color(red)), move |b| Rc::new(move || {
+    let ring = marked.then(|| ui::on_its_way(middle().child(div().size_8().rounded_full().border_2().border_color(tint)), move |b| Rc::new(move || {
         let (at, _, moves) = pops.now();
         (gpui::Motion { scale: 0.4 + 0.8 * at.clamp(0., 1.), around: b.center(), opacity: (0.8 * (1. - at)).clamp(0., 1.), ..Default::default() }, moves)
     })));
@@ -163,12 +162,16 @@ pub struct Reader {
     /// Where a hand that drags the page last was.
     hand: Option<(f32, f32)>,
     wheel: (f32, Option<Instant>),
+    font_wheel: f32,
+    /// The visible font size and last wheel step, while the text still has its old line breaks.
+    pub font_zoom: Option<(motion::Spring, Instant)>,
+    preparing_page: Option<Instant>,
     /// How far the wheel is still to move the strip, and when it last did: it glides, as in a browser.
     pub glide: Roll,
     /// The same from side to side.
     pub across: Roll,
-    /// Where the bar's grip is held, from its start.
-    pub grip: Option<f32>,
+    /// Pointer offset within the grip and the latest requested grip position.
+    pub grip: Option<(f32, f32)>,
     /// The bars, as they fade in and out.
     shown: Fade,
     /// The bars show while the pointer is where they are, or after a click in the middle.
@@ -345,7 +348,7 @@ impl Reader {
         });
         Ok(Self {
             book, read_at, reflow_panel: None, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, waits: None, counted: Fade::eased(200., false), popup_up: Cell::default(), restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
-            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
+            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), font_wheel: 0., font_zoom: None, preparing_page: None, glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
             bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, pops: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), next: None, cover_goes: None, inked: 0, refreshes: None, solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
@@ -466,6 +469,24 @@ impl Reader {
     pub fn chapter(&self, i: Option<usize>) -> String {
         i.and_then(|i| self.contents.get(i)).map(|c| c.label.clone()).unwrap_or_default()
     }
+}
+
+// A precision wheel can send fractions of a notch or several at once.
+// Changing direction discards the old remainder, even at a size limit.
+fn font_steps(remainder: &mut f32, delta: f32) -> i32 {
+    if delta == 0. { return 0 }
+    if remainder.signum() != delta.signum() { *remainder = 0.; }
+    *remainder += delta;
+    let steps = (*remainder / NOTCH).trunc();
+    *remainder -= steps * NOTCH;
+    steps as i32
+}
+
+#[test]
+fn font_wheel_preserves_fast_steps_and_reverses_immediately() {
+    let mut rest = 0.;
+    let steps = [-1., -1., -2.5, 1., 0.6, 0., 0.5, -1.].map(|n| font_steps(&mut rest, n * NOTCH));
+    assert_eq!(steps, [-1, -1, -2, 1, 0, 0, 1, -1]);
 }
 
 /// The pointer goes until it is moved, as it does for typing.
@@ -603,6 +624,10 @@ impl Readest {
                 r.narrated = narrated;
                 r.side.sort(self.settings.sorted_t_o_c, &contents, &[]);
                 (r.contents, r.fixed, r.sheets, r.printed, r.languages) = (Arc::new(contents), sheets.is_some(), sheets, printed, languages);
+                if r.book.format == "PDF" && !r.fixed {
+                    r.drawing = None;
+                    r.unfolded = None;
+                }
                 if crate::mods::mods().no_empty_sidebar {
                     self.settings.is_side_bar_visible = self.side_rests();
                 }
@@ -652,6 +677,7 @@ impl Readest {
                     turn.found(by, page.map(|p| Arc::from(*p)));
                 }
             }
+            Tell::Reflowing(busy) => r.preparing_page = busy.then(Instant::now),
             Tell::Page(page) => {
                 crate::times::arrived();
                 if r.page.as_ref().is_none_or(|p| p.zoom != page.zoom) && r.pinch.as_mut().is_some_and(|p| !p.goes_on(&page)) {
@@ -672,8 +698,19 @@ impl Readest {
                 }
                 // Most of what may change is not seen on the page: it has the same pictures then, and doesn't go to come again.
                 let same = |from: &Shot| from.tiles.iter().any(|a| page.tiles.iter().any(|b| Arc::ptr_eq(&a.image, &b.image)));
-                if std::mem::take(&mut r.goes_over) && let Some(from) = r.page.clone().filter(|from| !same(from)) {
-                    r.restyled = Some(crate::page::Restyled::new(from, &page, r.fixed));
+                let restyle = std::mem::take(&mut r.goes_over);
+                if let Some(from) = &r.page && motion::redux().is_some() {
+                    let switching = from.viewport.reflow.is_some() != page.viewport.reflow.is_some();
+                    let resizing = !r.fixed && from.font_size != page.font_size && from.size == page.size;
+                    if switching || resizing {
+                        // Wait for real ink, keeping the last page under the controls.
+                        if !page.tiles.iter().any(|t| i32::from(t.image.size(0).width) > 1) { return }
+                    }
+                    if switching || resizing || restyle && !same(from) {
+                        r.restyled = Some(crate::page::Restyled::new(from.clone(), &page, r.fixed, r.restyled.as_ref(), r.font_zoom.is_some()));
+                    } else if page.turned != 0 {
+                        r.restyled = None;
+                    }
                 }
                 // One that a finger turned is on its way.
                 if turns && page.turned != 0 && r.turning.is_none() && let Some(from) = r.page.clone() {
@@ -725,6 +762,9 @@ impl Readest {
                 r.page = Some(Arc::from(page));
                 if r.chosen.is_some() && r.shown().is_none() {
                     (r.chosen, r.reading, r.writing) = (None, false, None);
+                }
+                if r.reflow_panel.is_some() && !r.fixed {
+                    self.check_reflow_pages(cx);
                 }
                 self.ruler_on_page();
                 if first {
@@ -1251,24 +1291,37 @@ impl Readest {
         if touch {
             return self.swiped(e, (x, y), at, window, cx);
         }
+        // Text sizing must not inherit the page-turn delay or leave a
+        // partial notch behind for the next page turn.
+        if command && !r.fixed {
+            let delta = if e.delta.precise() { y } else { y.clamp(-NOTCH, NOTCH) };
+            let steps = font_steps(&mut r.font_wheel, delta);
+            if steps != 0 {
+                if motion::redux().is_some() && let Some(page) = &r.page {
+                    let now = Instant::now();
+                    r.font_zoom.get_or_insert_with(|| (motion::Spring::at(page.font_size), now)).1 = now;
+                }
+                self.larger(steps, cx);
+                cx.notify();
+            }
+            return;
+        }
+        r.font_wheel = 0.;
         // Any notch is one step of a tenth, and a touchpad's pinch as much as the fingers do.
-        if command && y != 0. && self.zoom_by((y.clamp(-10., 10.) / 100.).exp(), at, y.abs() >= 10., cx) {
+        if command {
+            if y != 0. { self.zoom_by((y.clamp(-10., 10.) / 100.).exp(), at, y.abs() >= 10., cx); }
             return;
         }
         let Some(r) = &mut self.reader else { return };
         // A touchpad sends a stream: one page per 40 px, and no more than eight pages a second.
         let x = if r.rtl() { -x } else { x };
-        let by = if r.style.settings.reverse_wheel_paging && !command && !whole { -(x + y) } else { x + y };
+        let by = if r.style.settings.reverse_wheel_paging && !whole { -(x + y) } else { x + y };
         let (sum, last) = &mut r.wheel;
         *sum = if sum.signum() == by.signum() { *sum + by } else { by };
         if sum.abs() >= 40. && last.is_none_or(|l| l.elapsed() > Duration::from_millis(120)) {
             let on = *sum < 0.;
             (*sum, *last) = (0., Some(Instant::now()));
-            if command {
-                self.larger(if on { -1 } else { 1 }, cx);
-            } else {
-                r.ask(Ask::Turn(if on { 1 } else { -1 }));
-            }
+            r.ask(Ask::Turn(if on { 1 } else { -1 }));
         }
     }
 
@@ -1294,6 +1347,20 @@ impl Readest {
         let same_window = std::mem::replace(&mut r.room, room) == room;
         // For another zoom the book was asked already, and there the old page mustn't be seen again.
         style.settings.zoom_level = r.style.settings.zoom_level;
+        // Follow the wheel immediately, but only rewrap after the burst. Keep the
+        // same spring across direction changes and while the reader lays out the page.
+        if r.fixed || motion::redux().is_none() {
+            r.font_zoom = None;
+        } else if let Some((size, last)) = &mut r.font_zoom {
+            let target = style.settings.default_font_size;
+            let (_, moving) = size.go(target, 190.);
+            if last.elapsed() < Duration::from_millis(140) {
+                style.settings.default_font_size = r.style.settings.default_font_size;
+                window.request_animation_frame();
+            } else if !moving && r.restyled.is_none() && r.page.as_ref().is_some_and(|p| p.font_size == target) {
+                r.font_zoom = None;
+            }
+        }
         if style != r.style {
             let resized = (style.width, style.height) != (r.style.width, r.style.height);
             let colors = |s: &PageStyle| (s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark, s.settings.scrolled);
@@ -1349,7 +1416,7 @@ impl Readest {
         let shot = self.reader.as_ref().and_then(|r| r.page.clone());
         let layers = turn.unwrap_or_else(|| {
             let mut layers: Vec<AnyElement> = self.textured(t.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
-            layers.push(self.render_restyled(shot.clone()));
+            layers.push(self.render_restyled(shot.clone(), window));
             layers.extend(self.render_ruler(window, cx));
             layers.extend(shot.iter().filter(|_| shown < 1.).flat_map(|shot| self.render_around(shot, true)));
             layers.push(ui::hangs("ribbon", shot.as_ref().is_some_and(|p| p.bookmarked) && !bars && pulled.is_none(), crate::page::ribbon()).into_any_element());
@@ -1406,12 +1473,32 @@ impl Readest {
             .children(self.render_vim())
             .children(self.render_dock(cx))
             .children(self.render_unfolded(cx))
+            .when_some(r.preparing_page, |el, since| {
+                // A cached jump normally finishes before this would be visible.
+                if since.elapsed() < Duration::from_millis(160) {
+                    window.request_animation_frame();
+                    return el;
+                }
+                let label = "Preparing page…";
+                let hint = div().id("preparing-page").role(gpui::Role::Status).aria_label(label)
+                    .flex().items_center().gap_2().px_3().py_2().rounded_full().shadow_sm().bg(t.base100).text_sm().text_color(t.text)
+                    .when(motion::redux().is_some(), |el| el.child(ui::spinner(18., t.text, &t))).child(label);
+                el.child(div().absolute().left_0().right_0().top(under + px(HEADER + 8.)).flex().justify_center()
+                    .child(ui::moves("preparing page", ui::How::Fades, motion::MENU, hint)))
+            })
             .children(self.reader.as_ref().and_then(|r| r.page.clone()).and_then(|p| self.render_bar(&p, cx)).map(|bar| ui::moves("page bar", ui::How::Fades, crate::motion::MENU, bar)))
             .when(shown > 0., |el| {
                 let over = self.over_page();
                 let sky = div().absolute().top(-under).left(-over.left).right(-over.right).h(under + px(HEADER)).bg(t.material.map_or(t.base100, |m| m.bar));
                 let all = div().absolute().top(under).left(over.left).right(over.right).bottom(if self.phone { px(0.) } else { over.bottom });
-                el.child(all.opacity(shown).when(readest_core::phone() && glass(Kind::Bar, &t).is_none(), |el| el.child(sky)).child(ui::turned(div().size_full().child(self.render_header(window, cx)))).child(footer).when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))))
+                let all = all.opacity(shown).when(readest_core::phone() && glass(Kind::Bar, &t).is_none(), |el| el.child(sky))
+                    .child(ui::turned(div().size_full().child(self.render_header(window, cx)))).child(footer)
+                    .when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx)));
+                // The fading bars and their buttons occlude the page. Keep its edge motion active above both.
+                el.child(all.when(!bars && !drawing && !self.slim && !self.phone, |el| {
+                    let edge = || div().absolute().left_0().right_0().on_mouse_move(cx.listener(Self::moved));
+                    el.child(edge().top_0().h(px(HEADER))).child(edge().bottom_0().h(px(FOOTER)))
+                }))
             })
             .children(self.render_back_to_voice(cx))
             .children(auto)
@@ -1518,7 +1605,10 @@ impl Readest {
     pub fn said(&self, page: &Shot) -> Said {
         let s = &self.settings;
         let r = self.reader.as_ref().expect("an open book");
-        let title = (s.show_header && !r.fixed).then(|| r.chapter(page.contents)).filter(|t| !t.is_empty());
+        let title = s.show_header.then(|| {
+            let chapter = r.chapter(page.contents);
+            if chapter.trim().is_empty() && r.book.format == "PDF" { r.book.title.clone() } else { chapter }
+        }).filter(|t| !t.is_empty());
         let (pages, minutes) = page.left;
         let what = if r.fixed { "book" } else { "chapter" };
         let time = match (minutes / 60, minutes % 60) {
@@ -1792,7 +1882,7 @@ impl Readest {
                 cx.notify();
             })))
             .when(open, |el| {
-                let lines: Vec<_> = quick().map(|&(name, label, icon, tip)| {
+                let mut lines: Vec<_> = quick().map(|&(name, label, icon, tip)| {
                     let on = now.as_deref() == Some(name);
                     self.pick(format!("Instant {label}"), icon, cx, move |this, _, cx| {
                         this.set(|s| s.annotation_quick_action = (!on).then(|| name.into()));
@@ -1800,8 +1890,10 @@ impl Readest {
                     })
                     .when(on, |el| el.bg(t.base300.opacity(0.85)))
                 }).collect();
-                let draw = self.pick("Instant Draw", "PiScribbleLoop", cx, |this, _, cx| this.toggle_drawing(cx));
-                el.child(ui::drop_down(Anchor::TopLeft, ui::menu(&t).bg(t.on_glass(Kind::Menu).base200).children(lines).child(draw)))
+                if self.reflow_mode() != Some(true) {
+                    lines.push(self.pick("Instant Draw", "PiScribbleLoop", cx, |this, _, cx| this.toggle_drawing(cx)));
+                }
+                el.child(ui::drop_down(Anchor::TopLeft, ui::menu(&t).bg(t.on_glass(Kind::Menu).base200).children(lines)))
             })
     }
 
@@ -1858,10 +1950,10 @@ impl Readest {
                     .when(!self.slim, |el| el.child(act("VscLibrary", 18., "Go to Library").on_click(cx.listener(|this, _, window, cx| this.leave_book(true, window, cx)))))
                     .child(
                         act(if marked && r.pops.is_none() { "RiBookmarkFill" } else { "RiBookmarkLine" }, 18., if marked { "Remove Bookmark" } else { "Add Bookmark" })
-                            .when_some(r.pops, |el, pops| el.relative().children(pops_in(pops, marked, &t)))
+                            .when_some(r.pops, |el, pops| el.relative().children(pops_in(pops, marked, "RiBookmarkFill", t.text, theme::hsla(0xf44336))))
                             .on_click(cx.listener(|this, _, _, _| this.ask(Ask::Bookmark))),
                     )
-                    .when(self.settings.show_instant_draw_button, |el| el.child(act("PiScribbleLoop", 18., "Instant Draw").on_click(cx.listener(|this, _, _, cx| this.toggle_drawing(cx)))))
+                    .when(self.settings.show_instant_draw_button && self.reflow_mode() != Some(true), |el| el.child(act("PiScribbleLoop", 18., "Instant Draw").on_click(cx.listener(|this, _, _, cx| this.toggle_drawing(cx)))))
                     .when(self.settings.enable_annotation_quick_actions, |el| el.child(self.quick_button(cx).ml(px(6.)))),
             )
             .child(div().flex_1())
@@ -1974,14 +2066,8 @@ impl Readest {
         ui::menu(&t)
             .bg(t.on_glass(Kind::Menu).base200)
             .when(!self.slim, |el| el.min_w(px(266.)))
-            .when(r.book.format == "PDF" && r.page.is_some(), |el| {
-                if !r.fixed {
-                    el.child(self.pick("Reflow options", "MdSettings", cx, |this, _, _| this.reflow_options()))
-                        .child(self.pick("Original PDF", "FiBookOpen", cx, |this, _, _| this.switch_reflow(false)))
-                        .child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
-                } else {
-                    el.child(self.pick("Reflow (Preview)", "FiBookOpen", cx, |this, _, _| this.switch_reflow(true)))
-                }
+            .when_some(self.reflow_mode(), |el, on| {
+                el.child(self.reflow_switch(on, cx)).child(rule(&t).bg(t.on_glass(Kind::Menu).base300))
             })
             .when(r.fixed, |el| {
                 el.child(

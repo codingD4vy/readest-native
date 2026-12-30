@@ -185,13 +185,18 @@ fn inline_notation(text: &str) -> bool {
         }
 }
 
-fn plain(text: &str, math: Math) -> bool {
-    // A parenthesized year and locator can fill a line by themselves.
-    static CITATION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\([0-9]{4}[a-z]?(?:/[0-9]{4}[a-z]?)?,\s*[0-9]+(?:[–-][0-9]+)?\)[.,;:]?$")
-            .unwrap()
+// A citation can wrap just before its year or after the author's name
+// inside parentheses. Only detected notes accept incomplete citations.
+fn citation_tail(text: &str) -> bool {
+    static YEAR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\(?[0-9]{4}[a-z]?(?:/[0-9]{4}[a-z]?)?(?:,\s*[0-9]+(?:[–-][0-9]+)?)?\)[.,;:]?$").unwrap()
     });
-    if text.starts_with('(') && CITATION.is_match(text) {
+    YEAR.is_match(text)
+}
+
+fn plain(text: &str, math: Math) -> bool {
+    // Outside a note require both the opening parenthesis and a locator.
+    if text.starts_with('(') && text.contains(',') && citation_tail(text) {
         return true;
     }
 
@@ -280,7 +285,8 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
             }
             let raw = &text.content[run.text.clone()];
             let part = raw.trim();
-            let reference = covered(&run.text, &marks) && part.chars().all(|c| c.is_ascii_digit());
+            let reference = covered(&run.text, &marks)
+                && part.split(',').all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
             // A text asterisk next to a variable can be set with a smaller
             // face. Keep position-dependent scripts and stacked math protected.
             let star = options.math == Math::Text
@@ -307,11 +313,20 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
             let start = run.text.start + raw.len() - raw.trim_start().len();
             let span = [value.len(), page, start, part.len()];
             if reference {
-                prose.lifted.push(span);
-                for digit in part.bytes() {
-                    value.push(
-                        ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][(digit - b'0') as usize],
-                    );
+                // A raised run can contain several links. Track each number
+                // separately because superscript digits expand in UTF-8.
+                let mut source = start;
+                for number in part.split(',') {
+                    if source != start {
+                        prose.runs.push([value.len(), page, source, 1]);
+                        value.push(',');
+                        source += 1;
+                    }
+                    prose.lifted.push([value.len(), page, source, number.len()]);
+                    for digit in number.bytes() {
+                        value.push(['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][(digit - b'0') as usize]);
+                    }
+                    source += number.len();
                 }
             } else if !part.is_empty() {
                 prose.runs.push(span);
@@ -334,7 +349,7 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
             x: to(l.frame.x0)..to(l.frame.x1),
             y: to(l.frame.y0)..to(l.frame.y1),
             dots,
-            prose: (!side && regular && plain(value, options.math)).then_some(prose),
+            prose: (!side && regular && (plain(value, options.math) || role == Role::Note && citation_tail(value))).then_some(prose),
         }
     });
     // A second mark in a band makes it ineligible for text replacement.
@@ -421,7 +436,7 @@ fn bands(
     let mut result = Vec::new();
     let mut previous: Option<&Line> = None;
     let mut bottom = 0;
-    if lines.iter().any(|l| l.prose.as_ref().is_some_and(|p| p.parts.iter().any(inline::Part::is_ink))) {
+    if lines.iter().any(|l| l.role == Role::Note || l.prose.as_ref().is_some_and(|p| p.parts.iter().any(inline::Part::is_ink))) {
         strips = strips.into_iter()
             .flat_map(|strip| inline::divide(strip, &across, lines, image, em))
             .collect();
@@ -846,15 +861,25 @@ impl Prose {
         let mut spans = Vec::new();
         let mut html = String::new();
         let (mut end, mut shown) = (0, 0);
-        for pair in links {
+        let mut links = links.peekable();
+        let mut grouped = false;
+        while let Some(pair) = links.next() {
             let piece = end..pair.marker.start;
             html.push_str(&self.inline(piece.clone()));
             spans.extend(clipped(&self.runs, piece.clone(), shown));
             shown += piece.len();
+            let more = links.peek().is_some_and(|next| &self.text[pair.marker.end..next.marker.start] == ",");
+            if !grouped {
+                html.push_str(if more { r#"<sup epub:type="noteref">"# } else { "<sup>" });
+            }
             html.push_str(&format!(
-                r##"<sup><a epub:type="noteref" id="ref-{}" href="#note-{}">{}</a></sup>"##,
+                r##"<a epub:type="noteref" id="ref-{}" href="#note-{}">{}</a>"##,
                 pair.number, pair.number, pair.number
             ));
+            if !more {
+                html.push_str("</sup>");
+            }
+            grouped = more;
             for [at, p, s, n] in clipped(&self.lifted, pair.marker.clone(), 0) {
                 let digits = self.text[pair.marker.start..pair.marker.start + at]
                     .chars()
@@ -1078,6 +1103,41 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
         join(&original, &after, &mut blocks, true);
     }
     blocks.retain(|b| !matches!(b, Block::Paragraph(p) | Block::Note(p) if p.text.is_empty()));
+    // Resolve wrapped endings here so previously prepared pages benefit too.
+    if options.math != Math::Original {
+        let (w, h) = pdf.size(page);
+        let scale = f64::from((2048. / w.max(h)).min(3.));
+        for i in (1..blocks.len()).rev() {
+            let [Block::Paragraph(p), Block::Source(x, y)] = &mut blocks[i - 1..=i] else { continue };
+            let em = p.last.1 * scale;
+            if x.len() as f64 > 4. * em || y.len() as f64 > 1.35 * em { continue }
+            let text = cache.texts.entry(page).or_insert_with(|| pdf.extract_text(page, true));
+            if let Some(tail) = inline::wrapped(p, text, scale, page, x, y) {
+                p.append(&tail);
+                blocks.remove(i);
+            }
+        }
+    }
+    let titles: Vec<_> = pdf.toc.iter().filter(|t| t.section == page).map(|t| t.label.as_str()).collect();
+    if !titles.is_empty() {
+        for block in &mut blocks {
+            if let Block::Paragraph(p) = block
+                && p.layout.is_none()
+                && p.runs.iter().all(|r| r[1] == page)
+                && !p.parts.iter().any(inline::Part::is_ink)
+                && printed::matches_title(&p.text, &titles)
+            {
+                p.layout = Some(inline::Layout::Heading);
+            }
+        }
+    }
+    if !titles.is_empty() && blocks.iter().any(|b| matches!(b, Block::Source(..))) {
+        let (w, h) = pdf.size(page);
+        let scale = (2048. / w.max(h)).min(3.);
+        let text = cache.texts.entry(page).or_insert_with(|| pdf.extract_text(page, true));
+        let raster = image.get_or_insert_with(|| Painter::new(pdf).paint(page, scale, None, &Look::default()));
+        printed::headings(&mut blocks, &titles, page, text, raster, scale.into());
+    }
     let linked = if options.notes == Notes::Popup {
         pair_notes(&blocks)
     } else {
@@ -1085,7 +1145,7 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
     };
     let mut files = HashMap::new();
     let mut html = String::from(
-        r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title/></head><body>"#,
+        r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" data-pdf-reflow=""><head><title/><style>img{image-rendering:pixelated}</style></head><body>"#,
     );
     if cache.texts.len() > 32 {
         cache.texts.retain(|&i, _| i.abs_diff(page) < 12);
@@ -1334,6 +1394,40 @@ mod tests {
     }
 
     #[test]
+    fn only_a_complete_outline_match_confirms_a_title() {
+        let titles = ["Chapter 7: A New Question", "7.1 A Test"];
+        assert!(printed::matches_title("Chapter 7 A New Question", &titles));
+        assert!(printed::matches_title("7.1 A Test", &titles));
+        for s in ["Chapter 7", "7.1", "A Test", "7.1 A Test in a sentence.", "7.2 A Test"] {
+            assert!(!printed::matches_title(s, &titles));
+        }
+    }
+
+    #[test]
+    fn adjacent_references_share_a_superscript_but_keep_distinct_targets() {
+        let p = Prose {
+            text: "Done.³,¹⁴ Now.".into(),
+            runs: vec![[0, 2, 10, 5], [7, 2, 16, 1], [13, 2, 19, 5]],
+            lifted: vec![[5, 2, 15, 1], [8, 2, 17, 2]],
+            ..Default::default()
+        };
+        let mut blocks = [
+            Block::Paragraph(p.clone()),
+            Block::Note("3 First note.".into()),
+            Block::Note("14 Second note.".into()),
+        ];
+        let links = pair_notes(&blocks);
+        let html = p.paragraph("", links.iter());
+        assert!(html.contains(r##"href="#note-3">3</a>,<a epub:type="noteref" id="ref-14" href="#note-14">14</a></sup> Now."##), "{html}");
+        assert!(html.contains("data-pdf='[[0,2,10,5],[5,2,15,1],[6,2,16,1],[7,2,17,2],[9,2,19,5]]'"), "{html}");
+        blocks[2] = Block::Note("14 Unfinished".into());
+        let links = pair_notes(&blocks);
+        assert_eq!(links.len(), 1);
+        assert!(p.paragraph("", links.iter()).contains("3</a></sup>,¹⁴ Now."));
+        assert!(!plain("Here x³,¹⁴.", Math::Auto));
+    }
+
+    #[test]
     fn resumes_independent_plans_and_replaces_invalid_offsets() {
         use crate::pdf::plans::{Store, summary};
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -1391,6 +1485,17 @@ mod tests {
         blocks[0] = Block::Paragraph("We measured x².".into());
         blocks.push(Block::Note("2 A footnote.".into()));
         assert_eq!(pair_notes(&blocks).len(), 1);
+    }
+
+    #[test]
+    fn wrapped_citations_stay_in_notes_without_relaxing_math() {
+        for text in ["(1986).", "1990, 115–17)."] {
+            assert!(citation_tail(text));
+            assert!(!plain(text, Math::Original));
+        }
+        for text in ["(2, 3)", "(1250 + 12)", "1990", "x = 1950)"] {
+            assert!(!citation_tail(text));
+        }
     }
 
     #[test]
