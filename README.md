@@ -67,7 +67,7 @@ A few things work differently from Readest:
 - **Arabic, Hebrew and Persian** are written from right to left, but the screens aren't mirrored.
 - **Not there:** iCloud sync, scripts in books, and Readest's experimental AI search (Reedy).
 
-### PDF reflow in the preview
+### PDF reflow
 
 Open a PDF and choose **View Options → Reflow**. Choose **Original PDF** to switch back. The gear beside the switch opens this PDF’s settings in either view. You can change the quality, math and footnotes, download the model, or prepare pages from your reading position. The **⋮** menu lets you rebuild or clear the selected quality.
 
