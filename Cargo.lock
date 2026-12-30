@@ -5711,6 +5711,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "readest-ios"
+version = "0.2.0"
+dependencies = [
+ "gpui-mobile",
+ "readest-core",
+ "readest-native",
+]
+
+[[package]]
 name = "readest-native"
 version = "0.2.0"
 dependencies = [

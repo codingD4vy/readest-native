@@ -129,3 +129,29 @@ fn execution_state(flags: u32) {
     }
     unsafe { SetThreadExecutionState(flags) };
 }
+
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    fn readest_battery() -> i32;
+    fn readest_awake(enabled: bool);
+}
+
+#[cfg(target_os = "ios")]
+pub fn battery() -> Option<u32> {
+    u32::try_from(unsafe { readest_battery() }).ok().filter(|v| *v <= 100)
+}
+
+#[cfg(target_os = "ios")]
+impl Awake {
+    pub fn new() -> Result<Self, String> {
+        unsafe { readest_awake(true) };
+        Ok(Self {})
+    }
+}
+
+#[cfg(target_os = "ios")]
+impl Drop for Awake {
+    fn drop(&mut self) {
+        unsafe { readest_awake(false) };
+    }
+}

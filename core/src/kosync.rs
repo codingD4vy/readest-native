@@ -165,7 +165,7 @@ impl Kosync {
 }
 
 pub fn default_name() -> String {
-    format!("Readest ({})", if cfg!(windows) { "Windows" } else if cfg!(target_os = "android") { "Android" } else if cfg!(target_os = "macos") { "macOS" } else { "Linux" })
+    format!("Readest ({})", if cfg!(windows) { "Windows" } else if cfg!(target_os = "android") { "Android" } else if cfg!(target_os = "ios") { "iOS" } else if cfg!(target_os = "macos") { "macOS" } else { "Linux" })
 }
 
 #[cfg(test)]

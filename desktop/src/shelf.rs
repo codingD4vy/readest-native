@@ -1019,6 +1019,21 @@ impl Readest {
         }
     }
 
+    fn empty_import_action(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        #[cfg(target_os = "ios")]
+        if let Some(button) = self.native_import_button() {
+            return button;
+        }
+        ui::plate("Import Books", t.primary, t.on_primary(), &t)
+            .mt_12()
+            .h_11()
+            .w(px(320.))
+            .max_w_full()
+            .on_click(cx.listener(|this, _, window, cx| this.choose_files(false, window, cx)))
+            .into_any_element()
+    }
+
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         div()
@@ -1046,14 +1061,7 @@ impl Readest {
                         "Drop a book anywhere on this window, or pick one from your computer."
                     }),
             )
-            .child(
-                ui::plate("Import Books", t.primary, t.on_primary(), &t)
-                    .mt_12()
-                    .h_11()
-                    .w(px(320.))
-                    .max_w_full()
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_files(false, window, cx))),
-            )
+            .child(self.empty_import_action(cx))
             .when(self.account.is_none(), |el| {
                 el.child(
                     ui::link("Sign in to sync your library", t.faint(0.7))
@@ -1908,5 +1916,38 @@ impl Fallback {
                     .child(div().flex_none().w_full().text_size(px(12.)).line_height(px(16.5)).line_clamp(2).child(self.author))
             })
             .into_any_element()
+    }
+}
+
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    fn readest_begin_controls();
+    fn readest_supports_glass() -> bool;
+    fn readest_place_import(title: *const std::ffi::c_char, x: f32, y: f32, width: f32, height: f32);
+}
+
+#[cfg(target_os = "ios")]
+pub fn begin_native_controls() {
+    // A native child sits above the whole Metal surface, even during a screen transition.
+    unsafe { readest_begin_controls() }
+}
+
+#[cfg(target_os = "ios")]
+impl Readest {
+    fn native_import_button(&self) -> Option<AnyElement> {
+        let m = crate::mods::mods();
+        if !m.liquid_glass || !m.glass_buttons || !m.glass_library || m.material || self.theme.eink
+            || self.shelf.flights.borrow().rests || self.menu.is_some() || self.dialog.is_some()
+            || self.toast.is_some() || self.adding != 0 || self.cover.is_some() || self.going.is_some()
+            || !unsafe { readest_supports_glass() }
+        {
+            return None;
+        }
+        let title = std::ffi::CString::new(crate::words::label("Import Books")).ok()?;
+        // Reserve the same slot as the regular action. The UIKit child handles its own taps.
+        Some(gpui::canvas(|_, _, _| (), move |bounds, _, _, _| unsafe {
+            readest_place_import(title.as_ptr(), bounds.origin.x.into(), bounds.origin.y.into(),
+                bounds.size.width.into(), bounds.size.height.into());
+        }).mt_12().h_11().w(px(320.)).max_w_full().into_any_element())
     }
 }

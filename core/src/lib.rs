@@ -73,7 +73,7 @@ pub type Result<T> = std::result::Result<T, String>;
 /// Whether this is a phone or a tablet, where Readest starts with other settings and has larger letters.
 /// `READEST_NATIVE_PHONE` makes any computer one, to look at that.
 pub fn phone() -> bool {
-    static PHONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cfg!(target_os = "android") || std::env::var_os("READEST_NATIVE_PHONE").is_some());
+    static PHONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cfg!(any(target_os = "android", target_os = "ios")) || std::env::var_os("READEST_NATIVE_PHONE").is_some());
     *PHONE
 }
 

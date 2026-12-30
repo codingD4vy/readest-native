@@ -35,7 +35,7 @@ mod keys;
 mod lens;
 mod lookup;
 mod media;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 mod media_phone;
 mod glass;
 mod material;
@@ -47,7 +47,7 @@ mod peek;
 mod notebook;
 mod notes;
 mod novel;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod own;
 mod pad;
 mod page;
@@ -461,7 +461,7 @@ impl Readest {
         .detach();
         if own {
             Self::hear_phone(window, cx);
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::hear_pad(window, cx);
             Self::watch_catalogs(cx);
             this.look_for_update(false, cx);
@@ -754,14 +754,14 @@ impl Readest {
     }
 
     pub fn choose_files(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if folder && phone() {
+        if folder && phone() && !cfg!(target_os = "ios") {
             // The phone says what was in it.
             return drop(device::ask("folder", &readest_core::formats::ENDINGS.join(" ")));
         }
-        if folder {
+        if folder && !cfg!(target_os = "ios") {
             return self.choose_folder(cx);
         }
-        let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import books".into()) });
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: !folder, directories: folder, multiple: !folder, prompt: Some("Import books".into()) });
         cx.spawn_in(window, async move |this, cx| {
             let result = chosen.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
@@ -1360,6 +1360,8 @@ impl Readest {
 
 impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "ios")]
+        shelf::begin_native_controls();
         motion::draw(window.frame_time());
         device::lively(false, cx);
         crate::words::speak(&self.settings.ui_language, cx);
@@ -1508,7 +1510,7 @@ pub fn give_up(why: &str) -> ! {
 }
 
 /// Opens the library that is in a folder, and these books, with what draws on this system.
-pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
+pub fn run(#[cfg(not(target_os = "ios"))] app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
     #[cfg(target_os = "android")]
     let _ = gpui_mobile::android::window::ON_FIRST_PRESENT.set(|| { device::ask("presented", ""); });
     // Where desktops say which language the reader's is.
@@ -1533,7 +1535,14 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
     }
     let dir = dir.unwrap_or_else(|| give_up("This system names no folder for app data".into()));
     readest_core::flow::begin(&dir);
-    let Some(first) = windows::First::or_tell(&dir, &files).unwrap_or_else(|e| give_up(e)) else { return };
+    // A single UIKit scene owns the library. No desktop instance listener.
+    #[cfg(target_os = "ios")]
+    let first = None;
+    #[cfg(not(target_os = "ios"))]
+    let first = match windows::First::or_tell(&dir, &files).unwrap_or_else(|e| give_up(e)) {
+        None => return,
+        some => some,
+    };
     let library = readest_core::keep::place(&dir).and_then(Library::open);
     let own = library.as_ref().map(Library::font_paths).unwrap_or_default();
     std::thread::spawn(move || {
@@ -1541,6 +1550,7 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
         // One that went missing is only missing.
         own.iter().for_each(|f| drop(readest_core::fonts::add(f)));
     });
+    #[cfg(not(target_os = "ios"))]
     let app = app.with_assets(assets::Assets);
     // The Finder tells of the files it wants opened in a way of its own, also of those the app was started for.
     #[cfg(target_os = "macos")]
@@ -1552,12 +1562,12 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
         });
         asked
     };
-    app.run(move |cx: &mut App| {
+    let launch = move |cx: &mut App| {
         let library = library.unwrap_or_else(|e| give_up(e));
         assets::add_fonts(cx);
         // As the pages are.
         cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
-        windows::begin(library, dir, files, Some(first), cx).unwrap_or_else(|e| give_up(e));
+        windows::begin(library, dir, files, first, cx).unwrap_or_else(|e| give_up(e));
         #[cfg(target_os = "macos")]
         {
             use futures::StreamExt;
@@ -1572,7 +1582,15 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
             })
             .detach();
         }
-    });
+    };
+    #[cfg(not(target_os = "ios"))]
+    app.run(launch);
+    #[cfg(target_os = "ios")]
+    {
+        use gpui_mobile::ios::ffi;
+        ffi::set_app_callback_with_assets(assets::Assets, Box::new(launch));
+        ffi::run_app();
+    }
 }
 
 /// What a theme mode is called, and its picture.

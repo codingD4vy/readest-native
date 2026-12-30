@@ -59,7 +59,7 @@ pub fn wallpaper() -> Option<std::path::PathBuf> {
     // A Mac tells that only to who may control other apps.
     #[cfg(target_os = "macos")]
     return None;
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     return None;
     #[cfg(windows)]
     return std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("Microsoft/Windows/Themes/TranscodedWallpaper")).filter(|p| p.exists());
@@ -112,6 +112,8 @@ fn default(of: &[&str]) -> Option<String> {
 
 /// The color that the system has for what is chosen: on Android, the wallpaper's.
 pub fn accent() -> Option<u32> {
+    #[cfg(target_os = "ios")]
+    return None;
     #[cfg(target_os = "macos")]
     return Some(match default(&["-g", "AppleAccentColor"]).as_deref() {
         Some("-1") => 0x8c8c8c,
@@ -143,6 +145,11 @@ pub fn accent() -> Option<u32> {
 
 /// Whether the reader told the system that they want nothing to move.
 pub fn is_still() -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        unsafe extern "C" { fn readest_reduce_motion() -> bool; }
+        return unsafe { readest_reduce_motion() };
+    }
     #[cfg(target_os = "macos")]
     return default(&["com.apple.universalaccess", "reduceMotion"]).as_deref() == Some("1");
     #[cfg(target_os = "android")]
@@ -169,6 +176,14 @@ pub fn is_still() -> bool {
 
 /// How much more contrast the reader wants everywhere, 0 to 1, and whether they want nothing to be seen through.
 pub fn eyes() -> (f32, bool) {
+    #[cfg(target_os = "ios")]
+    {
+        unsafe extern "C" {
+            fn readest_increase_contrast() -> bool;
+            fn readest_reduce_transparency() -> bool;
+        }
+        return unsafe { (readest_increase_contrast() as u8 as f32, readest_reduce_transparency()) };
+    }
     #[cfg(target_os = "macos")]
     return (
         (default(&["com.apple.universalaccess", "increaseContrast"]).as_deref() == Some("1")) as u8 as f32,
@@ -228,6 +243,13 @@ fn a_dim_room_is_told_from_a_light_one() {
         now.unwrap()
     });
     assert_eq!(said, [true, true, false, false, true, true, false]);
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+extern "C" fn readest_import_books() {
+    // Queue the action on GPUI's foreground task instead of reentering it from UIKit.
+    told("importBooks".into(), String::new());
 }
 
 /// From the activity: what happened, and to what.
@@ -366,10 +388,12 @@ pub fn recognizes() -> bool {
 
 /// Asks which voices of its own the phone has, or the computer; it may take a while to say.
 pub fn know_voices(cx: &mut Context<Readest>) {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let voices = crate::own::voices;
     #[cfg(target_os = "android")]
     let voices = || ask("voices", "");
+    #[cfg(target_os = "ios")]
+    let voices = String::new;
     let told = crate::integrations::apart(voices);
     cx.spawn(async move |this, cx| {
         if let Ok(told) = told.await && !told.starts_with('!') {
@@ -381,7 +405,12 @@ pub fn know_voices(cx: &mut Context<Readest>) {
 }
 
 /// What a voice of the phone's own, or of the computer's, makes of a text.
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
+fn spoken(_: &str, _: &str) -> Result<Said, Trouble> {
+    Err(Trouble::Offline("iOS system voices are unavailable".to_owned()))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn spoken(text: &str, voice: &str) -> Result<Said, Trouble> {
     Ok(Said { sound: crate::own::say(text, voice).map_err(Trouble::Offline)?, words: Vec::new() })
 }
@@ -544,6 +573,10 @@ impl Readest {
                 let _ = this.update_in(cx, |this, window, cx| {
                     let files = || value.lines().map(Into::into).collect();
                     match &*what {
+                        #[cfg(target_os = "ios")]
+                        "importBooks" if this.reader.is_none() && this.lock.is_none() && this.dialog.is_none() && this.menu.is_none() => {
+                            this.choose_files(false, window, cx);
+                        }
                         "open" => this.add_all(files(), true, window, cx),
                         "add" => this.add_all(files(), false, window, cx),
                         "link" => this.open_link(value, window, cx),

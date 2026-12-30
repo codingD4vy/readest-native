@@ -68,7 +68,12 @@ fn say(what: Value, _: &std::path::Path) -> Result<(), String> {
 }
 
 /// Starts it if it isn't there; it ends with this process, whose words it reads.
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
+fn say(_: Value, _: &std::path::Path) -> Result<(), String> {
+    Err("Browser integration is unavailable on iOS".into())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn say(what: Value, home: &std::path::Path) -> Result<(), String> {
     use std::{io::{BufRead, BufReader, Write}, process::{Child, Command, Stdio}};
     static THERE: Mutex<Option<Child>> = Mutex::new(None);

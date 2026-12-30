@@ -4,7 +4,7 @@ use crate::Readest;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, EntityId, Task, Window};
 use readest_core::reader::{Aloud, Heard};
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 use crate::media_phone as souvlaki;
 use souvlaki::{MediaControlEvent as Key, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
 use std::{cell::RefCell, time::Duration};

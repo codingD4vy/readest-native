@@ -113,6 +113,9 @@ fn verified(
 }
 
 pub fn download(proceed: impl FnMut(u64) -> bool) -> Result<()> {
+    if cfg!(target_os = "ios") {
+        return Err("High Accuracy requires the iOS ONNX Runtime. This preview can open saved reflows.".into());
+    }
     let _guard = lock(&CHANGE);
     let file = path()?;
     fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;

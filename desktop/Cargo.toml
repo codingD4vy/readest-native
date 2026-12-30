@@ -45,14 +45,16 @@ windows = { version = "0.62", features = ["Foundation", "Foundation_Collections"
 gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
 url = "2"
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 # What Readest itself uses for the system's media controls.
 # Controllers.
 gilrs = "0.11"
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 
-[target.'cfg(target_os = "android")'.dependencies]
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 gpui-mobile = { git = "https://github.com/itsbalamurali/gpui-mobile", rev = "a6d4262", default-features = false, features = ["clipboard", "url_launcher"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"
 log = "0.4"
