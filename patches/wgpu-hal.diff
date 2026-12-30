@@ -107,3 +107,14 @@
  mod suballocation;
  mod view;
  
+--- wgpu-hal/src/metal/adapter.rs
++++ wgpu-hal/src/metal/adapter.rs
+@@ -873,5 +873,7 @@
+         // Devices that crash on the probe instead of failing it are excluded up
+         // front; see `render_icb_probe_allowed`.
+-        let probe_allowed = render_icb_probe_allowed(is_virtual, os_type, argument_buffers);
++        // MTLSimDevice exposes the selector but aborts on ICB allocation.
++        let probe_allowed = !cfg!(target_abi = "sim")
++            && render_icb_probe_allowed(is_virtual, os_type, argument_buffers);
+         let indirect_command_buffers_rendering = probe_allowed
+             && available!(
