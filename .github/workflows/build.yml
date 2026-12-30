@@ -1,86 +1,23 @@
-# Builds the app for Windows, Linux and Macs with an Apple chip, then tests it. Get it from the run's Artifacts.
+# Package the successful builds from 8bc3f2f with the revised notes.
 name: Release v0.3.0
 on:
   push:
     branches: [ship-v0.3.0]
 permissions:
   contents: read
+  actions: read
 env:
   VERSION_SHA: 8bc3f2f8be988430f44ed5d170d69fb2f962c93c
   PROFILE: release
   CARGO_INCREMENTAL: 0
 jobs:
-  app:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-22.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: 8bc3f2f8be988430f44ed5d170d69fb2f962c93c
-          persist-credentials: false
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev fonts-dejavu
-      - id: rust
-        run: rustup toolchain install stable --profile minimal && rustc --version && echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-      # Cargo goes by dates: with the same ones each time, what was built from vendor/ is still good.
-      - run: sh vendor.sh && find vendor -exec touch -t 202001010000 {} +
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target/${{ env.PROFILE }}
-          key: ${{ runner.os }}-${{ env.PROFILE }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'patches/*', 'vendor.sh') }}
-      # The browser is a workspace of its own as well: only it needs the system's one.
-      - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target/browser && mkdir -p "target/$PROFILE" && cp target/browser/release/readest-browser* "target/$PROFILE/"
-      # The covers in File Explorer. It is a workspace of its own.
-      - if: runner.os == 'Windows'
-        run: cargo test --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && cargo build --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && mkdir -p "target/$PROFILE" && cp target/explorer/release/readest_thumbnail.dll "target/$PROFILE/"
-      - run: cargo build --profile "$PROFILE" --locked -p readest-native
-      - run: python3 .github/onnx.py "target/$PROFILE"
-      # Whether it starts at all is seen by starting it; Linux has no screen here.
-      - if: runner.os != 'Linux'
-        run: bash .github/start.sh "target/$PROFILE/readest-native"
-      - if: runner.os != 'Linux' && always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: started-on-${{ runner.os }}
-          path: started*.png
-      - if: runner.os == 'macOS'
-        run: desktop/mac/pack.sh "$PROFILE" && rm "target/$PROFILE/readest-native" "target/$PROFILE/readest-browser"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: readest-native-${{ runner.os }}
-          path: |
-            target/${{ env.PROFILE }}/readest-native
-            target/${{ env.PROFILE }}/readest-native.exe
-            target/${{ env.PROFILE }}/readest-browser
-            target/${{ env.PROFILE }}/readest-browser.exe
-            target/${{ env.PROFILE }}/readest_thumbnail.dll
-            target/${{ env.PROFILE }}/libonnxruntime.so
-            target/${{ env.PROFILE }}/onnxruntime.dll
-            target/${{ env.PROFILE }}/onnxruntime-*
-            target/${{ env.PROFILE }}/readest-native-mac.zip
-      - run: cargo test --profile "$PROFILE" --locked
-  android:
-    uses: ./.github/workflows/android.yml
-    secrets:
-      ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
-      ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
-
   packages:
-    needs: [app, android]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 52837656406
           pattern: readest-native-*
           path: builds
       - name: Check Android upgrade compatibility and assemble all four downloads
@@ -90,10 +27,14 @@ jobs:
           mkdir dist
           prefix=readest-native-0.3.0
           apk=builds/readest-native-android-aarch64/readest-native-aarch64.apk
-          sdk=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "5a57c55c40471cccbeb7f065fec37b0853bd355479b6d397b2870b590a488e2e  $apk" | sha256sum -c -
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$sdk/apksigner" ]]; then sdkmanager "build-tools;35.0.0"; fi
           "$sdk/apksigner" verify --print-certs "$apk" > cert.txt
-          grep -Fx 'Signer #1 certificate SHA-256 digest: 933f88d254017a49b235bfee2e6ebaf1b3dc7977ee9edb593df62d62f3b1d02d' cert.txt
+          grep 'certificate SHA-256 digest:' cert.txt
+          test "$(awk '/certificate SHA-256 digest:/ {print $NF}' cert.txt)" = '933f88d254017a49b235bfee2e6ebaf1b3dc7977ee9edb593df62d62f3b1d02d'
           "$sdk/aapt2" dump badging "$apk" > package.txt
+          head -1 package.txt
           grep -E "^package: name='com.readest.native_app' versionCode='[0-9]+' versionName='0.3.0'" package.txt
           code=$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" package.txt)
           test "$code" -gt 2997513
