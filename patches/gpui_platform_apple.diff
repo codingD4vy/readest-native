@@ -1,0 +1,948 @@
+diff -ruN gpui_platform_apple/Cargo.toml gpui_platform_apple/Cargo.toml
+--- gpui_platform_apple/Cargo.toml
++++ gpui_platform_apple/Cargo.toml
+@@ -36,6 +36,7 @@
+     "dep:pathfinder_geometry",
+ ]
+ runtime_shaders = []
++offscreen = []
+ test-support = ["gpui/test-support"]
+
+ [lib]
+@@ -275,7 +276,16 @@
+
+ [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.thiserror]
+ version = "2.0.12"
++
++[target.'cfg(target_os = "macos")'.dependencies.objc2-app-kit]
++version = "=0.3.2"
++default-features = false
++features = ["NSAppearance", "NSGlassEffectView", "NSGraphics", "NSResponder", "NSView", "objc2-core-foundation", "objc2-quartz-core"]
+
++[target.'cfg(target_os = "macos")'.build-dependencies.naga]
++version = "31.0.1"
++features = ["wgsl-in", "msl-out"]
++
+ [target.'cfg(any(target_os = "macos", target_os = "ios"))'.build-dependencies.cbindgen]
+ version = "0.28.0"
+ default-features = false
+diff -ruN gpui_platform_apple/build.rs gpui_platform_apple/build.rs
+--- gpui_platform_apple/build.rs
++++ gpui_platform_apple/build.rs
+@@ -16,7 +16,66 @@
+
+     use cbindgen::Config;
+
++    // Translate Readest's single source of glass optics. Only the Mac build needs Naga.
++    #[cfg(target_os = "macos")]
++    fn glass_shader() {
++        use naga::{ResourceBinding, back::msl::*, valid::*};
++        let path = "../gpui_renderer_wgpu/src/glass.wgsl";
++        println!("cargo:rerun-if-changed={path}");
++        let source = std::fs::read_to_string(path).unwrap();
++        let module = naga::front::wgsl::parse_str(&source).unwrap();
++        let info = Validator::new(ValidationFlags::all(), supported_capabilities())
++            .validate(&module)
++            .unwrap();
++        let mut bindings = EntryPointResources {
++            sizes_buffer: Some(10),
++            ..Default::default()
++        };
++        for group in 0..4 {
++            let mut slot = BindTarget::default();
++            if group < 2 {
++                slot.buffer = Some(group as u8 + 8);
++            } else {
++                slot.texture = Some(group as u8 - 2);
++                bindings.resources.insert(
++                    ResourceBinding { group, binding: 1 },
++                    BindTarget {
++                        sampler: Some(BindSamplerTarget::Inline(0)),
++                        ..Default::default()
++                    },
++                );
++            }
++            bindings
++                .resources
++                .insert(ResourceBinding { group, binding: 0 }, slot);
++        }
++        let options = Options {
++            lang_version: (2, 2),
++            fake_missing_bindings: false,
++            per_entry_point_map: module
++                .entry_points
++                .iter()
++                .map(|e| (e.name.clone(), bindings.clone()))
++                .collect(),
++            inline_samplers: vec![sampler::InlineSampler {
++                min_filter: sampler::Filter::Linear,
++                mag_filter: sampler::Filter::Linear,
++                ..Default::default()
++            }],
++            ..Default::default()
++        };
++        let (msl, translated) =
++            write_string(&module, &info, &options, &PipelineOptions::default()).unwrap();
++        for (entry, name) in module.entry_points.iter().zip(translated.entry_point_names) {
++            assert_eq!(entry.name, name.unwrap());
++        }
++        let out = PathBuf::from(env::var("OUT_DIR").unwrap());
++        std::fs::write(out.join("glass.metal"), msl).unwrap();
++    }
++
+     pub fn run() {
++        #[cfg(target_os = "macos")]
++        glass_shader();
+         let header_path = generate_shader_bindings();
+
+         #[cfg(feature = "runtime_shaders")]
+diff -ruN gpui_platform_apple/src/glass.rs gpui_platform_apple/src/glass.rs
+--- gpui_platform_apple/src/glass.rs
++++ gpui_platform_apple/src/glass.rs
+@@ -0,0 +1,246 @@
++//! The same glass.wgsl as the wgpu renderer, translated by build.rs.
++//! Keep the drawable framebuffer-only. Alternate between at most two private
++//! textures until the last layer, which goes straight to the drawable.
++use super::*;
++
++type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
++type Pipeline = Retained<ProtocolObject<dyn MTLRenderPipelineState>>;
++type Encoder = ProtocolObject<dyn MTLRenderCommandEncoder>;
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub(super) struct Instance {
++    area: Bounds<ScaledPixels>,
++    mask: Bounds<ScaledPixels>,
++    veil: [f32; 4],
++    glass: gpui::Glass,
++}
++
++const _: () = assert!(mem::size_of::<Instance>() == 208);
++
++impl From<&PaintSurface> for Instance {
++    fn from(surface: &PaintSurface) -> Self {
++        Self {
++            area: surface.bounds,
++            mask: surface.content_mask.bounds,
++            veil: [0.; 4],
++            glass: surface.glass.unwrap_or_default(),
++        }
++    }
++}
++
++pub(super) struct Glass {
++    copy: Pipeline,
++    composite: Pipeline,
++    reduce: Pipeline,
++    blur_x: Pipeline,
++    blur_y: Pipeline,
++    behind: Vec<Texture>,
++    halves: Vec<[Texture; 2]>,
++}
++
++fn sheet(device: &ProtocolObject<dyn MTLDevice>, width: usize, height: usize) -> Result<Texture> {
++    let desc = MTLTextureDescriptor::new();
++    // SAFETY: Positive dimensions no larger than the current drawable.
++    unsafe {
++        desc.setWidth(width);
++        desc.setHeight(height);
++    }
++    desc.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
++    desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
++    desc.setStorageMode(MTLStorageMode::Private);
++    device
++        .newTextureWithDescriptor(&desc)
++        .context("allocating glass texture")
++}
++
++impl Glass {
++    pub(super) fn new(device: &ProtocolObject<dyn MTLDevice>) -> Result<Self> {
++        let source = include_str!(concat!(env!("OUT_DIR"), "/glass.metal"));
++        let library = device
++            .newLibraryWithSource_options_error(
++                &NSString::from_str(source),
++                Some(&objc2_metal::MTLCompileOptions::new()),
++            )
++            .context("compiling glass shader")?;
++        let pipeline = |vertex, fragment, blend, depth| {
++            pipeline_state(
++                device,
++                &library,
++                fragment,
++                vertex,
++                fragment,
++                MTLPixelFormat::BGRA8Unorm,
++                blend,
++                depth,
++            )
++        };
++        Ok(Self {
++            copy: pipeline("vs_whole", "fs_copy", false, true)?,
++            composite: pipeline("vs_glass", "fs_glass", true, true)?,
++            reduce: pipeline("vs_whole", "fs_copy", false, false)?,
++            blur_x: pipeline("vs_blur", "fs_blur_x", false, false)?,
++            blur_y: pipeline("vs_blur", "fs_blur_y", false, false)?,
++            behind: Vec::new(),
++            halves: Vec::new(),
++        })
++    }
++
++    // Keep the compiled pipelines when the last panel closes, but let go of
++    // the full-size Retina backdrops. In-flight command buffers retain theirs.
++    pub(super) fn release_textures(&mut self) {
++        self.behind.clear();
++        self.halves.clear();
++    }
++
++    pub(super) fn prepare(
++        &mut self,
++        device: &ProtocolObject<dyn MTLDevice>,
++        target: &ProtocolObject<dyn MTLTexture>,
++        count: usize,
++        frost: f32,
++    ) -> Result<()> {
++        let (mut w, mut h) = (target.width(), target.height());
++        if self
++            .behind
++            .first()
++            .is_some_and(|t| t.width() != w || t.height() != h)
++        {
++            self.release_textures();
++        }
++        while self.behind.len() < count.min(2) {
++            self.behind.push(sheet(device, w, h)?);
++        }
++        for i in 0..levels(frost) {
++            w = w.div_ceil(2);
++            h = h.div_ceil(2);
++            if self.halves.len() == i {
++                self.halves
++                    .push([sheet(device, w, h)?, sheet(device, w, h)?]);
++            }
++        }
++        Ok(())
++    }
++
++    pub(super) fn target(&self, index: usize) -> &ProtocolObject<dyn MTLTexture> {
++        &self.behind[index % 2]
++    }
++
++    pub(super) fn blur(
++        &self,
++        buffer: &ProtocolObject<dyn MTLCommandBuffer>,
++        index: usize,
++        instances: &InstanceBinding,
++        range: Range<usize>,
++        frost: f32,
++    ) -> Result<()> {
++        let mut source = self.target(index);
++        let draw = |pipeline: &Pipeline,
++                    from: &ProtocolObject<dyn MTLTexture>,
++                    to: &Texture,
++                    ids|
++         -> Result<()> {
++            let pass = MTLRenderPassDescriptor::new();
++            // SAFETY: The first color attachment is always available.
++            let color = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
++            color.setTexture(Some(to));
++            color.setLoadAction(MTLLoadAction::DontCare);
++            color.setStoreAction(MTLStoreAction::Store);
++            let encoder = buffer
++                .renderCommandEncoderWithDescriptor(&pass)
++                .context("creating glass blur pass")?;
++            self.draw(&encoder, pipeline, index, instances, ids, from, from);
++            encoder.endEncoding();
++            Ok(())
++        };
++        let levels = levels(frost);
++        for [half, _] in &self.halves[..levels] {
++            draw(&self.reduce, source, half, 0..1)?;
++            source = half;
++        }
++        if levels > 0 {
++            let [half, scratch] = &self.halves[levels - 1];
++            draw(&self.blur_x, half, scratch, range.clone())?;
++            draw(&self.blur_y, scratch, half, range)?;
++        }
++        Ok(())
++    }
++
++    pub(super) fn composite(
++        &self,
++        encoder: &Encoder,
++        index: usize,
++        instances: &InstanceBinding,
++        range: Range<usize>,
++        frost: f32,
++    ) {
++        let behind = self.target(index);
++        let blurred = match levels(frost) {
++            0 => behind,
++            n => &self.halves[n - 1][0],
++        };
++        self.draw(encoder, &self.copy, index, instances, 0..1, behind, behind);
++        self.draw(
++            encoder,
++            &self.composite,
++            index,
++            instances,
++            range,
++            behind,
++            blurred,
++        );
++    }
++
++    fn draw(
++        &self,
++        encoder: &Encoder,
++        pipeline: &Pipeline,
++        index: usize,
++        instances: &InstanceBinding,
++        ids: Range<usize>,
++        sharp: &ProtocolObject<dyn MTLTexture>,
++        blurred: &ProtocolObject<dyn MTLTexture>,
++    ) {
++        let target = self.target(index);
++        let globals = [
++            target.width() as f32,
++            target.height() as f32,
++            0.,
++            0.,
++            0.,
++            0.,
++            0.,
++            0.,
++        ];
++        let bytes = (ids.end * mem::size_of::<Instance>()) as u32;
++        encoder.setRenderPipelineState(pipeline);
++        // SAFETY: Slots 8-10 match build.rs. Metal copies the globals and size,
++        // and keeps the scene's aligned buffer and both textures until completion.
++        unsafe {
++            let g = ptr::NonNull::from(&globals).cast();
++            let len = ptr::NonNull::from(&bytes).cast();
++            encoder.setVertexBytes_length_atIndex(g, mem::size_of_val(&globals), 8);
++            encoder.setFragmentBytes_length_atIndex(g, mem::size_of_val(&globals), 8);
++            encoder.setVertexBuffer_offset_atIndex(Some(&instances.buffer), instances.offset, 9);
++            encoder.setFragmentBuffer_offset_atIndex(Some(&instances.buffer), instances.offset, 9);
++            encoder.setVertexBytes_length_atIndex(len, mem::size_of_val(&bytes), 10);
++            encoder.setFragmentBytes_length_atIndex(len, mem::size_of_val(&bytes), 10);
++            encoder.setFragmentTexture_atIndex(Some(sharp), 0);
++            encoder.setFragmentTexture_atIndex(Some(blurred), 1);
++            encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
++                MTLPrimitiveType::TriangleStrip,
++                0,
++                4,
++                ids.len(),
++                ids.start,
++            );
++        }
++    }
++}
++
++fn levels(frost: f32) -> usize {
++    if frost <= 0. {
++        return 0;
++    }
++    ((frost * 0.57735 + 0.5) / 4.).log2().ceil().clamp(1., 4.) as usize
++}
+diff -ruN gpui_platform_apple/src/system_glass.rs gpui_platform_apple/src/system_glass.rs
+--- gpui_platform_apple/src/system_glass.rs
++++ gpui_platform_apple/src/system_glass.rs
+@@ -0,0 +1,139 @@
++//! AppKit composites the book, native material and GPUI controls in that order.
++//! Only the front glass batch can use AppKit. An earlier batch must still
++//! be readable as a Metal texture by any glass drawn on top of it.
++use super::*;
++use objc2::MainThreadMarker;
++use objc2_app_kit::{
++    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
++    NSGlassEffectView, NSView, NSWindowOrderingMode,
++};
++use objc2_foundation::{NSPoint, NSRect, NSSize};
++
++pub(super) struct SystemGlass {
++    root: Retained<NSView>,
++    canvas: Retained<NSView>,
++    back: Retained<CAMetalLayer>,
++    panels: Vec<Retained<NSGlassEffectView>>,
++}
++
++impl Drop for SystemGlass {
++    fn drop(&mut self) {
++        self.root.removeFromSuperview();
++    }
++}
++
++fn supported(s: &PaintSurface) -> bool {
++    let Some(g) = s.glass else { return false };
++    // A single AppKit view has one corner radius. Keep custom lenses, partial
++    // masks and attached edges on the shader path.
++    let [x, y, w, h] = g.shape;
++    let clip = s.content_mask.bounds;
++    g.system > 0.
++        && w > 0.
++        && h > 0.
++        && g.radii[0] == g.radii[1]
++        && g.docked == 0.
++        && g.bubble_alpha == 0.
++        && g.touch_lens[2] == 0.
++        && x >= clip.left().0 - 0.5
++        && y >= clip.top().0 - 0.5
++        && x + w <= clip.right().0 + 0.5
++        && y + h <= clip.bottom().0 + 0.5
++}
++
++impl SystemGlass {
++    fn new(mtm: MainThreadMarker, front: &CAMetalLayer, view: &NSView) -> Option<Self> {
++        // SAFETY: The backing view is live on the main thread and its parent
++        // is retained for the duration of the insertion.
++        let parent = unsafe { view.superview() }?;
++        let root = NSView::new(mtm);
++        root.setFrame(view.frame());
++        let canvas = NSView::new(mtm);
++        let back = CAMetalLayer::new();
++        back.setDevice(front.device().as_deref());
++        back.setPixelFormat(front.pixelFormat());
++        back.setColorspace(front.colorspace().as_deref());
++        back.setPresentsWithTransaction(true);
++        canvas.setLayer(Some(&back));
++        canvas.setWantsLayer(true);
++        root.addSubview(&canvas);
++        parent.addSubview_positioned_relativeTo(&root, NSWindowOrderingMode::Below, Some(view));
++        Some(Self {
++            root,
++            canvas,
++            back,
++            panels: Vec::new(),
++        })
++    }
++
++    pub(super) fn prepare(
++        current: &mut Option<Self>,
++        scene: &Scene,
++        front: &CAMetalLayer,
++    ) -> Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> {
++        let group = scene
++            .surfaces
++            .chunk_by(|a, b| a.order == b.order && a.glass.is_some() == b.glass.is_some())
++            .next_back()?;
++        if !group.iter().all(supported)
++            || !scene.native_views.is_empty()
++            || !objc2::available!(macos = 26.0)
++        {
++            return None;
++        }
++        let mtm = MainThreadMarker::new()?;
++        let view = front.delegate()?.downcast::<NSView>().ok()?;
++        if current.is_none() {
++            *current = Some(Self::new(mtm, front, &view)?);
++        }
++        let this = current.as_mut()?;
++        let frame = view.frame();
++        if this.root.frame() != frame {
++            this.root.setFrame(frame);
++        }
++        if this.canvas.frame() != this.root.bounds() {
++            this.canvas.setFrame(this.root.bounds());
++        }
++        let scale = front.contentsScale();
++        if this.back.contentsScale() != scale {
++            this.back.setContentsScale(scale);
++        }
++        if this.back.drawableSize() != front.drawableSize() {
++            this.back.setDrawableSize(front.drawableSize());
++        }
++        let drawable = this.back.nextDrawable()?;
++        for panel in this.panels.drain(group.len().min(this.panels.len())..) {
++            panel.removeFromSuperview();
++        }
++        for (i, surface) in group.iter().enumerate() {
++            let g = surface.glass?;
++            let [x, y, w, h] = g.shape.map(|v| v as f64 / scale);
++            let rect = NSRect::new(
++                NSPoint::new(x, frame.size.height - y - h),
++                NSSize::new(w, h),
++            );
++            if i == this.panels.len() {
++                let panel = NSGlassEffectView::new(mtm);
++                panel.setContentView(Some(&NSView::new(mtm)));
++                this.root.addSubview(&panel);
++                this.panels.push(panel);
++            }
++            let panel = &this.panels[i];
++            if panel.frame() != rect {
++                panel.setFrame(rect);
++            }
++            panel.setCornerRadius(g.radii[0] as f64 / scale);
++            panel.setAlphaValue(g.alpha.clamp(0., 1.) as f64);
++            // SAFETY: Both appearance names are available on macOS 26.
++            let name = unsafe {
++                if g.dark > 0.5 {
++                    NSAppearanceNameDarkAqua
++                } else {
++                    NSAppearanceNameAqua
++                }
++            };
++            panel.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
++        }
++        Some(drawable)
++    }
++}
+diff -ruN gpui_platform_apple/src/metal_renderer.rs gpui_platform_apple/src/metal_renderer.rs
+--- gpui_platform_apple/src/metal_renderer.rs
++++ gpui_platform_apple/src/metal_renderer.rs
+@@ -5,7 +5,12 @@
+     AtlasTextureId, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath, PrimitiveBatch,
+     ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
+ };
+-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
++#[cfg(any(
++    test,
++    feature = "bench-support",
++    feature = "test-support",
++    feature = "offscreen"
++))]
+ use image::RgbaImage;
+ use objc2::{Message, rc::Retained, runtime::ProtocolObject};
+ use objc2_core_foundation::{CFRetained, CGSize};
+@@ -29,7 +34,12 @@
+     MTLResourceOptions, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+     MTLTextureUsage, MTLViewport,
+ };
+-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
++#[cfg(any(
++    test,
++    feature = "bench-support",
++    feature = "test-support",
++    feature = "offscreen"
++))]
+ use objc2_metal::{MTLBlitCommandEncoder, MTLOrigin, MTLRegion, MTLSize};
+ use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+ use parking_lot::Mutex;
+@@ -117,7 +127,18 @@
+     }
+ }
+
++#[cfg(target_os = "macos")]
++#[path = "glass.rs"]
++mod glass;
++#[cfg(target_os = "macos")]
++#[path = "system_glass.rs"]
++mod system_glass;
++
+ pub struct MetalRenderer {
++    #[cfg(target_os = "macos")]
++    glass: Option<glass::Glass>,
++    #[cfg(target_os = "macos")]
++    system: Option<system_glass::SystemGlass>,
+     device: Retained<ProtocolObject<dyn MTLDevice>>,
+     layer: Option<Retained<CAMetalLayer>>,
+     is_apple_gpu: bool,
+@@ -216,7 +237,12 @@
+     ///
+     /// This renderer can render scenes to images without requiring a CAMetalLayer,
+     /// window, or AppKit. Use `render_scene_to_image()` to render scenes.
+-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
++    #[cfg(any(
++        test,
++        feature = "bench-support",
++        feature = "test-support",
++        feature = "offscreen"
++    ))]
+     pub fn new_headless(instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>) -> Result<Self> {
+         let device = Self::create_device()?;
+         Self::new_internal(device, None, true, instance_buffer_pool)
+@@ -407,6 +433,10 @@
+             depth_write_state,
+             depth_test_state,
+             depth_texture: None,
++            #[cfg(target_os = "macos")]
++            glass: None,
++            #[cfg(target_os = "macos")]
++            system: None,
+             instance_buffer_pool,
+             sprite_atlas,
+             core_video_texture_cache,
+@@ -468,9 +498,21 @@
+                 return;
+             }
+         };
++        #[cfg(target_os = "macos")]
++        let back = system_glass::SystemGlass::prepare(&mut self.system, scene, &layer);
++        #[cfg(target_os = "macos")]
++        if back.is_none() {
++            self.system = None;
++        }
++        #[cfg(target_os = "ios")]
++        let back: Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> = None;
++        let transaction = self.presents_with_transaction || back.is_some();
++        if layer.presentsWithTransaction() != transaction {
++            layer.setPresentsWithTransaction(transaction);
++        }
+         // Native views sit beneath the layer, so it can only be opaque, and
+         // eligible for direct-to-display presentation, while none are showing.
+-        let shows_native_views = !scene.native_views.is_empty();
++        let shows_native_views = back.is_some() || !scene.native_views.is_empty();
+         if shows_native_views != self.shows_native_views {
+             self.shows_native_views = shows_native_views;
+             layer.setOpaque(self.opaque && !shows_native_views);
+@@ -490,17 +532,22 @@
+             (texture.height() as i32).into(),
+         );
+
+-        let command_buffer = match self.render_frame(scene, &drawable.texture(), viewport_size) {
+-            Ok(command_buffer) => command_buffer,
+-            Err(error) => {
+-                log::error!("failed to render: {error:#}");
+-                return;
+-            }
+-        };
++        let backdrop = back.as_ref().map(|d| d.texture());
++        let command_buffer =
++            match self.render_frame(scene, &texture, viewport_size, backdrop.as_deref()) {
++                Ok(command_buffer) => command_buffer,
++                Err(error) => {
++                    log::error!("failed to render: {error:#}");
++                    return;
++                }
++            };
+
+-        if self.presents_with_transaction {
++        if transaction {
+             command_buffer.commit();
+             command_buffer.waitUntilScheduled();
++            if let Some(back) = back {
++                back.present();
++            }
+             drawable.present();
+         } else {
+             command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
+@@ -513,6 +560,7 @@
+         scene: &Scene,
+         texture: &ProtocolObject<dyn MTLTexture>,
+         viewport_size: Size<DevicePixels>,
++        backdrop: Option<&ProtocolObject<dyn MTLTexture>>,
+     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+         let mut writer = InstanceBufferWriter::new(
+             &self.device,
+@@ -537,6 +585,7 @@
+             &instance_bindings,
+             texture,
+             viewport_size,
++            backdrop,
+             &mut surface_textures,
+         )?;
+
+@@ -588,7 +637,12 @@
+     ///
+     /// This is the primary method for headless rendering. It creates an offscreen
+     /// texture, renders the scene to it, and returns the pixel data as an RGBA image.
+-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
++    #[cfg(any(
++        test,
++        feature = "bench-support",
++        feature = "test-support",
++        feature = "offscreen"
++    ))]
+     pub fn render_scene_to_image(
+         &mut self,
+         scene: &Scene,
+@@ -605,7 +659,12 @@
+
+     /// Renders a scene into a new offscreen texture of `size` and reads it
+     /// back, without presenting anything.
+-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
++    #[cfg(any(
++        test,
++        feature = "bench-support",
++        feature = "test-support",
++        feature = "offscreen"
++    ))]
+     fn render_offscreen(&mut self, scene: &Scene, size: Size<DevicePixels>) -> Result<RgbaImage> {
+         if size.width.0 <= 0 || size.height.0 <= 0 {
+             anyhow::bail!("Invalid size for render_offscreen: {:?}", size);
+@@ -632,7 +691,7 @@
+             .newTextureWithDescriptor(&texture_descriptor)
+             .context("allocating offscreen render target")?;
+
+-        let command_buffer = self.render_frame(scene, &target_texture, size)?;
++        let command_buffer = self.render_frame(scene, &target_texture, size, None)?;
+
+         // Managed textures require an explicit blit synchronize before the CPU
+         // can read back the rendered data. Without this, get_bytes returns
+@@ -694,7 +753,7 @@
+                 .clone()
+                 .context("retrieving headless render target")?;
+
+-            let command_buffer = self.render_frame(scene, &target_texture, size)?;
++            let command_buffer = self.render_frame(scene, &target_texture, size, None)?;
+
+             // Commit without waiting, mirroring presentation to a real window where
+             // the CPU doesn't block on the GPU.
+@@ -709,6 +768,7 @@
+         instance_bindings: &InstanceBindings,
+         texture: &ProtocolObject<dyn MTLTexture>,
+         viewport_size: Size<DevicePixels>,
++        backdrop: Option<&ProtocolObject<dyn MTLTexture>>,
+         surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
+     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+         let command_queue = self.command_queue.clone();
+@@ -718,35 +778,77 @@
+         let alpha = if self.opaque { 1. } else { 0. };
+         let depth_texture = self.depth_texture_matching(texture)?;
+
+-        let command_encoder = new_command_encoder_for_texture(
+-            &command_buffer,
+-            texture,
+-            &depth_texture,
+-            viewport_size,
+-            MTLClearColor {
+-                red: 0.,
+-                green: 0.,
+-                blue: 0.,
+-                alpha,
+-            },
+-        )?;
++        // An opaque quad in front of glass must not enter the image it samples.
++        // Each layer gets its own opaque prepass and a fresh, tile-local depth buffer.
+         let depth_scale = quad_depth_scale(scene.quads.len());
+-        // SAFETY: Metal copies both values, which match every vertex shader's
+-        // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale` arguments.
+-        unsafe {
+-            command_encoder.setVertexBytes_length_atIndex(
+-                ptr::NonNull::from(&viewport_size).cast(),
+-                mem::size_of_val(&viewport_size),
+-                GlobalInputIndex::ViewportSize as usize,
+-            );
+-            command_encoder.setVertexBytes_length_atIndex(
+-                ptr::NonNull::from(&depth_scale).cast(),
+-                mem::size_of_val(&depth_scale),
+-                GlobalInputIndex::DepthScale as usize,
+-            );
+-        }
++        let begin = |target: &ProtocolObject<dyn MTLTexture>, alpha| {
++            let encoder = new_command_encoder_for_texture(
++                &command_buffer,
++                target,
++                &depth_texture,
++                viewport_size,
++                MTLClearColor {
++                    red: 0.,
++                    green: 0.,
++                    blue: 0.,
++                    alpha,
++                },
++            )?;
++            // SAFETY: Metal copies the values matching GlobalInputIndex.
++            unsafe {
++                encoder.setVertexBytes_length_atIndex(
++                    ptr::NonNull::from(&viewport_size).cast(),
++                    mem::size_of_val(&viewport_size),
++                    GlobalInputIndex::ViewportSize as usize,
++                );
++                encoder.setVertexBytes_length_atIndex(
++                    ptr::NonNull::from(&depth_scale).cast(),
++                    mem::size_of_val(&depth_scale),
++                    GlobalInputIndex::DepthScale as usize,
++                );
++            }
++            Ok::<_, anyhow::Error>(encoder)
++        };
+
+-        self.draw_opaque_quads(scene.quads.len(), instance_bindings, &command_encoder);
++        #[cfg(target_os = "macos")]
++        let layers: Vec<_> = scene
++            .surfaces
++            .chunk_by(|a, b| a.order == b.order && a.glass.is_some() == b.glass.is_some())
++            .filter(|group| group[0].glass.is_some())
++            .map(|group| {
++                let end = scene.quads.partition_point(|q| q.order <= group[0].order);
++                let frost = group
++                    .iter()
++                    .filter_map(|s| s.glass)
++                    .map(|g| g.frost)
++                    .fold(0., f32::max);
++                (end, frost)
++            })
++            .collect();
++        #[cfg(target_os = "macos")]
++        let shader_layers = &layers[..layers.len() - usize::from(backdrop.is_some())];
++        #[cfg(target_os = "macos")]
++        let (mut command_encoder, end, mut layer) = if let Some(&(end, _)) = shader_layers.first() {
++            if self.glass.is_none() {
++                self.glass = Some(glass::Glass::new(&self.device)?);
++            }
++            let glass = self.glass.as_mut().unwrap();
++            let frost = shader_layers.iter().map(|l| l.1).fold(0., f32::max);
++            glass.prepare(&self.device, texture, shader_layers.len(), frost)?;
++            (begin(glass.target(0), alpha)?, end, 0)
++        } else {
++            if let Some(glass) = &mut self.glass {
++                glass.release_textures();
++            }
++            (
++                begin(backdrop.unwrap_or(texture), alpha)?,
++                layers.first().map_or(scene.quads.len(), |l| l.0),
++                0,
++            )
++        };
++        #[cfg(target_os = "ios")]
++        let (command_encoder, end) = (begin(texture, alpha)?, scene.quads.len());
++        self.draw_opaque_quads(0..end, instance_bindings, &command_encoder);
+         command_encoder.setDepthStencilState(Some(&self.depth_test_state));
+
+         let mut quad_cursor: u32 = 0;
+@@ -806,6 +908,31 @@
+                         instance_bindings,
+                         &command_encoder,
+                     ),
++                #[cfg(target_os = "macos")]
++                PrimitiveBatch::Surfaces(range) if scene.surfaces[range.start].glass.is_some() => {
++                    command_encoder.endEncoding();
++                    let (start, frost) = layers[layer];
++                    let end = layers.get(layer + 1).map_or(scene.quads.len(), |l| l.0);
++                    if layer == shader_layers.len() {
++                        // AppKit draws the last glass over the background drawable.
++                        // GPUI's original layer carries only the sharp foreground.
++                        command_encoder = begin(texture, 0.)?;
++                    } else {
++                        let glass = self.glass.as_ref().unwrap();
++                        let instances = &instance_bindings.glasses;
++                        glass.blur(&command_buffer, layer, instances, range.clone(), frost)?;
++                        let target = if layer + 1 < shader_layers.len() {
++                            glass.target(layer + 1)
++                        } else {
++                            backdrop.unwrap_or(texture)
++                        };
++                        command_encoder = begin(target, alpha)?;
++                        glass.composite(&command_encoder, layer, instances, range, frost);
++                    }
++                    self.draw_opaque_quads(start..end, instance_bindings, &command_encoder);
++                    command_encoder.setDepthStencilState(Some(&self.depth_test_state));
++                    layer += 1;
++                }
+                 PrimitiveBatch::Surfaces(range) => {
+                     if let Err(error) = self.draw_surfaces(
+                         &scene.surfaces[range.clone()],
+@@ -865,14 +992,14 @@
+
+     fn draw_opaque_quads(
+         &self,
+-        quad_count: usize,
++        quads: Range<usize>,
+         instance_bindings: &InstanceBindings,
+         command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+     ) {
+-        if quad_count == 0 {
++        if quads.is_empty() {
+             return;
+         }
+-        let quad_count_value = quad_count as u32;
++        let quad_count_value = quads.end as u32;
+
+         command_encoder.setRenderPipelineState(&self.opaque_quads_pipeline_state);
+         command_encoder.setDepthStencilState(Some(&self.depth_write_state));
+@@ -893,7 +1020,7 @@
+                 MTLPrimitiveType::TriangleStrip,
+                 0,
+                 4,
+-                quad_count,
++                quads.len(),
+                 0,
+             );
+         }
+@@ -1205,7 +1332,9 @@
+         }
+
+         for (index, surface) in surfaces.iter().enumerate() {
+-            let image_buffer = &surface.image_buffer;
++            let Some(image_buffer) = &surface.image_buffer else {
++                continue;
++            };
+             let texture_size = size(
+                 DevicePixels::from(CVPixelBufferGetWidth(image_buffer) as i32),
+                 DevicePixels::from(CVPixelBufferGetHeight(image_buffer) as i32),
+@@ -1325,7 +1454,12 @@
+     Ok(command_encoder)
+ }
+
+-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
++#[cfg(any(
++    test,
++    feature = "bench-support",
++    feature = "test-support",
++    feature = "offscreen"
++))]
+ fn read_texture_to_image(texture: &ProtocolObject<dyn MTLTexture>) -> Result<RgbaImage> {
+     let width = texture.width() as u32;
+     let height = texture.height() as u32;
+@@ -1366,6 +1500,28 @@
+     pixel_format: MTLPixelFormat,
+     blending: bool,
+ ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
++    pipeline_state(
++        device,
++        library,
++        label,
++        vertex_fn_name,
++        fragment_fn_name,
++        pixel_format,
++        blending,
++        true,
++    )
++}
++
++fn pipeline_state(
++    device: &ProtocolObject<dyn MTLDevice>,
++    library: &ProtocolObject<dyn MTLLibrary>,
++    label: &str,
++    vertex_fn_name: &str,
++    fragment_fn_name: &str,
++    pixel_format: MTLPixelFormat,
++    blending: bool,
++    depth: bool,
++) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
+     let vertex_fn = library
+         .newFunctionWithName(&NSString::from_str(vertex_fn_name))
+         .with_context(|| format!("locating vertex function {vertex_fn_name}"))?;
+@@ -1387,7 +1543,9 @@
+     color_attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
+     color_attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+     color_attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+-    descriptor.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
++    if depth {
++        descriptor.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
++    }
+
+     device
+         .newRenderPipelineStateWithDescriptor_error(&descriptor)
+@@ -1422,6 +1580,8 @@
+     monochrome_sprites: InstanceBinding,
+     polychrome_sprites: InstanceBinding,
+     surfaces: InstanceBinding,
++    #[cfg(target_os = "macos")]
++    glasses: InstanceBinding,
+     native_views: InstanceBinding,
+ }
+
+@@ -1441,6 +1601,8 @@
+         underlines: writer.write(&scene.underlines)?,
+         monochrome_sprites: writer.write(&scene.monochrome_sprites)?,
+         polychrome_sprites: writer.write(&scene.polychrome_sprites)?,
++        #[cfg(target_os = "macos")]
++        glasses: writer.write_iter(scene.surfaces.iter().map(glass::Instance::from))?,
+         surfaces: writer.write_iter(scene.surfaces.iter().map(|surface| SurfaceBounds {
+             bounds: surface.bounds,
+             content_mask: surface.content_mask,
+@@ -1840,7 +2002,9 @@
+             order: 0,
+             bounds,
+             content_mask: ContentMask { bounds },
+-            image_buffer: image_buffer.clone(),
++            image_buffer: Some(image_buffer.clone()),
++            glass: None,
++            leaf: None,
+         });
+         drop(image_buffer);
+         scene.finish();

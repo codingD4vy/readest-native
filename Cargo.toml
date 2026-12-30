@@ -25,6 +25,7 @@ taffy = { path = "vendor/taffy" }
 [patch.crates-io]
 parley = { path = "vendor/parley" }
 gpui = { path = "vendor/gpui" }
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 vello_common = { path = "vendor/vello_common" }
 cosmic-text = { path = "vendor/cosmic-text" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }

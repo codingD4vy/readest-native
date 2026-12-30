@@ -25,6 +25,9 @@ pub struct Mods {
     /// Says what took how long as a book opens.
     pub timing_report: bool,
     pub liquid_glass: bool,
+    /// Prefer the system material within the Liquid Glass theme on Apple devices.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub true_liquid_glass: bool,
     /// Not both.
     pub material: bool,
     pub material_from: Source,
@@ -236,9 +239,47 @@ fn hidden_features_are_kept_by_name() {
     assert!(hides("Speak") && hides_action("onToggleTTS") && hides_tab(Tab::Voice) && !hides("Notebook"));
 }
 
+impl Mods {
+    pub fn prefers_system_glass(&self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        { self.true_liquid_glass }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        { false }
+    }
+}
+
+#[test]
+fn true_liquid_glass_is_an_apple_preference_within_the_theme() {
+    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    assert!(!Mods::default().liquid_glass);
+    let old: Mods = serde_json::from_str(r#"{"liquidGlass":true}"#).unwrap();
+    assert_eq!(old.prefers_system_glass(), apple);
+    let saved: Mods = serde_json::from_str(r#"{"liquidGlass":true,"trueLiquidGlass":false}"#).unwrap();
+    let json = serde_json::to_value(saved).unwrap();
+    assert_eq!(json.get("trueLiquidGlass").is_some(), apple);
+    let restored: Mods = serde_json::from_value(json).unwrap();
+    assert!(restored.liquid_glass && !restored.prefers_system_glass());
+    let enabled: Mods = serde_json::from_str(r#"{"trueLiquidGlass":true}"#).unwrap();
+    assert_eq!(enabled.prefers_system_glass(), apple);
+    assert!(!enabled.liquid_glass);
+
+    let theme = Theme::new(crate::theme::colors("", &[]), false);
+    let selected = |m| {
+        MODS.set(Some(m));
+        crate::glass::glass(crate::glass::Kind::Bar, &theme).map(|g| g.system > 0.)
+    };
+    assert_eq!(selected(old), Some(apple));
+    assert_eq!(selected(restored), Some(false));
+    assert_eq!(selected(enabled), None);
+    MODS.set(None);
+}
+
 impl Default for Mods {
     fn default() -> Self {
-        Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
+        Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            true_liquid_glass: true,
+            material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -386,7 +427,8 @@ impl Readest {
         if m.material {
             looks.push(self.leads("Material", format!("{}, {}", named(&STYLES, m.material_style), named(&SOURCES, m.material_from)), cx, Sub::Look));
         } else if m.liquid_glass {
-            looks.push(self.leads("Glass", format!("{}% tint, {} px blur", m.glass_tint, m.glass_blur), cx, Sub::Look));
+            let detail = if m.prefers_system_glass() { "True Liquid Glass".to_owned() } else { format!("{}% tint, {} px blur", m.glass_tint, m.glass_blur) };
+            looks.push(self.leads("Glass", detail, cx, Sub::Look));
         }
         looks.push(self.leads("Motion", if m.animations { "Redux" } else { "Readest" }, cx, Sub::Motion));
         looks.push(ui::noted("Interface Size", "Book text stays the same", size, t));
@@ -440,18 +482,19 @@ impl Readest {
             Sub::Look if m.liquid_glass => page("Glass", cx)
                 .child(ui::heading("Parts", t).mt_0())
                 .child(ui::card([
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    self.mod_switch("True Liquid Glass", "Use Apple’s glass where available. Turn off to always use Morphe glass.", m.true_liquid_glass, cx, |m, on| m.true_liquid_glass = on),
                     self.mod_switch("Glass Library", "Search and buttons float over your books", m.glass_library, cx, |m, on| m.glass_library = on),
                     self.mod_switch("Glass Bars", "They float over the page", m.glass_bars, cx, |m, on| m.glass_bars = on),
                     self.mod_switch("Glass Menus and Dialogs", "", m.glass_menus, cx, |m, on| m.glass_menus = on),
                     self.mod_switch("Glass Buttons", "Round, with switches and sliders like Apple's", m.glass_buttons, cx, |m, on| m.glass_buttons = on),
                     self.mod_switch("Rounded Icons", "Ionicons, which look like Apple's", m.look_icons, cx, |m, on| m.look_icons = on),
                 ], t))
-                .child(ui::heading("The Glass", t))
+                .child(ui::heading(if m.prefers_system_glass() { "Morphe Glass" } else { "The Glass" }, t))
                 .child(ui::card([
                     self.mod_slider("Glass Tint", m.glass_tint, 60., "%", cx, |m, to| m.glass_tint = to),
                     self.mod_slider("Glass Blur", m.glass_blur, 18., " px", cx, |m, to| m.glass_blur = to),
                 ], t))
-                .when(!crate::glass::DRAWN, |el| el.child(says("On this system it lets through what is behind it, and doesn't bend that yet.")))
                 .child(self.notice(window, cx)),
             Sub::Motion => {
                 // From half as fast to twice, what is usual in the middle.

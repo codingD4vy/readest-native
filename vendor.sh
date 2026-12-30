@@ -27,6 +27,10 @@ tar xzf "$T/parley.crate" -C "$T"; mkdir vendor/parley; cp -R "$T/parley-0.12.0/
 curl -sSfL https://static.crates.io/crates/gpui/gpui-0.3.0.crate -o "$T/gpui.crate"
 echo "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c  $T/gpui.crate" | sha256sum -c --quiet -
 tar xzf "$T/gpui.crate" -C "$T"; mkdir vendor/gpui; for f in src resources Cargo.toml build.rs LICENSE-APACHE README.md; do cp -R "$T/gpui-0.3.0/$f" vendor/gpui/; done
+# Apple's Metal renderer uses the same glass shader as the other desktops.
+curl -sSfL https://static.crates.io/crates/gpui_platform_apple/gpui_platform_apple-0.3.0.crate -o "$T/apple.crate"
+echo "40c66e5c761edd470af0006b280667165bc660767e4baf1f426eed6315ee7c52  $T/apple.crate" | sha256sum -c --quiet -
+tar xzf "$T/apple.crate" -C "$T"; mkdir vendor/gpui_platform_apple; for f in src Cargo.toml build.rs LICENSE-APACHE; do cp -R "$T/gpui_platform_apple-0.3.0/$f" vendor/gpui_platform_apple/; done
 # What draws on Android: it kept the keys for volume and media from the system, and opened no links.
 at https://github.com/itsbalamurali/gpui-mobile a6d4262a4d2b5cb75faf609b9e325e4df08f78c4 "$T/mobile"
 mkdir vendor/gpui-mobile; for f in src Cargo.toml README.md LICENSE-AGPL; do cp -R "$T/mobile/$f" vendor/gpui-mobile/; done
@@ -54,4 +58,4 @@ tar xzf "$T/font.crate" -C "$T"; mkdir vendor/hayro-font; for f in src assets Ca
 curl -sSfL https://static.crates.io/crates/wgpu-hal/wgpu-hal-31.0.1.crate -o "$T/hal.crate"
 echo "97ba5a341557bbb85a670e1f710ea500d069013d4add5b23eea7548a3755e2db  $T/hal.crate" | sha256sum -c --quiet -
 tar xzf "$T/hal.crate" -C "$T"; mkdir vendor/wgpu-hal; for f in src Cargo.toml build.rs README.md LICENSE.APACHE LICENSE.MIT; do cp -R "$T/wgpu-hal-31.0.1/$f" vendor/wgpu-hal/; done
-for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu blitz-vertical hayro-interpret hayro-font wgpu-hal}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui_platform_apple gpui-mobile vello_common cosmic-text gpui_renderer_wgpu blitz-vertical hayro-interpret hayro-font wgpu-hal}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

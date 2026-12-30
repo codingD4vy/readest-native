@@ -2113,7 +2113,7 @@ impl Track {
         }
         // On glass it is a shade, and a drop of clear glass only on its way.
         let floats = glass(Kind::Bar, t).is_some();
-        let drop = glass(Kind::Button, t).filter(|_| floats && crate::glass::DRAWN && motion::redux().is_some()).map(|mut g| {
+        let drop = glass(Kind::Button, t).filter(|_| floats && motion::redux().is_some()).map(|mut g| {
             (g.tint[3], g.frost) = (0., 0.);
             g
         });
