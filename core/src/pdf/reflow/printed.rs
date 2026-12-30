@@ -72,6 +72,25 @@ pub(super) fn headings(
     }
 }
 
+// Trust a column break in the PDF's text stream only if both sides have
+// several lines and the entire gutter is clear. Row-major tables, captions
+// and a line spanning the columns keep their existing geometric order.
+fn column_break(mut rows: Vec<(usize, kurbo::Rect)>) -> Option<usize> {
+    if rows.len() < 4 { return None }
+    rows.sort_unstable_by_key(|r| r.0);
+    let at = rows.windows(2).position(|w| {
+        let (a, b) = (w[0].1, w[1].1);
+        a.y0 > b.y1 && a.x1 < b.x0
+    })? + 1;
+    let (left, right) = rows.split_at(at);
+    if left.len() < 2 || right.len() < 2 { return None }
+    let bounds = |lines: &[(usize, kurbo::Rect)]| {
+        lines.iter().map(|r| r.1).reduce(|a, b| a.union(b)).unwrap()
+    };
+    let (a, b) = (bounds(left), bounds(right));
+    (a.x1 < b.x0 && a.y0 < b.y1 && b.y0 < a.y1).then_some(right[0].0)
+}
+
 // Derive the selectable layer from native PDF ranges even on a saved page.
 // Group by the PDF's baseline layout before looking at individual words.
 pub(super) fn layer(
@@ -123,6 +142,7 @@ pub(super) fn layer(
         .collect::<Vec<_>>();
     rows.sort_by(|a, b| a.frame.y0.total_cmp(&b.frame.y0));
     let mut projected = Vec::new();
+    let mut reading = Vec::new();
     let mut tilted_mark = false;
     for line in rows {
         let mut weights = HashMap::new();
@@ -233,6 +253,7 @@ pub(super) fn layer(
         }) {
             continue;
         }
+        reading.push((candidates[0].1.start, line.frame));
         let first = candidates[0].0;
         let em = unit as f32 * scale;
         projected.push((
@@ -241,6 +262,11 @@ pub(super) fn layer(
             em,
             candidates,
         ));
+    }
+    // A formula or paragraph indent can split a column into several groups.
+    // Keep each group intact and avoid trusting file offsets on repaired pages.
+    if layout.sorted.is_none() && let Some(start) = column_break(reading) {
+        projected.sort_by_key(|(_, _, _, words)| words[0].1.start >= start);
     }
     // Labels in a multi-column illustration can share baselines. Continue an
     // existing text column before moving across to the next caption.
@@ -293,4 +319,17 @@ pub(super) fn layer(
         serde_json::to_string(&boxes).unwrap(),
         escape(&body)
     )
+}
+
+#[test]
+fn column_break_requires_agreement_between_source_and_geometry() {
+    let line = |offset, x: f64, y: f64| (offset, kurbo::Rect::new(x, y, x + 90., y + 10.));
+    // The right column starts higher, and a gap interrupts the left column.
+    let mut rows = vec![line(70, 120., 0.), line(0, 0., 15.), line(90, 120., 35.), line(40, 8., 70.)];
+    assert_eq!(column_break(rows.clone()), Some(70));
+    rows[2].0 = 20;
+    assert_eq!(column_break(rows.clone()), None);
+    rows[2].0 = 90;
+    rows[1].1.x1 = 150.;
+    assert_eq!(column_break(rows), None);
 }
