@@ -1,12 +1,18 @@
 //! Split source images only along blank rows near detector boundaries.
-use super::{Block, Image, ink};
+use super::{Block, Image, Line, ink};
+use std::ops::Range;
 
 pub(super) fn needed(blocks: &[Block], image: &Image) -> bool {
     !matches!(blocks,[Block::Source(x,y)] if x.len()==image.width as usize && y.len()==image.height as usize)
         && blocks.iter().any(|b| matches!(b, Block::Source(..)))
 }
 
-pub(super) fn split(image: &Image, blocks: Vec<Block>, rows: &[[f32; 10]]) -> Vec<Block> {
+pub(super) fn split(
+    image: &Image,
+    blocks: Vec<Block>,
+    rows: &[[f32; 10]],
+    lines: &[Line],
+) -> Vec<Block> {
     let mut regions = Vec::new();
     for row in rows {
         let kind = row[0] as u32;
@@ -29,16 +35,34 @@ pub(super) fn split(image: &Image, blocks: Vec<Block>, rows: &[[f32; 10]]) -> Ve
             result.push(block);
             continue;
         };
-        let blank = |j: usize| {
+        let ink_at = |j: usize, span: &Range<usize>| {
             let offset = j * image.width as usize;
-            image.pixels[4 * (offset + x.start)..4 * (offset + x.end)]
+            image.pixels[4 * (offset + span.start)..4 * (offset + span.end)]
                 .chunks_exact(4)
-                .all(|p| !ink(p))
+                .any(ink)
         };
         let relevant = regions
             .iter()
             .filter(|(_, a, b)| {
                 a.start < x.end && a.end > x.start && b.start < y.end && b.end > y.start
+            })
+            .collect::<Vec<_>>();
+        if relevant.is_empty() {
+            result.push(block);
+            continue;
+        }
+        // Blank rows can separate a mark from its letter. Count only ink
+        // inside the same line, not its padding or a neighboring column.
+        let printed = lines
+            .iter()
+            .filter_map(|line| {
+                let span = x.start.max(line.x.start)..x.end.min(line.x.end);
+                if span.is_empty() {
+                    return None;
+                }
+                let rows = y.start.max(line.y.start)..y.end.min(line.y.end);
+                let mut painted = rows.filter(|&j| ink_at(j, &span));
+                Some(painted.next()?..=painted.next_back()?)
             })
             .collect::<Vec<_>>();
         let mut cuts = vec![y.start, y.end];
@@ -49,8 +73,9 @@ pub(super) fn split(image: &Image, blocks: Vec<Block>, rows: &[[f32; 10]]) -> Ve
                 let hi = (edge + radius + 1).min(y.end);
                 if let Some(j) = (lo..hi)
                     .filter(|&j| {
-                        blank(j)
-                            && blank(j - 1)
+                        !printed.iter().any(|r| r.contains(&j))
+                            && !ink_at(j, x)
+                            && !ink_at(j - 1, x)
                             && !relevant
                                 .iter()
                                 .any(|(_, _, r)| r.start + radius < j && j + radius < r.end)
@@ -110,8 +135,8 @@ mod tests {
         let row = [5., 0.9, 4., 1., 12., 1., 12., 10., 4., 10.];
         assert!(!needed(&[Block::Source(0..20, 0..40)], &image));
         assert!(needed(&[block()], &image));
-        assert_eq!(split(&image, vec![block()], &[]).len(), 1);
-        let parts = split(&image, vec![block()], &[row]);
+        assert_eq!(split(&image, vec![block()], &[], &[]).len(), 1);
+        let parts = split(&image, vec![block()], &[row], &[]);
         assert_eq!(parts.len(), 2);
         for y in (2..12).chain(20..36) {
             assert_eq!(
@@ -124,10 +149,34 @@ mod tests {
                 1
             );
         }
+        // Dots and accents can leave blank rows inside one printed line.
+        // A line in a different column must not suppress a genuine split.
+        let mut line = Line {
+            role: super::super::Role::Body,
+            x: 16..20,
+            y: 2..36,
+            prose: None,
+            dots: vec![],
+        };
+        assert_eq!(
+            split(&image, vec![block()], &[row], std::slice::from_ref(&line)).len(),
+            2
+        );
+        line.x = 4..9;
+        assert_eq!(
+            split(&image, vec![block()], &[row], std::slice::from_ref(&line)).len(),
+            1
+        );
+        // The line box extends into the gap, but the ink below is off to the right.
+        for y in 20..36 {
+            image.pixels[(y * 20 + 6) * 4] = 255;
+            image.pixels[(y * 20 + 12) * 4] = 0;
+        }
+        assert_eq!(split(&image, vec![block()], &[row], &[line]).len(), 2);
         // A connected stroke crosses the proposed cut. Preserve the entire region.
         for y in 12..20 {
             image.pixels[(y * 20 + 6) * 4] = 0;
         }
-        assert_eq!(split(&image, vec![block()], &[row]).len(), 1);
+        assert_eq!(split(&image, vec![block()], &[row], &[]).len(), 1);
     }
 }

@@ -1,6 +1,6 @@
 --- hayro-font/src/lib.rs
 +++ hayro-font/src/lib.rs
-@@ -355,6 +355,11 @@
+@@ -355,6 +355,16 @@
          self.font.font_data()
      }
 
@@ -9,6 +9,28 @@
 +        self.program.glyph_name(self.id)
 +    }
 +
++    /// The PostScript name stored in a Type 1 or standalone CFF program.
++    pub fn postscript_name(&self) -> Option<&str> {
++        self.program.postscript_name()
++    }
++
      /// Get the glyph ID within the font.
      pub fn glyph_id(&self) -> GlyphId {
          self.id
+--- hayro-font/src/program/mod.rs
++++ hayro-font/src/program/mod.rs
+@@ -68,6 +68,14 @@
+
+     pub(crate) fn content_hash(&self) -> u128 {
+         self.0.hash
++    }
++
++    pub(crate) fn postscript_name(&self) -> Option<&str> {
++        match self.font().kind() {
++            Kind::Type1(font) => font.name(),
++            Kind::Cff(font, _) => font.metadata()?.name(),
++            Kind::Sfnt(..) => None,
++        }
+     }
+
+     pub(crate) fn data(&self) -> &FontData {

@@ -25,6 +25,7 @@ use std::{
 
 mod printed;
 mod guided;
+mod inline;
 
 const ORIGINAL: &str = "This page is best read in its original layout.";
 
@@ -106,6 +107,10 @@ struct Prose {
     lifted: Vec<Span>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     small_caps: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<inline::Part>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<inline::Layout>,
     // Left edge and height in PDF points of the first and last printed line.
     first: (f64, f64),
     last: (f64, f64),
@@ -120,6 +125,8 @@ impl Prose {
                 .filter(|i| range.contains(i))
                 .map(|i| i - range.start)
                 .collect(),
+            parts: self.parts.iter().filter_map(|part| part.slice(&range)).collect(),
+            layout: self.layout,
             lifted: clipped(&self.lifted, range, 0).collect(),
             first: self.first,
             last: self.last,
@@ -130,6 +137,10 @@ impl Prose {
         if super::continues_word(&self.text, &next.text) {
             self.text.pop();
             let end = self.text.len();
+            if let Some(last) = self.parts.last_mut() {
+                last.at.end = last.at.end.min(end);
+                if last.at.is_empty() { self.parts.pop(); }
+            }
             self.runs.retain_mut(|[at, _, _, len]| {
                 *len = (*len).min(end.saturating_sub(*at));
                 *len > 0
@@ -141,6 +152,10 @@ impl Prose {
         self.runs.extend(next.runs.iter().map(shift));
         self.lifted.extend(next.lifted.iter().map(shift));
         self.small_caps.extend(next.small_caps.iter().map(|i| self.text.len() + i));
+        self.parts.extend(next.parts.iter().cloned().map(|mut part| {
+            part.at = self.text.len() + part.at.start..self.text.len() + part.at.end;
+            part
+        }));
         self.text.push_str(&next.text);
         self.last = next.last;
     }
@@ -349,6 +364,8 @@ fn ink(pixel: &[u8]) -> bool {
 }
 
 fn continues(prev: &Line, next: &Line, gap: usize, em: usize) -> bool {
+    if prev.prose.as_ref().is_some_and(|p| p.layout == Some(inline::Layout::Heading))
+        || next.prose.as_ref().is_some_and(|p| p.layout.is_some()) { return false; }
     if prev.role != next.role || gap > em || prev.y.len().abs_diff(next.y.len()) > em / 5 {
         return false;
     }
@@ -404,6 +421,11 @@ fn bands(
     let mut result = Vec::new();
     let mut previous: Option<&Line> = None;
     let mut bottom = 0;
+    if lines.iter().any(|l| l.prose.as_ref().is_some_and(|p| p.parts.iter().any(inline::Part::is_ink))) {
+        strips = strips.into_iter()
+            .flat_map(|strip| inline::divide(strip, &across, lines, image, em))
+            .collect();
+    }
     for strip in strips {
         let mut left = across.end;
         let mut right = across.start;
@@ -443,23 +465,24 @@ fn bands(
         }
         if let Some(l) = first
             && matches.next().is_none()
-            && let Some(s) = &l.prose
+            && let Some(candidate) = &l.prose
             && l.x.start >= across.start
             && l.x.end <= across.end
             && l.x.start.abs_diff(left) <= em / 3
             && l.x.end.abs_diff(right) <= em / 3
             && strip.len() <= l.y.len() * 6 / 5
             && strip.len() >= l.y.len() / 3
+            && let Some(s) = inline::fit(candidate, image, &strip)
         {
             if let Some(prev) = previous
                 && continues(prev, l, gap, em)
                 && let Some(Block::Paragraph(p) | Block::Note(p)) = result.last_mut()
             {
-                p.append(s);
+                p.append(&s);
             } else if l.role == Role::Note {
-                result.push(Block::Note(s.clone()));
+                result.push(Block::Note(s.into_owned()));
             } else {
-                result.push(Block::Paragraph(s.clone()));
+                result.push(Block::Paragraph(s.into_owned()));
             }
             previous = Some(l);
         } else {
@@ -691,7 +714,8 @@ fn pair_notes(blocks: &[Block]) -> Vec<Pair> {
 
 fn can_join(a: &Prose, b: &Prose) -> bool {
     let ((x, em), (left, size)) = (a.last, b.first);
-    is_cut(&a.text)
+    a.layout != Some(inline::Layout::Heading) && b.layout.is_none()
+        && is_cut(&a.text)
         && a.text.chars().any(char::is_lowercase)
         && !a.text.ends_with(raised)
         && goes_on(&b.text)
@@ -791,7 +815,7 @@ fn join(left: &[Block], right: &[Block], here: &mut [Block], on_left: bool) {
 impl Prose {
     // The text already contains capitals. Use the reader's relative size,
     // without changing their spelling or splitting a selectable word.
-    fn inline(&self, range: Range<usize>) -> String {
+    fn unstyled(&self, range: Range<usize>) -> String {
         use unicode_segmentation::UnicodeSegmentation;
         let text = &self.text[range.clone()];
         if self.small_caps.is_empty() {
@@ -842,8 +866,13 @@ impl Prose {
         }
         html.push_str(&self.inline(end..self.text.len()));
         spans.extend(clipped(&self.runs, end..self.text.len(), shown));
+        let style = match self.layout {
+            Some(inline::Layout::Heading) => r#" style="font-weight:bold;font-size:1.2em""#,
+            Some(inline::Layout::Item) => r#" style="text-indent:1em""#,
+            None => "",
+        };
         format!(
-            "<p{class} data-pdf='{}'>{html}</p>",
+            "<p{class}{style} data-pdf='{}'>{html}</p>",
             serde_json::to_string(&spans).unwrap()
         )
     }
@@ -856,7 +885,7 @@ fn physical(
     page: usize,
     texts: &mut HashMap<usize, Text>,
     options: Options,
-) -> Result<(Vec<Block>, Image)> {
+) -> Result<(Vec<Block>, Image, Vec<Line>)> {
     let (w, h) = pdf.size(page);
     let scale = (2048. / w.max(h)).min(3.);
     if !(w * scale >= 1. && h * scale >= 1.) {
@@ -867,8 +896,8 @@ fn physical(
     }
     let image = Painter::new(pdf).paint(page, scale, None, &Look::default());
     let text = texts.entry(page).or_insert_with(|| pdf.extract_text(page, true));
-    let blocks = if text.content.is_empty() || text.pieces.len() + text.protected.len() > 10000 {
-        None
+    let page_lines = if text.content.is_empty() || text.pieces.len() + text.protected.len() > 10000 {
+        Vec::new()
     } else {
         let around = page.saturating_sub(AROUND)..(page + AROUND + 1).min(pdf.pages());
         for i in around.clone() {
@@ -877,20 +906,16 @@ fn physical(
         let sheets: Vec<_> = around
             .map(|i| Sheet::of(i, pdf.size(i).1, &texts[&i]))
             .collect();
-        plan(
-            &image,
-            &lines(&texts[&page], f64::from(scale), page, &sheets, options),
-        )
-        .ok()
+        lines(&texts[&page], f64::from(scale), page, &sheets, options)
     };
     // A scan or cover is still a page in the reading order.
-    let blocks = blocks.unwrap_or_else(|| {
+    let blocks = plan(&image, &page_lines).unwrap_or_else(|_| {
         vec![Block::Source(
             0..image.width as usize,
             0..image.height as usize,
         )]
     });
-    Ok((blocks, image))
+    Ok((blocks, image, page_lines))
 }
 
 #[derive(Default)]
@@ -911,7 +936,8 @@ fn valid(blocks: &[Block], pdf: &Pdf, page: usize) -> bool {
     !blocks.is_empty()
         && blocks.iter().all(|b| match b {
             Block::Paragraph(p) | Block::Note(p) => {
-                !p.runs.is_empty()
+                (!p.runs.is_empty() || p.parts.iter().any(inline::Part::is_ink))
+                    && inline::valid(p, page, (w * scale) as usize, (h * scale) as usize)
                     && p.runs.iter().chain(&p.lifted).all(|&[at, i, start, len]| {
                         i == page
                             && len > 0
@@ -943,13 +969,24 @@ impl Cache {
         let (blocks, image) = if let Some(plan) = saved.filter(|b| valid(b, pdf, page)) {
             (plan, None)
         } else {
-            let (mut blocks, image) = physical(pdf, page, &mut self.texts, options)?;
+            let (mut blocks, image, mut lines) = physical(pdf, page, &mut self.texts, options)?;
             // A partial book remains readable offline. A temporary Fast page
             // must never be saved as a completed High Accuracy page.
             let mut persist = true;
-            if options.quality == Quality::HighAccuracy && guided::needed(&blocks, &image) {
+            let text = &self.texts[&page];
+            if options.quality == Quality::HighAccuracy
+                && (guided::needed(&blocks, &image) || blocks.iter().any(|b| matches!(b, Block::Paragraph(_))) && inline::needed(text, options)) {
                 match self.detector.detect(&image) {
-                    Ok(rows) => blocks = guided::split(&image, blocks, &rows),
+                    Ok(rows) => {
+                        let (w, h) = pdf.size(page);
+                        let scale = (2048. / w.max(h)).min(3.);
+                        if inline::refine(text, &mut lines, &rows, scale, page, options)
+                            && let Ok(updated) = plan(&image, &lines)
+                        {
+                            blocks = updated;
+                        }
+                        blocks = guided::split(&image, blocks, &rows, &lines);
+                    }
                     Err(e) if self.preparing => return Err(e),
                     Err(_) => persist = false,
                 }
@@ -990,6 +1027,35 @@ pub(super) fn prepare(
     Ok(())
 }
 
+fn crop(image: &Image, x: &Range<usize>, y: &Range<usize>) -> Result<Vec<u8>> {
+    if x.is_empty()
+        || y.is_empty()
+        || x.end > image.width as usize
+        || y.end > image.height as usize
+    {
+        return Err(ORIGINAL.into());
+    }
+    let mut pixels = Vec::with_capacity(4 * x.len() * y.len());
+    for row in y.clone() {
+        let from = (row * image.width as usize + x.start) * 4;
+        pixels.extend_from_slice(&image.pixels[from..from + x.len() * 4]);
+    }
+    let mut bytes = vec![];
+    PngEncoder::new_with_quality(
+        &mut bytes,
+        CompressionType::Fast,
+        FilterType::NoFilter,
+    )
+    .write_image(
+        &pixels,
+        x.len() as u32,
+        y.len() as u32,
+        ExtendedColorType::Rgba8,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
 fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Result<Files> {
     cache.plans.retain(|&i, _| i.abs_diff(page) <= 3);
     let (original, mut image) = cache.load(pdf, page, options)?;
@@ -1026,8 +1092,23 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
     }
     let faces = std::cell::OnceCell::new();
     let mut used = Vec::new();
+    let mut adjacent = HashMap::new();
     for block in &blocks {
         if let Block::Paragraph(p) | Block::Note(p) = block {
+            for part in &p.parts {
+                if let inline::Kind::Ink(c) = &part.kind {
+                    let paint = |n| {
+                        let (w, h) = pdf.size(n);
+                        Painter::new(pdf).paint(n, (2048. / w.max(h)).min(3.), None, &Look::default())
+                    };
+                    let raster = if c.page == page {
+                        image.get_or_insert_with(|| paint(page))
+                    } else {
+                        adjacent.entry(c.page).or_insert_with(|| paint(c.page))
+                    };
+                    files.insert(format!("{}.png", c.id()), crop(raster, &c.x, &c.y)?);
+                }
+            }
             used.extend(p.runs.iter().chain(&p.lifted).filter(|r| r[1] == page).map(|r| r[2]..r[2] + r[3]));
         }
     }
@@ -1058,32 +1139,8 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
                 let image = image.get_or_insert_with(|| {
                     Painter::new(pdf).paint(page, scale, None, &Look::default())
                 });
-                if x.is_empty()
-                    || y.is_empty()
-                    || x.end > image.width as usize
-                    || y.end > image.height as usize
-                {
-                    return Err(ORIGINAL.into());
-                }
                 let path = format!("region-{i}.png");
-                let mut pixels = Vec::with_capacity(4 * x.len() * y.len());
-                for row in y.clone() {
-                    let from = (row * image.width as usize + x.start) * 4;
-                    pixels.extend_from_slice(&image.pixels[from..from + x.len() * 4]);
-                }
-                let mut bytes = vec![];
-                PngEncoder::new_with_quality(
-                    &mut bytes,
-                    CompressionType::Fast,
-                    FilterType::NoFilter,
-                )
-                .write_image(
-                    &pixels,
-                    x.len() as u32,
-                    y.len() as u32,
-                    ExtendedColorType::Rgba8,
-                )
-                .map_err(|e| e.to_string())?;
+                let bytes = crop(image, x, y)?;
                 let width = x.len() as f32 / scale / 11.;
                 // The whole-page fallback has no reliable reading order.
                 let layer = if x.len() == image.width as usize && y.len() == image.height as usize {

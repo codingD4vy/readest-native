@@ -15,6 +15,7 @@ pub(super) struct Letter {
 /// A piece of the text, which has an element of its own in Readest: a part of a line, or a wide space.
 pub(super) struct Piece {
     pub face: Option<u64>,
+    reflow: ReflowFace,
     pub text: Range<usize>,
     letters: Range<usize>,
     /// From along its line, and below it, to the page. In points.
@@ -27,6 +28,45 @@ pub(super) struct Piece {
     pub invisible: bool,
     /// Of a tall bracket, which math fonts hang from the line, how far it goes up from there and down, in ems.
     ink: Option<(f64, f64)>,
+}
+
+/// Hints for reflow only. The ordinary PDF text and its face IDs stay unchanged.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ReflowFace {
+    pub math: bool,
+    pub bold: bool,
+    pub italic: bool,
+    /// A single verified Computer Modern calligraphic capital.
+    pub script: Option<char>,
+    cmsy: bool,
+}
+
+impl ReflowFace {
+    fn from_font(program: Option<&str>, declared: &str, weight: Option<u32>, italic: bool) -> Self {
+        let name = program.unwrap_or(declared);
+        let name = name.split_once('+').filter(|(tag, _)| tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()))
+            .map_or(name, |(_, family)| family).to_ascii_lowercase();
+        let family = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        let math = symbol_font(&name) || matches!(family,
+            "cmbsy" | "msam" | "msbm" | "mtmi" | "mtmiz" | "rmtmi" | "mtsy" | "mtsyn" | "mtex" | "lcircle"
+        ) || name.contains("chemicalpi");
+        let bold = weight.is_some_and(|w| w >= 600) || name.contains("bold")
+            || matches!(family, "cmbx" | "cmbxti" | "cmbxsl" | "cmbsy" | "cmmib" | "cmssbx");
+        let italic = italic || name.contains("italic") || name.contains("oblique") || name.ends_with("-it")
+            || matches!(family, "cmti" | "cmsl" | "cmssi" | "cmbxti" | "cmbxsl" | "cmmi" | "cmmib" | "mtmi" | "mtmiz" | "rmtmi");
+        // A PDF's declared font name alone cannot establish a script alphabet.
+        let cmsy = program.is_some() && family == "cmsy" && family.len() < name.len();
+        Self { math, bold, italic, script: None, cmsy }
+    }
+
+    fn script_capital(self, text: &str, code: u32, glyph: Option<&str>) -> Option<char> {
+        // A PDF may remap any slot or give it unrelated replacement text.
+        let [letter @ b'A'..=b'Z'] = *text.as_bytes() else { return None };
+        if !self.cmsy || code != u32::from(letter) || glyph != Some(text) {
+            return None;
+        }
+        "𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵".chars().nth(usize::from(letter - b'A'))
+    }
 }
 
 /// The clear letters Readest lays over the page, by the kind of font there: where in its box pdf.js takes their line to
@@ -125,6 +165,10 @@ pub struct Text {
 }
 
 impl Text {
+    pub(super) fn reflow_face(&self, piece: &Piece) -> ReflowFace {
+        piece.reflow
+    }
+
     /// The piece at a point, the last of those that lie over each other.
     fn piece_at(&self, x: f32, y: f32) -> Option<usize> {
         self.pieces.iter().rposition(|p| p.size > 0.0 && p.frame().contains(p.at(x, y)))
@@ -539,7 +583,7 @@ pub struct TextReader {
 }
 
 /// What a font is told from others by, and what stands in for its letters.
-type Font = (u64, &'static StandIn, bool);
+type Font = (u64, &'static StandIn, bool, ReflowFace);
 
 fn symbol_font(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -550,6 +594,7 @@ fn symbol_font(name: &str) -> bool {
 #[derive(Default)]
 struct Now {
     invisible: bool,
+    script: Option<char>,
     text: usize,
     letters: usize,
     place: Affine,
@@ -575,7 +620,7 @@ impl Hasher for First {
 
 impl TextReader {
     pub fn new(page: Affine, view: kurbo::Rect, reflow: bool) -> Self {
-        Self { text: Text::default(), page, view, line: 0, last: ([true; 2], 0), end: None, now: Now::default(), open: false, font: (0, &SANS, true), fonts: HashMap::new(), inks: HashMap::new(), caps: reflow.then(HashMap::new) }
+        Self { text: Text::default(), page, view, line: 0, last: ([true; 2], 0), end: None, now: Now::default(), open: false, font: (0, &SANS, true, ReflowFace::default()), fonts: HashMap::new(), inks: HashMap::new(), caps: reflow.then(HashMap::new) }
     }
 
     fn remember(&mut self, space: bool) -> bool {
@@ -611,7 +656,11 @@ impl TextReader {
             width = stand_in.of(only) * now.height;
             self.text.letters[now.letters].to = width;
         }
-        self.text.pieces.push(Piece { face: (!self.font.2).then_some(self.font.0), text, letters: now.letters..self.text.letters.len(), place: self.placed(now.place), size: now.height, width, stand_in, line: self.line, invisible: now.invisible, ink: now.ink });
+        let mut reflow = self.font.3;
+        if !now.invisible && now.letters + 1 == self.text.letters.len() {
+            reflow.script = now.script;
+        }
+        self.text.pieces.push(Piece { face: (!self.font.2).then_some(self.font.0), reflow, text, letters: now.letters..self.text.letters.len(), place: self.placed(now.place), size: now.height, width, stand_in, line: self.line, invisible: now.invisible, ink: now.ink });
     }
 
     /// From along and below the line that starts at `at` to the page, in points.
@@ -624,7 +673,7 @@ impl TextReader {
         let Some(at) = at else { return };
         let (from, letters, width) = (self.text.content.len(), self.text.letters.len(), self.font.1.of(' ') * self.now.height);
         self.push(" ", 0.0, width);
-        self.text.pieces.push(Piece { face: (!self.font.2).then_some(self.font.0), text: from..from + 1, letters: letters..letters + 1, place: self.placed(at), size: self.now.height, width, stand_in: self.font.1, line: self.line, invisible: self.now.invisible, ink: None });
+        self.text.pieces.push(Piece { face: (!self.font.2).then_some(self.font.0), reflow: self.font.3, text: from..from + 1, letters: letters..letters + 1, place: self.placed(at), size: self.now.height, width, stand_in: self.font.1, line: self.line, invisible: self.now.invisible, ink: None });
     }
 
     fn end_line(&mut self) {
@@ -726,7 +775,7 @@ impl TextReader {
         if !self.open {
             // Down the page, a line starts at the top of its first letter.
             let place = if vertical { at * Affine::rotate(-std::f64::consts::FRAC_PI_2) } else { at };
-            self.now = Now { invisible: false, text: self.text.content.len(), letters: self.text.letters.len(), place, em, height, width: 0.0, ink: None };
+            self.now = Now { invisible: false, script: None, text: self.text.content.len(), letters: self.text.letters.len(), place, em, height, width: 0.0, ink: None };
             self.open = true;
         }
         let end = at * Affine::translate(if vertical { (0.0, -advance) } else { (advance, 0.0) });
@@ -760,10 +809,14 @@ impl<'a> Device<'a> for TextReader {
                     // Two by one name are one font.
                     let name = data.as_ref().and_then(|d| d.postscript_name.clone()).unwrap_or_else(|| program.finish().to_string());
                     name.hash(&mut id);
-                    (id.finish(), if data.as_ref().is_some_and(|d| d.is_monospace) { &MONO } else if data.is_some_and(|d| d.is_serif) { &SERIF } else { &SANS }, symbol_font(&name))
+                    let reflow = if self.caps.is_some() {
+                        // Standalone Type 1 and CFF programs have no SFNT font_data.
+                        ReflowFace::from_font(g.postscript_name(), &name, data.as_ref().and_then(|d| d.weight), data.as_ref().is_some_and(|d| d.is_italic))
+                    } else { ReflowFace::default() };
+                    (id.finish(), if data.as_ref().is_some_and(|d| d.is_monospace) { &MONO } else if data.is_some_and(|d| d.is_serif) { &SERIF } else { &SANS }, symbol_font(&name), reflow)
                 })
             }
-            _ => (0, &SANS, true),
+            _ => (0, &SANS, true, ReflowFace::default()),
         };
         if font.0 != self.font.0 {
             // A piece ends in the font it was in.
@@ -797,6 +850,12 @@ impl<'a> Device<'a> for TextReader {
             let before = self.text.content.len();
             self.letter(&text, at, advance, vertical);
             self.now.invisible |= matches!(mode, DrawMode::Invisible);
+            if font.3.cmsy && !self.now.invisible && self.text.content.len() > before
+                && matches!(text.as_bytes(), [b'A'..=b'Z'])
+                && let Glyph::Outline(g) = &**glyph
+            {
+                self.now.script = font.3.script_capital(&text, g.char_code(), g.glyph_name().as_deref());
+            }
             if let Some(caps) = &mut self.caps
                 && !self.now.invisible && !font.2 && self.text.content.len() > before
                 && matches!(text.as_bytes(), [b'A'..=b'Z'])
@@ -824,4 +883,31 @@ impl<'a> Device<'a> for TextReader {
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode, _: bool, _: bool) {}
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
+}
+
+#[cfg(test)]
+mod reflow_faces {
+    use super::ReflowFace;
+
+    #[test]
+    fn embedded_and_declared_styles() {
+        let face = |name| ReflowFace::from_font(Some(name), "", None, false);
+        assert!(face("ABCDEF+CMBX12").bold && face("CMTI10").italic);
+        assert!(face("CMMI7").math && face("MSBM10").math && face("STIXMath-Regular").math);
+        assert!(!face("STIX-Italic").math && !face("CMR10").math);
+        let styled = ReflowFace::from_font(None, "Book", Some(700), true);
+        assert!(styled.bold && styled.italic && !styled.math);
+    }
+
+    #[test]
+    fn script_needs_matching_program_code_text_and_glyph() {
+        let cmsy = ReflowFace::from_font(Some("ABCDEF+CMSY10"), "", None, false);
+        assert_eq!(cmsy.script_capital("A", 65, Some("A")), Some('𝒜'));
+        assert_eq!(cmsy.script_capital("B", 66, Some("B")), Some('ℬ'));
+        assert_eq!(cmsy.script_capital("A", 66, Some("A")), None);
+        assert_eq!(cmsy.script_capital("A", 65, Some("B")), None);
+        assert_eq!(cmsy.script_capital("A", 65, None), None);
+        let declared = ReflowFace::from_font(None, "CMSY10", None, false);
+        assert_eq!(declared.script_capital("A", 65, Some("A")), None);
+    }
 }

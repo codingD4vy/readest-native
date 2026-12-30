@@ -2800,7 +2800,7 @@ fn reflow_preserves_printed_ink_under_hidden_notation() {
 fn printed_region_selection_uses_the_reader() {
     let path = printed_with(&[vec![
         (12., 48., 72., "A regular opening sentence gives the reader a position.".into()),
-        (12., 48., 118., "Printed words remain available beside the sum x + y.".into()),
+        (12., 48., 118., "Printed words remain (available), beside the sum x + y.".into()),
         (12., 48., 162., "sin x + cos y = sin z".into()),
         (12., 48., 244., "A regular paragraph follows the source region.".into()),
         (12., 48., 302., "This paragraph also keeps ordinary text.".into()),
@@ -2837,14 +2837,14 @@ fn printed_region_selection_uses_the_reader() {
         for (start, end) in [(a, b), (b, a)] {
             assert_eq!(
                 ui.select(start, end),
-                "Printed words remain available beside"
+                "Printed words remain (available), beside"
             );
         }
         let c = point("paragraph", 0.99);
         for (start, end) in [(a, c), (c, a)] {
             let copy = ui.select(start, end);
             assert!(
-                copy.starts_with("Printed words remain available beside the sum")
+                copy.starts_with("Printed words remain (available), beside the sum")
                     && copy.ends_with("A regular paragraph"),
                 "{copy:?}"
             );

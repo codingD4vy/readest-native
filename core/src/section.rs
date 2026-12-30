@@ -761,7 +761,14 @@ impl Section {
     pub fn word_at(&mut self, tile: usize, x: f32, y: f32) -> Option<(Place, Place)> {
         self.scroll_to(tile);
         let (x, y) = self.own(x, y);
-        if let Some((a, b, _)) = self.ink_hit(tile, x, y) { return Some((a, b)) }
+        if let Some((a, b, _)) = self.ink_hit(tile, x, y) {
+            // A printed box can include punctuation. Narrow only the word selection,
+            // keeping the full text for dragging across boxes and for speech.
+            let mut words = self.text(a.node)?.get(a.offset..b.offset)?.unicode_word_indices();
+            let (start, first) = words.next()?;
+            let (end, last) = words.next_back().unwrap_or((start, first));
+            return Some((Place { offset: a.offset + start, ..a }, Place { offset: a.offset + end + last.len(), ..b }));
+        }
         let (across, down) = self.inside(tile, x, y);
         let (node, offset) = self.doc.caret_position_on_text(across, down)?;
         // The caret is at the nearer edge of a letter: at a word's end it could be in the next one.
