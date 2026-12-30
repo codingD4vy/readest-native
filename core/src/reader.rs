@@ -1090,12 +1090,17 @@ impl<'a, P: Clone> Reader<'a, P> {
                 (self.zoom, self.wide) = (zoom, Default::default());
                 self.over.1 *= by;
                 if let (Some([(x, y), to]), Some(corner)) = (held, corner) {
-                    self.over.0 = by * (x - corner.x) - to.0;
-                    if self.flows() {
-                        self.keep_over()?;
+                    if self.sideways() {
+                        // In a horizontal strip over.0 is the vertical pan. The strip starts on the right in RTL.
+                        self.over.0 = by * (y - corner.y) - to.1;
+                        let along = |x: f32| if self.rtl() { self.style.width - x } else { x };
+                        self.scroll(by * along(x) - along(to.0))?;
+                    } else if self.flows() {
+                        self.over.0 = by * (x - corner.x) - to.0;
                         let top = self.window().0;
                         self.scroll(by * (y - top) - (to.1 - top))?;
                     } else {
+                        self.over.0 = by * (x - corner.x) - to.0;
                         self.over.1 = by * (y - corner.y) - to.1;
                     }
                 }

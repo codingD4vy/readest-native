@@ -117,6 +117,8 @@ pub struct Text {
     pub(super) pieces: Vec<Piece>,
     /// Printed symbols that selectable text cannot faithfully describe.
     pub(super) protected: Vec<Point>,
+    /// Byte positions of visible capitals printed with a small-cap glyph.
+    pub(super) small_caps: Vec<usize>,
     /// Found when something is selected.
     pub(super) layout: std::cell::OnceCell<super::layout::Layout>,
 }
@@ -531,6 +533,8 @@ pub struct TextReader {
     fonts: HashMap<u64, Font>,
     /// How far up and down the ink of those goes that hang from their line, by what they are known by.
     inks: HashMap<u64, Option<(f64, f64)>>,
+    /// Only reflow asks for glyph names. A glyph ID is local to its font.
+    caps: Option<HashMap<(u128, u32), bool>>,
 }
 
 /// What a font is told from others by, and what stands in for its letters.
@@ -569,8 +573,8 @@ impl Hasher for First {
 }
 
 impl TextReader {
-    pub fn new(page: Affine, view: kurbo::Rect) -> Self {
-        Self { text: Text::default(), page, view, line: 0, last: ([true; 2], 0), end: None, now: Now::default(), open: false, font: (0, &SANS, true), fonts: HashMap::new(), inks: HashMap::new() }
+    pub fn new(page: Affine, view: kurbo::Rect, reflow: bool) -> Self {
+        Self { text: Text::default(), page, view, line: 0, last: ([true; 2], 0), end: None, now: Now::default(), open: false, font: (0, &SANS, true), fonts: HashMap::new(), inks: HashMap::new(), caps: reflow.then(HashMap::new) }
     }
 
     fn remember(&mut self, space: bool) -> bool {
@@ -789,8 +793,18 @@ impl<'a> Device<'a> for TextReader {
             // Glyphs are 1000 units to the em. One down the page is as high as that.
             let advance = if vertical { 1.0 } else { f64::from(advance.unwrap_or(500.0)) / 1000.0 };
             let pieces = (self.open, self.text.pieces.len());
+            let before = self.text.content.len();
             self.letter(&text, at, advance, vertical);
             self.now.invisible |= matches!(mode, DrawMode::Invisible);
+            if let Some(caps) = &mut self.caps
+                && !self.now.invisible && !font.2 && self.text.content.len() > before
+                && matches!(text.as_bytes(), [b'A'..=b'Z'])
+                && let Glyph::Outline(g) = &**glyph
+                && *caps.entry((g.identifier().font_key(), g.glyph_id().to_u32()))
+                    .or_insert_with(|| g.glyph_name().is_some_and(|n| n.ends_with(".sc")))
+            {
+                self.text.small_caps.push(self.text.content.len() - 1);
+            }
             // The first of a piece, set straight.
             let [a, b, c, d, ..] = (self.page * at).as_coeffs();
             if self.open && (!pieces.0 || pieces.1 != self.text.pieces.len()) && b == 0.0 && c == 0.0 && a > 0.0 && d < 0.0 && let Glyph::Outline(g) = &**glyph {

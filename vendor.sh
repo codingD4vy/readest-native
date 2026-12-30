@@ -46,8 +46,12 @@ tar xzf "$T/wgpu.crate" -C "$T"; mkdir vendor/gpui_renderer_wgpu; for f in src C
 curl -sSfL https://static.crates.io/crates/hayro-interpret/hayro-interpret-0.10.0.crate -o "$T/hayro.crate"
 echo "dfbe7770c59913e595be4ac3b3b05b1330d3dd9a36506f79aa38f6d42bf87d5b  $T/hayro.crate" | sha256sum -c --quiet -
 tar xzf "$T/hayro.crate" -C "$T"; mkdir vendor/hayro-interpret; for f in src assets Cargo.toml README.md LICENSE-APACHE LICENSE-MIT; do cp -R "$T/hayro-interpret-0.10.0/$f" vendor/hayro-interpret/; done
+# Preserve explicitly named small capitals when extracting PDF text.
+curl -sSfL https://static.crates.io/crates/hayro-font/hayro-font-0.6.0.crate -o "$T/font.crate"
+echo "7280853684e279fa21a972f6d7da39df7a4833a055c27fa5af95412b721a6c08  $T/font.crate" | sha256sum -c --quiet -
+tar xzf "$T/font.crate" -C "$T"; mkdir vendor/hayro-font; for f in src assets Cargo.toml README.md LICENSE-APACHE LICENSE-MIT; do cp -R "$T/hayro-font-0.6.0/$f" vendor/hayro-font/; done
 # What speaks to the graphics card: on Windows it had each shader compiled at every start, and started every card there is.
 curl -sSfL https://static.crates.io/crates/wgpu-hal/wgpu-hal-31.0.1.crate -o "$T/hal.crate"
 echo "97ba5a341557bbb85a670e1f710ea500d069013d4add5b23eea7548a3755e2db  $T/hal.crate" | sha256sum -c --quiet -
 tar xzf "$T/hal.crate" -C "$T"; mkdir vendor/wgpu-hal; for f in src Cargo.toml build.rs README.md LICENSE.APACHE LICENSE.MIT; do cp -R "$T/wgpu-hal-31.0.1/$f" vendor/wgpu-hal/; done
-for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu blitz-vertical hayro-interpret wgpu-hal}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu blitz-vertical hayro-interpret hayro-font wgpu-hal}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done

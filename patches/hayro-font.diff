@@ -1,0 +1,14 @@
+--- hayro-font/src/lib.rs
++++ hayro-font/src/lib.rs
+@@ -355,6 +355,11 @@
+         self.font.font_data()
+     }
+
++    /// Return the stored name of the actual glyph, excluding synthesized names.
++    pub fn glyph_name(&self) -> Option<String> {
++        self.program.glyph_name(self.id)
++    }
++
+     /// Get the glyph ID within the font.
+     pub fn glyph_id(&self) -> GlyphId {
+         self.id

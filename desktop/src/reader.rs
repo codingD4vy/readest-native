@@ -128,8 +128,6 @@ pub struct Reader {
     /// With Animations Redux: the page goes over into the next one, which has other colors or is beside the sidebar; and
     /// how far it is.
     goes_over: bool,
-    /// Its lines break elsewhere then: of two such pages only one is to be seen at a time.
-    goes_through: bool,
     /// The bars come or go in a moment, unless the click has a second.
     waits: Option<Task<()>>,
     /// The page numbers in the contents are more than a guess, and are seen.
@@ -346,7 +344,7 @@ impl Reader {
             }
         });
         Ok(Self {
-            book, read_at, reflow_panel: None, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, goes_through: false, waits: None, counted: Fade::eased(200., false), popup_up: Cell::default(), restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
+            book, read_at, reflow_panel: None, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, waits: None, counted: Fade::eased(200., false), popup_up: Cell::default(), restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
             area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
             bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, pops: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), next: None, cover_goes: None, inked: 0, refreshes: None, solo: None, viewer: None, file: None, rules, _news: news,
         })
@@ -675,7 +673,7 @@ impl Readest {
                 // Most of what may change is not seen on the page: it has the same pictures then, and doesn't go to come again.
                 let same = |from: &Shot| from.tiles.iter().any(|a| page.tiles.iter().any(|b| Arc::ptr_eq(&a.image, &b.image)));
                 if std::mem::take(&mut r.goes_over) && let Some(from) = r.page.clone().filter(|from| !same(from)) {
-                    r.restyled = Some(crate::page::Restyled::new(from, &page, r.fixed, r.goes_through));
+                    r.restyled = Some(crate::page::Restyled::new(from, &page, r.fixed));
                 }
                 // One that a finger turned is on its way.
                 if turns && page.turned != 0 && r.turning.is_none() && let Some(from) = r.page.clone() {
@@ -1231,7 +1229,15 @@ impl Readest {
         if touch && on_note.is_none() && !whole && (scrolled || r.roams()) {
             return self.pan(e, window, cx);
         }
-        if on_note == Some(true) || scrolled {
+        // Within a single PDF page, give wheel notches the same glide as a strip. At the edge they turn a page.
+        let single = !touch && !command && r.fixed && !whole && !scrolled && on_note.is_none();
+        let across = single && r.roams() && x.abs() > y.abs();
+        let down = single && r.page.as_ref().is_some_and(|p| if y > 0. { p.above > 1. } else { p.above < p.beyond.1 - 1. });
+        if on_note == Some(true) || scrolled || across || down {
+            let y = if across { 0. } else { y };
+            if down {
+                r.wheel = (0., Some(Instant::now()));
+            }
             if e.delta.precise() {
                 // A note in a vertical book goes on to the left.
                 r.ask(if on_note.is_some() { Ask::ScrollNote(if r.vertical() && x.abs() > y.abs() { x } else { -y }) } else { Ask::Scroll(-x, -y) });
@@ -1250,17 +1256,6 @@ impl Readest {
             return;
         }
         let Some(r) = &mut self.reader else { return };
-        // Sideways it only moves a page that is larger than the window.
-        if r.fixed && !whole && !command && r.roams() && x.abs() > y.abs() {
-            return r.ask(Ask::Scroll(-x, 0.));
-        }
-        // Over a PDF larger than the window it moves that, until its end.
-        let page = r.page.clone();
-        let edge = |back: bool| page.as_ref().is_none_or(|p| if back { p.above <= 1. } else { p.above >= p.beyond.1 - 1. });
-        if r.fixed && !whole && !command && !edge(y > 0.) {
-            r.wheel = (0., Some(Instant::now()));
-            return r.ask(Ask::Scroll(-x, -y));
-        }
         // A touchpad sends a stream: one page per 40 px, and no more than eight pages a second.
         let x = if r.rtl() { -x } else { x };
         let by = if r.style.settings.reverse_wheel_paging && !command && !whole { -(x + y) } else { x + y };
@@ -1302,8 +1297,6 @@ impl Readest {
         if style != r.style {
             let resized = (style.width, style.height) != (r.style.width, r.style.height);
             let colors = |s: &PageStyle| (s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark, s.settings.scrolled);
-            let inks = |s: &PageStyle| (s.paper, s.ink, s.link, s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark);
-            r.goes_through = style.settings.scrolled != r.style.settings.scrolled || inks(&style) == inks(&r.style);
             r.goes_over = motion::redux().is_some() && same_window && !pulled && if resized { r.fixed } else { colors(&style) != colors(&r.style) || crate::mods::mods().more_animations };
             // Text beside a sidebar that comes or goes only moves: it is as it will be as soon as that is there.
             let slides = same_window && motion::redux().is_some();

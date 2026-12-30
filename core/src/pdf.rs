@@ -197,9 +197,13 @@ impl Pdf {
     }
 
     pub fn text(&self, page: usize) -> Text {
+        self.extract_text(page, false)
+    }
+
+    fn extract_text(&self, page: usize, reflow: bool) -> Text {
         let Some((_, page)) = self.page(page) else { return Text::default() };
         let view = page.intersected_crop_box().to_kurbo();
-        let mut reader = text::TextReader::new(page.initial_transform(true).to_kurbo(), view);
+        let mut reader = text::TextReader::new(page.initial_transform(true).to_kurbo(), view, reflow);
         let cache = InterpreterCache::new();
         let mut context = Context::new(Affine::IDENTITY, view, &cache, page.xref(), InterpreterSettings::default());
         interpret_page(page, &mut context, &mut reader);

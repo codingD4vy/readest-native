@@ -15,7 +15,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
-    Pixels, Point, ScrollHandle, SharedString, Stateful, TouchPhase, Window, div, point, prelude::*, px,
+    Pixels, Point, ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, SharedString, Stateful, TouchPhase, Window, div, point, prelude::*, px,
 };
 use readest_core::{
     audiobook, bookshelves,
@@ -34,6 +34,38 @@ use std::{
 
 /// A cover's height by its width.
 pub const COVER: f32 = 41. / 28.;
+
+const REFRESH_AT: f32 = 96.;
+
+/// Only a downward drag begun at the top can refresh. Momentum has no new Started event.
+fn pull_to_refresh(pull: &mut Option<f32>, phase: TouchPhase, dy: f32, top: bool) -> bool {
+    match phase {
+        TouchPhase::Started => *pull = (top && dy > 0.).then_some(dy),
+        TouchPhase::Moved if top => *pull = pull.map(|p| p + dy).filter(|p| *p > 0.),
+        TouchPhase::Ended => return pull.take().is_some_and(|p| top && p >= REFRESH_AT),
+        _ => *pull = None,
+    }
+    false
+}
+
+#[test]
+fn library_refresh_needs_one_intentional_pull_at_the_top() {
+    use TouchPhase::*;
+    let mut pull = None;
+    let mut step = |phase, dy, top| pull_to_refresh(&mut pull, phase, dy, top);
+    for (top, dy) in [(false, 16.), (true, 0.), (true, -16.)] {
+        assert!(!step(Started, dy, top));
+        assert!(!step(Moved, 120., true));
+        assert!(!step(Ended, 0., true));
+    }
+    for (dy, phase, expected) in [(30., Ended, false), (100., Cancelled, false), (100., Ended, true)] {
+        assert!(!step(Started, 10., true));
+        assert!(!step(Moved, dy, true));
+        assert_eq!(step(phase, 0., true), expected);
+        assert!(!step(Moved, 120., true));
+        assert!(!step(Ended, 0., true));
+    }
+}
 
 /// What the shelf showed, for as long as it is seen to go.
 pub struct Was {
@@ -91,6 +123,7 @@ pub struct Shelf {
     /// How many books are on the shelves that show, in groups as well.
     shown: usize,
     pub scroll: ScrollHandle,
+    refresh_pull: Option<f32>,
     /// Where that was with the last frame.
     pub at: std::cell::Cell<f32>,
     /// How far along the shelves in one row are.
@@ -160,7 +193,7 @@ impl Shelf {
         .detach();
         Self {
             search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, settles: None, picked: None, covers: Covers::default(), rows: Default::default(), letters: Default::default(), shapes: Default::default(), count: 0, shown: 0,
-            reflows: Default::default(),
+            reflows: Default::default(), refresh_pull: None,
             scroll: ScrollHandle::new(), at: Default::default(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
             pace: Default::default(), timed: false, sorting: None, carry: None, places: Default::default(), flights: Default::default(), faces: Default::default(),
         }
@@ -404,6 +437,28 @@ impl Readest {
         cx.notify();
     }
 
+    fn pull_library(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ScrollDelta::Pixels(delta) = e.delta else { return };
+        if e.source != ScrollSource::Touch {
+            return;
+        }
+        let top = self.shelf.scroll.offset().y >= px(0.) && self.shelf.at.get() <= 0.;
+        let before = self.shelf.refresh_pull;
+        if pull_to_refresh(&mut self.shelf.refresh_pull, e.touch_phase, delta.y.into(), top) {
+            window.prevent_default();
+            self.shelf.changed(&self.library);
+            self.look_in_folders(window, cx);
+            if self.account.is_some() {
+                self.sync.ask(Do::Library);
+            }
+            let local = self.account.is_none() && self.settings.auto_import_folders.is_empty();
+            self.say(if local { "Library refreshed" } else { "Refreshing library…" }, false, cx);
+        }
+        if before != self.shelf.refresh_pull {
+            cx.notify();
+        }
+    }
+
     pub fn render_shelf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         if self.shelf.sorting.is_some() && !cx.has_active_drag() {
             self.end_sorting();
@@ -431,6 +486,11 @@ impl Readest {
             self.render_stream("shelf", &self.shelf.sections, &rows, &scroll, (high, cell), false, cx).into_any_element()
         };
         let searching = !self.shelf.search.read(cx).text().trim().is_empty();
+        let refresh = !texts && !searching && !self.syncing && self.shelf.picked.is_none() && self.shelf.carry.is_none()
+            && !cx.has_active_drag() && self.dialog.is_none() && self.menu.is_none();
+        if !refresh {
+            self.shelf.refresh_pull = None;
+        }
         let out = self.goes_out(cx);
         let shelf = div()
             .h_full()
@@ -445,7 +505,17 @@ impl Readest {
             .when(self.shelf.is_open() && !searching, |el| el.child(self.render_group_header(cx)))
             .when(searching && !self.shelf.all.on, |el| el.child(self.render_to_contents(cx)))
             // Under bars of glass it goes on to the edges of a phone's screen.
-            .child(div().relative().flex_1().min_h_0().mt(-out.top).mb(-out.bottom).child(body).children(self.render_way_up()).when(!texts, |el| el.child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain))))
+            .child(div().relative().flex_1().min_h_0().mt(-out.top).mb(-out.bottom)
+                .when(refresh, |el| el.on_scroll(cx.listener(Self::pull_library)))
+                .child(body).children(self.render_way_up()).when(!texts, |el| el.child(ui::scroll_bar("shelf-bar", Scroll::Area(scroll.clone()), ui::Bar::Plain))))
+            .when_some(self.shelf.refresh_pull, |el, pull| {
+                let ready = pull >= REFRESH_AT;
+                let part = (pull / REFRESH_AT).min(1.);
+                let hint = div().flex().items_center().gap_2().px_3().py_2().rounded_full().shadow_sm().bg(t.base100).text_sm().text_color(t.text)
+                    .child(icon("MdSync", 18., t.text).with_transformation(gpui::Transformation::rotate(gpui::percentage(part))))
+                    .child(if ready { "Release to refresh" } else { "Pull to refresh" });
+                el.child(div().absolute().left_0().right_0().top(px(self.header() + 28. * part)).flex().justify_center().child(hint))
+            })
             .when(self.floats(cx) > 0., |el| {
                 let fade = |angle: f32| div().absolute().left_0().right_0().bg(gpui::linear_gradient(angle, gpui::linear_color_stop(t.base200.opacity(0.8), 0.), gpui::linear_color_stop(t.base200.opacity(0.), 1.)));
                 // What goes under them fades out, as at the edges that Apple's scroll views have there.

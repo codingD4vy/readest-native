@@ -469,26 +469,38 @@ pub struct Restyled {
     way: Spring,
     /// It is the same page in another size.
     sized: bool,
-    /// One goes before the other comes.
-    through: bool,
 }
 
 impl Restyled {
-    pub fn new(from: Arc<Shot>, to: &Shot, fixed: bool, through: bool) -> Self {
+    pub fn new(from: Arc<Shot>, to: &Shot, fixed: bool) -> Self {
         let sized = fixed && from.size != to.size && from.number == to.number && from.tiles.len() == to.tiles.len() && to.strip.is_none();
         let mut way = Spring::at(0.);
         way.aim(1., if sized { motion::SIDE } else { motion::MENU }, 1.);
-        Self { from, way, sized, through }
+        Self { from, way, sized }
+    }
+
+    // The paper can be transparent. Fade both layers together without a blank frame between them.
+    fn opacity(there: f32, new: bool) -> f32 {
+        if new { there } else { 1. - there }.clamp(0., 1.)
     }
 
     /// How much of the one that comes is seen, or of the one that goes.
     fn shows(&self, new: bool) -> gpui::Moving {
-        let (way, through) = (self.way, self.through);
+        let way = self.way;
         Rc::new(move || {
             let (there, _, moves) = way.now();
-            let opacity = match (through, new) { (false, true) => there, (false, false) => 1., (_, true) => (there - 0.4) / 0.6, _ => 1. - there / 0.4 };
-            (Motion { opacity: opacity.clamp(0., 1.), ..Default::default() }, moves)
+            (Motion { opacity: Self::opacity(there, new), ..Default::default() }, moves)
         })
+    }
+}
+
+#[test]
+fn a_style_change_never_fades_to_empty_paper() {
+    for step in -1..=101 {
+        let t = step as f32 / 100.;
+        let (old, new) = (Restyled::opacity(t, false), Restyled::opacity(t, true));
+        assert_eq!(old + new, 1.);
+        assert_eq!(new, t.clamp(0., 1.));
     }
 }
 

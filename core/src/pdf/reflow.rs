@@ -44,9 +44,9 @@ pub enum Math {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Notes {
-    #[default]
     Auto,
     Inline,
+    #[default]
     Popup,
     None,
 }
@@ -92,6 +92,8 @@ struct Prose {
     // Printed ASCII digits raised by the typesetter. They align again when
     // the EPUB link uses ASCII inside <sup>.
     lifted: Vec<Span>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    small_caps: Vec<usize>,
     // Left edge and height in PDF points of the first and last printed line.
     first: (f64, f64),
     last: (f64, f64),
@@ -102,6 +104,10 @@ impl Prose {
         Self {
             text: self.text[range.clone()].into(),
             runs: clipped(&self.runs, range.clone(), 0).collect(),
+            small_caps: self.small_caps.iter()
+                .filter(|i| range.contains(i))
+                .map(|i| i - range.start)
+                .collect(),
             lifted: clipped(&self.lifted, range, 0).collect(),
             first: self.first,
             last: self.last,
@@ -122,6 +128,7 @@ impl Prose {
         let shift = |&[at, page, start, len]: &Span| [self.text.len() + at, page, start, len];
         self.runs.extend(next.runs.iter().map(shift));
         self.lifted.extend(next.lifted.iter().map(shift));
+        self.small_caps.extend(next.small_caps.iter().map(|i| self.text.len() + i));
         self.text.push_str(&next.text);
         self.last = next.last;
     }
@@ -281,6 +288,13 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 }
             } else if !part.is_empty() {
                 prose.runs.push(span);
+                let caps = &text.small_caps;
+                let at = caps.partition_point(|&i| i < start);
+                prose.small_caps.extend(
+                    caps[at..].iter()
+                        .take_while(|&&i| i < start + part.len())
+                        .map(|i| value.len() + i - start),
+                );
                 value.push_str(part);
             }
             end = Some((run.frame.x1, run.text.end));
@@ -754,6 +768,33 @@ fn join(left: &[Block], right: &[Block], here: &mut [Block], on_left: bool) {
 }
 
 impl Prose {
+    // The text already contains capitals. Use the reader's relative size,
+    // without changing their spelling or splitting a selectable word.
+    fn inline(&self, range: Range<usize>) -> String {
+        use unicode_segmentation::UnicodeSegmentation;
+        let text = &self.text[range.clone()];
+        if self.small_caps.is_empty() {
+            return escape(text);
+        }
+        let mut html = String::new();
+        let mut end = 0;
+        for (i, word) in text.unicode_word_indices() {
+            let start = range.start + i;
+            if !word.bytes().all(|c| c.is_ascii_uppercase())
+                || !(start..start + word.len()).all(|j| self.small_caps.binary_search(&j).is_ok())
+            {
+                continue;
+            }
+            html.push_str(&escape(&text[end..i]));
+            html.push_str("<small>");
+            html.push_str(word);
+            html.push_str("</small>");
+            end = i + word.len();
+        }
+        html.push_str(&escape(&text[end..]));
+        html
+    }
+
     // The offsets on a linked paragraph count the visible digits, not their
     // longer superscript spellings or the bytes of the XHTML markup.
     fn paragraph<'a>(&self, class: &str, links: impl Iterator<Item = &'a Pair>) -> String {
@@ -762,7 +803,7 @@ impl Prose {
         let (mut end, mut shown) = (0, 0);
         for pair in links {
             let piece = end..pair.marker.start;
-            html.push_str(&escape(&self.text[piece.clone()]));
+            html.push_str(&self.inline(piece.clone()));
             spans.extend(clipped(&self.runs, piece.clone(), shown));
             shown += piece.len();
             html.push_str(&format!(
@@ -778,7 +819,7 @@ impl Prose {
             shown += pair.number.len();
             end = pair.marker.end;
         }
-        html.push_str(&escape(&self.text[end..]));
+        html.push_str(&self.inline(end..self.text.len()));
         spans.extend(clipped(&self.runs, end..self.text.len(), shown));
         format!(
             "<p{class} data-pdf='{}'>{html}</p>",
@@ -804,13 +845,13 @@ fn physical(
         texts.retain(|&i, _| i.abs_diff(page) < 12);
     }
     let image = Painter::new(pdf).paint(page, scale, None, &Look::default());
-    let text = texts.entry(page).or_insert_with(|| pdf.text(page));
+    let text = texts.entry(page).or_insert_with(|| pdf.extract_text(page, true));
     let blocks = if text.content.is_empty() || text.pieces.len() + text.protected.len() > 10000 {
         None
     } else {
         let around = page.saturating_sub(AROUND)..(page + AROUND + 1).min(pdf.pages());
         for i in around.clone() {
-            texts.entry(i).or_insert_with(|| pdf.text(i));
+            texts.entry(i).or_insert_with(|| pdf.extract_text(i, true));
         }
         let sheets: Vec<_> = around
             .map(|i| Sheet::of(i, pdf.size(i).1, &texts[&i]))
@@ -1132,6 +1173,27 @@ mod tests {
     }
 
     #[test]
+    fn only_complete_small_cap_words_change_style_and_keep_their_pdf_offsets() {
+        let mut first = Prose::from("NASA & PDF");
+        first.runs.push([0, 0, 4, first.text.len()]);
+        let mut next = Prose::from("θ OLD NEW WORD.");
+        next.runs.push([0, 1, 2, next.text.len()]);
+        // OLD has a regular initial. Splitting that word into separate
+        // elements would make the initial selectable on its own.
+        next.small_caps = vec![4, 5, 7, 8, 9];
+        first.append(&next);
+        let saved = serde_json::to_vec(&first).unwrap();
+        let restored: Prose = serde_json::from_slice(&saved).unwrap();
+        let phrase = restored.slice(11..restored.text.len());
+        assert_eq!(phrase.inline(0..phrase.text.len()), "θ OLD <small>NEW</small> WORD.");
+        let html = restored.paragraph("", std::iter::empty());
+        assert!(html.contains("NASA &amp; PDF θ OLD <small>NEW</small> WORD."));
+        first.small_caps.clear();
+        assert_eq!(html.replace("<small>", "").replace("</small>", ""),
+            first.paragraph("", std::iter::empty()));
+    }
+
+    #[test]
     fn displayed_offsets_cross_utf8_hyphens_escapes_and_note_links() {
         let mut text = Prose {
             text: "θ & α.¹⁷ Co‐".into(),
@@ -1199,10 +1261,10 @@ mod tests {
 
     #[test]
     fn reflow_preferences_respect_source_and_keep_unmatched_notes_visible() {
-        assert_eq!(
-            serde_json::from_str::<Options>("{}").unwrap(),
-            Options::default()
-        );
+        assert_eq!(Options::default().notes, Notes::Popup);
+        assert_eq!(serde_json::from_str::<Options>("{}").unwrap(), Options::default());
+        let saved: Options = serde_json::from_str(r#"{"notes":"auto"}"#).unwrap();
+        assert_eq!(saved.notes, Notes::Auto);
         assert!(!plain("Let θ be a small angle.", Math::Original));
         assert!(plain("Let θ be a small angle.", Math::Auto));
         assert!(!plain("For all x ∈ S.", Math::Auto));

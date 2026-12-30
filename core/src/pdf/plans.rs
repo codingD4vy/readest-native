@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{fs, io::{self, Read}, path::{Path, PathBuf}, sync::{Mutex, atomic::{AtomicU64, Ordering::Relaxed}}};
 
 const FOLDER: &str = "reflow";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 static WRITES: Mutex<()> = Mutex::new(());
 static REVISION: AtomicU64 = AtomicU64::new(0);
 

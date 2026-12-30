@@ -91,8 +91,6 @@ pub struct Swipe {
 
 /// A finger on a page that is larger than the window, or on a strip.
 pub struct Pan {
-    /// What it first goes along is what it moves for good: nothing if that is at its end there, as in a browser.
-    takes: bool,
     /// The page was at its left edge, at its right one.
     edges: (bool, bool),
     since: Instant,
@@ -257,7 +255,7 @@ impl Readest {
 
     /// A finger moves a page any way there is more of it, and turns it only if it pulls it past its edge.
     pub fn pan(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (locked, disabled) = (self.settings.lock_horizontal_pan, self.settings.disable_swipe);
+        let disabled = self.settings.disable_swipe;
         let free = window.free_scroll();
         let (x, y) = (f32::from(free.x), f32::from(free.y));
         let Some(r) = &mut self.reader else { return };
@@ -266,18 +264,17 @@ impl Readest {
         let down = !sideways || p.beyond.1 > 1.;
         if e.touch_phase == TouchPhase::Started {
             let edges = (p.aside <= 1., p.aside >= p.beyond.0 - 1.);
-            let across = !locked && x != 0. && (sideways || if x > 0. { !edges.0 } else { !edges.1 });
-            let along = down && y != 0. && (scrolled && !sideways || if y > 0. { p.above > 1. } else { p.above < p.beyond.1 - 1. });
-            r.pan = Some(Pan { takes: across || along, edges, since: Instant::now(), far: Some((0., 0.)) });
+            r.pan = Some(Pan { edges, since: Instant::now(), far: Some((0., 0.)) });
             if scrolled {
                 r.hide_bars();
             }
         }
         let Some(pan) = &mut r.pan else { return };
         pan.far = pan.far.map(|far| (far.0 + x, far.1 + y));
-        let (takes, edges, passed) = (pan.takes, pan.edges, pan.since.elapsed().as_secs_f32() * 1000.);
+        let (edges, passed) = (pan.edges, pan.since.elapsed().as_secs_f32() * 1000.);
         let gone = if e.touch_phase == TouchPhase::Ended { pan.far.take() } else { None };
-        if takes {
+        // Catching a fling starts with zero motion. Let the reader clamp each step, including reversals at an edge.
+        if x != 0. || down && y != 0. {
             r.ask(Ask::Scroll(-x, if down { -y } else { 0. }));
         }
         let Some(far) = gone.filter(|_| !scrolled) else { return };

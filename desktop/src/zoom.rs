@@ -51,6 +51,12 @@ impl Glide {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Strip {
+    Down,
+    Across { rtl: bool },
+}
+
 pub struct Pinch {
     ratio: f32,
     /// Where the fingers have it, which may be elsewhere while 100% holds it.
@@ -70,7 +76,7 @@ pub struct Pinch {
     pages: Rect,
     view: Point,
     /// In a strip there are more pages, down or sideways.
-    strip: Option<bool>,
+    strip: Option<Strip>,
     /// Where they were seen as the last step was made, and when.
     glides: Option<([f32; 3], Glide)>,
     /// How far it was when the pages were asked for in another size, which aren't there yet.
@@ -100,19 +106,37 @@ impl Stretched {
 }
 
 impl Pinch {
-    fn new(shot: &Shot, view: Point, at: Point, sideways: bool) -> Self {
-        Self { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: at, to: at, meant: false, pages: crate::page::all_of(shot), view, strip: shot.strip.map(|_| sideways), glides: None, asked: None, settles: None }
+    fn new(shot: &Shot, view: Point, at: Point) -> Self {
+        let (pages, strip) = Self::bounds(shot);
+        Self { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: at, to: at, meant: false, pages, view, strip, glides: None, asked: None, settles: None }
+    }
+
+    fn bounds(shot: &Shot) -> (Rect, Option<Strip>) {
+        // A horizontal strip fits the window's height at 100%. The sharp tiles can cover only part of it.
+        if shot.sideways && let Some((at, width)) = shot.scrolls {
+            let height = shot.size.1 * shot.zoom;
+            let x = if shot.rtl { shot.size.0 - width + at } else { -at };
+            let y = if height <= shot.size.1 + 1. { (shot.size.1 - height) / 2. } else { -shot.aside };
+            return (Rect { x, y, width, height }, Some(Strip::Across { rtl: shot.rtl }));
+        }
+        (crate::page::all_of(shot), shot.strip.map(|_| Strip::Down))
     }
 
     /// What was at the first point stays under the second, as far as the pages can go there. Those that aren't larger
     /// than the window are in its middle.
     fn end(&self) -> [f32; 3] {
-        let start = |start: f32, size: f32, view: f32, from: f32, to: f32, goes_on: bool| {
+        let start = |start: f32, size: f32, view: f32, from: f32, to: f32, strip: Option<Strip>| {
             let (free, room) = (to - (from - start) * self.ratio, view - size * self.ratio);
-            if goes_on { free } else if room >= -1. { room / 2. } else { free.clamp(room, 0.) }
+            match strip {
+                Some(Strip::Down) => free,
+                Some(Strip::Across { rtl }) if room >= 0. => if rtl { room } else { 0. },
+                None if room >= -1. => room / 2.,
+                _ => free.clamp(room, 0.),
+            }
         };
         let (p, v) = (&self.pages, self.view);
-        [start(p.x, p.width, v.0, self.from.0, self.to.0, self.strip == Some(true)), start(p.y, p.height, v.1, self.from.1, self.to.1, self.strip == Some(false)), self.ratio]
+        let (across, down) = match self.strip { Some(Strip::Down) => (None, self.strip), _ => (self.strip, None) };
+        [start(p.x, p.width, v.0, self.from.0, self.to.0, across), start(p.y, p.height, v.1, self.from.1, self.to.1, down), self.ratio]
     }
 
     pub fn now(&self) -> Stretched {
@@ -163,7 +187,8 @@ impl Pinch {
     /// The pages are there in the size that was asked for. False if nothing was done since: then they are all there is.
     pub fn goes_on(&mut self, shot: &Shot) -> bool {
         let Some((ratio, to)) = self.asked.take().filter(|a| a.0 != self.ratio) else { return false };
-        (self.from, self.pages) = (to, crate::page::all_of(shot));
+        self.from = to;
+        (self.pages, self.strip) = Self::bounds(shot);
         self.ratio /= ratio;
         self.fingers /= ratio;
         if let Some((was, _)) = &mut self.glides {
@@ -189,9 +214,8 @@ impl Reader {
     }
 
     fn begins_pinch(&mut self, at: Point) {
-        let sideways = self.style.settings.scrolled_direction == "horizontal";
         let view = (self.style.width, self.style.height);
-        self.pinch = self.page.as_ref().map(|p| Pinch::new(p, view, at, sideways));
+        self.pinch = self.page.as_ref().map(|p| Pinch::new(p, view, at));
     }
 }
 
@@ -266,7 +290,8 @@ impl Readest {
         let Some(r) = &mut self.reader else { return };
         let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
         let Some(p) = &mut r.pinch else { return };
-        let to = (zoom * p.ratio * 100.).round() / 100.;
+        // Only the menu rounds to a whole percent. Rounding here moves the ink when the sharp tiles arrive.
+        let to = (zoom * p.ratio).clamp(0.5, 5.);
         if !p.meant || to == zoom || !stays {
             if r.pinch.take().is_some_and(|p| p.meant) {
                 r.ask(Ask::Spread(false));
@@ -372,5 +397,21 @@ mod tests {
         p.step(0.25, (0., 0.), false);
         let (left, top) = seen(&p, 0., 0.);
         assert!((left - 75.).abs() < 0.01 && (top - 75.).abs() < 0.01, "{left} {top}");
+    }
+
+    #[test]
+    fn a_horizontal_pinch_stops_at_the_ends_before_release() {
+        let pages = Rect { x: -90., y: -180., width: 3000., height: 900. };
+        let mut p = Pinch { ratio: 0.6, fingers: 0.6, begun: Instant::now(), apart: 1., snapped: false, armed: false, from: (500., 320.), to: (500., 320.), meant: true, pages, view: (600., 600.), strip: Some(Strip::Across { rtl: false }), glides: None, asked: None, settles: None };
+        let check = |p: &Pinch, left: f32| {
+            let [x, y, _] = p.end();
+            assert!((x - left).abs() < 0.01 && (y - 30.).abs() < 0.01, "{x} {y}");
+        };
+        check(&p, 0.);
+        p.pages.x = -2400.;
+        check(&p, -1200.);
+        p.strip = Some(Strip::Across { rtl: true });
+        p.pages.width = 800.;
+        check(&p, 120.);
     }
 }

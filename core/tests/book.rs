@@ -2386,6 +2386,30 @@ fn ink_is_painted_in_patches() {
 }
 
 #[test]
+fn a_horizontal_pdf_keeps_the_pinch_point_in_both_directions() {
+    for rtl in [false, true] {
+        let mut s = style();
+        s.settings.scrolled = true;
+        s.settings.scrolled_direction = "horizontal".into();
+        s.settings.writing_mode = if rtl { "horizontal-rl" } else { "horizontal-tb" }.into();
+        let (ui, dir) = opened(PAPER, s);
+        ui.page();
+        let start = ui.ask(Ask::ScrollTo(160.0)).scrolls.unwrap().0;
+        let (from, to) = ((210.0, 460.0), (190.0, 440.0));
+        let near = ui.ask(Ask::Zoom(1.25, Some([from, to])));
+        let along = |x: f32| if rtl { 600.0 - x } else { x };
+        let expected = (start + along(from.0)) * 1.25 - along(to.0);
+        let at = near.scrolls.unwrap().0;
+        assert!((at - expected).abs() < 1.0, "{rtl} {at} {expected}");
+        assert!((near.aside - 135.0).abs() < 1.0, "{}", near.aside);
+        let back = ui.ask(Ask::Zoom(1.0, Some([to, from])));
+        assert!((back.scrolls.unwrap().0 - start).abs() < 1.0 && back.aside == 0.0);
+        ui.close();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn fingers_that_zoom_find_all_of_the_pages_around() {
     let mut scrolled = style();
     scrolled.settings.scrolled = true;
