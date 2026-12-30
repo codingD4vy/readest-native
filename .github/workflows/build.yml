@@ -2,7 +2,7 @@
 name: Build
 on:
   push:
-    branches-ignore: [android, reflow-preview]
+    branches-ignore: [android]
   workflow_dispatch:
 permissions:
   contents: read
