@@ -90,6 +90,113 @@ void readest_place_control(int action, const char *label, float x, float y, floa
     }
 }
 
+// The page is the reader's own CAMetalLayer. Each additional plane holds
+// effects above the previous image and a transparent Metal view for the ink.
+// UIKit never handles input here. GPUI keeps all existing hitboxes and focus.
+@interface ReaderInk : UIView
+@end
+@implementation ReaderInk
++ (Class)layerClass { return CAMetalLayer.class; }
+@end
+
+@interface ReaderGlass : UIView
+@property(nonatomic, strong) ReaderInk *ink;
+@property(nonatomic, strong) NSMutableArray<UIView *> *masks;
+@property(nonatomic) NSUInteger used;
+@end
+@implementation ReaderGlass
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.userInteractionEnabled = NO;
+        self.accessibilityElementsHidden = YES;
+        self.opaque = NO;
+        self.hidden = YES;
+        self.masks = [NSMutableArray array];
+        self.ink = [[ReaderInk alloc] initWithFrame:self.bounds];
+        self.ink.opaque = NO;
+        self.ink.userInteractionEnabled = NO;
+        [self addSubview:self.ink];
+    }
+    return self;
+}
+@end
+
+static NSMutableArray<ReaderGlass *> *planes;
+
+void *readest_glass_layer(size_t index) {
+    if (!NSThread.isMainThread || !readest_supports_glass()) return NULL;
+    UIViewController *reader = (__bridge UIViewController *)gpui_ios_view_controller(gpui_ios_get_window());
+    UIView *view = reader.view;
+    if (!view.window || CGRectIsEmpty(view.bounds)) return NULL;
+    if (!planes) planes = [NSMutableArray array];
+    if (index > planes.count) return NULL;
+    if (index == planes.count) {
+        ReaderGlass *plane = [[ReaderGlass alloc] initWithFrame:view.bounds];
+        [planes addObject:plane];
+        [view insertSubview:plane atIndex:index];
+    }
+    ReaderGlass *plane = planes[index];
+    plane.used = 0;
+    if (!CGRectEqualToRect(plane.frame, view.bounds)) {
+        plane.frame = view.bounds;
+        plane.ink.frame = plane.bounds;
+    }
+    CGFloat scale = view.layer.contentsScale;
+    if (plane.ink.layer.contentsScale != scale) plane.ink.layer.contentsScale = scale;
+    return (__bridge void *)plane.ink.layer;
+}
+
+// Values are device pixels in UIKit's top-left coordinate system.
+void readest_glass_panel(size_t index, size_t item, const float *v) {
+    if (@available(iOS 26.0, *)) {
+        ReaderGlass *plane = planes[index];
+        if (item == plane.masks.count) {
+            UIView *mask = [[UIView alloc] initWithFrame:CGRectZero];
+            mask.userInteractionEnabled = NO;
+            mask.clipsToBounds = YES;
+            UIGlassEffect *effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
+            UIVisualEffectView *panel = [[UIVisualEffectView alloc] initWithEffect:effect];
+            panel.clipsToBounds = YES;
+            panel.layer.cornerCurve = kCACornerCurveContinuous;
+            [mask addSubview:panel];
+            [plane insertSubview:mask belowSubview:plane.ink];
+            [plane.masks addObject:mask];
+        }
+        UIView *mask = plane.masks[item];
+        UIView *panel = mask.subviews.firstObject;
+        plane.used = item + 1;
+        CGFloat scale = plane.ink.layer.contentsScale;
+        mask.hidden = v[10] <= v[8] || v[11] <= v[9] || v[6] <= 0;
+        if (mask.hidden) return;
+        mask.frame = CGRectMake(v[8]/scale, v[9]/scale, (v[10]-v[8])/scale, (v[11]-v[9])/scale);
+        panel.frame = CGRectMake((v[0]-v[8])/scale, (v[1]-v[9])/scale, v[2]/scale, v[3]/scale);
+        panel.overrideUserInterfaceStyle = v[7] > 0.5 ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+        panel.layer.maskedCorners = (v[4] > 0 ? kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner : 0)
+                                  | (v[5] > 0 ? kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner : 0);
+        panel.layer.cornerRadius = MAX(v[4], v[5])/scale;
+        mask.alpha = MIN(v[6], 1);
+    }
+}
+
+void readest_glass_finish(size_t count) {
+    if (!NSThread.isMainThread) return;
+    for (NSUInteger i = 0; i < planes.count; i++) {
+        ReaderGlass *plane = planes[i];
+        plane.hidden = i >= count;
+        while (plane.masks.count > (plane.hidden ? 0 : plane.used)) {
+            [plane.masks.lastObject removeFromSuperview];
+            [plane.masks removeLastObject];
+        }
+    }
+#if TARGET_OS_SIMULATOR
+    static NSInteger last = -1;
+    if ((NSInteger)count != last) {
+        last = count;
+        fprintf(stderr, "UIKit scene glass planes %zu\n", count);
+    }
+#endif
+}
+
 @interface ReaderHost : UIViewController
 @property(nonatomic, strong) UIViewController *reader;
 @end

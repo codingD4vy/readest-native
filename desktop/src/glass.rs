@@ -62,6 +62,7 @@ pub fn glass(kind: Kind, t: &Theme) -> Option<Glass> {
     let frost = match kind { _ if solid => m.glass_blur.max(12.), Kind::Button => m.glass_blur / 2., _ => m.glass_blur };
     let (shadow_alpha, shadow_blur) = match kind { Kind::Menu => (if t.dark { 0.30 } else { 0.16 }, 18.), _ => (if t.dark { 0.22 } else { 0.09 }, 10.5) };
     Some(Glass {
+        system: (cfg!(target_os = "ios") && m.true_liquid_glass && !solid && eyes().0 == 0.) as u8 as f32,
         tint: [c.r, c.g, c.b, tint],
         touch_lens: [0., 0., 0., if kind == Kind::Menu { 0. } else { 1. }],
         shift: shift + more_shift * REFRACTION,

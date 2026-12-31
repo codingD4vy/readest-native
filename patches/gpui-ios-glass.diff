@@ -1,0 +1,52 @@
+--- gpui/src/scene.rs
++++ gpui/src/scene.rs
+@@ -1640,2 +1640,3 @@
+-    /// Nothing.
+-    pub pad: f32,
++    /// Prefer native glass when supported. Occupies the shader padding slot.
++    #[serde(default)]
++    pub system: f32,
+--- gpui_renderer_wgpu/src/wgpu_renderer.rs
++++ gpui_renderer_wgpu/src/wgpu_renderer.rs
+@@ -17,0 +18,4 @@
++
++#[cfg(target_os = "ios")]
++#[path = "../../../ios/glass.rs"]
++mod ios_glass;
+@@ -564,0 +569,2 @@
++    #[cfg(target_os = "ios")]
++    native_glass: ios_glass::Host,
+@@ -823,0 +830,2 @@
++            #[cfg(target_os = "ios")]
++            native_glass: ios_glass::Host::new(context.instance.clone()),
+@@ -1489 +1497,2 @@
+-            core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
++            core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None,
++                #[cfg(target_os = "ios")] Some((&mut self.native_glass, &self.surface_config)))
+@@ -1490,0 +1500,2 @@
++            #[cfg(target_os = "ios")]
++            self.native_glass.finish(&core.resources.queue, false);
+@@ -1495,0 +1507,2 @@
++        #[cfg(target_os = "ios")]
++        self.native_glass.finish(&core.resources.queue, true);
+@@ -1679,0 +1693 @@
++        #[cfg(target_os = "ios")] host: Option<(&mut ios_glass::Host, &wgpu::SurfaceConfiguration)>,
+@@ -1772,0 +1787,2 @@
++        #[cfg(target_os = "ios")]
++        let planes = host.map(|(host, config)| host.split(scene, &mut batches, config, &self.resources.device, size)).unwrap_or_default();
+@@ -1979,0 +1996,6 @@
++        #[cfg(target_os = "ios")]
++        for plane in &planes {
++            let mut pass = target(&plane.view, depth_view, &mut encoder, None, "over UIKit glass");
++            self.draw_part(scene, &instance_bindings, &plane.batches, plane.begin, depth_scale,
++                [size.width.0 as f32, size.height.0 as f32], &mut pass)?;
++        }
+@@ -2002 +2024 @@
+-        self.render_frame(was, &sheet.view, size, wgpu::Color::TRANSPARENT, None)?;
++        self.render_frame(was, &sheet.view, size, wgpu::Color::TRANSPARENT, None, #[cfg(target_os = "ios")] None)?;
+@@ -2182 +2204 @@
+-            self.render_frame(&page, &sheet.view, size, wgpu::Color::TRANSPARENT, None)?;
++            self.render_frame(&page, &sheet.view, size, wgpu::Color::TRANSPARENT, None, #[cfg(target_os = "ios")] None)?;
+@@ -3364 +3386 @@
+-            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries);
++            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries, #[cfg(target_os = "ios")] None);

@@ -442,7 +442,7 @@ impl Readest {
                 .child(ui::heading("Parts", t).mt_0())
                 .child(ui::card([
                     #[cfg(target_os = "ios")]
-                    self.mod_switch("True Liquid Glass", "Use Apple’s glass for supported library buttons on iOS 26 and later", m.true_liquid_glass, cx, |m, on| m.true_liquid_glass = on),
+                    self.mod_switch("True Liquid Glass", "Use Apple’s glass for bars, menus, dialogs and buttons on iOS 26 or later. Morphe handles unsupported effects.", m.true_liquid_glass, cx, |m, on| m.true_liquid_glass = on),
                     self.mod_switch("Glass Library", "Search and buttons float over your books", m.glass_library, cx, |m, on| m.glass_library = on),
                     self.mod_switch("Glass Bars", "They float over the page", m.glass_bars, cx, |m, on| m.glass_bars = on),
                     self.mod_switch("Glass Menus and Dialogs", "", m.glass_menus, cx, |m, on| m.glass_menus = on),

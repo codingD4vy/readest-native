@@ -374,12 +374,13 @@ impl Readest {
                 .rounded_full()
                 .border_1()
                 .border_color(t.text.opacity(0.1))
-                .hover(move |s| s.border_color(t.text.opacity(0.3))).fades_in(t, 200.)
                 .bg(t.base100)
                 .shadow_xs()
                 .cursor_pointer()
                 .invisible()
                 .group_hover("carousel", |s| s.visible())
+                // The arrow occludes its own hover group when the pointer reaches it.
+                .hover(move |s| s.visible().border_color(t.text.opacity(0.3))).fades_in(t, 200.)
                 .child(icon(name, 20., t.text.opacity(0.6)))
                 .on_click(step(forward, across * 0.8, &scroll))
         };

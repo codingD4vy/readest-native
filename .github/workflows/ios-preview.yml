@@ -142,9 +142,19 @@ jobs:
           kill -0 "$pid"
           grep -F 'UIKit glass button 1 created' "$RUNNER_TEMP/reader.err"
           grep -F 'High Accuracy inference passed' "$RUNNER_TEMP/reader.err"
+          grep -E 'UIKit scene glass planes [1-9]' "$RUNNER_TEMP/reader.err"
+          xcrun simctl terminate "$udid" "$bundle"
+          echo '{"welcomed":true,"liquidGlass":true,"trueLiquidGlass":false}' > "$root/mods.json"
+          unset SIMCTL_CHILD_READEST_CHECK_REFLOW
+          pid=$(xcrun simctl launch --stderr="$RUNNER_TEMP/off.err" "$udid" "$bundle" | awk '{print $NF}')
+          sleep 8
+          kill -0 "$pid"
+          grep -F 'UIKit scene glass planes 0' "$RUNNER_TEMP/off.err"
+          if grep -E 'UIKit scene glass planes [1-9]|UIKit glass button' "$RUNNER_TEMP/off.err"; then exit 1; fi
+          xcrun simctl io "$udid" screenshot iPad-Morphe.png
       - if: always() && matrix.target == 'aarch64-apple-ios-sim'
         uses: actions/upload-artifact@v4
         with:
           name: iPad-first-screen
-          path: iPad.png
+          path: iPad*.png
           retention-days: 7

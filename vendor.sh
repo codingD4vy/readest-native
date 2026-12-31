@@ -54,4 +54,4 @@ tar xzf "$T/font.crate" -C "$T"; mkdir vendor/hayro-font; for f in src assets Ca
 curl -sSfL https://static.crates.io/crates/wgpu-hal/wgpu-hal-31.0.1.crate -o "$T/hal.crate"
 echo "97ba5a341557bbb85a670e1f710ea500d069013d4add5b23eea7548a3755e2db  $T/hal.crate" | sha256sum -c --quiet -
 tar xzf "$T/hal.crate" -C "$T"; mkdir vendor/wgpu-hal; for f in src Cargo.toml build.rs README.md LICENSE.APACHE LICENSE.MIT; do cp -R "$T/wgpu-hal-31.0.1/$f" vendor/wgpu-hal/; done
-for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu blitz-vertical hayro-interpret hayro-font wgpu-hal}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
+for t in ${PATCHES:-blitz stylo taffy blitz-text parley gpui gpui-mobile vello_common cosmic-text gpui_renderer_wgpu blitz-vertical hayro-interpret hayro-font wgpu-hal gpui-ios-glass}; do (cd vendor && patch -p0 -s < "$P/$t.diff"); done
