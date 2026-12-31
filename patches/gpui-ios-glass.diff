@@ -55,3 +55,10 @@
 @@ -3364 +3387 @@
 -            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries);
 +            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries, #[cfg(target_os = "ios")] None);
+--- gpui-mobile/Cargo.toml
++++ gpui-mobile/Cargo.toml
+@@ -53 +53,3 @@
+-crate-type = ["staticlib", "cdylib", "rlib"]
++# The app provides UIKit callbacks at final link. A standalone cdylib has
++# no UIKit host, and neither mobile target loads that library separately.
++crate-type = ["rlib"]
