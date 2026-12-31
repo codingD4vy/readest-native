@@ -140,7 +140,7 @@ jobs:
           done
           tail -30 "$RUNNER_TEMP/reader.err"
           kill -0 "$pid"
-          grep -F 'UIKit glass button 1 created' "$RUNNER_TEMP/reader.err"
+          grep -F 'UIKit glass button created for empty library' "$RUNNER_TEMP/reader.err"
           grep -F 'High Accuracy inference passed' "$RUNNER_TEMP/reader.err"
           grep -E 'UIKit scene glass planes [1-9]' "$RUNNER_TEMP/reader.err"
           xcrun simctl terminate "$udid" "$bundle"

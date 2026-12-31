@@ -260,15 +260,9 @@ extern "C" fn readest_insets(top: f32, right: f32, bottom: f32, left: f32, keybo
 
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
-extern "C" fn readest_library_action(action: i32) {
-    // Queue the action on GPUI's foreground task instead of reentering it from UIKit.
-    let name = match action {
-        0 => "importBooks",
-        1 => "importMenu",
-        2 => "selectBooks",
-        _ => return,
-    };
-    told(name.into(), String::new());
+extern "C" fn readest_import_books() {
+    // Queue the action instead of reentering GPUI from UIKit.
+    told("importBooks".into(), String::new());
 }
 
 /// From the activity: what happened, and to what.
@@ -595,12 +589,8 @@ impl Readest {
                     let files = || value.lines().map(Into::into).collect();
                     match &*what {
                         #[cfg(target_os = "ios")]
-                        "importBooks" | "importMenu" | "selectBooks" if this.reader.is_none() && this.lock.is_none() && this.dialog.is_none() && this.menu.is_none() => {
-                            match &*what {
-                                "importBooks" => this.choose_files(false, window, cx),
-                                "importMenu" => this.menu = Some(crate::Menu::Import(false)),
-                                _ => this.pick_mode(true),
-                            }
+                        "importBooks" if this.reader.is_none() && this.lock.is_none() && this.dialog.is_none() && this.menu.is_none() => {
+                            this.choose_files(false, window, cx);
                         }
                         "open" => this.add_all(files(), true, window, cx),
                         "add" => this.add_all(files(), false, window, cx),

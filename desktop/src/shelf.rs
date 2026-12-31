@@ -635,15 +635,9 @@ impl Readest {
         let (picking, apart, low) = (shelf.picked.is_some(), crate::glass::library(&t), self.search_is_low());
         // Buttons that belong together share a capsule.
         let group = move || if apart { crate::glass::group(div(), if slim { 40. } else { 36. }, 32., &t).occlude().gap_2() } else { div().flex().items_center() };
-        let actions = (apart && !shelf.all.on).then(|| {
-            #[cfg(target_os = "ios")]
-            if !picking && self.use_native_buttons() {
-                return div().flex().gap_2()
-                    .child(native_button(1, "Import Books").size_9())
-                    .child(native_button(2, "Select Books").size_9());
-            }
-            group().children(self.shelf_actions(t.text, cx))
-        });
+        // Keep the same icons and hit targets while menus and selection
+        // change. On iPad the capsule itself already uses UIKit glass.
+        let actions = (apart && !shelf.all.on).then(|| group().children(self.shelf_actions(t.text, cx)));
         // The name that was large goes up into the bar as that scrolls away.
         let name = low.then(|| {
             let gone = if self.floats(cx) > 0. { (-f32::from(shelf.scroll.offset().y) / 40.).clamp(0., 1.) } else { 1. };
@@ -1031,7 +1025,7 @@ impl Readest {
         let t = self.theme;
         #[cfg(target_os = "ios")]
         if self.use_native_buttons() {
-            return native_button(0, "Import Books").mt_12().h_11().w(px(320.)).max_w_full().into_any_element();
+            return native_import().mt_12().h_11().w(px(320.)).max_w_full().into_any_element();
         }
         ui::plate("Import Books", t.primary, t.on_primary(), &t)
             .mt_12()
@@ -1929,7 +1923,7 @@ impl Fallback {
 unsafe extern "C" {
     fn readest_begin_controls();
     fn readest_supports_glass() -> bool;
-    fn readest_place_control(action: i32, title: *const std::ffi::c_char, x: f32, y: f32, width: f32, height: f32);
+    fn readest_place_import(title: *const std::ffi::c_char, x: f32, y: f32, width: f32, height: f32);
 }
 
 #[cfg(target_os = "ios")]
@@ -1950,12 +1944,12 @@ impl Readest {
 }
 
 #[cfg(target_os = "ios")]
-fn native_button(action: i32, label: &'static str) -> impl IntoElement + Styled {
-    let title = std::ffi::CString::new(crate::words::label(label)).unwrap_or_default();
+fn native_import() -> impl IntoElement + Styled {
+    let title = std::ffi::CString::new(crate::words::label("Import Books")).unwrap_or_default();
     let scale = crate::mods::size();
     // GPUI's interface zoom changes layout units. UIKit still measures in points.
     gpui::canvas(|_, _, _| (), move |bounds, _, _, _| unsafe {
-        readest_place_control(action, title.as_ptr(), f32::from(bounds.origin.x) * scale, f32::from(bounds.origin.y) * scale,
+        readest_place_import(title.as_ptr(), f32::from(bounds.origin.x) * scale, f32::from(bounds.origin.y) * scale,
             f32::from(bounds.size.width) * scale, f32::from(bounds.size.height) * scale);
     })
 }

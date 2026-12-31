@@ -7,7 +7,7 @@
 extern void *readest_start(const char *);
 extern void *gpui_ios_get_window(void);
 extern void *gpui_ios_view_controller(void *);
-extern void readest_library_action(int);
+extern void readest_import_books(void);
 extern void readest_insets(float, float, float, float, float);
 extern void gpui_ios_layout_view(void *);
 extern bool gpui_ios_request_frame(void *);
@@ -30,18 +30,14 @@ void readest_awake(bool enabled) {
     });
 }
 
-// GPUI reserves space and owns navigation. Retire unused controls each frame so a
-// native button cannot stay above a menu, a book or the lock screen.
-enum { ImportBooks, ImportMenu, SelectBooks, ControlCount };
-static UIButton *controls[ControlCount];
-static unsigned placed;
+// Only the empty library has a separate prominent import button.
+static UIButton *importButton;
+static bool placed;
 void readest_begin_controls(void) {
     if (!placed) return;
-    placed = 0;
+    placed = false;
     dispatch_async(dispatch_get_main_queue(), ^{
-        for (int i = 0; i < ControlCount; i++) {
-            if (!(placed & (1u << i))) controls[i].hidden = YES;
-        }
+        if (!placed) importButton.hidden = YES;
     });
 }
 
@@ -54,30 +50,23 @@ bool readest_supports_glass(void) {
     return false;
 }
 
-void readest_place_control(int action, const char *label, float x, float y, float width, float height) {
+void readest_place_import(const char *label, float x, float y, float width, float height) {
     if (@available(iOS 26.0, *)) {
         UIViewController *reader = (__bridge UIViewController *)gpui_ios_view_controller(gpui_ios_get_window());
-        if (!reader || action < 0 || action >= ControlCount || width <= 0 || height <= 0) return;
+        if (!reader || width <= 0 || height <= 0) return;
         NSString *title = [NSString stringWithUTF8String:label];
-        UIButton *button = controls[action];
-        if (!button) {
-            UIButtonConfiguration *config = action == ImportBooks
-                ? [UIButtonConfiguration prominentGlassButtonConfiguration]
-                : [UIButtonConfiguration glassButtonConfiguration];
-            if (action != ImportBooks) {
-                config.image = [UIImage systemImageNamed:action == ImportMenu ? @"plus" : @"checkmark.circle"];
-                config.contentInsets = NSDirectionalEdgeInsetsZero;
-            }
-            button = [UIButton buttonWithConfiguration:config primaryAction:nil];
-            [button addAction:[UIAction actionWithHandler:^(UIAction *sender) {
-                readest_library_action(action);
+        if (!importButton) {
+            UIButtonConfiguration *config = [UIButtonConfiguration prominentGlassButtonConfiguration];
+            importButton = [UIButton buttonWithConfiguration:config primaryAction:nil];
+            [importButton addAction:[UIAction actionWithHandler:^(UIAction *sender) {
+                readest_import_books();
             }] forControlEvents:UIControlEventPrimaryActionTriggered];
-            controls[action] = button;
 #if TARGET_OS_SIMULATOR
-            fprintf(stderr, "UIKit glass button %d created\n", action);
+            fprintf(stderr, "UIKit glass button created for empty library\n");
 #endif
         }
-        if (action == ImportBooks && ![button.configuration.title isEqualToString:title]) {
+        UIButton *button = importButton;
+        if (![button.configuration.title isEqualToString:title]) {
             UIButtonConfiguration *config = button.configuration;
             config.title = title;
             button.configuration = config;
@@ -86,7 +75,7 @@ void readest_place_control(int action, const char *label, float x, float y, floa
         if (button.superview != reader.view) [reader.view addSubview:button];
         button.frame = CGRectMake(x, y, width, height);
         button.hidden = NO;
-        placed |= 1u << action;
+        placed = true;
     }
 }
 

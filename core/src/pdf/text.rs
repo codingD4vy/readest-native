@@ -160,6 +160,8 @@ pub struct Text {
     pub(super) protected: Vec<Point>,
     /// Byte positions of visible capitals printed with a small-cap glyph.
     pub(super) small_caps: Vec<usize>,
+    /// Discretionary breaks and the end of their glyph, outside selection offsets.
+    pub(super) soft_breaks: Vec<(usize, Point)>,
     /// Found when something is selected.
     pub(super) layout: std::cell::OnceCell<super::layout::Layout>,
 }
@@ -835,6 +837,14 @@ impl<'a> Device<'a> for TextReader {
             if font.2 || text.is_empty() || text.chars().any(char::is_control)
                 || text.chars().all(char::is_whitespace) && matches!(&**glyph, Glyph::Outline(g) if !g.outline().is_empty()) {
                 self.text.protected.push(self.page * at * Point::new(0.25, 0.35));
+            }
+            if text == "\u{ad}" && self.caps.is_some() && !vertical && !matches!(mode, DrawMode::Invisible)
+                && let Glyph::Outline(g) = &**glyph
+                && let Some(width) = g.advance_width()
+                && !g.outline().is_empty()
+            {
+                let end = self.page * at * Point::new(f64::from(width) / 1000., 0.35);
+                self.text.soft_breaks.push((self.text.content.len(), end));
             }
             let text: String = plain(&text).chars().filter(|c| !c.is_control() && !matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')).collect();
             if text.is_empty() {

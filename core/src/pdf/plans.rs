@@ -16,7 +16,12 @@ fn folder(dir: &Path, quality: Quality) -> PathBuf {
 }
 const VERSION: u32 = 3;
 // A compatible analysis change should never discard readable offline pages.
-const ENGINE: u32 = 1;
+fn engine(quality: Quality) -> u32 {
+    match quality {
+        Quality::Fast => 1,
+        Quality::HighAccuracy => 2,
+    }
+}
 static WRITES: Mutex<()> = Mutex::new(());
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
@@ -77,7 +82,7 @@ pub fn summary_for(dir: &Path, quality: Quality) -> Option<Summary> {
         if (original || path.extension().is_some_and(|s| s == "plan"))
             && let Some(n) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<usize>().ok())
             && n < info.total {
-            if index.engine < ENGINE || index.older.contains(&n) {
+            if index.engine < engine(quality) || index.older.contains(&n) {
                 info.older.insert(n);
             }
             info.saved += 1;
@@ -138,7 +143,7 @@ impl Store {
             _ => {
                 remove(&folder)?;
                 let generation = uuid::Uuid::new_v4().to_string();
-                library::store(&folder.join("index.json"), &Index { source, generation: generation.clone(), engine: ENGINE, older: BTreeSet::new() }).map_err(io::Error::other)?;
+                library::store(&folder.join("index.json"), &Index { engine: engine(source.options.quality), source, generation: generation.clone(), older: BTreeSet::new() }).map_err(io::Error::other)?;
                 generation
             }
         };
@@ -171,11 +176,11 @@ impl Store {
         let _guard = library::lock(&WRITES);
         let mut current = index(&self.folder).filter(|i| i.generation == self.generation)
             .ok_or_else(|| io::Error::other("Saved reflow was cleared or replaced"))?;
-        let migrate = current.engine < ENGINE;
+        let migrate = current.engine < engine(current.source.options.quality);
         if migrate {
             current.older = summary_for(self.folder.parent().unwrap(), current.source.options.quality)
                 .map_or_else(BTreeSet::new, |s| s.older);
-            current.engine = ENGINE;
+            current.engine = engine(current.source.options.quality);
         }
         let path = self.folder.join(format!("{page}.plan"));
         let other = path.with_extension("original");

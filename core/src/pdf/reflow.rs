@@ -23,6 +23,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
+mod dialogue;
 mod printed;
 mod guided;
 mod inline;
@@ -344,16 +345,37 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
         // A scan can hide a misread symbol in an otherwise plausible sentence.
         // Only trust the new inline notation when the PDF painted the text.
         regular &= visible || !value.contains('*');
+        // Keep selection offsets identical to the original PDF. The soft
+        // hyphen lives only in the paragraph and append removes it at a wrap.
+        let mut right = l.frame.x1;
+        if options.quality == Quality::HighAccuracy && regular && visible
+            && value.ends_with(char::is_alphabetic)
+            && let Some((_, at)) = end
+            && let Ok(i) = text.soft_breaks.binary_search_by_key(&at, |b| b.0)
+        {
+            let tip = text.soft_breaks[i].1;
+            if (right..=right + size * 0.6).contains(&tip.x)
+                && (tip.y - l.frame.center().y).abs() < size * 0.4
+            {
+                right = tip.x;
+                value.push('\u{ad}');
+            }
+        }
+        // Keep a detached note number only when the same page has its
+        // raised reference. The strip must also contain the note text.
+        let label = options.quality == Quality::HighAccuracy && role == Role::Note
+            && (1..=3).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+            && marks.iter().any(|m| text.content[m.clone()].trim() == value);
         Line {
             role,
-            x: to(l.frame.x0)..to(l.frame.x1),
+            x: to(l.frame.x0)..to(right),
             y: to(l.frame.y0)..to(l.frame.y1),
             dots,
-            prose: (!side && regular && (plain(value, options.math) || role == Role::Note && citation_tail(value))).then_some(prose),
+            prose: (!side && regular && (label || plain(value, options.math) || role == Role::Note && citation_tail(value))).then_some(prose),
         }
     });
     // A second mark in a band makes it ineligible for text replacement.
-    page_lines
+    let mut lines: Vec<_> = page_lines
         .chain(text.protected.iter().map(|p| {
             let (x, y) = (to(p.x), to(p.y));
             Line {
@@ -364,7 +386,11 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 prose: None,
             }
         }))
-        .collect()
+        .collect();
+    if options.quality == Quality::HighAccuracy {
+        dialogue::mark(&mut lines);
+    }
+    lines
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -394,10 +420,26 @@ fn continues(prev: &Line, next: &Line, gap: usize, em: usize) -> bool {
         return false;
     }
     let indented = next.x.start > prev.x.start + em;
-    if indented && !(prev.role == Role::Note && is_cut(before)) {
+    let turn = dialogue::turn(prev) && next.x.start <= prev.x.start + 3 * em;
+    if indented && !turn && !(prev.role == Role::Note && is_cut(before)) {
         return false;
     }
     is_cut(before) && goes_on(after) || gap <= em * 3 / 4 && prev.x.len() >= next.x.len() * 3 / 4
+}
+
+fn detached_note(a: &Line, b: &Line) -> Option<Prose> {
+    let (label, body) = (a.prose.as_ref()?, b.prose.as_ref()?);
+    let em = b.y.len();
+    if a.role != Role::Note || b.role != Role::Note
+        || !label.text.bytes().all(|c| c.is_ascii_digit()) || !body.text.chars().any(char::is_alphabetic)
+        || a.y.start.abs_diff(b.y.start) > em / 6 || a.y.len().abs_diff(em) > em / 6
+        || a.x.end > b.x.start || b.x.start - a.x.end > em * 5 / 4
+    {
+        return None;
+    }
+    let mut note = label.clone();
+    note.append(body);
+    Some(note)
 }
 
 fn bands(
@@ -478,18 +520,24 @@ fn bands(
                 continue;
             }
         }
-        if let Some(l) = first
+        let second = matches.next();
+        let note = first.zip(second).and_then(|(a, b)| detached_note(a, b));
+        if let Some(first) = first
             && matches.next().is_none()
-            && let Some(candidate) = &l.prose
-            && l.x.start >= across.start
+            && (second.is_none() || note.is_some())
+            && let l = second.unwrap_or(first)
+            && let Some(candidate) = note.as_ref().or(l.prose.as_ref())
+            && !candidate.text.bytes().all(|b| b.is_ascii_digit())
+            && first.x.start >= across.start
             && l.x.end <= across.end
-            && l.x.start.abs_diff(left) <= em / 3
+            && first.x.start.abs_diff(left) <= em / 3
             && l.x.end.abs_diff(right) <= em / 3
             && strip.len() <= l.y.len() * 6 / 5
             && strip.len() >= l.y.len() / 3
             && let Some(s) = inline::fit(candidate, image, &strip)
         {
-            if let Some(prev) = previous
+            if note.is_none()
+                && let Some(prev) = previous
                 && continues(prev, l, gap, em)
                 && let Some(Block::Paragraph(p) | Block::Note(p)) = result.last_mut()
             {
@@ -622,7 +670,8 @@ fn plan(page: &Image, lines: &[Line]) -> Result<Vec<Block>> {
         blocks.extend(bands(page, lines, area, body.end..h, em));
         blocks
     } else {
-        bands(page, lines, area, 0..h, em)
+        dialogue::margins(page, lines, &area, em)
+            .unwrap_or_else(|| bands(page, lines, area, 0..h, em))
     };
     if !blocks
         .iter()
@@ -894,7 +943,7 @@ impl Prose {
         let style = match self.layout {
             Some(inline::Layout::Heading) => r#" style="font-weight:bold;font-size:1.2em""#,
             Some(inline::Layout::Item) => r#" style="text-indent:1em""#,
-            None => "",
+            Some(inline::Layout::Turn) | None => "",
         };
         format!(
             "<p{class}{style} data-pdf='{}'>{html}</p>",
@@ -1014,6 +1063,14 @@ impl Cache {
                     }
                     Err(e) if self.preparing => return Err(e),
                     Err(_) => persist = false,
+                }
+            } else if options.quality == Quality::HighAccuracy && options.math != Math::Original {
+                // A fully reflowed page skips detection. Its font evidence
+                // is just as reliable as on a page with an image.
+                for block in &mut blocks {
+                    if let Block::Paragraph(p) = block {
+                        inline::style(text, p);
+                    }
                 }
             }
             if persist && let Some(store) = &self.store {
@@ -1524,6 +1581,58 @@ mod tests {
             "The energy satisfies E* = mc².", "The product is a · b."] {
             assert!(!plain(formula, Math::Text), "{formula}");
         }
+    }
+
+    #[test]
+    fn discretionary_breaks_join_without_moving_source_offsets() {
+        let mut p: Prose = "a flexi\u{ad}".into();
+        p.runs.push([0, 2, 30, 7]);
+        let mut rest: Prose = "ble surface".into();
+        rest.runs.push([0, 2, 38, 11]);
+        p.append(&rest);
+        assert_eq!(p.text, "a flexible surface");
+        assert_eq!(p.runs, [[0, 2, 30, 7], [7, 2, 38, 11]]);
+    }
+
+    #[test]
+    fn separated_note_numbers_need_aligned_note_text() {
+        let mut number = Line { role: Role::Note, x: 6..18, y: 20..30, prose: Some("12".into()), dots: vec![] };
+        let mut body = Line { role: Role::Note, x: 28..150, y: 20..30, prose: Some("A citation.".into()), dots: vec![] };
+        assert_eq!(detached_note(&number, &body).unwrap().text, "12 A citation.");
+        body.x.start = 40;
+        assert!(detached_note(&number, &body).is_none());
+        body.x.start = 28;
+        number.role = Role::Body;
+        assert!(detached_note(&number, &body).is_none());
+    }
+
+    #[test]
+    fn dialogue_keeps_hanging_lines_and_separates_margin_heads() {
+        let mut image = Image { width: 320, height: 100, pixels: vec![255; 320 * 100 * 4], opaque: true };
+        let mut lines: Vec<_> = [
+            (10..238, 12, 10, "A: This sentence"),
+            (258..310, 13, 7, "New"),
+            (258..304, 22, 7, "topic"),
+            (30..220, 26, 10, "continues"),
+            (30..210, 40, 10, "to the end."),
+            (10..230, 54, 10, "B: Yes, it does."),
+        ].into_iter().map(|(x, top, h, s)| {
+            for y in top..top+h-1 {
+                image.pixels[4*(320*y+x.start)..4*(320*y+x.end)].fill(0);
+            }
+            Line { role: Role::Body, x, y: top..top+h, prose: Some(s.into()), dots: vec![] }
+        }).collect();
+        dialogue::mark(&mut lines[..5]);
+        assert!(!dialogue::turn(&lines[0]));
+        dialogue::mark(&mut lines);
+        let blocks = plan(&image, &lines).unwrap();
+        let text: Vec<_> = blocks.iter().map(|b| match b {
+            Block::Paragraph(p) => p.text.as_str(),
+            _ => panic!("unexpected protected band"),
+        }).collect();
+        assert_eq!(text, ["New topic", "A: This sentence continues to the end.", "B: Yes, it does."]);
+        image.pixels[4*(320*16+238)..4*(320*16+258)].fill(0);
+        assert!(matches!(plan(&image, &lines).unwrap()[0], Block::Source(..)));
     }
 
     #[test]

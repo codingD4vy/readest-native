@@ -9,6 +9,7 @@ use std::{borrow::Cow, ops::Range, sync::LazyLock};
 pub(super) enum Layout {
     Heading,
     Item,
+    Turn,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -537,7 +538,7 @@ fn compose(
     ((tail || plain(&prose, math)) && !p.runs.is_empty()).then_some(p)
 }
 
-fn style(text: &Text, p: &mut Prose) {
+pub(super) fn style(text: &Text, p: &mut Prose) {
     for &[at, _, raw, len] in &p.runs {
         let i = text.pieces.partition_point(|piece| piece.text.end <= raw);
         let Some(piece) = text.pieces.get(i) else {
