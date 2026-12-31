@@ -10,7 +10,7 @@ unsafe extern "C" {
 }
 
 // Bound the drawable pool even for documents with many overlapping popups.
-const LIMIT: usize = 2;
+const LIMIT: usize = 5;
 
 pub(super) struct Host {
     instance: wgpu::Instance,
@@ -93,6 +93,10 @@ impl Host {
         }
         // A shader lens must still sample everything below it. Never split below
         // an effect that needs the original canvas.
+        let request = std::env::var_os("READEST_LIMIT")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        let limit = if request.trim() == "5" { LIMIT } else { 2 };
         let mut cuts = Vec::new();
         for (i, batch) in batches.iter().enumerate().rev() {
             let PrimitiveBatch::Surfaces(range) = batch else {
@@ -115,7 +119,7 @@ impl Host {
                 break;
             }
             cuts.push((i, range.clone()));
-            if cuts.len() == LIMIT {
+            if cuts.len() == limit {
                 break;
             }
         }
@@ -165,6 +169,20 @@ impl Host {
                 begin,
                 batches: Vec::new(),
             });
+        }
+        let groups: Vec<_> = cuts.iter().rev().map(|(_, range)| {
+            scene.surfaces[range.clone()].iter().map(|s| {
+                let g = s.glass.unwrap();
+                g.shape.map(|x| (x/g.density).round() as i32)
+            }).collect::<Vec<_>>()
+        }).collect();
+        static PREVIOUS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let frame = format!("limit={limit} panels={groups:?}");
+        if let Ok(mut last) = PREVIOUS.lock() {
+            if *last != frame {
+                eprintln!("GLASS {frame}");
+                *last = frame;
+            }
         }
         for ((cut, _), plane) in cuts.into_iter().zip(planes.iter_mut().rev()) {
             plane.batches = batches.split_off(cut + 1);

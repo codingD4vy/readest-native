@@ -6,6 +6,8 @@
 //!   READEST_NATIVE_HOME=DIR      keeps the library there
 
 mod account;
+#[cfg(all(target_os = "ios", target_abi = "sim"))]
+mod glass_audit;
 mod aloud;
 mod assets;
 mod audiobook;
@@ -1574,6 +1576,11 @@ pub fn run(#[cfg(not(target_os = "ios"))] app: gpui::Application, dir: Option<Pa
         assets::add_fonts(cx);
         // As the pages are.
         cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+        #[cfg(all(target_os = "ios", target_abi = "sim"))]
+        let files = {
+            glass_audit::begin(cx, dir.clone());
+            vec![dir.join("Observatory.pdf")]
+        };
         windows::begin(library, dir, files, first, cx).unwrap_or_else(|e| give_up(e));
         #[cfg(target_os = "macos")]
         {

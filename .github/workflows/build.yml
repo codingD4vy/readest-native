@@ -2,7 +2,7 @@
 name: Build
 on:
   push:
-    branches-ignore: [android, ios-preview]
+    branches-ignore: [android, ios-preview, ios-preview-glass-audit]
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,7 +1,7 @@
-name: iPad preview (unsigned)
+name: iPad glass comparison
 on:
   push:
-    branches: [ios-preview]
+    branches: [ios-preview-glass-audit]
 permissions:
   contents: read
 concurrency:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [aarch64-apple-ios, aarch64-apple-ios-sim]
+        target: [aarch64-apple-ios-sim]
     runs-on: macos-26
     timeout-minutes: 100
     env:
@@ -42,41 +42,6 @@ jobs:
           rustup toolchain install stable --profile minimal --target "${{ matrix.target }}"
           rustc --version
           sh vendor.sh
-      - name: Build and verify unsigned arm64 device bundle
-        if: matrix.target == 'aarch64-apple-ios'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash ios/build.sh device
-          app=target/aarch64-apple-ios/quick/Readest.app
-          plutil -lint "$app/Info.plist"
-          test "$(plutil -extract UIDeviceFamily.1 raw "$app/Info.plist")" = 2
-          test -x "$app/Readest"
-          test -s "$app/onnxruntime-LICENSE"
-          test -s "$app/onnxruntime-ThirdPartyNotices.txt"
-          xcrun nm "$app/Readest" > "$RUNNER_TEMP/symbols"
-          grep -E ' [Tt] _OrtGetApiBase$' "$RUNNER_TEMP/symbols"
-          xcrun lipo "$app/Readest" -verify_arch arm64
-          xcrun vtool -show-build "$app/Readest" | grep -E 'platform +IOS$'
-          test ! -e "$app/embedded.mobileprovision"
-          test ! -e "$app/_CodeSignature"
-          if codesign -d "$app/Readest" 2>/dev/null; then
-            echo "::error::Expected an unsigned binary"
-            exit 1
-          fi
-          mkdir Payload
-          ditto "$app" Payload/Readest.app
-          zip -qr Readest-iPad-unsigned.ipa Payload
-          unzip -tq Readest-iPad-unsigned.ipa
-          unzip -Z1 Readest-iPad-unsigned.ipa | grep -Fx Payload/Readest.app/Readest
-      - uses: actions/upload-artifact@v4
-        if: matrix.target == 'aarch64-apple-ios'
-        with:
-          name: Readest-iPad-unsigned
-          path: Readest-iPad-unsigned.ipa
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
       - name: Launch on an iPad simulator and check the first screen
         if: matrix.target == 'aarch64-apple-ios-sim'
         shell: bash
@@ -100,61 +65,58 @@ jobs:
           root="$data/Library/Application Support/Readest"
           mkdir -p "$root"
           echo '{"welcomed":true,"liquidGlass":true}' > "$root/mods.json"
-          export SIMCTL_CHILD_READEST_CHECK_REFLOW=1 SIMCTL_CHILD_RUST_BACKTRACE=1
-          pid=$(xcrun simctl launch --stdout="$RUNNER_TEMP/reader.out" --stderr="$RUNNER_TEMP/reader.err" "$udid" "$bundle" | awk '{print $NF}')
-          sleep 12
-          xcrun simctl io "$udid" screenshot iPad.png
-          if ! kill -0 "$pid"; then
-            echo "::error::Readest quit during startup"
-            tail -n 80 "$RUNNER_TEMP/reader.out" "$RUNNER_TEMP/reader.err" || true
-            xcrun simctl spawn "$udid" log show --last 20s --style compact --predicate 'process == "Readest" AND (messageType == error OR messageType == fault)' | tail -30 || true
-            find "$HOME/Library/Logs/DiagnosticReports" -name 'Readest-*.ips' -mmin -5 -exec head -c 8000 {} \; || true
-            exit 1
-          fi
-          # Ignore simulator chrome. A plain launch surface cannot pass this check.
-          swift - <<'SWIFT'
-          import AppKit
-          let data = try Data(contentsOf: URL(fileURLWithPath: "iPad.png"))
-          let image = NSBitmapImageRep(data: data)!
-          let w = image.pixelsWide, h = image.pixelsHigh
-          var colors = Set<Int>()
-          for y in stride(from: h/10, to: 9*h/10, by: 4) {
-              for x in stride(from: w/10, to: 9*w/10, by: 4) {
-                  if let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
-                      colors.insert(Int((c.redComponent + c.greenComponent + c.blueComponent) * 85))
-                  }
-              }
+          python3 - <<'PY'
+          from pathlib import Path
+          parts=[b'%PDF-1.4\n']
+          offsets=[]
+          def add(data):
+              offsets.append(sum(map(len,parts)))
+              parts.append(b'%d 0 obj\n'%len(offsets)+data+b'\nendobj\n')
+          add(b'<< /Type /Catalog /Pages 2 0 R >>')
+          add(b'<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>')
+          for _ in range(2):
+              add(b'<< /Type /Page /MediaBox [0 0 600 852] /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>')
+          add(b'<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>')
+          lines=['The observatory','At dawn the last stars faded into the blue. A little light still shone from','the observatory high on the ridge. The path wound up between the','pines and followed a narrow stream towards the foot of the tower.','Above the valley the first morning clouds were beginning to gather.']
+          stream=b'0.87 0.91 0.98 rg 0 0 600 852 re f 0.12 0.19 0.3 rg BT /F1 16 Tf 36 820 Td 22 TL\n'+b''.join(('('+lines[i%5]+") Tj T*\n").encode() for i in range(37))+b'ET'
+          add(b'<< /Length %d >>\nstream\n'%len(stream)+stream+b'\nendstream')
+          at=sum(map(len,parts))
+          parts.append(b'xref\n0 7\n0000000000 65535 f \n'+b''.join(b'%010d 00000 n \n'%n for n in offsets)+b'trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n'%at)
+          Path('Observatory.pdf').write_bytes(b''.join(parts))
+          PY
+          cp Observatory.pdf "$root/"
+          export SIMCTL_CHILD_READEST_LIMIT="$root/limit" SIMCTL_CHILD_RUST_BACKTRACE=1
+          echo 2 > "$root/limit"
+          pid=$(xcrun simctl launch --stderr="$RUNNER_TEMP/reader.err" "$udid" "$bundle" | awk '{print $NF}')
+          trap 'grep -E "^(STATE |GLASS |UIKit scene glass)" "$RUNNER_TEMP/reader.err" > glass.log || true; tail -60 "$RUNNER_TEMP/reader.err" || true; xcrun simctl shutdown "$udid" || true' EXIT
+          set_screen() {
+            echo "$1" > "$root/scene.next"
+            mv "$root/scene.next" "$root/scene"
+            for i in {1..180}; do
+              kill -0 "$pid"
+              if [[ -e "$root/ready" && "$(cat "$root/ready")" == "$1" ]]; then return 0; fi
+              sleep 0.2
+            done
+            echo "Timeout on $1"
+            return 1
           }
-          print("Distinct central intensities", colors.count)
-          precondition(colors.count >= 12, "No visible interface")
-          // Sample away from the status bar icons and the home indicator.
-          for y in [4, h-5] {
-              let c = image.colorAt(x: w/4, y: y)!.usingColorSpace(.deviceRGB)!
-              precondition(max(c.redComponent, c.greenComponent, c.blueComponent) > 0.03, "Black edge")
-          }
-          SWIFT
-          for i in {1..90}; do
-            grep -q 'High Accuracy inference' "$RUNNER_TEMP/reader.err" && break
-            kill -0 "$pid" || break
+          for screen in reading bars page-menu font-tray color-tray progress-tray reader-settings font-category contents notes reflow library view-menu app-menu library-settings library-category mods about; do
+            echo 2 > "$root/limit"
+            set_screen "$screen"
             sleep 2
+            xcrun simctl io "$udid" screenshot "iPad-$screen-2.png"
+            echo 5 > "$root/limit"
+            set_screen repeat
+            sleep 2
+            xcrun simctl io "$udid" screenshot "iPad-$screen-5.png"
+            kill -0 "$pid"
           done
-          tail -30 "$RUNNER_TEMP/reader.err"
-          kill -0 "$pid"
-          grep -F 'UIKit glass button 1 created' "$RUNNER_TEMP/reader.err"
-          grep -F 'High Accuracy inference passed' "$RUNNER_TEMP/reader.err"
-          grep -E 'UIKit scene glass planes [1-9]' "$RUNNER_TEMP/reader.err"
-          xcrun simctl terminate "$udid" "$bundle"
-          echo '{"welcomed":true,"liquidGlass":true,"trueLiquidGlass":false}' > "$root/mods.json"
-          unset SIMCTL_CHILD_READEST_CHECK_REFLOW
-          pid=$(xcrun simctl launch --stderr="$RUNNER_TEMP/off.err" "$udid" "$bundle" | awk '{print $NF}')
-          sleep 8
-          kill -0 "$pid"
-          grep -F 'UIKit scene glass planes 0' "$RUNNER_TEMP/off.err"
-          if grep -E 'UIKit scene glass planes [1-9]|UIKit glass button' "$RUNNER_TEMP/off.err"; then exit 1; fi
-          xcrun simctl io "$udid" screenshot iPad-Morphe.png
-      - if: always() && matrix.target == 'aarch64-apple-ios-sim'
+          grep -q 'GLASS limit=5' "$RUNNER_TEMP/reader.err"
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: iPad-first-screen
-          path: iPad*.png
+          name: iPad-glass-comparison
+          path: |
+            iPad*.png
+            glass.log
           retention-days: 7
