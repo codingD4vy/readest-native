@@ -100,6 +100,14 @@ pub fn is_dark(mode: &str, window: &Window) -> bool {
     }
 }
 
+/// Whether white has more contrast than black against this background.
+pub fn light_ink(background: Hsla) -> bool {
+    let c = gpui::Rgba::from(background);
+    let part = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let light = 0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b);
+    (light + 0.05) / 0.05 < 1.05 / (light + 0.05)
+}
+
 impl Theme {
     pub fn new((light, night): (Colors, Colors), dark: bool) -> Self {
         let (ink, paper, link) = if dark { night } else { light };
@@ -169,9 +177,7 @@ impl Theme {
     /// What is written on the primary color: that, most of the way to white, or to black if that is easier to read.
     pub fn on_primary(&self) -> Hsla {
         let c = gpui::Rgba::from(self.primary);
-        let part = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-        let light = 0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b);
-        let to = if (light + 0.05) / 0.05 < 1.05 / (light + 0.05) { 1. } else { 0. };
+        let to = if light_ink(self.primary) { 1. } else { 0. };
         let mix = |v: f32| v + (to - v) * 0.8;
         gpui::Rgba { r: mix(c.r), g: mix(c.g), b: mix(c.b), a: 1. }.into()
     }
@@ -218,6 +224,17 @@ pub fn cover(hash: &str) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_ink_follows_paper_even_with_custom_colors() {
+        for dark in [false, true] {
+            let t = Theme::new(colors("default", &[]), dark);
+            assert_eq!(light_ink(t.base200), dark);
+            assert_eq!(light_ink(t.page), dark);
+        }
+        assert!(light_ink(hsla(0x0000ff)));
+        assert!(!light_ink(hsla(0xffff00)));
+    }
 
     #[test]
     fn shades_are_readests() {

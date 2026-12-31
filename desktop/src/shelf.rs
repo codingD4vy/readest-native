@@ -1922,7 +1922,6 @@ impl Fallback {
 #[cfg(target_os = "ios")]
 unsafe extern "C" {
     fn readest_begin_controls();
-    fn readest_supports_glass() -> bool;
     fn readest_place_import(title: *const std::ffi::c_char, x: f32, y: f32, width: f32, height: f32);
 }
 
@@ -1939,7 +1938,7 @@ impl Readest {
         m.liquid_glass && m.true_liquid_glass && m.glass_buttons && m.glass_library && !m.material && !self.theme.eink
             && !self.shelf.flights.borrow().rests && self.menu.is_none() && self.dialog.is_none()
             && self.toast.is_none() && self.adding == 0 && self.cover.is_none() && self.going.is_none()
-            && self.reader.is_none() && self.lock.is_none() && unsafe { readest_supports_glass() }
+            && self.reader.is_none() && self.lock.is_none() && crate::glass::native_available()
     }
 }
 

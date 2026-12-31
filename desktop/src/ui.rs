@@ -2117,6 +2117,10 @@ impl Track {
             (g.tint[3], g.frost) = (0., 0.);
             g
         });
+        // A temporary third glass layer over Settings would switch the
+        // toolbar behind it to Morphe mid-slide. Keep the moving tint.
+        #[cfg(target_os = "ios")]
+        let drop = drop.filter(|g| id != "tab picked" || g.system == 0. || !crate::glass::native_available());
         let color = if floats { t.text.opacity(0.1) } else { color };
         let (this, begins, picked) = (self.clone(), self.base.clone(), picked.into());
         // Material's are round, and those of a bar are no wider than this.

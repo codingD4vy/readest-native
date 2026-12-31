@@ -152,6 +152,33 @@ jobs:
           grep -F 'UIKit scene glass planes 0' "$RUNNER_TEMP/off.err"
           if grep -E 'UIKit scene glass planes [1-9]|UIKit glass button' "$RUNNER_TEMP/off.err"; then exit 1; fi
           xcrun simctl io "$udid" screenshot iPad-Morphe.png
+          xcrun simctl terminate "$udid" "$bundle"
+          # A dark library on a light system must use white clock and battery icons.
+          echo '{"libraryThemeMode":"dark","themeMode":"light"}' > "$root/settings.json"
+          pid=$(xcrun simctl launch --stderr="$RUNNER_TEMP/dark.err" "$udid" "$bundle" | awk '{print $NF}')
+          sleep 8
+          kill -0 "$pid"
+          xcrun simctl io "$udid" screenshot iPad-Dark.png
+          swift - <<'SWIFT'
+          import AppKit
+          for (name, dark) in [("iPad-Morphe.png", false), ("iPad-Dark.png", true)] {
+              let image = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: name)))!
+              let w = image.pixelsWide
+              for edge in [0..<w/5, (4*w/5)..<w] {
+                  var icons = 0, paper = 0
+                  for y in 0..<48 {
+                      for x in edge {
+                          let c = image.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                          let value = (c.redComponent + c.greenComponent + c.blueComponent) / 3
+                          if dark ? value > 0.8 : value < 0.2 { icons += 1 }
+                          if dark ? value < 0.3 : value > 0.7 { paper += 1 }
+                      }
+                  }
+                  print("Status contrast", name, edge, icons, paper)
+                  precondition(icons > 100 && paper > 24 * edge.count, "Missing status contrast")
+              }
+          }
+          SWIFT
       - if: always() && matrix.target == 'aarch64-apple-ios-sim'
         uses: actions/upload-artifact@v4
         with:

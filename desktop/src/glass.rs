@@ -40,6 +40,12 @@ fn wants(kind: Kind) -> bool {
     m.liquid_glass && !m.material && on
 }
 
+#[cfg(target_os = "ios")]
+pub fn native_available() -> bool {
+    unsafe extern "C" { fn readest_supports_glass() -> bool; }
+    unsafe { readest_supports_glass() }
+}
+
 /// The glass of such a thing, if the reader wants that.
 pub fn glass(kind: Kind, t: &Theme) -> Option<Glass> {
     if !wants(kind) || t.eink {

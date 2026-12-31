@@ -559,8 +559,24 @@ impl Readest {
         }
         let s = &self.settings;
         let digit = |on: bool| if on { '1' } else { '0' };
-        let buttons = self.reader.as_ref().is_none_or(|r| r.bars) && around().buttons != Edges::default();
-        want("bars", String::from_iter([self.has_status(), buttons, self.theme.dark].map(digit)));
+        #[cfg(target_os = "ios")]
+        {
+            use gpui_mobile::{StatusBarContentStyle, SystemChromeStyle, set_system_chrome};
+            // UIKit keeps the icons visible. Only ask it to update when contrast flips.
+            thread_local! { static LIGHT: Cell<Option<bool>> = const { Cell::new(None) }; }
+            let light = crate::theme::light_ink(if self.reader.is_some() { self.theme.page } else { self.theme.base200 });
+            if LIGHT.replace(Some(light)) != Some(light) {
+                set_system_chrome(&SystemChromeStyle {
+                    status_bar_style: if light { StatusBarContentStyle::Light } else { StatusBarContentStyle::Dark },
+                    ..Default::default()
+                });
+            }
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let buttons = self.reader.as_ref().is_none_or(|r| r.bars) && around().buttons != Edges::default();
+            want("bars", String::from_iter([self.has_status(), buttons, self.theme.dark].map(digit)));
+        }
         want("turn", if self.reader.is_some() { &s.screen_orientation } else { "auto" });
         // The keys are the volume's while the voice is heard, and while there is more than the page.
         let plain = self.dialog.is_none() && self.menu.is_none() && self.reader.as_ref().is_some_and(|r| !r.bars && r.listening.heard.as_ref().is_none_or(|h| !h.playing));
