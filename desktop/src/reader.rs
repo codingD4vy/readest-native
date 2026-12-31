@@ -241,6 +241,28 @@ pub struct Reader {
     _news: Task<()>,
 }
 
+/// Distance from a page edge and opacity for its reading label.
+/// Keep the original position if the margin is already large enough.
+fn label_position(shown: f32, moves: bool, edge: f32, height: f32, size: f32, clear: f32) -> (f32, f32) {
+    if !moves {
+        return (edge, (1. - 2. * shown).max(0.));
+    }
+    let target = clear + 4. + size * 0.75 - height / 2.;
+    (edge + (target - edge).max(0.) * shown, 1.)
+}
+
+#[test]
+fn labels_clear_controls_without_moving_a_roomy_margin() {
+    let pose = |shown, moves| label_position(shown, moves, 0., 20., 12., 70.);
+    assert_eq!(pose(0., true), (0., 1.));
+    assert_eq!(pose(0.5, false), (0., 0.));
+    assert_eq!(pose(1., false), (0., 0.));
+    assert_eq!(pose(1., true), (73., 1.));
+    assert_eq!(pose(0.5, true), (36.5, 1.));
+    assert_eq!(label_position(1., true, 0., 200., 12., 70.), (0., 1.));
+    assert_eq!(label_position(1., true, -12., 20., 12., 294.), (297., 1.));
+}
+
 /// What is over and under the page.
 pub struct Said {
     pub title: Option<String>,
@@ -1418,7 +1440,7 @@ impl Readest {
             let mut layers: Vec<AnyElement> = self.textured(t.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
             layers.push(self.render_restyled(shot.clone(), window));
             layers.extend(self.render_ruler(window, cx));
-            layers.extend(shot.iter().filter(|_| shown < 1.).flat_map(|shot| self.render_around(shot, true)));
+            layers.extend(shot.iter().flat_map(|shot| self.render_around(shot, Some(shown))));
             layers.push(ui::hangs("ribbon", shot.as_ref().is_some_and(|p| p.bookmarked) && !bars && pulled.is_none(), crate::page::ribbon()).into_any_element());
             layers
         });
@@ -1665,24 +1687,45 @@ impl Readest {
     }
 
     /// The chapter's title over the page, and under it where the reader is.
-    pub fn render_around(&self, page: &Shot, hints: bool) -> Vec<AnyElement> {
-        let (t, s) = (self.theme, &self.settings);
+    pub fn render_around(&self, page: &Shot, controls: Option<f32>) -> Vec<AnyElement> {
+        // Turning pages have no controls or transient hints.
+        let shown = controls.unwrap_or(0.).clamp(0., 1.);
+        let hints = controls.is_some() && shown < 0.5;
+        let (t, s, m) = (self.theme, &self.settings, crate::mods::mods());
         let r = self.reader.as_ref().expect("an open book");
+        let mut moves = [s.show_header && m.move_header, s.show_footer && m.move_footer];
+        let mut clear = [0., 0.];
+        if shown > 0. && moves.contains(&true) {
+            clear[0] = f32::from(self.under_status()) + HEADER + if glass(Kind::Bar, &t).is_some() { 16. } else { 0. };
+            clear[1] = if self.phone { self.bottom_clearance() } else {
+                f32::from(self.over_page().bottom) + FOOTER + if crate::glass::afloat(&t) { 8. } else { 0. }
+            };
+            // A short split window can have less space than the labels need.
+            if r.style.height < clear[0] + clear[1] + 3. * s.header_footer_font_size.max(12.) + 8. {
+                moves = [false; 2];
+            }
+        }
+        if shown >= 0.5 && !moves.contains(&true) {
+            return Vec::new();
+        }
         if page.vertical {
             let hint = r.hint.as_ref().filter(|_| hints).map(|(hint, _)| {
                 div().absolute().top_1().right_2().text_size(px(12.)).child(div().px_2().rounded_md().bg(t.page).child(hint.clone())).into_any_element()
             });
-            return self.render_strips(page).into_iter().chain(hint).collect();
+            return self.render_strips(page, clear, moves, shown).into_iter().chain(hint).collect();
         }
         let Said { title, left, clock, battery, place } = self.said(page);
         let size = if s.header_footer_font_size > 0. { s.header_footer_font_size } else { 12. };
         let color = self.around_color();
         let bands = self.bands(size);
+        let positions = [0, 1].map(|i| label_position(shown, moves[i], bands[i].0, bands[i].1, size, clear[i]));
         let line = |top: bool| {
-            let (off, high, from, to) = bands[!top as usize];
-            let line = div().absolute().left(px(from)).right(px(to)).h(px(high)).flex().items_center().text_size(px(size)).line_height(px(size * 1.5)).text_color(color);
+            let i = !top as usize;
+            let (_, high, from, to) = bands[i];
+            let (off, alpha) = positions[i];
+            let line = div().absolute().opacity(alpha).left(px(from)).right(px(to)).h(px(high)).flex().items_center().text_size(px(size)).line_height(px(size * 1.5)).text_color(color);
             let line = line.font_weight(if t.eink { FontWeight::NORMAL } else { FontWeight::LIGHT });
-            if top { line.top(px(off)) } else { line.bottom_0() }
+            if top { line.top(px(off)) } else { line.bottom(px(off)) }
         };
         // Paper under each part: where it is over text, or where the reader wants it.
         let floats = s.scrolled && !s.footer_band();
@@ -1694,17 +1737,20 @@ impl Readest {
                 None => None,
             },
         };
-        let auto = back.is_none() && s.header_footer_background != "none" && floats;
-        let under = if auto { Some(t.page.opacity(0.85)) } else { back };
+        let backing = |i: usize| {
+            let auto = (i == 1 && floats) || positions[i].0 > bands[i].0;
+            back.or_else(|| (auto && s.header_footer_background != "none").then(|| t.page.opacity(0.85)))
+        };
+        let under = backing(1);
         let pill = |el: Div, back: Option<gpui::Hsla>| el.when_some(back, |el, back| el.px(px(6.)).rounded_md().bg(back).when(t.eink, |el| el.border_1().border_color(t.text)));
         let mut lines = Vec::new();
-        if let Some(title) = title {
-            lines.push(line(true).child(pill(div().min_w_0().truncate(), back).child(title)).into_any_element());
+        if let Some(title) = title.filter(|_| positions[0].1 > 0.) {
+            lines.push(line(true).child(pill(div().min_w_0().truncate(), backing(0)).child(title)).into_any_element());
         }
         if let Some((hint, _)) = r.hint.as_ref().filter(|_| hints) {
             lines.push(line(true).justify_end().child(div().px_2().rounded_md().bg(t.page).child(hint.clone())).into_any_element());
         }
-        if !s.show_footer {
+        if !s.show_footer || positions[1].1 == 0. {
             return lines;
         }
         let bar = s.show_sticky_progress_bar.then(|| {

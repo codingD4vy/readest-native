@@ -79,6 +79,8 @@ pub struct Mods {
     pub player_end: bool,
     /// The bar at the bottom of a phone is lower, and of glass or Material no wider than its buttons.
     pub compact_bar: bool,
+    pub move_header: bool,
+    pub move_footer: bool,
     pub reflow_button: bool,
     /// Its button for colors is pulled to other themes, and the one for the progress to other pages; and what that does if held.
     pub color_swipes: bool,
@@ -228,6 +230,18 @@ fn reflow_shortcut_is_opt_in_even_for_existing_compact_bars() {
 }
 
 #[test]
+fn reading_labels_default_to_fading_and_save_independently() {
+    let old: Mods = serde_json::from_str("{}").unwrap();
+    assert!(!old.move_header && !old.move_footer);
+    for move_header in [false, true] {
+        for move_footer in [false, true] {
+            let saved = Mods { move_header, move_footer, ..old };
+            assert!(serde_json::from_str::<Mods>(&serde_json::to_string(&saved).unwrap()).unwrap() == saved);
+        }
+    }
+}
+
+#[test]
 fn hidden_features_are_kept_by_name() {
     let some = Mods { hidden: 1 | 1 << 9, ..Default::default() };
     let text = serde_json::to_string(&some).unwrap();
@@ -239,7 +253,7 @@ fn hidden_features_are_kept_by_name() {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, true_liquid_glass: true, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
+        Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false, true_liquid_glass: true, material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, compact_bar: false, move_header: false, move_footer: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -397,6 +411,16 @@ impl Readest {
             #[cfg(target_os = "android")]
             self.mod_switch("Restore Interrupted Session", "Resume after Android frees memory", m.restore_interrupted_session, cx, |m, on| m.restore_interrupted_session = on),
         ];
+        let label = |name: &'static str, moves: bool, set: fn(&mut Mods, bool), cx: &mut Context<Self>| {
+            let options = crate::settings::options([("fade", "Fade out"), ("move", "Move clear")]);
+            ui::row(name, self.value(true, name, if moves { "move" } else { "fade" }, options, cx, move |this, value, cx| {
+                this.change_mods(|m| set(m, value == "move"), cx);
+            }))
+        };
+        let labels = [
+            label("Header", m.move_header, |m, v| m.move_header = v, cx),
+            label("Footer", m.move_footer, |m, v| m.move_footer = v, cx),
+        ];
         let navigation = [
             self.leads("Bottom Bar", if m.reflow_button { "PDF Reflow button enabled" } else { "Layout, buttons and swipes" }, cx, Sub::Bar),
             self.leads("Contents", format!("{} · Sidebar and chapter list", named(&CONTENTS, m.contents)), cx, Sub::Contents),
@@ -411,6 +435,7 @@ impl Readest {
         ];
         div()
             .child(ui::heading("Reading", t).mt_0()).child(ui::card(reads, t))
+            .child(ui::heading("When Reader Controls Appear", t)).child(ui::card(labels, t))
             .child(ui::heading("Navigation", t)).child(ui::card(navigation, t))
             .child(ui::heading("Appearance", t)).child(ui::card(looks, t))
             .child(ui::heading("Customization", t)).child(ui::card(customize, t))

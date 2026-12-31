@@ -45,12 +45,15 @@ impl Reader {
 
 impl Readest {
     /// What is written at the right and at the left, and where: from the left, from the top, how wide, how high.
-    pub fn strips(&self, page: &Shot) -> Vec<(Arc<RenderImage>, [f32; 4])> {
+    pub fn strips(&self, page: &Shot, clear: [f32; 2]) -> Vec<(Arc<RenderImage>, [f32; 4])> {
         let (t, r) = (self.theme, self.reader.as_ref().expect("an open book"));
         let s = &r.style.settings;
         let Said { title, left, clock, battery, place } = self.said(page);
         let (top, bottom) = (s.compact_margin_top_px * 1.5, s.compact_margin_bottom_px * 1.5);
+        // Reserve the final height once so animation never rasterizes a new strip per frame.
+        let (top, bottom) = (top.max(clear[0]), bottom.max(clear[1]));
         let long = r.style.height - top - bottom;
+        if long <= 0. { return Vec::new(); }
         // The 32 px of the margin next to the text, or all of it where it is narrower; or the frame's.
         let band = |margin: f32| {
             let high = margin.max(16.);
@@ -119,8 +122,13 @@ impl Readest {
         made[i].1.clone()
     }
 
-    pub fn render_strips(&self, page: &Shot) -> Vec<AnyElement> {
-        let strips = self.strips(page).into_iter().map(|(image, [x, y, w, h])| img(image).absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).into_any_element());
+    pub fn render_strips(&self, page: &Shot, clear: [f32; 2], moves: [bool; 2], shown: f32) -> Vec<AnyElement> {
+        let width = self.reader.as_ref().expect("an open book").style.width;
+        let strips = self.strips(page, clear).into_iter().map(|(image, [x, y, w, h])| {
+            let footer = x < width / 2.;
+            let alpha = if moves[footer as usize] { 1. } else { (1. - 2. * shown).max(0.) };
+            img(image).absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).opacity(alpha).into_any_element()
+        });
         self.double_border().into_iter().chain(strips).collect()
     }
 
