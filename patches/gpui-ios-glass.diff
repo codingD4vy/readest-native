@@ -31,22 +31,27 @@
 +        self.native_glass.finish(&core.resources.queue, true);
 @@ -1679,0 +1693 @@
 +        #[cfg(target_os = "ios")] host: Option<(&mut ios_glass::Host, &wgpu::SurfaceConfiguration)>,
-@@ -1772,0 +1787,2 @@
+@@ -1707 +1721 @@
+-        self.record_frame(scene, target_view, size, clear_color, queries)
++        self.record_frame(scene, target_view, size, clear_color, queries, #[cfg(target_os = "ios")] host)
+@@ -1720,0 +1735 @@
++        #[cfg(target_os = "ios")] host: Option<(&mut ios_glass::Host, &wgpu::SurfaceConfiguration)>,
+@@ -1772,0 +1788,2 @@
 +        #[cfg(target_os = "ios")]
 +        let planes = host.map(|(host, config)| host.split(scene, &mut batches, config, &self.resources.device, size)).unwrap_or_default();
-@@ -1979,0 +1996,6 @@
+@@ -1979,0 +1997,6 @@
 +        #[cfg(target_os = "ios")]
 +        for plane in &planes {
 +            let mut pass = target(&plane.view, depth_view, &mut encoder, None, "over UIKit glass");
 +            self.draw_part(scene, &instance_bindings, &plane.batches, plane.begin, depth_scale,
 +                [size.width.0 as f32, size.height.0 as f32], &mut pass)?;
 +        }
-@@ -2002 +2024 @@
+@@ -2002 +2025 @@
 -        self.render_frame(was, &sheet.view, size, wgpu::Color::TRANSPARENT, None)?;
 +        self.render_frame(was, &sheet.view, size, wgpu::Color::TRANSPARENT, None, #[cfg(target_os = "ios")] None)?;
-@@ -2182 +2204 @@
+@@ -2182 +2205 @@
 -            self.render_frame(&page, &sheet.view, size, wgpu::Color::TRANSPARENT, None)?;
 +            self.render_frame(&page, &sheet.view, size, wgpu::Color::TRANSPARENT, None, #[cfg(target_os = "ios")] None)?;
-@@ -3364 +3386 @@
+@@ -3364 +3387 @@
 -            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries);
 +            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries, #[cfg(target_os = "ios")] None);
