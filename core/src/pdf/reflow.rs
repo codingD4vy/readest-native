@@ -23,6 +23,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
+mod dialogue;
 mod printed;
 mod guided;
 mod inline;
@@ -67,8 +68,19 @@ pub enum Notes {
 #[derive(Clone, Copy, PartialEq)]
 enum Role {
     Body,
+    Mixed,
+    MarginLabel,
+    Locator,
+    Number(u32),
     Running,
     Note,
+    NoteTail { readable: bool },
+}
+
+impl Role {
+    fn note(self) -> bool {
+        matches!(self, Role::Note | Role::NoteTail { .. })
+    }
 }
 
 struct Line {
@@ -134,6 +146,10 @@ impl Prose {
     }
 
     fn append(&mut self, next: &Self) {
+        if self.layout == Some(inline::Layout::Entry) && url_wrap(&self.text, &next.text) {
+            self.extend(next);
+            return;
+        }
         if super::continues_word(&self.text, &next.text) {
             self.text.pop();
             let end = self.text.len();
@@ -148,6 +164,10 @@ impl Prose {
         } else if !self.text.ends_with(['-', '‐', '‑']) {
             self.text.push(' ');
         }
+        self.extend(next);
+    }
+
+    fn extend(&mut self, next: &Self) {
         let shift = |&[at, page, start, len]: &Span| [self.text.len() + at, page, start, len];
         self.runs.extend(next.runs.iter().map(shift));
         self.lifted.extend(next.lifted.iter().map(shift));
@@ -159,6 +179,10 @@ impl Prose {
         self.text.push_str(&next.text);
         self.last = next.last;
     }
+}
+
+fn superscript(digit: u8) -> char {
+    ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][(digit - b'0') as usize]
 }
 
 fn raised(c: char) -> bool {
@@ -234,6 +258,110 @@ fn plain(text: &str, math: Math) -> bool {
     })
 }
 
+// Currency signs and number signs also occur in notation. Accept only
+// complete amounts or identifiers within ordinary prose.
+fn numbered_prose(text: &str) -> bool {
+    const SYMBOLS: [char; 5] = ['$', '£', '€', '¥', '#'];
+    if !text.contains(SYMBOLS) || text.contains('=') {
+        return false;
+    }
+    static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[$£€¥](?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?$").unwrap()
+    });
+    let mut words = 0;
+    let mut amount = false;
+    for token in text.split_whitespace() {
+        if matches!(token, "-" | "–" | "—" | "x" | "X")
+            || amount && token.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','))
+        {
+            return false;
+        }
+        amount = token.contains(SYMBOLS);
+        if amount {
+            let number = token.trim_start_matches(['(', '‘', '“', '"'])
+                .trim_end_matches(['.', ',', ';', ':', '!', '?', '’', '”', '"', ')']);
+            if let Some(id) = number.strip_prefix('#') {
+                if id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
+                    return false;
+                }
+            } else if !AMOUNT.is_match(number) {
+                return false;
+            }
+        } else if token.chars().any(char::is_lowercase) && token.chars().filter(|c| c.is_alphabetic()).count() >= 2 {
+            words += 1;
+        }
+    }
+    words >= 2 && plain(&text.replace(SYMBOLS, ""), Math::Original)
+}
+
+fn aligned_faces(mut faces: impl Iterator<Item = (f64, f64, bool)>) -> bool {
+    let Some((base, size, false)) = faces.next() else { return false };
+    let (mut smallest, mut largest) = (size, size);
+    let (mut top, mut bottom) = (base, base);
+    for (y, em, math) in faces {
+        if math || !y.is_finite() || !em.is_finite() { return false }
+        smallest = smallest.min(em);
+        largest = largest.max(em);
+        top = top.min(y);
+        bottom = bottom.max(y);
+    }
+    size.is_finite() && base.is_finite() && smallest > 0.
+        && largest <= smallest * 1.5 && bottom - top <= smallest * 0.05
+}
+
+fn date_tail(s: &str) -> bool {
+    static DAY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:[1-9]|[12][0-9]|3[01]), [12][0-9]{3}(?:\.$|, https?://)").unwrap()
+    });
+    DAY.is_match(s)
+}
+
+enum NoteJoin {
+    Url,
+    Citation,
+}
+
+// A missing URL fragment or numeric citation can strand a whole footnote
+// outside its popup. Require an adjacent note and positive evidence for
+// the join. Never add a space or drop a printed hyphen in a URL.
+fn note_wrap(before: &str, tail: &str) -> Option<NoteJoin> {
+    static PAGES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:[0-9]{1,3} )?\([12][0-9]{3}\): [0-9]{1,5}[–-][0-9]{1,5}\.$").unwrap()
+    });
+    let last = before.split_whitespace().next_back()?;
+    if (last.starts_with("https://") || last.starts_with("http://"))
+        && last.ends_with(['/', '.', '-', '_'])
+    {
+        let (piece, rest) = tail.split_once(' ').unwrap_or((tail, ""));
+        return (piece.contains(['_', '#'])
+            && piece.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.%/#,;".contains(&b))
+            && (rest.is_empty() || plain(rest, Math::Original))).then_some(NoteJoin::Url);
+    }
+    let month = matches!(last, "January" | "February" | "March" | "April" | "May" | "June"
+        | "July" | "August" | "September" | "October" | "November" | "December");
+    (before.chars().any(char::is_alphabetic)
+        && last.ends_with(char::is_alphanumeric)
+        && (PAGES.is_match(tail) || month && date_tail(tail))).then_some(NoteJoin::Citation)
+}
+
+// Older typesetters can print a spacing accent, back up, and print
+// a letter underneath it. Only compose inside a word, and only when
+// the composed letter fits the exact byte span of the printed accent.
+fn overprinted_accent(before: &str, after: &str) -> Option<(char, usize)> {
+    let mut chars = before.chars().rev();
+    let accent = chars.next()?;
+    let combining = match accent {
+        '¨' => '\u{308}', '´' => '\u{301}', 'ˇ' => '\u{30c}', '˝' => '\u{30b}',
+        _ => return None,
+    };
+    let mut rest = after.chars();
+    let base = rest.next()?;
+    if !chars.next().is_some_and(char::is_alphabetic)
+        && !rest.next().is_some_and(char::is_alphabetic) { return None; }
+    let letter = unicode_normalization::char::compose(if base == 'ı' { 'i' } else { base }, combining)?;
+    (letter.len_utf8() == accent.len_utf8()).then_some((letter, base.len_utf8()))
+}
+
 // The same PDF analysis used by Clean Read Aloud. Omit repeated furniture,
 // but keep the reader's footnotes, including their numbers.
 fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Options) -> Vec<Line> {
@@ -259,6 +387,7 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
         let value = &mut prose.text;
         let mut end: Option<(f64, usize)> = None;
         let mut regular = true;
+        let mut uniform = true;
         let mut visible = true;
         let mut dots = Vec::new();
         let mut runs = l.runs.iter().map(|&i| &layout.runs[i]).collect::<Vec<_>>();
@@ -284,8 +413,14 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 dots.extend(text.dotted_letters(piece).map(|r| to(r.x0)..to(r.x1)));
             }
             let raw = &text.content[run.text.clone()];
-            let part = raw.trim();
-            let reference = covered(&run.text, &marks)
+            let mut part = raw.trim();
+            let mut start = run.text.start + raw.len() - raw.trim_start().len();
+            // A detached, raised label starts the note. Keep its source
+            // digits available for pairing with the reference in the body.
+            let label = role == Role::Note && l.runs.len() == 1
+                && options.quality == Quality::HighAccuracy && covered(&run.text, &marks)
+                && notes.iter().any(|r| r.start == run.text.start);
+            let reference = !label && covered(&run.text, &marks)
                 && part.split(',').all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
             // A text asterisk next to a variable can be set with a smaller
             // face. Keep position-dependent scripts and stacked math protected.
@@ -293,10 +428,9 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 && part == "*"
                 && value.ends_with(char::is_alphabetic)
                 && end.is_some_and(|(x, _)| (run.frame.x0 - x).abs() < size * 0.25);
-            regular &= !run.angled
-                && (reference || star
-                    || (piece.size - size).abs() < size * 0.1
-                        && l.frame.height() < run.frame.height() * 1.2);
+            regular &= !run.angled;
+            uniform &= reference || star || (piece.size - size).abs() < size * 0.1
+                && l.frame.height() < run.frame.height() * 1.2;
             if let Some((x, at)) = end {
                 let gap = run.frame.x0 - x;
                 if !reference && !star
@@ -308,9 +442,24 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 {
                     value.push(' ');
                 }
-                regular &= gap < size && gap > -0.2 * size;
+                if options.quality == Quality::HighAccuracy && visible && uniform && regular
+                    && gap <= -0.2 * size && gap > -0.8 * size && at == start
+                    && let Some((letter, len)) = overprinted_accent(value, part)
+                    && !text.reflow_face(piece).math
+                    && let Some(previous) = run.piece.checked_sub(1).map(|i| &text.pieces[i])
+                    && previous.text.end == start && !text.reflow_face(previous).math
+                    && piece.face.is_some() && previous.face == piece.face
+                    && (previous.place.as_coeffs()[5] - piece.place.as_coeffs()[5]).abs() < 0.1 * size
+                {
+                    value.pop();
+                    value.push(letter);
+                    start += len;
+                    part = &part[len..];
+                } else {
+                    regular &= gap < size && (gap > -0.2 * size
+                        || role == Role::Note && value.ends_with('·') && gap > -0.3 * size);
+                }
             }
-            let start = run.text.start + raw.len() - raw.trim_start().len();
             let span = [value.len(), page, start, part.len()];
             if reference {
                 // A raised run can contain several links. Track each number
@@ -324,7 +473,7 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                     }
                     prose.lifted.push([value.len(), page, source, number.len()]);
                     for digit in number.bytes() {
-                        value.push(['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][(digit - b'0') as usize]);
+                        value.push(superscript(digit));
                     }
                     source += number.len();
                 }
@@ -344,16 +493,89 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
         // A scan can hide a misread symbol in an otherwise plausible sentence.
         // Only trust the new inline notation when the PDF painted the text.
         regular &= visible || !value.contains('*');
+        // Italic and roman fonts can have different nominal sizes on
+        // one baseline. Require ordinary words and matching origins.
+        let aside = role == Role::Note && options.quality == Quality::HighAccuracy && visible
+            && value.contains('·') && (editorial_aside(value)
+                || prose.runs.first().is_some_and(|r| wrapped_aside(&text.content, r[2], &notes)))
+            && aligned_faces(l.runs.iter().filter_map(|&i| {
+                let piece = &text.pieces[layout.runs[i].piece];
+                let face = text.reflow_face(piece);
+                (text.content[layout.runs[i].text.clone()].trim() != "·")
+                    .then_some((piece.place.as_coeffs()[5], piece.size, face.math || face.script.is_some()))
+            }));
+        if aside { uniform = true; }
+        if !uniform {
+            regular &= options.quality == Quality::HighAccuracy && visible && role == Role::Body
+                && prose.lifted.is_empty() && !value.contains(['=', '/', '*'])
+                && (plain(value, Math::Original) || numbered_prose(value))
+                && value.split_whitespace().filter(|s| s.chars().filter(|c| c.is_alphabetic()).count() >= 2).nth(2).is_some()
+                && aligned_faces(l.runs.iter().map(|&i| {
+                    let piece = &text.pieces[layout.runs[i].piece];
+                    let face = text.reflow_face(piece);
+                    (piece.place.as_coeffs()[5], piece.size, face.math || face.script.is_some())
+                }));
+        }
+        // Keep selection offsets identical to the original PDF. The soft
+        // hyphen lives only in the paragraph and append removes it at a wrap.
+        let mut right = l.frame.x1;
+        if options.quality == Quality::HighAccuracy && regular && visible
+            && value.ends_with(char::is_alphabetic)
+            && let Some((_, at)) = end
+            && let Ok(i) = text.soft_breaks.binary_search_by_key(&at, |b| b.0)
+        {
+            let tip = text.soft_breaks[i].1;
+            if (right..=right + size * 0.6).contains(&tip.x)
+                && (tip.y - l.frame.center().y).abs() < size * 0.4
+            {
+                right = tip.x;
+                value.push('\u{ad}');
+            }
+        }
+        // A detached label must sit beside note text in the same strip.
+        // Its reference can be on the following page.
+        let label = options.quality == Quality::HighAccuracy && role == Role::Note
+            && (1..=3).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+            && marks.iter().any(|m| text.content[m.clone()].trim() == value);
+        let numbered = options.quality == Quality::HighAccuracy && regular && visible
+            && role == Role::Body && numbered_prose(value)
+            && l.runs.iter().all(|&r| !text.reflow_face(&text.pieces[layout.runs[r].piece]).math);
+        let margin = options.quality == Quality::HighAccuracy && role == Role::Body
+            && visible && regular && dialogue::marker(value) && l.runs.iter().all(|&r| {
+                let face = text.reflow_face(&text.pieces[layout.runs[r].piece]);
+                !face.math && face.script.is_none()
+            });
+        let years = options.quality == Quality::HighAccuracy && regular && visible
+            && role == Role::Body && value.strip_prefix('(').and_then(|s| s.strip_suffix(")."))
+                .and_then(|s| s.split_once('–')).is_some_and(|(a, b)| {
+                    a.len() == 4 && b.len() == 4 && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
+                });
+        let locator = options.quality == Quality::HighAccuracy && role == Role::Body && regular && visible
+            && uniform && (value.starts_with(|c: char| c.is_ascii_digit())
+                && value.chars().all(|c| c.is_ascii_digit() || ".,:;() –-".contains(c))
+                || value.contains('?') && value.contains('=') && !plain(value, options.math))
+            && l.runs.iter().all(|&r| !text.reflow_face(&text.pieces[layout.runs[r].piece]).math);
+        let readable = aside || label || margin || numbered || years || plain(value, options.math)
+            || role == Role::Note && citation_tail(value);
+        let tail = options.quality == Quality::HighAccuracy && role == Role::Note
+            && regular && visible && !value.contains('=')
+            && (readable || !value.contains("://"))
+            && (date_tail(value) || !readable && value.contains(['_', '#', '–', '-']))
+            && l.runs.iter().all(|&r| !text.reflow_face(&text.pieces[layout.runs[r].piece]).math);
         Line {
-            role,
-            x: to(l.frame.x0)..to(l.frame.x1),
+            role: if tail { Role::NoteTail { readable } }
+                else if locator { Role::Locator }
+                else if margin { Role::MarginLabel }
+                else if !uniform && regular && readable { Role::Mixed }
+                else { role },
+            x: to(l.frame.x0)..to(right),
             y: to(l.frame.y0)..to(l.frame.y1),
             dots,
-            prose: (!side && regular && (plain(value, options.math) || role == Role::Note && citation_tail(value))).then_some(prose),
+            prose: (!side && regular && (readable || tail || locator)).then_some(prose),
         }
     });
     // A second mark in a band makes it ineligible for text replacement.
-    page_lines
+    let mut lines: Vec<_> = page_lines
         .chain(text.protected.iter().map(|p| {
             let (x, y) = (to(p.x), to(p.y));
             Line {
@@ -364,7 +586,67 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 prose: None,
             }
         }))
-        .collect()
+        .collect();
+    if options.quality == Quality::HighAccuracy {
+        hanging_entries(&mut lines);
+        dialogue::mark(&mut lines);
+    }
+    lines
+}
+
+fn url_wrap(before: &str, after: &str) -> bool {
+    let Some(last) = before.split_whitespace().next_back() else { return false };
+    ["https://", "http://", "www."].iter().any(|prefix| last.starts_with(prefix))
+        && (last.ends_with('/') || after.contains('/'))
+        && after.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~:/?#[]@!$&'()*+,;=%–".contains(c))
+}
+
+// Bibliographies and indexes can have identical line spacing throughout.
+// Confirm a recurring author/year or term/locator pattern, then use the
+// two left edges of each column to distinguish entries from wraps.
+fn hanging_entries(lines: &mut [Line]) {
+    static ENTRY: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"^\p{L}[^=]{1,90}(?:[., ]+[12][0-9]{3}[a-z]?[. )]| [0-9]{1,4}(?:[,–-] *[0-9]{1,4})*,?$)"
+    ).unwrap());
+    let mut edges = std::collections::BTreeMap::new();
+    for l in lines.iter().filter(|l| l.role == Role::Body && l.y.len() >= 5) {
+        if let Some(p) = &l.prose {
+            let (count, evidence, em) = edges.entry(l.x.start).or_insert((0, 0, 0));
+            *count += 1;
+            if ENTRY.is_match(&p.text) {
+                *evidence += 1;
+                *em = l.y.len();
+            }
+        }
+    }
+    let mut columns = Vec::new();
+    for (&x, &(count, evidence, em)) in &edges {
+        if count < 8 || evidence * 2 < count { continue; }
+        if let Some((&indent, _)) = edges.range(x + em * 3 / 4..=x + 2 * em).find(|(_, stats)| stats.0 >= 3) {
+            columns.push((x, indent, em));
+        }
+    }
+    let mut prior = None;
+    for l in lines {
+        let matched = columns.iter().find(|&&(x, indent, em)|
+            (l.x.start == x || l.x.start == indent) && l.y.len().abs_diff(em) <= 2);
+        if l.role == Role::Locator {
+            l.role = Role::Body;
+            let valid = matched.is_some_and(|&(_, indent, _)| l.x.start == indent)
+                && l.prose.as_ref().is_some_and(|p| !p.text.contains('=')
+                    || prior.is_some_and(|s| url_wrap(s, &p.text)));
+            if !valid {
+                if let Some(n) = l.prose.take().and_then(|p| p.text.parse().ok()) {
+                    l.role = Role::Number(n);
+                }
+            }
+        } else if l.role == Role::Body && matched.is_some_and(|&(x, _, _)| l.x.start == x)
+            && let Some(p) = &mut l.prose
+        {
+            p.layout = Some(inline::Layout::Entry);
+        }
+        prior = l.prose.as_ref().map(|p| p.text.as_str());
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -372,6 +654,9 @@ enum Block {
     Paragraph(Prose),
     Note(Prose),
     Source(Range<usize>, Range<usize>),
+    // Keep the cells together without synthesizing a linear reading order.
+    Table(Range<usize>, Range<usize>),
+    Figure(Range<usize>, Range<usize>),
 }
 
 fn ink(pixel: &[u8]) -> bool {
@@ -381,23 +666,99 @@ fn ink(pixel: &[u8]) -> bool {
 fn continues(prev: &Line, next: &Line, gap: usize, em: usize) -> bool {
     if prev.prose.as_ref().is_some_and(|p| p.layout == Some(inline::Layout::Heading))
         || next.prose.as_ref().is_some_and(|p| p.layout.is_some()) { return false; }
-    if prev.role != next.role || gap > em || prev.y.len().abs_diff(next.y.len()) > em / 5 {
-        return false;
+    let same = prev.role == next.role || prev.role.note() && next.role.note()
+        || prev.role == Role::MarginLabel && next.role == Role::Body;
+    if !same || gap > em { return false; }
+    // A subscript in a leading label can make the first line taller
+    // even though the following prose wraps at the same font size.
+    if prev.y.len().abs_diff(next.y.len()) > em / 5 {
+        if prev.role == Role::Body && gap <= em / 2
+            && prev.x.start.abs_diff(next.x.start) < em / 3
+            && let Some((a, b)) = prev.prose.as_ref().zip(next.prose.as_ref())
+            && a.layout.is_none() && inline::starts_formula(a)
+            && (a.last.1 - b.first.1).abs() < 0.1 * a.last.1
+            && is_cut(&a.text) && goes_on(&b.text)
+        {
+            return true;
+        }
+        // A tightly wrapped formula can also start the next line.
+        return prev.role == Role::Body && gap < em / 3 && prev.x.start.abs_diff(next.x.start) < em / 3
+            && prev.prose.as_ref().zip(next.prose.as_ref()).is_some_and(|(a, b)| {
+                a.layout.is_none() && (a.last.1 - b.first.1).abs() < 0.1 * a.last.1
+                    && a.parts.iter().any(inline::Part::is_ink) && inline::starts_formula(b)
+                    && (is_cut(&a.text) || a.parts.last().is_some_and(|p| p.is_ink() && p.at.end == a.text.len()))
+            });
     }
     let (before, after) = (
         prev.prose.as_ref().map_or("", |p| p.text.as_str()),
         next.prose.as_ref().map_or("", |p| p.text.as_str()),
     );
-    if prev.role == Role::Note
+    if next.role.note()
         && (after.split_whitespace().next().is_some_and(is_mark) || after.starts_with(raised))
     {
         return false;
     }
+    if prev.role == Role::MarginLabel {
+        return next.x.start.abs_diff(prev.x.start) <= em / 2;
+    }
+    if prev.prose.as_ref().is_some_and(|p| p.layout == Some(inline::Layout::Item))
+        && gap > em / 2 && before.ends_with(['.', '!', '?']) && after.starts_with(char::is_uppercase)
+        && next.x.start.abs_diff(prev.x.start) < em / 3
+    {
+        return false;
+    }
     let indented = next.x.start > prev.x.start + em;
-    if indented && !(prev.role == Role::Note && is_cut(before)) {
+    let turn = (dialogue::turn(prev) || prev.prose.as_ref().is_some_and(|p| matches!(p.layout, Some(inline::Layout::Item | inline::Layout::Entry))))
+        && next.x.start <= prev.x.start + 3 * em;
+    if indented && !turn && !(next.role.note() && is_cut(before)) {
         return false;
     }
     is_cut(before) && goes_on(after) || gap <= em * 3 / 4 && prev.x.len() >= next.x.len() * 3 / 4
+}
+
+// Some editions put a raised dot on each side of editorial prose.
+// Require whole words, so multiplication and dotted identifiers stay printed.
+fn wrapped_aside(text: &str, at: usize, notes: &[Range<usize>]) -> bool {
+    let Some(i) = notes.iter().position(|r| r.contains(&at)) else { return false };
+    let row = &text[notes[i].clone()];
+    if !row.contains("—·") && !row.contains("·—") { return false; }
+    notes[i.saturating_sub(1)..notes.len().min(i + 2)].windows(2).any(|pair| {
+        let (a, b) = (&pair[0], &pair[1]);
+        a.end + 1 == b.start && text[a.clone()].contains("—·") && text[b.clone()].contains("·—")
+            && editorial_aside(&text[a.start..b.end])
+    })
+}
+
+fn editorial_aside(text: &str) -> bool {
+    let mut parts = text.split('·');
+    let (Some(before), Some(words), Some(after), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
+    (before.ends_with(char::is_whitespace) && !after.starts_with(char::is_alphanumeric)
+        || before.ends_with('—') && after.starts_with('—'))
+        && words == words.trim()
+        && words.split_whitespace().all(|w| w.trim_end_matches(',').chars().all(char::is_alphabetic))
+        && words.split_whitespace().any(|w| w.chars().count() >= 3)
+        && plain(&text.replace('·', ""), Math::Original)
+}
+
+fn detached_note(a: &Line, b: &Line) -> Option<Prose> {
+    let (label, body) = (a.prose.as_ref()?, b.prose.as_ref()?);
+    let em = b.y.len();
+    // A hanging superscript leaves room for longer labels in the same
+    // gutter. Require the smaller glyph to overlap the top of the prose.
+    let raised = a.y.start <= b.y.start && b.y.start - a.y.start <= em / 3
+        && a.y.len() * 2 >= em && a.y.len() * 5 <= em * 4 && a.y.end >= b.y.start + em / 3;
+    let aligned = a.y.start.abs_diff(b.y.start) <= em / 6 && a.y.len().abs_diff(em) <= em / 6;
+    if a.role != Role::Note || b.role != Role::Note
+        || !label.text.bytes().all(|c| c.is_ascii_digit()) || !body.text.chars().any(char::is_alphabetic)
+        || !(raised || aligned) || a.x.end > b.x.start
+        || b.x.start - a.x.end > if raised { 2 * em } else { em * 5 / 4 }
+    {
+        return None;
+    }
+    let mut note = label.clone();
+    note.append(body);
+    Some(note)
 }
 
 fn bands(
@@ -417,7 +778,7 @@ fn bands(
     let dotted = |top: &Range<usize>, y: usize| {
         top.len() <= em / 4 && y - top.end <= em / 4 && lines.iter().any(|l| {
             l.prose.is_some() && !l.dots.is_empty()
-                && l.y.contains(&top.start) && l.y.contains(&y)
+                && top.start + em / 6 >= l.y.start && l.y.contains(&y)
                 && top.clone().all(|v| row(v).enumerate().all(|(x, p)| {
                     !ink(p) || l.dots.iter().any(|r| r.contains(&(x + across.start)))
                 }))
@@ -436,7 +797,7 @@ fn bands(
     let mut result = Vec::new();
     let mut previous: Option<&Line> = None;
     let mut bottom = 0;
-    if lines.iter().any(|l| l.role == Role::Note || l.prose.as_ref().is_some_and(|p| p.parts.iter().any(inline::Part::is_ink))) {
+    if lines.iter().any(|l| l.role.note() || l.prose.as_ref().is_some_and(|p| p.parts.iter().any(inline::Part::is_ink))) {
         strips = strips.into_iter()
             .flat_map(|strip| inline::divide(strip, &across, lines, image, em))
             .collect();
@@ -455,6 +816,9 @@ fn bands(
                 && strip.contains(&l.y.start.midpoint(l.y.end))
         });
         let first = matches.next();
+        // A printed note and the last printed line of the body can be
+        // closer than one em. Keep their selectable text layers separate.
+        let note_row = first.is_some_and(|l| l.role.note()) && matches.clone().all(|l| l.role.note());
         // A page number can share the row with a running title. Never
         // discard a row that also carries body text or a protected mark.
         if first.is_some_and(|l| l.role == Role::Running)
@@ -478,23 +842,49 @@ fn bands(
                 continue;
             }
         }
-        if let Some(l) = first
+        let second = matches.next();
+        let note = first.zip(second).and_then(|(a, b)| detached_note(a, b));
+        let join = first.filter(|l| matches!(l.role, Role::NoteTail { .. })).and_then(|l| {
+            let prev = previous?;
+            let Block::Note(p) = result.last()? else { return None };
+            let height = prev.y.len();
+            if !prev.role.note() || gap > height || height.abs_diff(l.y.len()) > height / 8
+                || prev.x.start.abs_diff(l.x.start) > 3 * height || l.x.end > prev.x.end + height
+            {
+                return None;
+            }
+            note_wrap(&p.text, &l.prose.as_ref()?.text)
+        });
+        if let Some(first) = first
             && matches.next().is_none()
-            && let Some(candidate) = &l.prose
-            && l.x.start >= across.start
+            && (second.is_none() || note.is_some())
+            && let l = second.unwrap_or(first)
+            && l.role != Role::Mixed
+            && (l.role != Role::MarginLabel || across.len() < w / 4)
+            && let Some(candidate) = note.as_ref().or(l.prose.as_ref())
+            && (!matches!(l.role, Role::NoteTail { readable: false }) || join.is_some())
+            && (!candidate.text.bytes().all(|b| b.is_ascii_digit())
+                || matches!(result.last(), Some(Block::Paragraph(p)) if p.layout == Some(inline::Layout::Entry)))
+            && first.x.start >= across.start
             && l.x.end <= across.end
-            && l.x.start.abs_diff(left) <= em / 3
+            && first.x.start.abs_diff(left) <= em / 3
             && l.x.end.abs_diff(right) <= em / 3
             && strip.len() <= l.y.len() * 6 / 5
             && strip.len() >= l.y.len() / 3
             && let Some(s) = inline::fit(candidate, image, &strip)
         {
-            if let Some(prev) = previous
+            if let Some(join) = join && let Some(Block::Note(p)) = result.last_mut() {
+                match join {
+                    NoteJoin::Url => p.extend(&s),
+                    NoteJoin::Citation => p.append(&s),
+                }
+            } else if note.is_none()
+                && let Some(prev) = previous
                 && continues(prev, l, gap, em)
                 && let Some(Block::Paragraph(p) | Block::Note(p)) = result.last_mut()
             {
                 p.append(&s);
-            } else if l.role == Role::Note {
+            } else if l.role.note() {
                 result.push(Block::Note(s.into_owned()));
             } else {
                 result.push(Block::Paragraph(s.into_owned()));
@@ -504,6 +894,10 @@ fn bands(
             previous = None;
             if let Some(Block::Source(x, y)) = result.last_mut()
                 && gap <= em
+                && !(note_row && lines.iter().any(|l| {
+                    l.role == Role::Body && x.contains(&l.x.start.midpoint(l.x.end))
+                        && y.contains(&l.y.start.midpoint(l.y.end))
+                }))
             {
                 x.start = x.start.min(left);
                 x.end = x.end.max(right);
@@ -605,6 +999,173 @@ fn gutter(page: &Image, lines: &[Line], em: usize, area: Range<usize>) -> Option
     best
 }
 
+// A glossary definition beside a paragraph can overlap several unrelated
+// lines below it. Require a clear margin and a matching term in the adjacent
+// paragraph. Read the entire definition after that paragraph.
+fn margin_label(label: &Line, w: usize) -> bool {
+    label.role == Role::Body && (label.x.end < w / 3 || label.x.start >= w * 2 / 3)
+        && label.x.len() <= w / 4 && label.y.len() >= 4
+        && label.prose.as_ref().is_some_and(|p| p.text.contains(':'))
+}
+
+fn margin_definition(page: &Image, lines: &[Line], rows: &[[f32; 10]]) -> Option<Vec<Block>> {
+    let (w, h) = (page.width as usize, page.height as usize);
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
+    let adjacent = |label: &Line| {
+        lines.iter().filter(|l| l.role == Role::Body && l.prose.is_some()
+            && l.x.len() > w / 3 && l.y.len() > label.y.len()
+            && l.y.start.abs_diff(label.y.start) <= 6 * l.y.len())
+            .min_by_key(|l| (l.y.start.abs_diff(label.y.start) / l.y.len(), std::cmp::Reverse(l.x.len())))
+    };
+    lines.iter().find_map(|label| {
+        let left = label.x.end < w / 3;
+        if !margin_label(label, w) || label.y.end > h {
+            return None;
+        }
+        let near = adjacent(label)?;
+        let em = near.y.len().clamp(4, 128);
+        // The adjacent line can be indented, including inside a framed box.
+        let wide = lines.iter().filter(|l| l.role == Role::Body && l.prose.is_some() && l.x.len() > w / 3
+            && l.y.start.abs_diff(label.y.start) <= 12 * em);
+        // A border lies outside the glyph bounds. Keep its vertical
+        // stroke on the body side rather than cutting inside the frame.
+        let stroke = |x: &usize| (label.y.start.saturating_sub(em)..(label.y.end + em).min(h)).all(|y| {
+            let i = (y * w + x) * 4;
+            ink(&page.pixels[i..i + 4])
+        });
+        let cut = if left {
+            let edge = wide.map(|l| l.x.start).filter(|&x| x > label.x.end + em / 2).min()?;
+            (label.x.end + em / 2..edge).rfind(stroke).unwrap_or(edge).checked_sub(em / 2)?
+        } else {
+            let edge = wide.map(|l| l.x.end).filter(|&x| x + em / 2 < label.x.start).max()?;
+            (edge..label.x.start.saturating_sub(em / 2)).find(stroke).unwrap_or(edge) + em / 2
+        };
+        if cut < em || cut + em > w || (left && label.x.end >= cut) || (!left && label.x.start <= cut) {
+            return None;
+        }
+        // A full-width figure can sit above or below the margin column.
+        // Only separate it at a page-wide blank gap.
+        let crosses = |y: &usize| {
+            let i = y * w + cut;
+            page.pixels[4 * (i - em / 4)..4 * (i + em / 4)].chunks_exact(4).any(ink)
+        };
+        let blank = |mut rows: Range<usize>| rows.all(|j|
+            !page.pixels[4 * j * w..4 * (j + 1) * w].chunks_exact(4).any(ink));
+        let mut top = 0;
+        let mut bottom = h;
+        if let Some(y) = (0..label.y.start).rfind(crosses) {
+            top = (y + em / 2..label.y.start.saturating_sub(em))
+                .find(|&j| blank(j + 1 - em / 2..j + 1))?;
+        }
+        if let Some(y) = (label.y.start..h).find(crosses) {
+            bottom = (label.y.end + em..=y.saturating_sub(em / 2)).rev()
+                .find(|&j| blank(j..j + em / 2))?;
+        }
+        if lines.iter().any(|l| l.y.end > top && l.y.start < bottom
+            && (l.y.start < top || l.y.end > bottom || l.x.start < cut && l.x.end > cut)) {
+            return None;
+        }
+        let (side, main) = if left { (0..cut, cut..w) } else { (cut..w, 0..cut) };
+        let mut margin = bands(page, lines, side, top..bottom, label.y.len());
+        if margin.is_empty() { return None; }
+        let bold_start = |p: &Prose| p.parts.first().is_some_and(|part|
+            part.at.start == 0 && matches!(part.kind, inline::Kind::Bold));
+        for i in (1..margin.len()).rev() {
+            if let [Block::Paragraph(a), Block::Paragraph(b)] = &mut margin[i - 1..=i]
+                && bold_start(a) && ((!a.text.contains(':') && b.text.contains(':') && bold_start(b))
+                    || (a.text.contains(':') && !b.text.contains(':') && !bold_start(b)
+                        && b.text.starts_with(char::is_lowercase)))
+            {
+                a.append(b);
+                margin.remove(i);
+            }
+        }
+        let mut body = bands(page, lines, 0..w, 0..top, em);
+        body.extend(bands(page, lines, main, top..bottom, em));
+        body.extend(bands(page, lines, 0..w, bottom..h, em));
+        let mut blocks = guided::split(page, body, rows, lines);
+        // Distinct terms can occur in one paragraph. Require each to appear
+        // in margin order in the paragraph beside its label.
+        let mut end = (blocks.len(), 0);
+        for mut block in margin.into_iter().rev() {
+            let Block::Paragraph(definition) = &mut block else { return None };
+            let (title, explanation) = definition.text.split_once(':')?;
+            let bold = bold_start(definition);
+            if title.chars().filter(|c| c.is_alphabetic()).count() < 4
+                || explanation.split_whitespace().count() < if bold { 2 } else { 4 }
+                || definition.parts.iter().any(inline::Part::is_ink)
+            {
+                return None;
+            }
+            let start = definition.runs.first()?[2];
+            let first = lines.iter().find(|l| l.role == Role::Body && l.prose.as_ref()
+                .and_then(|p| p.runs.first()).is_some_and(|r| r[2] == start))?;
+            let anchor = adjacent(first)?.prose.as_ref()?.runs.first()?[2];
+            let nearby: Vec<_> = lines.iter().filter(|l| bold && l.y.start.abs_diff(first.y.start) <= em * 6)
+                .filter_map(|l| Some(l.prose.as_ref()?.runs.first()?[2])).collect();
+            // Parenthetical alternatives are often only in the glossary.
+            let term = words(if bold { title.split(" (").next()? } else { title });
+            if term.is_empty() { return None; }
+            end = blocks.iter().enumerate().find_map(|(i, b)| {
+                let Block::Paragraph(p) = b else { return None };
+                if i > end.0 || !matches!(p.layout, None | Some(inline::Layout::Inset))
+                    || !bold && !p.text.trim_end_matches(raised).ends_with(['.', '!', '?'])
+                    || !p.runs.iter().any(|r| r[2] == anchor || nearby.contains(&r[2]))
+                {
+                    return None;
+                }
+                let body = words(&p.text);
+                let limit = if i == end.0 { end.1 } else { body.len() };
+                let pos = body[..limit].windows(term.len()).rposition(|phrase| phrase == term)?;
+                Some((i, pos))
+            }).or_else(|| {
+                // The label may be singular and the body plural. Only use
+                // proximity when typography also identifies a glossary entry.
+                if !bold { return None; }
+                blocks.iter().enumerate().take(end.0 + 1).find_map(|(i, b)| {
+                    let Block::Paragraph(p) = b else { return None };
+                    if !matches!(p.layout, None | Some(inline::Layout::Inset)) { return None; }
+                    p.runs.iter().any(|r| r[2] == anchor).then(|| (i, words(&p.text).len()))
+                })
+            })?;
+            definition.layout = Some(inline::Layout::Definition);
+            blocks.insert(end.0 + 1, block);
+        }
+        Some(blocks)
+    })
+}
+
+fn proof_layout(rows: &[[f32; 10]]) -> bool {
+    // Require both prose and inline detections before opening an opaque
+    // page. Keep tables, illustrations and displayed equations intact.
+    !rows.iter().any(|r| matches!(r[0] as u32, 3 | 5 | 14 | 21) && r[1] >= 0.28)
+        && rows.iter().any(|r| r[0] == 22. && r[1] >= 0.8)
+        && rows.iter().any(|r| r[0] == 15. && r[1] >= 0.5)
+}
+
+// In a contents list the titles and page references can all be separate
+// runs. Keep the printed rows and their text layers even if removal of a
+// running title leaves no ordinary paragraph on the page.
+fn contents_rows(blocks: &[Block], lines: &[Line], em: usize) -> bool {
+    if blocks.len() < 3 || blocks.len() > lines.len() { return false; }
+    let mut last = 0;
+    for block in blocks {
+        let Block::Source(x, y) = block else { return false };
+        if y.len() > 2 * em { return false; }
+        let row = || lines.iter().filter(|l| x.contains(&l.x.start.midpoint(l.x.end))
+            && y.contains(&l.y.start.midpoint(l.y.end)));
+        let Some(end) = row().max_by_key(|l| l.x.end) else { return false };
+        let Role::Number(n) = end.role else { return false };
+        if !row().any(|l| l.role == Role::Body
+            && l.x.end < end.x.start && l.prose.as_ref().is_some_and(|p| p.text.contains(char::is_alphabetic)))
+        { return false; }
+        if n <= last { return false; }
+        last = n;
+    }
+    true
+}
+
 fn plan(page: &Image, lines: &[Line]) -> Result<Vec<Block>> {
     let mut heights = lines
         .iter()
@@ -622,11 +1183,13 @@ fn plan(page: &Image, lines: &[Line]) -> Result<Vec<Block>> {
         blocks.extend(bands(page, lines, area, body.end..h, em));
         blocks
     } else {
-        bands(page, lines, area, 0..h, em)
+        dialogue::margins(page, lines, &area, em)
+            .unwrap_or_else(|| bands(page, lines, area, 0..h, em))
     };
     if !blocks
         .iter()
         .any(|b| matches!(b, Block::Paragraph(_) | Block::Note(_)))
+        && !contents_rows(&blocks, lines, em)
     {
         return Err(ORIGINAL.into());
     }
@@ -643,7 +1206,10 @@ struct Pair {
     number: String,
     body: usize,
     marker: Range<usize>,
+    // Percentages of the printed region occupied by a raised note number.
+    hit: Option<[f32; 4]>,
     note: usize,
+    end: usize,
 }
 
 fn digits(s: &str) -> String {
@@ -670,66 +1236,288 @@ fn note_label(line: &str) -> Option<(&str, &str)> {
         .then_some((number, text))
 }
 
-// Only move a complete, numbered note after a unique, raised reference.
-// A cut sentence, duplicate number or ambiguous label stays put.
-fn pair_notes(blocks: &[Block]) -> Vec<Pair> {
-    static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[¹²³⁰⁴-⁹]+").unwrap());
-    let mut notes: HashMap<String, Option<usize>> = HashMap::new();
-    let mut markers = Vec::new();
-    let mut counts = HashMap::new();
-    for (i, block) in blocks.iter().enumerate() {
-        match block {
-            Block::Note(line) => {
-                if let Some((number, text)) = note_label(&line.text) {
-                    let complete = !is_cut(text) && text.chars().any(char::is_alphabetic);
-                    notes
-                        .entry(digits(number))
-                        .and_modify(|v| *v = None)
-                        .or_insert(complete.then_some(i));
-                }
-            }
-            Block::Paragraph(line) => {
-                let line = &line.text;
-                for m in NUMBER.find_iter(line).filter(|m| {
-                    m.start() > 0
-                        && m.as_str().chars().count() <= 3
-                        && marks_after(&line[..m.start()])
-                }) {
-                    let number = digits(m.as_str());
-                    *counts.entry(number.clone()).or_insert(0) += 1;
-                    markers.push((number, i, m.range()));
-                }
-            }
-            Block::Source(..) => {}
-        }
-    }
-    markers
-        .into_iter()
-        .filter_map(|(number, body, marker)| {
-            let note = (*notes.get(&number)?)?;
-            if body >= note
-                || counts[&number] != 1
-                || blocks.get(note + 1).is_some_and(|next| match next {
-                    Block::Note(line) => note_label(&line.text).is_none(),
-                    Block::Source(..) => true,
-                    _ => false,
-                })
+// A formula or citation can leave a printed band in the middle of a
+// footnote. Keep its original pixels. Text is used only to identify the
+// boundary, never as a replacement for the band.
+#[derive(Default)]
+struct PrintedNotes {
+    parts: Option<furniture::Parts>,
+    bands: HashMap<usize, String>,
+    labels: Vec<usize>,
+    references: Vec<(String, usize, Range<usize>)>,
+    marks: Vec<(String, usize, [f32; 4])>,
+}
+
+// A font can map a superior glyph to an ordinary ASCII digit. Require
+// explicit glyph evidence for every digit, including across split runs.
+fn superior_references(p: &Prose, page: usize, positions: &[usize]) -> Vec<Range<usize>> {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9]+").unwrap());
+    NUMBER.find_iter(&p.text).filter(|m| {
+        m.start() > 0 && m.len() <= 3 && marks_after(&p.text[..m.start()])
+            && m.range().all(|at| p.runs.iter().any(|&[i, pg, src, n]| {
+                pg == page && (i..i+n).contains(&at) && positions.binary_search(&(src + at - i)).is_ok()
+            }))
+    }).map(|m| m.range()).collect()
+}
+
+// Consecutive short notes can have been joined into one paragraph.
+// Only split at a labelled small-print line in the original PDF.
+fn literal_labels(p: &Prose, page: usize, small: &[Range<usize>]) -> Option<Vec<Range<usize>>> {
+    if p.layout.is_some() || !p.text.starts_with(raised) { return None; }
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut previous = None;
+    for (i, _) in p.text.match_indices(raised) {
+        if i != 0 && !p.text[..i].ends_with(char::is_whitespace) { continue; }
+        let (number, body) = note_label(&p.text[i..])?;
+        let n = digits(number).parse::<usize>().ok()?;
+        let from = p.text.len() - body.len();
+        let [_, pg, at, _] = clipped(&p.runs, from..p.text.len(), 0).next()?;
+        if pg != page || !small.iter().any(|r| r.contains(&at)) { return None; }
+        if let Some(last) = previous {
+            let end = p.text[..i].trim_end().len();
+            if n != last + 1 || is_cut(&p.text[start..end])
+                || !p.runs.iter().any(|&[pos, pg, src, _]| pos == i && pg == page
+                    && small.iter().any(|r| r.contains(&at) && (r.start == src || r.start == at)))
             {
                 return None;
             }
-            Some(Pair {
-                number,
-                body,
-                marker,
-                note,
-            })
-        })
-        .collect()
+            out.push(start..end);
+            start = i;
+        }
+        previous = Some(n);
+    }
+    out.push(start..p.text.len());
+    Some(out)
+}
+
+fn stacked_below(digit: super::kurbo::Rect, other: super::kurbo::Rect) -> bool {
+    let em = digit.height();
+    (other.x0..other.x1).contains(&digit.center().x)
+        && (0.75..1.3).contains(&((other.y0 - digit.y0) / em))
+        && other.height() <= 1.15 * em
+}
+
+fn printed_note_layer(spans: &[Range<usize>], parts: &furniture::Parts, continuation: bool) -> bool {
+    let Some(first) = spans.first() else { return false };
+    // The whole note can be printed, with no preceding note paragraph.
+    // Require a raised label at the start of the small print in that case.
+    spans.iter().all(|s| parts.notes.iter().any(|r| r.start <= s.start && s.end <= r.end))
+        && (continuation || parts.notes.iter().any(|r| {
+            r.contains(&first.start) && parts.marks.iter().any(|m| m.start == r.start && m.end <= first.start)
+        }))
+}
+
+fn printed_notes(blocks: &mut Vec<Block>, text: &Text, page: usize, high: f32, scale: f32) -> PrintedNotes {
+    let sheet = Sheet::of(page, high, text);
+    let mut result = PrintedNotes::default();
+    // Some fonts encode raised numbers directly. Only consider labelled
+    // paragraphs at the end of the page, in smaller type than the prose.
+    let small: Vec<_> = sheet.small_print().collect();
+    for i in (0..blocks.len()).rev() {
+        let Block::Paragraph(p) = &blocks[i] else { continue };
+        let Some(ranges) = literal_labels(p, page, &small) else { break };
+        if ranges.len() > 1 {
+            if blocks[i..].iter().any(|b| matches!(b, Block::Source(..))) { break; }
+            let split: Vec<_> = ranges.iter().map(|r| Block::Paragraph(p.slice(r.clone()))).collect();
+            blocks.splice(i..=i, split);
+            for index in &mut result.labels { *index += ranges.len() - 1; }
+        }
+        result.labels.extend(i..i + ranges.len());
+    }
+    if !text.superior_digits.is_empty() {
+        for (i, block) in blocks.iter().enumerate() {
+            let Block::Paragraph(p) = block else { continue };
+            for range in superior_references(p, page, &text.superior_digits) {
+                result.references.push((p.text[range.clone()].into(), i, range));
+            }
+        }
+    }
+    if !blocks.iter().any(|b| matches!(b, Block::Source(..))) { return result; }
+    let parts = result.parts.insert(furniture::parts(page, &[sheet]));
+    if parts.notes.is_empty() { return result; }
+    let layout = text.layout();
+    // On a formula-only line the usual baseline can be a subscript.
+    // Measure the rise from the period immediately before the label.
+    for pair in text.pieces.windows(2) {
+        let [period, mark] = pair else { continue };
+        let n = &text.content[mark.text.clone()];
+        if (1..=3).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit())
+            && period.line == mark.line && period.text.end == mark.text.start && text.content[period.text.clone()].ends_with('.')
+            && !mark.invisible && mark.size < 0.85 * period.size
+            && period.place.as_coeffs()[5] - mark.place.as_coeffs()[5] > 0.12 * period.size
+            && !parts.marks.contains(&mark.text)
+            && parts.notes.iter().any(|r| text.content[r.clone()].strip_prefix(n)
+                .is_some_and(|s| !s.starts_with(|c: char| c.is_ascii_digit())))
+        {
+            parts.marks.push(mark.text.clone());
+        }
+    }
+    // The original superscript stays painted in the PDF. Put the native
+    // EPUB link over its glyphs, never over the whole picture.
+    for mark in &parts.marks {
+        let number = digits(text.content[mark.clone()].trim());
+        if !(1..=3).contains(&number.len()) || !number.bytes().all(|c| c.is_ascii_digit())
+            || parts.notes.iter().any(|r| r.contains(&mark.start))
+        {
+            continue;
+        }
+        let rects = text.rects(mark);
+        let [r] = rects.as_slice() else { continue };
+        // A fraction numerator can also be a small raised digit. Check
+        // for denominator glyphs immediately underneath that digit.
+        if let Some(digit) = layout.runs.iter().find(|run| run.text == *mark)
+            && layout.runs.iter().any(|run| stacked_below(digit.frame, run.frame))
+        {
+            continue;
+        }
+        for (i, block) in blocks.iter().enumerate() {
+            let Block::Source(x, y) = block else { continue };
+            let left = (r.x * scale - x.start as f32) / x.len() as f32;
+            let top = (r.y * scale - y.start as f32) / y.len() as f32;
+            let w = r.width * scale / x.len() as f32;
+            let h = r.height * scale / y.len() as f32;
+            if (0.0..1.).contains(&(left + w / 2.)) && (0.0..1.).contains(&(top + h / 2.)) {
+                let hit = [left.max(0.), top.max(0.), (left + w).min(1.), (top + h).min(1.)];
+                result.marks.push((number, i, hit.map(|v| v * 100.)));
+                break;
+            }
+        }
+    }
+    for (i, block) in blocks.iter().enumerate() {
+        let Block::Source(x, y) = block else { continue };
+        if (y.start as f32) < high * scale * 0.4 || y.len() as f32 > high * scale * 0.35 {
+            continue;
+        }
+        let mut value = String::new();
+        for line in &layout.lines {
+            let point = line.frame.center();
+            if !x.contains(&((point.x * scale as f64) as usize)) || !y.contains(&((point.y * scale as f64) as usize)) {
+                continue;
+            }
+            let mut row = String::new();
+            for &j in &line.runs {
+                let run = &layout.runs[j];
+                // A raised label may form a separate line, even after its
+                // prose in layout order. Never move a second note with it.
+                let another_mark = (!value.is_empty() || !row.is_empty())
+                    && parts.marks.iter().any(|m| run.text.contains(&m.start));
+                if another_mark || run.angled || text.pieces[run.piece].invisible
+                    || !(parts.notes.iter().any(|r| r.start <= run.text.start && r.end >= run.text.end)
+                        || text.reflow_face(&text.pieces[run.piece]).math
+                            && parts.notes.iter().any(|r| r.end == run.text.start)
+                            && parts.notes.iter().any(|r| r.start == run.text.end + 1))
+                {
+                    row.clear();
+                    break;
+                }
+                if !row.is_empty() { row.push(' '); }
+                row.push_str(text.content[run.text.clone()].trim());
+            }
+            if row.is_empty() || !value.is_empty() && (note_label(&row).is_some()
+                || row.len() <= 3 && row.bytes().all(|b| b.is_ascii_digit()))
+            {
+                value.clear();
+                break;
+            }
+            if !value.is_empty() { value.push(' '); }
+            value.push_str(&row);
+        }
+        if !value.is_empty() && !value.contains('©') {
+            result.bands.insert(i, value);
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+fn pair_notes(blocks: &[Block]) -> Vec<Pair> {
+    popup_notes(blocks, &PrintedNotes::default(), true)
+}
+
+// Keep the paragraphs of a note together. A new number normally ends
+// the note, except for an indented sequence introduced by a colon.
+fn popup_notes(blocks: &[Block], printed: &PrintedNotes, group: bool) -> Vec<Pair> {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[¹²³⁰⁴-⁹]+").unwrap());
+    let mut markers = Vec::new();
+    let mut counts = HashMap::new();
+    for (i, block) in blocks.iter().enumerate() {
+        let Block::Paragraph(line) = block else { continue };
+        if printed.labels.contains(&i) { continue; }
+        for m in NUMBER.find_iter(&line.text).filter(|m| m.start() > 0
+            && m.as_str().chars().count() <= 3 && marks_after(&line.text[..m.start()]))
+        {
+            let number = digits(m.as_str());
+            *counts.entry(number.clone()).or_insert(0) += 1;
+            markers.push((number, i, m.range(), None));
+        }
+    }
+    for (number, i, range) in &printed.references {
+        if printed.labels.contains(i) { continue; }
+        *counts.entry(number.clone()).or_insert(0) += 1;
+        markers.push((number.clone(), *i, range.clone(), None));
+    }
+    markers.sort_by_key(|(_, i, m, _)| (*i, m.start));
+    for (number, i, hit) in &printed.marks {
+        *counts.entry(number.clone()).or_insert(0) += 1;
+        markers.push((number.clone(), *i, 0..0, Some(*hit)));
+    }
+    let note_text = |i: usize| match blocks.get(i)? {
+        Block::Note(p) => Some(p.text.as_str()),
+        Block::Paragraph(p) if printed.labels.contains(&i) => Some(p.text.as_str()),
+        Block::Source(..) => printed.bands.get(&i).map(String::as_str),
+        _ => None,
+    };
+    let mut notes = HashMap::new();
+    let mut i = 0;
+    while i < blocks.len() {
+        let start = i;
+        i += 1;
+        let Some((num, text)) = note_text(start).and_then(note_label) else { continue };
+        let number = digits(num);
+        let mut tail = text;
+        let mut list = 1;
+        if group && counts.contains_key(&number) {
+            while let Some(next) = note_text(i) {
+                if let Some((n, _)) = note_label(next) {
+                    if !text.ends_with(':') || n.parse::<usize>() != Ok(list) || counts.contains_key(n)
+                        || !matches!((&blocks[start], &blocks[i]), (Block::Note(a), Block::Note(b))
+                            if b.first.0 > a.first.0 + a.first.1)
+                    {
+                        break;
+                    }
+                    list += 1;
+                } else if !is_cut(tail) && !(tail.ends_with(':') || next.starts_with(char::is_lowercase)) {
+                    // A printed formula can end a sentence inside a note.
+                    // Require the next unnumbered line to be confirmed note
+                    // text, with the image sandwiched inside the same note.
+                    if i <= start + 1 || !printed.bands.contains_key(&(i - 1))
+                        || !matches!(blocks[i], Block::Note(_))
+                    {
+                        break;
+                    }
+                }
+                tail = next;
+                i += 1;
+            }
+        }
+        let complete = !is_cut(tail) && text.chars().any(char::is_alphabetic)
+            && !blocks.get(i).is_some_and(|next| match next {
+                Block::Note(p) => note_label(&p.text).is_none(),
+                Block::Source(..) | Block::Table(..) | Block::Figure(..) => true,
+                _ => false,
+            });
+        notes.entry(number).and_modify(|v| *v = None).or_insert(complete.then_some((start, i)));
+    }
+    markers.into_iter().filter_map(|(number, body, marker, hit)| {
+        let (note, end) = (*notes.get(&number)?)?;
+        (body < note && counts[&number] == 1).then_some(Pair { number, body, marker, hit, note, end })
+    }).collect()
 }
 
 fn can_join(a: &Prose, b: &Prose) -> bool {
     let ((x, em), (left, size)) = (a.last, b.first);
-    a.layout != Some(inline::Layout::Heading) && b.layout.is_none()
+    !matches!(a.layout, Some(inline::Layout::Heading | inline::Layout::Inset | inline::Layout::Definition)) && b.layout.is_none()
         && is_cut(&a.text)
         && a.text.chars().any(char::is_lowercase)
         && !a.text.ends_with(raised)
@@ -788,7 +1576,7 @@ fn join(left: &[Block], right: &[Block], here: &mut [Block], on_left: bool) {
     // already belong to that page. Leave at least one independent block.
     let independent = left[..i].iter().enumerate().any(|(k, b)| match b {
         Block::Paragraph(p) => k != 0 || !goes_on(&p.text),
-        Block::Source(..) => true,
+        Block::Source(..) | Block::Table(..) | Block::Figure(..) => true,
         Block::Note(_) => false,
     });
     let give = independent
@@ -855,27 +1643,40 @@ impl Prose {
         html
     }
 
-    // The offsets on a linked paragraph count the visible digits, not their
-    // longer superscript spellings or the bytes of the XHTML markup.
+    // Offsets count the UTF-8 bytes displayed, excluding XHTML markup.
+    // Keep literal superscripts intact. Only digits raised by reflow need <sup>.
     fn paragraph<'a>(&self, class: &str, links: impl Iterator<Item = &'a Pair>) -> String {
         let mut spans = Vec::new();
         let mut html = String::new();
         let (mut end, mut shown) = (0, 0);
         let mut links = links.peekable();
         let mut grouped = false;
+        let literal = |pair: &Pair| clipped(&self.runs, pair.marker.clone(), 0).next().is_some();
         while let Some(pair) = links.next() {
             let piece = end..pair.marker.start;
             html.push_str(&self.inline(piece.clone()));
             spans.extend(clipped(&self.runs, piece.clone(), shown));
             shown += piece.len();
-            let more = links.peek().is_some_and(|next| &self.text[pair.marker.end..next.marker.start] == ",");
-            if !grouped {
+            let original = literal(pair);
+            let superscript = original && self.text[pair.marker.clone()].starts_with(raised);
+            let more = !original && links.peek().is_some_and(|next| {
+                &self.text[pair.marker.end..next.marker.start] == "," && !literal(next)
+            });
+            if !grouped && !superscript {
                 html.push_str(if more { r#"<sup epub:type="noteref">"# } else { "<sup>" });
             }
             html.push_str(&format!(
                 r##"<a epub:type="noteref" id="ref-{}" href="#note-{}">{}</a>"##,
-                pair.number, pair.number, pair.number
+                pair.number, pair.number,
+                if original { &self.text[pair.marker.clone()] } else { &pair.number }
             ));
+            if original {
+                if !superscript { html.push_str("</sup>"); }
+                spans.extend(clipped(&self.runs, pair.marker.clone(), shown));
+                shown += pair.marker.len();
+                end = pair.marker.end;
+                continue;
+            }
             if !more {
                 html.push_str("</sup>");
             }
@@ -894,7 +1695,10 @@ impl Prose {
         let style = match self.layout {
             Some(inline::Layout::Heading) => r#" style="font-weight:bold;font-size:1.2em""#,
             Some(inline::Layout::Item) => r#" style="text-indent:1em""#,
-            None => "",
+            Some(inline::Layout::Inset) => r#" style="margin-left:1em;margin-right:1em""#,
+            Some(inline::Layout::Definition) => r#" class="pdf-definition" epub:type="footnote""#,
+            Some(inline::Layout::Entry) => r#" style="margin-left:1em;text-indent:-1em;text-align:left""#,
+            Some(inline::Layout::Turn) | None => "",
         };
         format!(
             "<p{class}{style} data-pdf='{}'>{html}</p>",
@@ -971,7 +1775,7 @@ fn valid(blocks: &[Block], pdf: &Pdf, page: usize) -> bool {
                             && start.checked_add(len).is_some()
                     })
             }
-            Block::Source(x, y) => {
+            Block::Source(x, y) | Block::Table(x, y) | Block::Figure(x, y) => {
                 !x.is_empty()
                     && !y.is_empty()
                     && x.end <= (w * scale) as usize
@@ -999,22 +1803,55 @@ impl Cache {
             // must never be saved as a completed High Accuracy page.
             let mut persist = true;
             let text = &self.texts[&page];
+            let full = options.quality == Quality::HighAccuracy
+                && matches!(&blocks[..], [Block::Source(x, y)] if x.len() == image.width as usize && y.len() == image.height as usize);
+            let frames = full.then(|| guided::frames(&image, &lines)).flatten();
+            let margin = full && lines.len() >= 4 && lines.iter().any(|l| margin_label(l, image.width as usize));
+            // A dense proof can have notation on every line, so even a
+            // full-page fallback can need inline analysis.
+            let proof = full && lines.len() >= 4 && inline::needed(text, options);
             if options.quality == Quality::HighAccuracy
-                && (guided::needed(&blocks, &image) || blocks.iter().any(|b| matches!(b, Block::Paragraph(_))) && inline::needed(text, options)) {
+                && (margin || proof || frames.is_some() || guided::needed(&blocks, &image)
+                    || blocks.iter().any(|b| matches!(b, Block::Paragraph(_))) && inline::needed(text, options))
+            {
                 match self.detector.detect(&image) {
                     Ok(rows) => {
                         let (w, h) = pdf.size(page);
                         let scale = (2048. / w.max(h)).min(3.);
-                        if inline::refine(text, &mut lines, &rows, scale, page, options)
-                            && let Ok(updated) = plan(&image, &lines)
-                        {
+                        let refined = inline::refine(text, &image, &mut lines, &rows, scale, page, options);
+                        if let Some(updated) = margin_definition(&image, &lines, &rows) {
                             blocks = updated;
+                        } else if let Some(frames) = frames {
+                            let updated = guided::split(&image, frames, &rows, &lines);
+                            if updated.iter().any(|b| matches!(b, Block::Paragraph(_))) {
+                                blocks = updated;
+                            }
+                        } else if !full || proof && proof_layout(&rows) {
+                            if refined && let Ok(updated) = plan(&image, &lines) {
+                                blocks = updated;
+                            }
+                            if !full || blocks.iter().any(|b| matches!(b, Block::Paragraph(_))) {
+                                blocks = guided::split(&image, blocks, &rows, &lines);
+                            }
                         }
-                        blocks = guided::split(&image, blocks, &rows, &lines);
+                        inline::limits(&mut blocks, text, &image, scale);
                     }
                     Err(e) if self.preparing => return Err(e),
                     Err(_) => persist = false,
                 }
+            } else if options.quality == Quality::HighAccuracy && options.math != Math::Original {
+                // A fully reflowed page skips detection. Its font evidence
+                // is just as reliable as on a page with an image.
+                for block in &mut blocks {
+                    if let Block::Paragraph(p) = block {
+                        inline::style(text, p);
+                    }
+                }
+            }
+            if options.quality == Quality::HighAccuracy
+                && let Some(title) = pdf.toc.iter().find(|t| t.section == page && t.depth == 0)
+            {
+                chapter_opening(&mut blocks, &title.label);
             }
             if persist && let Some(store) = &self.store {
                 let original = matches!(blocks.as_slice(), [Block::Source(..)]);
@@ -1081,26 +1918,124 @@ fn crop(image: &Image, x: &Range<usize>, y: &Range<usize>) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// Use the outline to confirm a wrapped chapter title. Only on a
+// confirmed opening page can an isolated DOI footer be moved safely
+// out of a sentence that continues onto the next page.
+fn chapter_opening(blocks: &mut Vec<Block>, title: &str) {
+    let [Block::Paragraph(first), rest @ ..] = blocks.as_slice() else { return };
+    let matches = |s: &str| {
+        let label = s.split_once(' ').filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(s, |(_, text)| text);
+        printed::matches_title(s, &[title]) || printed::matches_title(label, &[title])
+    };
+    if !matches(&first.text) {
+        let Some(Block::Paragraph(second)) = rest.first() else { return };
+        if !matches(&format!("{} {}", first.text, second.text)) { return; }
+        let Block::Paragraph(second) = blocks.remove(1) else { unreachable!() };
+        let Block::Paragraph(first) = &mut blocks[0] else { unreachable!() };
+        first.append(&second);
+    }
+    if let Block::Paragraph(first) = &mut blocks[0] {
+        first.layout = Some(inline::Layout::Heading);
+    }
+    static DOI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^doi:\s*10\.[0-9]{4,9}/\S+$").unwrap());
+    if blocks.len() > 2 && matches!(blocks.last(), Some(Block::Paragraph(p)) if DOI.is_match(&p.text))
+        && let Some(Block::Paragraph(doi)) = blocks.pop()
+    {
+        blocks.insert(1, Block::Note(doi));
+    }
+}
+
+// A long note can begin before the page that carries its reference.
+// Recognize a numbered list independently of the label of the note.
+fn item_number(s: &str) -> Option<usize> {
+    s.split_whitespace().next()?.strip_suffix('.')?.parse().ok()
+}
+
+fn across_note(left: &[Block], right: &[Block]) -> Option<(usize, usize, String)> {
+    let mut i = left.len().checked_sub(1)?;
+    let j = right.iter().position(|b| matches!(b, Block::Note(_)))?;
+    if j == 0 { return None; }
+    let (Block::Note(last), Block::Note(first), Block::Note(end)) =
+        (&left[i], &right[j], right.last()?) else { return None };
+    if is_cut(&end.text) { return None; }
+    if let Some(next) = item_number(&first.text) {
+        if next < 3 || next > left.len() || !first.lifted.is_empty() { return None; }
+        for n in (1..next).rev() {
+            let Block::Note(p) = &left[i] else { return None };
+            if !p.lifted.is_empty() || item_number(&p.text) != Some(n) { return None; }
+            i = i.checked_sub(1)?;
+        }
+    } else if note_label(&first.text).is_some() || !can_join(last, first) {
+        return None;
+    }
+    let Block::Note(start) = &left[i] else { return None };
+    let (label, _) = note_label(&start.text)?;
+    if i == 0 || item_number(&start.text).is_some()
+        || !right[j + 1..].iter().all(|b| matches!(b, Block::Note(p) if note_label(&p.text).is_none()))
+    {
+        return None;
+    }
+    Some((i, j, digits(label)))
+}
+
+fn later_reference(pdf: &Pdf, page: usize, cache: &mut Cache, left: &[Block], right: &[Block], here: &mut [Block], on_left: bool) {
+    let Some((i, j, number)) = across_note(left, right) else { return };
+    let Block::Note(start) = &left[i] else { return };
+    // On a page mostly occupied by a long note, the page alone gives
+    // the wrong body size. Identify the label by its original offset.
+    let Some(&[0, src, offset, _]) = start.runs.first() else { return };
+    if src != page { return; }
+    for pg in [page, page + 1] {
+        let text = cache.texts.entry(pg).or_insert_with(|| pdf.extract_text(pg, true));
+        let parts = furniture::parts(pg, &[Sheet::of(pg, pdf.size(pg).1, text)]);
+        let mut marks = parts.marks.iter().filter(|m| text.content[(*m).clone()].trim() == number);
+        let Some(mark) = marks.next() else { return };
+        if marks.next().is_some() { return; }
+        if pg == page {
+            if mark.start != offset { return; }
+        } else if parts.notes.iter().any(|r| r.contains(&mark.start)) {
+            return;
+        }
+    }
+    if on_left {
+        here[i..].fill_with(|| Block::Note(Prose::default()));
+    } else {
+        let Block::Note(mut note) = left[i].clone() else { return };
+        for block in left[i + 1..].iter().chain(&right[j..]) {
+            let Block::Note(p) = block else { return };
+            note.append(p);
+        }
+        here[j] = Block::Note(note);
+        here[j + 1..].fill_with(|| Block::Note(Prose::default()));
+    }
+}
+
 fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Result<Files> {
     cache.plans.retain(|&i, _| i.abs_diff(page) <= 3);
     let (original, mut image) = cache.load(pdf, page, options)?;
     let mut blocks = original.as_ref().clone();
+    let popups = options.quality == Quality::HighAccuracy && options.notes == Notes::Popup;
     if page > 0
         && (matches!(blocks.first(), Some(Block::Paragraph(p)) if goes_on(&p.text))
             || blocks
                 .iter()
-                .any(|b| matches!(b, Block::Note(p) if note_label(&p.text).is_none())))
+                .any(|b| matches!(b, Block::Note(p) if note_label(&p.text).is_none()
+                    || popups && item_number(&p.text).is_some_and(|n| n >= 3))))
         && let Ok((before, _)) = cache.load(pdf, page - 1, options)
     {
         join(&before, &original, &mut blocks, false);
+        if popups { later_reference(pdf, page - 1, cache, &before, &original, &mut blocks, false); }
     }
     let last_body = original.iter().rfind(|b| !matches!(b, Block::Note(_)));
     if page + 1 < pdf.pages()
         && (matches!(last_body, Some(Block::Paragraph(p)) if is_cut(&p.text))
-            || matches!(original.last(), Some(Block::Note(p)) if is_cut(&p.text)))
+            || matches!(original.last(), Some(Block::Note(p)) if is_cut(&p.text)
+                || popups && item_number(&p.text).is_some_and(|n| n >= 2)))
         && let Ok((after, _)) = cache.load(pdf, page + 1, options)
     {
         join(&original, &after, &mut blocks, true);
+        if popups { later_reference(pdf, page, cache, &original, &after, &mut blocks, true); }
     }
     blocks.retain(|b| !matches!(b, Block::Paragraph(p) | Block::Note(p) if p.text.is_empty()));
     // Resolve wrapped endings here so previously prepared pages benefit too.
@@ -1110,9 +2045,10 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
         for i in (1..blocks.len()).rev() {
             let [Block::Paragraph(p), Block::Source(x, y)] = &mut blocks[i - 1..=i] else { continue };
             let em = p.last.1 * scale;
-            if x.len() as f64 > 4. * em || y.len() as f64 > 1.35 * em { continue }
+            let width = if p.layout == Some(inline::Layout::Item) { 6. } else { 4. };
+            if x.len() as f64 > width * em || y.len() as f64 > 1.35 * em { continue }
             let text = cache.texts.entry(page).or_insert_with(|| pdf.extract_text(page, true));
-            if let Some(tail) = inline::wrapped(p, text, scale, page, x, y) {
+            if let Some(tail) = inline::wrapped(p, text, scale, page, x, y, false) {
                 p.append(&tail);
                 blocks.remove(i);
             }
@@ -1138,8 +2074,31 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
         let raster = image.get_or_insert_with(|| Painter::new(pdf).paint(page, scale, None, &Look::default()));
         printed::headings(&mut blocks, &titles, page, text, raster, scale.into());
     }
+    // Store definitions after their anchor for page joining. CSS floats
+    // precede the text they wrap, including when several share one anchor.
+    let definition = |b: &Block| matches!(b, Block::Paragraph(p) if p.layout == Some(inline::Layout::Definition));
+    let mut i = 0;
+    while i + 1 < blocks.len() {
+        let count = blocks[i + 1..].iter().take_while(|b| definition(b)).count();
+        if count > 0 && matches!(blocks[i], Block::Paragraph(_)) && !definition(&blocks[i]) {
+            blocks[i..=i + count].rotate_left(1);
+        }
+        i += count + 1;
+    }
+    let group = options.quality == Quality::HighAccuracy;
+    // Both the reference and the note may be in printed regions. The
+    // same analysis identifies unlinked notes for Read Aloud below.
+    let mut printed = if options.notes == Notes::Popup && group
+        && blocks.iter().any(|b| matches!(b, Block::Note(_))
+            || blocks.len() > 1 && matches!(b, Block::Source(..))
+            || matches!(b, Block::Paragraph(p) if p.text.starts_with(raised)))
+    {
+        let (w, h) = pdf.size(page);
+        let text = cache.texts.entry(page).or_insert_with(|| pdf.extract_text(page, true));
+        printed_notes(&mut blocks, text, page, h, (2048. / w.max(h)).min(3.))
+    } else { PrintedNotes::default() };
     let linked = if options.notes == Notes::Popup {
-        pair_notes(&blocks)
+        popup_notes(&blocks, &printed, group)
     } else {
         Vec::new()
     };
@@ -1173,17 +2132,17 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
         }
     }
     for (i, block) in blocks.iter().enumerate() {
+        let popup = linked.iter().find(|p| (p.note..p.end).contains(&i));
+        if let Some(pair) = popup.filter(|p| p.note == i) {
+            html.push_str(&format!(r#"<aside epub:type="footnote" id="note-{}">"#, pair.number));
+        }
         match block {
             Block::Paragraph(s) => {
                 html.push_str(&s.paragraph("", linked.iter().filter(|p| p.body == i)));
             }
             Block::Note(s) => {
-                if let Some(pair) = linked.iter().find(|p| p.note == i) {
-                    html.push_str(&format!(
-                        r#"<aside epub:type="footnote" id="note-{}">{}</aside>"#,
-                        pair.number,
-                        s.paragraph("", std::iter::empty())
-                    ));
+                if popup.is_some() {
+                    html.push_str(&s.paragraph("", std::iter::empty()));
                 } else {
                     if options.notes == Notes::Inline
                         && (i == 0 || !matches!(blocks[i - 1], Block::Note(_)))
@@ -1193,7 +2152,7 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
                     html.push_str(&s.paragraph(r#" class="footnote""#, std::iter::empty()));
                 }
             }
-            Block::Source(x, y) => {
+            Block::Source(x, y) | Block::Table(x, y) | Block::Figure(x, y) => {
                 let (w, h) = pdf.size(page);
                 let scale = (2048. / w.max(h)).min(3.);
                 let image = image.get_or_insert_with(|| {
@@ -1202,17 +2161,52 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
                 let path = format!("region-{i}.png");
                 let bytes = crop(image, x, y)?;
                 let width = x.len() as f32 / scale / 11.;
-                // The whole-page fallback has no reliable reading order.
-                let layer = if x.len() == image.width as usize && y.len() == image.height as usize {
+                // Neither a table nor the whole-page fallback has a reliable reading order.
+                let mut align = "center";
+                let mut note_layer = false;
+                let layer = if matches!(block, Block::Table(..))
+                    || x.len() == image.width as usize && y.len() == image.height as usize
+                {
                     String::new()
                 } else {
                     let text = cache.texts.entry(page).or_insert_with(|| pdf.extract_text(page, true));
-                    printed::layer(text, page, i, scale, x, y, &mut used, &faces)
+                    if options.quality == Quality::HighAccuracy && printed::at_margin(text, scale, x, y, w) {
+                        align = "left";
+                    }
+                    let start = used.len();
+                    let layer = printed::layer(text, page, i, scale, x, y, &mut used, &faces);
+                    // A printed region can belong entirely to a note
+                    // even when there is no unambiguous popup target.
+                    let continuation = matches!(blocks[..i].last(), Some(Block::Note(_)));
+                    if options.notes != Notes::None && popup.is_none() && !layer.is_empty()
+                        && matches!(block, Block::Source(..)) && (continuation || y.start as f32 > h * scale * 0.4)
+                    {
+                        let parts = printed.parts.get_or_insert_with(|| furniture::parts(page, &[Sheet::of(page, h, text)]));
+                        note_layer = printed_note_layer(&used[start..], parts, continuation);
+                    }
+                    if matches!(block, Block::Figure(..)) && !layer.is_empty() {
+                        format!(r#"<span data-pdf-figure="">{layer}</span>"#)
+                    } else { layer }
                 };
-                html.push_str(&format!(r#"<div style="text-align:center"><img id="ink-{i}" src="{path}" style="width:{width}em;max-width:100%;height:auto"/>{layer}</div>"#));
+                let mut links = String::new();
+                for pair in linked.iter().filter(|p| p.body == i) {
+                    let Some([x, y, right, bottom]) = pair.hit else { continue };
+                    let n = &pair.number;
+                    links.push_str(&format!(
+                        r##"<a epub:type="noteref" id="ref-{n}" href="#note-{n}" aria-label="{n}" style="position:absolute;left:{x}%;top:{y}%;width:{}%;height:{}%"></a>"##,
+                        right - x, bottom - y,
+                    ));
+                }
+                if links.is_empty() {
+                    let class = if note_layer { r#" class="footnote""# } else { "" };
+                    html.push_str(&format!(r#"<div{class} style="text-align:{align}"><img id="ink-{i}" src="{path}" style="width:{width}em;max-width:100%;height:auto"/>{layer}</div>"#));
+                } else {
+                    html.push_str(&format!(r#"<div style="text-align:{align}"><span style="display:inline-block;position:relative;width:{width}em;max-width:100%"><img id="ink-{i}" src="{path}" style="display:block;width:100%;height:auto"/>{links}</span>{layer}</div>"#));
+                }
                 files.insert(path, bytes);
             }
         }
+        if popup.is_some_and(|p| p.end == i + 1) { html.push_str("</aside>"); }
     }
     html.push_str("</body></html>");
     files.insert("page.xhtml".into(), html.into_bytes());
@@ -1285,6 +2279,33 @@ mod tests {
                 last: (60., 12.),
                 ..Default::default()
             }
+        }
+    }
+
+    #[test]
+    fn emphasis_is_level_but_scripts_and_math_fonts_are_not_prose() {
+        let body = (10., 8., false);
+        assert!(aligned_faces([body, (10., 11., false)].into_iter()));
+        assert!(!aligned_faces([body, (8., 6., false)].into_iter()));
+        assert!(!aligned_faces([body, (10., 9., true)].into_iter()));
+        assert!(!aligned_faces([body, (10., 3., false)].into_iter()));
+    }
+
+    #[test]
+    fn only_join_supported_note_continuations() {
+        assert!(matches!(note_wrap("3 See https://example.org/a-", "part_b.html."), Some(NoteJoin::Url)));
+        assert!(matches!(note_wrap("Journal of Testing", "40 (1984): 164–7."), Some(NoteJoin::Citation)));
+        assert!(matches!(note_wrap("Accessed November", "29, 2017."), Some(NoteJoin::Citation)));
+        assert!(matches!(note_wrap("Accessed April", "19, 2011, https://example.org/"), Some(NoteJoin::Citation)));
+        let mut p = Prose { text: "See https://example.org/a-".into(), ..Default::default() };
+        let at = p.text.len();
+        p.extend(&Prose { text: "b_c.html;".into(), runs: vec![[0, 3, 20, 9]], ..Default::default() });
+        assert_eq!(p.text, "See https://example.org/a-b_c.html;");
+        assert_eq!(p.runs, [[at, 3, 20, 9]]);
+        for (before, after) in [("Eq.", "2 (1972): 37–65."), ("See also", "29, 2017."),
+            ("From", "x_1"), ("See https://example.org/", "x_1 + y"), ("Volume", "2 (1972) = 37")]
+        {
+            assert!(note_wrap(before, after).is_none());
         }
     }
 
@@ -1404,6 +2425,74 @@ mod tests {
     }
 
     #[test]
+    fn a_font_superior_requires_the_whole_number_and_a_prose_context() {
+        let p = Prose {
+            text: "Done.12 x2".into(),
+            runs: vec![[0, 3, 10, 6], [6, 3, 30, 4]],
+            ..Default::default()
+        };
+        assert!(superior_references(&p, 3, &[15]).is_empty());
+        assert!(superior_references(&p, 4, &[15, 30]).is_empty());
+        assert_eq!(superior_references(&p, 3, &[15, 30, 33]), vec![5..7]);
+        let mut printed = PrintedNotes::default();
+        printed.references.push(("12".into(), 0, 5..7));
+        let blocks = [Block::Paragraph(p.clone()), Block::Note("12 A complete note.".into())];
+        let links = popup_notes(&blocks, &printed, true);
+        let html = p.paragraph("", links.iter());
+        assert!(html.contains(r##"<sup><a epub:type="noteref" id="ref-12" href="#note-12">12</a></sup> x2"##));
+        assert!(html.contains("data-pdf='[[0,3,10,5],[5,3,15,1],[6,3,30,1],[7,3,31,3]]'"));
+    }
+
+    #[test]
+    fn combined_labels_need_distinct_lines_and_complete_notes() {
+        let mut p = Prose {
+            text: "³ First. ⁴ Second.".into(),
+            runs: vec![[0, 0, 30, 9], [10, 0, 50, 11]],
+            ..Default::default()
+        };
+        let small = [30..39, 50..61];
+        let ranges = literal_labels(&p, 0, &small).unwrap();
+        assert_eq!(ranges, [0..9, 10..21]);
+        assert_eq!(p.slice(ranges[1].clone()).runs, [[0, 0, 50, 11]]);
+        assert!(literal_labels(&p, 0, &[30..39]).is_none());
+        p.text = "³ First, ⁴ Second.".into();
+        assert!(literal_labels(&p, 0, &small).is_none());
+        p.text = "³ First. ⁹ Second.".into();
+        assert!(literal_labels(&p, 0, &small).is_none());
+    }
+
+    #[test]
+    fn literal_labels_need_small_print_and_a_unique_reference() {
+        let mut blocks = [
+            Block::Paragraph("An observation.¹".into()),
+            Block::Paragraph("¹ The supporting reference.".into()),
+        ];
+        let mut printed = PrintedNotes::default();
+        assert!(popup_notes(&blocks, &printed, true).is_empty());
+        printed.labels.push(1);
+        assert_eq!(popup_notes(&blocks, &printed, true).len(), 1);
+        blocks[0] = Block::Paragraph("First.¹ Second.¹".into());
+        assert!(popup_notes(&blocks, &printed, true).is_empty());
+        blocks[0] = Block::Paragraph("A power x¹".into());
+        assert!(popup_notes(&blocks, &printed, true).is_empty());
+    }
+
+    #[test]
+    fn literal_superscripts_keep_their_source_bytes_and_height() {
+        let p = Prose {
+            text: "A.³⁹ Next".into(),
+            runs: vec![[0, 3, 10, 12]],
+            ..Default::default()
+        };
+        let blocks = [Block::Paragraph(p.clone()), Block::Note("39 A note.".into())];
+        let links = pair_notes(&blocks);
+        let html = p.paragraph("", links.iter());
+        assert!(html.contains(r##"href="#note-39">³⁹</a> Next"##), "{html}");
+        assert!(!html.contains("<sup>"));
+        assert!(html.contains("data-pdf='[[0,3,10,2],[2,3,12,5],[7,3,17,5]]'"), "{html}");
+    }
+
+    #[test]
     fn adjacent_references_share_a_superscript_but_keep_distinct_targets() {
         let p = Prose {
             text: "Done.³,¹⁴ Now.".into(),
@@ -1488,6 +2577,152 @@ mod tests {
     }
 
     #[test]
+    fn a_printed_note_must_not_silence_unrelated_words() {
+        let mut parts = furniture::Parts { notes: vec![20..55, 60..72], ..Default::default() };
+        let words = [22..30, 40..55, 61..71];
+        assert!(printed_note_layer(&words, &parts, true));
+        assert!(!printed_note_layer(&words, &parts, false));
+        parts.marks.push(20..22);
+        assert!(printed_note_layer(&words, &parts, false));
+        assert!(!printed_note_layer(&[61..71], &parts, false));
+        assert!(!printed_note_layer(&[22..30, 56..59], &parts, false));
+        assert!(!printed_note_layer(&[10..13, 40..55], &parts, true));
+        assert!(!printed_note_layer(&[40..62], &parts, true));
+        assert!(!printed_note_layer(&[], &parts, true));
+    }
+
+    #[test]
+    fn separate_printed_notes_from_adjacent_body_ink() {
+        let (page, mut lines) = margin_page(&[
+            (40, 180, 20, 12, "Body formula"),
+            (40, 180, 36, 10, "1 Printed note."),
+        ]);
+        for line in &mut lines { line.prose = None; }
+        let split = |rows: &[Line]| bands(&page, rows, 0..320, 0..120, 12);
+        assert!(matches!(&split(&lines)[..], [Block::Source(..)]));
+        lines[1].role = Role::Note;
+        assert!(matches!(&split(&lines)[..], [Block::Source(_, a), Block::Source(_, b)]
+            if a.end <= b.start && b.start == 36));
+    }
+
+    #[test]
+    fn a_printed_reference_can_open_a_wholly_printed_note() {
+        let blocks = [Block::Source(10..100, 10..30), Block::Source(10..100, 80..100)];
+        let mut printed = PrintedNotes::default();
+        printed.marks.push(("3".into(), 0, [1., 2., 4., 7.]));
+        printed.bands.insert(1, "3 A complete note.".into());
+        let pairs = popup_notes(&blocks, &printed, true);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!((pairs[0].body, pairs[0].note, pairs[0].end), (0, 1, 2));
+        printed.bands.insert(1, "3 An incomplete".into());
+        assert!(popup_notes(&blocks, &printed, true).is_empty());
+    }
+
+    #[test]
+    fn grouped_note_keeps_original_image_and_requires_a_complete_tail() {
+        let mut blocks = vec![
+            Block::Paragraph("This result.³".into()),
+            Block::Note("3 This proof uses".into()),
+            Block::Source(5..100, 40..55),
+            Block::Note("to finish the proof.".into()),
+        ];
+        let mut printed = PrintedNotes::default();
+        assert!(popup_notes(&blocks, &printed, true).is_empty());
+        printed.bands.insert(2, "the identity".into());
+        let links = popup_notes(&blocks, &printed, true);
+        assert_eq!(links.len(), 1);
+        assert_eq!((links[0].note, links[0].end), (1, 4));
+        assert!(popup_notes(&blocks, &printed, false).is_empty());
+        printed.bands.insert(2, "the identity.".into());
+        blocks[3] = Block::Note("The same holds by symmetry.".into());
+        assert_eq!(popup_notes(&blocks, &printed, true)[0].end, 4);
+        blocks[3] = Block::Note("4 A different note.".into());
+        assert_eq!(popup_notes(&blocks, &printed, true)[0].end, 3);
+        printed.bands.insert(2, "the identity".into());
+        blocks.pop();
+        assert!(popup_notes(&blocks, &printed, true).is_empty());
+    }
+
+    #[test]
+    fn distinguish_editorial_dots_from_multiplication() {
+        assert!(editorial_aside("They might ·in this case· infer a cause."));
+        assert!(!editorial_aside("The product is x · y · z."));
+        assert!(!editorial_aside("This is a·word·fragment."));
+        assert!(!editorial_aside("We take ·one side."));
+        let text = "Some evidence—·that is,\nwhat we can see·—remains.";
+        let next = text.find('\n').unwrap() + 1;
+        let notes = [0..next - 1, next..text.len()];
+        assert!(wrapped_aside(text, 0, &notes) && wrapped_aside(text, next, &notes));
+        assert!(!wrapped_aside(text, 0, &notes[..1]));
+    }
+
+    #[test]
+    fn only_a_continuous_list_can_extend_a_note_onto_the_next_page() {
+        let left = [
+            Block::Paragraph("A claim.".into()),
+            Block::Note("7 Three alternatives.".into()),
+            Block::Note("1. The first.".into()),
+            Block::Note("2. The second.".into()),
+        ];
+        let mut right = [Block::Paragraph("A claim.⁷".into()), Block::Note("3. The last.".into())];
+        assert_eq!(across_note(&left, &right), Some((1, 1, "7".into())));
+        assert!(across_note(&left[1..], &right).is_none());
+        right[1] = Block::Note("4. Unrelated.".into());
+        assert!(across_note(&left, &right).is_none());
+        right[1] = Block::Note("3. An unfinished".into());
+        assert!(across_note(&left, &right).is_none());
+        right[1] = Block::Note("3 A separate note.".into());
+        assert!(across_note(&left, &right).is_none());
+    }
+
+    #[test]
+    fn a_numbered_list_in_a_note_is_not_three_separate_popups() {
+        let mut blocks = vec![
+            Block::Paragraph("First.¹ Later.²".into()),
+            Block::Note("1 Consider these claims:".into()),
+        ];
+        for s in ["1. One claim.", "2. Another claim."] {
+            let mut p = Prose::from(s);
+            p.first.0 += 24.;
+            blocks.push(Block::Note(p));
+        }
+        blocks.push(Block::Note("2 The next note.".into()));
+        // Duplicate numbers in prose are ambiguous.
+        assert!(pair_notes(&blocks).is_empty());
+        blocks[0] = Block::Paragraph("First.¹⁹ Later.²⁰".into());
+        blocks[1] = Block::Note("19 Consider these claims:".into());
+        blocks[4] = Block::Note("20 The next note.".into());
+        let links = pair_notes(&blocks);
+        assert_eq!(links.len(), 2);
+        assert_eq!((links[0].note, links[0].end), (1, 4));
+        assert_eq!((links[1].note, links[1].end), (4, 5));
+    }
+
+    #[test]
+    fn a_denominator_is_directly_below_the_raised_digit() {
+        use super::super::kurbo::Rect;
+        let digit = Rect::new(12., 10., 16., 17.);
+        assert!(stacked_below(digit, Rect::new(9., 17., 20., 24.)));
+        assert!(!stacked_below(digit, Rect::new(18., 17., 24., 24.)));
+        assert!(!stacked_below(digit, Rect::new(0., 22., 50., 32.)));
+    }
+
+    #[test]
+    fn a_printed_reference_needs_a_unique_target() {
+        let blocks = vec![
+            Block::Source(10..200, 40..55),
+            Block::Note("4 A complete note.".into()),
+        ];
+        let mut printed = PrintedNotes::default();
+        let hit = [40., 10., 43., 50.];
+        printed.marks.push(("4".into(), 0, hit));
+        let links = popup_notes(&blocks, &printed, true);
+        assert_eq!(links[0].hit, Some(hit));
+        printed.marks.push(("4".into(), 0, hit));
+        assert!(popup_notes(&blocks, &printed, true).is_empty());
+    }
+
+    #[test]
     fn wrapped_citations_stay_in_notes_without_relaxing_math() {
         for text in ["(1986).", "1990, 115–17)."] {
             assert!(citation_tail(text));
@@ -1524,6 +2759,388 @@ mod tests {
             "The energy satisfies E* = mc².", "The product is a · b."] {
             assert!(!plain(formula, Math::Text), "{formula}");
         }
+    }
+
+    #[test]
+    fn numbers_need_intact_amounts_or_identifiers_in_prose() {
+        for s in ["They voted on bill #187, which passed.", "It cost $20,000.", "£5 per month or €50.25 per year.", "She paid ¥300 for it.",
+            "Why pay $2 for one bite?", "We paid $30, then received $3 back."] {
+            assert!(numbered_prose(s), "{s}");
+        }
+        for s in ["Here #x denotes the number.", "Write the code #12.5 here.", "$20", "A, B, $99", "We paid $ 20.", "It was $5 12.", "It was $1,00.",
+            "The sum is $2n-1.", "The cost is $3 - $2 = $1.", "We compute $3 x 4.",
+            "Return $value to caller.", "The equation $2 + x$ follows.", "They paid $4.95J."] {
+            assert!(!numbered_prose(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn outline_confirms_wrapped_heading_and_doi_before_joining_pages() {
+        let mut blocks = ["4 Looking at", "the stars", "A night under", "DOI: 10.1234/book-4"]
+            .into_iter().map(|s| Block::Paragraph(s.into())).collect::<Vec<_>>();
+        chapter_opening(&mut blocks, "A different title");
+        assert_eq!(blocks.len(), 4);
+        chapter_opening(&mut blocks, "Looking at the stars");
+        assert!(matches!(&blocks[..], [Block::Paragraph(a), Block::Note(b), Block::Paragraph(c)]
+            if a.text == "4 Looking at the stars" && a.layout == Some(inline::Layout::Heading)
+                && b.text == "DOI: 10.1234/book-4" && c.text == "A night under"));
+    }
+
+    #[test]
+    fn discretionary_breaks_join_without_moving_source_offsets() {
+        let mut p: Prose = "a flexi\u{ad}".into();
+        p.runs.push([0, 2, 30, 7]);
+        let mut rest: Prose = "ble surface".into();
+        rest.runs.push([0, 2, 38, 11]);
+        p.append(&rest);
+        assert_eq!(p.text, "a flexible surface");
+        assert_eq!(p.runs, [[0, 2, 30, 7], [7, 2, 38, 11]]);
+    }
+
+    #[test]
+    fn separated_note_numbers_need_aligned_note_text() {
+        let mut number = Line { role: Role::Note, x: 6..18, y: 20..30, prose: Some("12".into()), dots: vec![] };
+        let mut body = Line { role: Role::Note, x: 28..150, y: 20..30, prose: Some("A citation.".into()), dots: vec![] };
+        assert_eq!(detached_note(&number, &body).unwrap().text, "12 A citation.");
+        body.x.start = 40;
+        assert!(detached_note(&number, &body).is_none());
+        number.y = 18..25;
+        body.x.start = 35;
+        assert_eq!(detached_note(&number, &body).unwrap().text, "12 A citation.");
+        number.y = 14..21;
+        assert!(detached_note(&number, &body).is_none());
+        number.y = 18..25;
+        body.x.start = 40;
+        assert!(detached_note(&number, &body).is_none());
+        body.x.start = 28;
+        number.role = Role::Body;
+        assert!(detached_note(&number, &body).is_none());
+    }
+
+    fn margin_page(rows: &[(usize, usize, usize, usize, &str)]) -> (Image, Vec<Line>) {
+        let mut page = Image { width: 320, height: 120, pixels: vec![255; 320 * 120 * 4], opaque: true };
+        let lines = rows.iter().enumerate().map(|(i, &(start, width, top, height, s))| {
+            let x = start..start + width;
+            for y in top..top + height - 1 {
+                page.pixels[4 * (320 * y + x.start)..4 * (320 * y + x.end)].fill(0);
+            }
+            let mut p = Prose::from(s);
+            p.runs.push([0, 0, i * 60, s.len()]);
+            Line { role: Role::Body, x, y: top..top + height, prose: Some(p), dots: vec![] }
+        }).collect();
+        (page, lines)
+    }
+
+    #[test]
+    fn framed_prose_requires_a_closed_border_and_no_unexplained_ink() {
+        let (mut page, mut lines) = margin_page(&[
+            (40, 160, 20, 12, "Worked example"),
+            (40, 220, 50, 12, "Consider a simple"),
+            (40, 180, 67, 12, "example."),
+        ]);
+        lines[0].prose.as_mut().unwrap().parts.push(inline::Part {
+            at: 0..14, kind: inline::Kind::Bold,
+        });
+        for y in 5..100 {
+            for x in 20..280 {
+                if y == 5 || y == 99 || x == 20 || x == 279 {
+                    page.pixels[4 * (320 * y + x)] = 0;
+                }
+            }
+        }
+        let split = |page: &Image, lines: &[Line], rows: &[[f32; 10]]| {
+            guided::split(page, vec![Block::Source(20..280, 5..100)], rows, lines)
+        };
+        let blocks = split(&page, &lines, &[]);
+        assert!(matches!(&blocks[..], [Block::Paragraph(_), Block::Paragraph(p)]
+            if p.layout == Some(inline::Layout::Inset) && p.text == "Consider a simple example."));
+        let table = [21., 0.9, 35., 10., 260., 10., 260., 86., 35., 86.];
+        assert!(matches!(split(&page, &lines, &[table])[..], [Block::Source(..)]));
+        page.pixels[4 * (320 * 99 + 279)] = 255;
+        assert!(matches!(split(&page, &lines, &[])[..], [Block::Paragraph(_), Block::Paragraph(_)]));
+        let edge = 4 * (320 * 30 + 20);
+        page.pixels[edge] = 255;
+        assert!(matches!(split(&page, &lines, &[])[..], [Block::Source(..)]));
+        page.pixels[edge] = 0;
+        page.pixels[4 * (320 * 40 + 110)] = 0;
+        assert!(matches!(split(&page, &lines, &[])[..], [Block::Source(..)]));
+    }
+
+    #[test]
+    fn only_compose_a_spacing_accent_in_a_word() {
+        assert_eq!(overprinted_accent("K¨", "onig"), Some(('ö', 1)));
+        assert_eq!(overprinted_accent("na¨", "ıve"), Some(('ï', 2)));
+        assert_eq!(overprinted_accent("¨", "x"), None);
+        assert_eq!(overprinted_accent("A´", " b"), None);
+        assert_eq!(overprinted_accent("a", "b"), None);
+    }
+
+    #[test]
+    fn a_full_page_of_notation_needs_positive_prose_evidence() {
+        let row = |kind| [kind, 0.95, 0., 0., 0., 0., 0., 0., 0., 0.];
+        assert!(!proof_layout(&[row(15.)]));
+        assert!(!proof_layout(&[row(22.)]));
+        assert!(proof_layout(&[row(15.), row(22.)]));
+        for kind in [3., 5., 14., 21.] {
+            assert!(!proof_layout(&[row(15.), row(22.), row(kind)]));
+        }
+    }
+
+    #[test]
+    fn references_need_repeated_citations_and_a_second_indent() {
+        let sample = |s| {
+            let rows: Vec<_> = (0..12).map(|i| {
+                if i % 3 == 1 { (36, 120, i * 9, 8, "title continues.") }
+                else { (24, 170, i * 9, 8, s) }
+            }).collect();
+            let (_, mut lines) = margin_page(&rows);
+            hanging_entries(&mut lines);
+            lines
+        };
+        let refs = sample("Smith, A. 2010. Example");
+        assert_eq!(refs.iter().filter(|l| l.prose.as_ref().unwrap().layout == Some(inline::Layout::Entry)).count(), 8);
+        assert!(sample("A normal paragraph.").iter().all(|l| l.prose.as_ref().unwrap().layout.is_none()));
+        assert!(url_wrap("See https://example.org/", "document?id=15"));
+        assert!(!url_wrap("The expression is", "x=1"));
+    }
+
+    #[test]
+    fn a_figure_keeps_its_wrapped_label_but_leaves_the_caption_readable() {
+        let (mut page, lines) = margin_page(&[
+            (120, 90, 52, 10, "A short"),
+            (120, 90, 65, 10, "axis label"),
+            (20, 200, 85, 10, "Figure 1. A comparison."),
+        ]);
+        for y in 10..48 {
+            page.pixels[4 * (y * 320 + 20)..4 * (y * 320 + 300)].fill(0);
+        }
+        let mut label = lines[0].prose.clone().unwrap();
+        label.append(lines[1].prose.as_ref().unwrap());
+        let split = |rows: &[[f32; 10]]| guided::split(&page, vec![
+            Block::Source(20..300, 10..48), Block::Paragraph(label.clone()),
+            Block::Paragraph(lines[2].prose.clone().unwrap()),
+        ], rows, &lines);
+        let chart = [3., 0.9, 20., 10., 300., 10., 300., 75., 20., 75.];
+        let caption = [7., 0.9, 20., 85., 220., 85., 220., 95., 20., 95.];
+        assert_eq!(split(&[chart]).len(), 3);
+        let wrapped = [7., 0.9, 20., 76., 220., 76., 220., 96., 20., 96.];
+        assert_eq!(split(&[chart, wrapped]).len(), 3);
+        assert!(matches!(&split(&[chart, caption])[..],
+            [Block::Figure(x, y), Block::Paragraph(p)] if *x == (20..300) && *y == (10..75)
+                && p.text.starts_with("Figure 1.")));
+    }
+
+    #[test]
+    fn a_frame_classified_as_a_table_needs_single_column_prose() {
+        let rows = (0..6).map(|i| (38, 244, 14 + i * 15, 10, "A single line of ordinary prose inside a box.")).collect::<Vec<_>>();
+        let (mut page, mut lines) = margin_page(&rows);
+        for y in 5..108 {
+            for x in 20..300 {
+                if x == 20 || x == 299 || y == 5 || y == 106 || y == 107 && x > 120 {
+                    page.pixels[4 * (320 * y + x)] = 0;
+                }
+            }
+        }
+        let table = [21., 0.95, 20., 5., 300., 5., 300., 108., 20., 108.];
+        let split = |lines: &[Line]| guided::split(&page, vec![Block::Source(20..300, 5..108)], &[table], lines);
+        assert!(split(&lines).iter().any(|b| matches!(b, Block::Paragraph(_))));
+        lines[3].y = lines[2].y.clone();
+        assert!(!split(&lines).iter().any(|b| matches!(b, Block::Paragraph(_))));
+    }
+
+    #[test]
+    fn a_table_inside_a_frame_stays_intact_between_readable_paragraphs() {
+        let (mut page, lines) = margin_page(&[
+            (40, 220, 15, 12, "This paragraph explains which quantities the table compares and why."),
+            (40, 80, 40, 12, "First cell"),
+            (175, 80, 40, 12, "Second cell"),
+            (40, 220, 75, 12, "The next paragraph discusses the measurements and their limitations in detail."),
+        ]);
+        for y in 4..100 {
+            for x in 20..280 {
+                if x == 20 || x == 279 || y == 99 || y == 4 && !(130..170).contains(&x) {
+                    page.pixels[4 * (320 * y + x)] = 0;
+                }
+            }
+        }
+        let text = [22., 0.95, 39., 14., 261., 14., 261., 28., 39., 28.];
+        let table = [21., 0.95, 39., 35., 261., 35., 261., 60., 39., 60.];
+        let frames = guided::frames(&page, &lines).unwrap();
+        let blocks = guided::split(&page, frames, &[text, table, table], &lines);
+        assert!(matches!(blocks.as_slice(), [Block::Paragraph(a), Block::Table(x, y), Block::Paragraph(b)]
+            if a.text.starts_with("This") && b.text.starts_with("The next")
+                && x.contains(&40) && x.contains(&254) && y.contains(&40) && y.contains(&50)));
+        page.pixels[4 * (320 * 42 + 20)] = 255;
+        assert!(guided::frames(&page, &lines).is_none());
+    }
+
+    #[test]
+    fn ruled_table_preserves_neighboring_columns_and_requires_both_rules() {
+        let (mut page, lines) = margin_page(&[(40, 100, 50, 12, "continued cell")]);
+        for y in [36, 78] {
+            page.pixels[4 * (y * 320 + 20)..4 * (y * 320 + 300)].fill(0);
+        }
+        let table = [21., 0.99, 20., 35., 300., 35., 300., 79., 20., 79.];
+        let split = |page: &Image| guided::split(page, vec![
+            Block::Paragraph("Previous column".into()),
+            Block::Source(20..300, 36..37),
+            Block::Paragraph("continued cell".into()),
+            Block::Source(20..300, 78..79),
+            Block::Paragraph("Next column".into()),
+        ], &[table], &lines);
+        assert!(matches!(&split(&page)[..], [Block::Paragraph(a), Block::Table(_, y), Block::Paragraph(b)]
+            if a.text == "Previous column" && *y == (36..79) && b.text == "Next column"));
+        page.pixels[4 * (60 * 320 + 2)] = 0;
+        assert_eq!(split(&page).len(), 5);
+        page.pixels[4 * (60 * 320 + 2)] = 255;
+        page.pixels[4 * (78 * 320 + 150)..4 * (78 * 320 + 151)].fill(255);
+        assert_eq!(split(&page).len(), 5);
+    }
+
+    #[test]
+    fn a_wrapped_glossary_label_between_full_width_regions() {
+        let (page, mut lines) = margin_page(&[
+            (10, 300, 2, 12, "A wide introduction."),
+            (10, 220, 45, 12, "A blue moon is unusual."),
+            (250, 60, 45, 9, "Blue"),
+            (250, 60, 57, 9, "moon: twice monthly"),
+            (10, 300, 90, 12, "A wide conclusion."),
+        ]);
+        for l in &mut lines[2..4] {
+            l.prose.as_mut().unwrap().parts.push(inline::Part { at: 0..4, kind: inline::Kind::Bold });
+        }
+        let blocks = margin_definition(&page, &lines, &[]).unwrap();
+        assert!(matches!(&blocks[..], [Block::Paragraph(a), Block::Paragraph(b), Block::Paragraph(c), Block::Paragraph(d)]
+            if a.text == "A wide introduction." && d.text == "A wide conclusion." && b.text == "A blue moon is unusual."
+                && c.layout == Some(inline::Layout::Definition) && c.text == "Blue moon: twice monthly"
+                && c.runs.len() == 2));
+    }
+
+    #[test]
+    fn margin_definitions_follow_their_paragraph_without_splitting_a_list() {
+        for left in [false, true] {
+            let x = if left { 90 } else { 10 };
+            let side = if left { 10 } else { 250 };
+            let (mut page, mut lines) = margin_page(&[
+                (x, 220, 10, 12, "A “blue moon” is"),
+                (side, 60, 11, 9, "Blue moon:"),
+                (side, 60, 23, 9, "a second full moon"),
+                (x, 180, 27, 12, "an uncommon sight."),
+                (side, 60, 35, 9, "within a month"),
+                (x, 160, 50, 12, "1. First item."),
+                (x, 160, 68, 12, "2. Second item."),
+            ]);
+            for l in &mut lines[5..] {
+                l.prose.as_mut().unwrap().layout = Some(inline::Layout::Item);
+            }
+            let blocks = margin_definition(&page, &lines, &[]).unwrap();
+            let text: Vec<_> = blocks.iter().map(|b| match b {
+                Block::Paragraph(p) => p.text.as_str(),
+                _ => panic!("unexpected image"),
+            }).collect();
+            assert_eq!(text, ["A “blue moon” is an uncommon sight.",
+                "Blue moon: a second full moon within a month", "1. First item.", "2. Second item."]);
+            let label = lines[1].prose.as_mut().unwrap();
+            label.text = "Blue star:".into();
+            assert!(margin_definition(&page, &lines, &[]).is_none());
+            lines[1].prose.as_mut().unwrap().text = "Blue moon:".into();
+            let cut = if left { x - 6 } else { x + 226 };
+            page.pixels[4 * (20 * 320 + cut)] = 0;
+            assert!(margin_definition(&page, &lines, &[]).is_none());
+        }
+    }
+
+    #[test]
+    fn two_definitions_need_two_distinct_anchors_in_order() {
+        let (page, mut lines) = margin_page(&[
+            (10, 220, 10, 12, "We use kinetic energy."),
+            (250, 60, 10, 9, "Kinetic energy: the energy of motion"),
+            (10, 220, 50, 12, "Now consider momentum."),
+            (250, 60, 50, 9, "Momentum: the product of mass and velocity"),
+            (10, 220, 90, 12, "The argument continues."),
+        ]);
+        let blocks = margin_definition(&page, &lines, &[]).unwrap();
+        assert_eq!(blocks.len(), lines.len());
+        for (b, l) in blocks.iter().zip(&lines) {
+            assert!(matches!(b, Block::Paragraph(p) if p.runs == l.prose.as_ref().unwrap().runs));
+        }
+        lines[2].prose.as_mut().unwrap().text = "Now consider acceleration.".into();
+        assert!(margin_definition(&page, &lines, &[]).is_none());
+    }
+
+    #[test]
+    fn glossary_terms_follow_one_complete_paragraph_in_source_order() {
+        let (page, mut lines) = margin_page(&[
+            (10, 220, 10, 12, "Kinetic energy depends on"),
+            (250, 60, 10, 9, "Kinetic energy: the energy of motion"),
+            (10, 220, 27, 12, "speed, as does"),
+            (10, 220, 44, 12, "the momentum.¹⁸"),
+            (250, 60, 44, 9, "Momentum: the product of mass and velocity"),
+        ]);
+        let blocks = margin_definition(&page, &lines, &[]).unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert!(matches!(&blocks[1], Block::Paragraph(p) if p.text.starts_with("Kinetic energy:")));
+        assert!(matches!(&blocks[2], Block::Paragraph(p) if p.text.starts_with("Momentum:")));
+        lines[3].prose.as_mut().unwrap().text = "the momentum".into();
+        assert!(margin_definition(&page, &lines, &[]).is_none());
+        lines[0].prose.as_mut().unwrap().text = "Momentum depends on".into();
+        lines[3].prose.as_mut().unwrap().text = "kinetic energy.".into();
+        assert!(margin_definition(&page, &lines, &[]).is_none());
+    }
+
+    #[test]
+    fn dialogue_keeps_hanging_lines_and_separates_margin_heads() {
+        let mut image = Image { width: 320, height: 100, pixels: vec![255; 320 * 100 * 4], opaque: true };
+        let mut lines: Vec<_> = [
+            (10..238, 12, 10, "A: This sentence"),
+            (258..310, 13, 7, "New"),
+            (258..304, 22, 7, "topic"),
+            (30..220, 26, 10, "continues"),
+            (30..210, 40, 10, "to the end."),
+            (10..230, 54, 10, "B: Yes, it does."),
+        ].into_iter().map(|(x, top, h, s)| {
+            for y in top..top+h-1 {
+                image.pixels[4*(320*y+x.start)..4*(320*y+x.end)].fill(0);
+            }
+            Line { role: Role::Body, x, y: top..top+h, prose: Some(s.into()), dots: vec![] }
+        }).collect();
+        dialogue::mark(&mut lines[..5]);
+        assert!(!dialogue::turn(&lines[0]));
+        dialogue::mark(&mut lines);
+        let blocks = plan(&image, &lines).unwrap();
+        let text: Vec<_> = blocks.iter().map(|b| match b {
+            Block::Paragraph(p) => p.text.as_str(),
+            _ => panic!("unexpected protected band"),
+        }).collect();
+        assert_eq!(text, ["New topic", "A: This sentence continues to the end.", "B: Yes, it does."]);
+        assert!(dialogue::marker("(b)"));
+        assert!(!dialogue::marker("(42)"));
+        let label = lines.iter_mut().find(|l| l.x.start == 258).unwrap();
+        label.role = Role::MarginLabel;
+        label.prose = Some("(b)".into());
+        let blocks = plan(&image, &lines).unwrap();
+        assert!(matches!(&blocks[0], Block::Paragraph(p) if p.text == "(b) topic"));
+        image.pixels[4*(320*16+238)..4*(320*16+258)].fill(0);
+        assert!(matches!(plan(&image, &lines).unwrap()[0], Block::Source(..)));
+    }
+
+    #[test]
+    fn printed_contents_need_ordered_page_numbers_beside_text() {
+        let mut blocks = vec![];
+        let mut lines = vec![];
+        for (i, page) in ["12", "24", "31"].into_iter().enumerate() {
+            let y = i * 24..i * 24 + 10;
+            blocks.push(Block::Source(10..160, y.clone()));
+            for (role, x, s) in [(Role::Body, 10..100, "Section title"), (Role::Number(page.parse().unwrap()), 135..160, page)] {
+                lines.push(Line { role, x, y: y.clone(), dots: vec![], prose: Some(s.into()) });
+            }
+        }
+        assert!(contents_rows(&blocks, &lines, 10));
+        lines[5].role = Role::Number(19);
+        assert!(!contents_rows(&blocks, &lines, 10));
+        lines[5].role = Role::Number(31);
+        lines[0].role = Role::Running;
+        assert!(!contents_rows(&blocks, &lines, 10));
     }
 
     #[test]

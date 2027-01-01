@@ -101,6 +101,15 @@ impl<'a> Sheet<'a> {
         Self { page, high, text, lines, bands }
     }
 
+    /// Small print at the foot of this page. Reflow checks the label and
+    /// its reference separately, including Unicode superscript digits.
+    pub(super) fn small_print(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let em = usual(std::iter::once(self)).em;
+        self.lines.iter().filter(move |l| {
+            !l.turned && l.base > 0.4 * self.high && l.em <= 0.93 * em && l.letters > 1
+        }).map(|l| l.text.clone())
+    }
+
     /// Those within a fifth of the page from its top or its foot, no more than a few, the outermost first.
     fn edge(&self, low: bool) -> impl Iterator<Item = usize> {
         let n = self.bands.len();
@@ -126,6 +135,16 @@ impl<'a> Sheet<'a> {
                 // A gap below a header or above a page number ends that group.
                 // Repeated lines beyond it may be body text or footnotes.
                 if self.apart(i, low, usual) {
+                    // A separate imprint can stand well above a running
+                    // title. Cross this gap only for an independently
+                    // confirmed folio, never for repeated body text.
+                    if !low && self.edge(false).any(|k| k == i + 1)
+                        && self.apart(i + 1, false, usual)
+                        && self.bands[i + 1].em <= usual.em
+                        && self.aligned_folio(i + 1, others)
+                    {
+                        out.push(i + 1);
+                    }
                     break;
                 }
             }
@@ -133,11 +152,31 @@ impl<'a> Sheet<'a> {
         out
     }
 
+    fn aligned_folio(&self, i: usize, others: &[&Sheet]) -> bool {
+        let band = &self.bands[i];
+        let (mine, _) = numbers(&band.words);
+        let [number] = mine.as_slice() else { return false };
+        others.iter().filter(|o| {
+            let by = self.page as i64 - o.page as i64;
+            o.edge(false).any(|k| {
+                let peer = &o.bands[k];
+                (peer.base - band.base).abs() < 0.4 * band.em
+                    && (peer.em - band.em).abs() < 0.06 * band.em
+                    && numbers(&peer.words).0.contains(&(number.0 - by, number.1))
+            })
+        }).nth(1).is_some()
+    }
+
     fn is_furniture(&self, i: usize, low: bool, others: &[&Sheet], usual: &Usual) -> bool {
         let band = &self.bands[i];
         let (mine, alone) = numbers(&band.words);
         if low && !alone && band.em <= 0.93 * usual.em && self.referenced_note(i, usual) {
             return false;
+        }
+        // A large chapter numeral may coincide with a section number
+        // or a date elsewhere on a nearby page.
+        if !low && alone && band.em >= 1.2 * usual.em {
+            return self.aligned_folio(i, others);
         }
         // A number that goes up as the pages do, wherever on them it is; by two where the file has two pages of a book on each.
         let counts = |o: &&&Sheet| {

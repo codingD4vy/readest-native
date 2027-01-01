@@ -5,7 +5,7 @@ use super::{Pace, Say, Trouble, find, roles::Cast, sound, text::Line, voice_for,
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
     collections::{HashMap, VecDeque}, ops::Range,
-    sync::{Arc, Condvar, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}, mpsc}, thread, time::Duration,
+    sync::{Arc, Condvar, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}, mpsc}, thread, time::{Duration, Instant},
 };
 
 /// So much is got ready ahead, in seconds as they are heard, and in sentences.
@@ -35,6 +35,8 @@ struct Chunk {
     samples: Vec<f32>,
     /// Silence before it, in samples.
     gap: usize,
+    /// First second included in samples, at the original speed.
+    start: f32,
 }
 
 /// What was heard last.
@@ -69,6 +71,11 @@ struct State {
     now: Option<(usize, f32, Option<Range<usize>>)>,
     playing: bool,
     pause_after: bool,
+    deadline: Option<Instant>,
+    last_section: Option<usize>,
+    fade: bool,
+    attack: usize,
+    begin_word: Option<(usize, usize)>,
     /// From a sentence to another, again and again.
     again: Option<(usize, usize)>,
     pace: Pace,
@@ -96,6 +103,7 @@ impl State {
     }
 
     fn aim(&mut self, line: usize, skip: f32) {
+        self.begin_word = None;
         (self.chunks, self.pos) = (VecDeque::new(), 0);
         (self.next, self.skip, self.skipped, self.trouble) = (line, skip, 0, None);
         self.turn += 1;
@@ -115,9 +123,52 @@ impl State {
         voice_for(lang, self.voices.get(lang.split('-').next().unwrap_or(lang)).map(|v| &**v), self.online)
     }
 
+    fn seek(&mut self, line: usize, seconds: f32) {
+        self.begin_word = None;
+        self.attack = self.device as usize / 200;
+        // Keep the worker and the rest of the queue when the target is already decoded.
+        if self.trouble.is_none() && let Some(i) = self.chunks.iter().position(|c| c.line == line && seconds >= c.start) {
+            self.chunks.drain(..i);
+            let c = &self.chunks[0];
+            let fraction = (seconds - c.start) / (c.clip.seconds() - c.start).max(f32::EPSILON);
+            self.pos = c.gap + ((fraction * c.samples.len() as f32) as usize).min(c.samples.len().saturating_sub(1));
+            self.now = Some((line, seconds, None));
+        } else {
+            self.aim(line, seconds);
+        }
+    }
+
+    /// Count only buffered audio. Until the end is in sight the volume stays unchanged.
+    fn remaining(&self) -> Option<usize> {
+        if let Some(end) = self.deadline {
+            return Some((end.saturating_duration_since(Instant::now()).as_secs_f64() * self.device as f64) as usize);
+        }
+        let section = self.last_section?;
+        let mut samples: usize = 0;
+        for c in &self.chunks {
+            if self.lines[c.line].section != section {
+                return Some(samples.saturating_sub(self.pos));
+            }
+            samples += c.gap + c.samples.len();
+        }
+        (self.next >= self.lines.len() || self.lines[self.next].section != section).then(|| samples.saturating_sub(self.pos))
+    }
+
     /// Fills what the device plays next.
     fn fill(&mut self, out: &mut [f32]) {
         out.fill(0.0);
+        if self.playing && let Some(chunk) = self.chunks.front() {
+            if let Some((line, offset)) = self.begin_word.take() && line == chunk.line {
+                // Untimed recordings keep their sentence boundary.
+                if let Some((seconds, _)) = chunk.clip.words.iter().find(|(_, word)| word.contains(&offset)) {
+                    self.pos = chunk.gap + ((*seconds / chunk.clip.seconds() * chunk.samples.len() as f32) as usize).min(chunk.samples.len().saturating_sub(1));
+                    self.attack = self.device as usize / 200;
+                }
+            }
+        }
+        let remaining = self.remaining();
+        let limit = remaining.unwrap_or(usize::MAX).min(out.len());
+        let out = &mut out[..limit];
         let mut done = 0;
         while self.playing && done < out.len() {
             let Some(chunk) = self.chunks.front() else { break };
@@ -128,7 +179,18 @@ impl State {
             }
             let from = self.pos - chunk.gap;
             let n = (chunk.samples.len() - from).min(out.len() - done);
-            out[done..done + n].copy_from_slice(&chunk.samples[from..from + n]);
+            let audio = &mut out[done..done + n];
+            audio.copy_from_slice(&chunk.samples[from..from + n]);
+            if self.attack > 0 {
+                let length = self.device as usize / 200;
+                for x in audio.iter_mut().take(self.attack) {
+                    *x *= 1. - self.attack as f32 / length as f32;
+                    self.attack -= 1;
+                }
+            }
+            if self.fade && let Some(left) = remaining {
+                fade_out(audio, left - done, self.device as usize * 10);
+            }
             (self.pos, done) = (self.pos + n, done + n);
             let clip = &chunk.clip;
             // The samples left, not those gone: a sentence may have been entered in its middle.
@@ -144,6 +206,13 @@ impl State {
                 }
             }
         }
+    }
+}
+
+fn fade_out(audio: &mut [f32], left: usize, length: usize) {
+    if left >= length + audio.len() { return }
+    for (i, x) in audio.iter_mut().enumerate() {
+        *x *= (left.saturating_sub(i) as f32 / length.max(1) as f32).min(1.);
     }
 }
 
@@ -176,7 +245,7 @@ impl Player {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 lines: Vec::new(), whole: false, next: 0, skip: 0.0, turn: 0, chunks: VecDeque::new(), pos: 0, now: None, playing: false, pause_after,
-                again: None, pace, voices, cast: Arc::default(), online: true, device: 0, skipped: 0, trouble: None, lengths: HashMap::new(), speech: (0.0, 0.0), quit: false,
+                deadline: None, last_section: None, fade: false, attack: 0, begin_word: None, again: None, pace, voices, cast: Arc::default(), online: true, device: 0, skipped: 0, trouble: None, lengths: HashMap::new(), speech: (0.0, 0.0), quit: false,
             }),
             changed: Condvar::new(),
         });
@@ -203,10 +272,23 @@ impl Player {
 
     /// Reads these from now on, from one of them on.
     pub fn read(&self, lines: Vec<Arc<Line>>, from: usize) {
+        self.read_from(lines, from, None);
+    }
+
+    pub fn read_from(&self, lines: Vec<Arc<Line>>, from: usize, word: Option<usize>) {
         self.change(|s| {
             (s.lines, s.whole, s.playing, s.again) = (lines, false, true, None);
             s.lengths.clear();
             s.aim(from, 0.0);
+            s.begin_word = word.map(|w| (from, w));
+        });
+    }
+
+    pub fn go_word(&self, line: usize, offset: usize) {
+        self.change(|s| {
+            s.seek(line, 0.);
+            s.begin_word = Some((line, offset));
+            s.playing = true;
         });
     }
 
@@ -242,13 +324,22 @@ impl Player {
     }
 
     pub fn go(&self, line: usize, seconds: f32) {
-        self.change(|s| s.aim(line, seconds));
+        self.change(|s| s.seek(line, seconds));
+    }
+
+    pub fn sleep(&self, deadline: Option<Instant>, section: Option<usize>, fade: bool) {
+        self.change(|s| (s.deadline, s.last_section, s.fade) = (deadline, section, fade));
     }
 
     /// Another speed or voice: the sentence begins again with it.
     pub fn set(&self, pace: Option<Pace>, voice: Option<(&str, &str)>) {
         self.change(|s| {
+            let rate = s.pace.rate;
             s.pace = pace.unwrap_or(s.pace);
+            if voice.is_none() && rate == s.pace.rate {
+                s.rest_anew();
+                return;
+            }
             if let Some((lang, id)) = voice {
                 s.voices.insert(lang.split('-').next().unwrap_or(lang).to_owned(), id.to_owned());
                 (s.speech, s.lengths, s.online) = ((0.0, 0.0), HashMap::new(), true);
@@ -289,7 +380,7 @@ impl Player {
         Some(Now {
             line, at, word, playing: s.playing,
             waits: s.playing && out && s.trouble.is_none() && !(s.whole && s.next >= s.lines.len()),
-            done: out && s.whole && s.next >= s.lines.len() && s.pos == 0,
+            done: out && s.whole && s.next >= s.lines.len() && s.pos == 0 || s.last_section.is_some() && s.remaining() == Some(0),
             hungry: !s.whole && s.next + LINES_AHEAD >= s.lines.len(),
             trouble: s.trouble.clone(),
         })
@@ -376,7 +467,7 @@ fn work(shared: &Shared, say: &Say) {
                 sound::fade_edges(&mut samples, device);
             }
             let gap = before.filter(|_| line.cut.is_none()).map_or(0.0, |b| pace.after(&b.text, (b.section, b.block) != (line.section, line.block)));
-            chunk = Some(Chunk { line: at, clip: clip.clone(), samples, gap: (gap * device as f32) as usize });
+            chunk = Some(Chunk { line: at, clip: clip.clone(), samples, start: skip, gap: (gap * device as f32) as usize });
         }
 
         let mut s = shared.lock();
@@ -592,4 +683,63 @@ fn stream(fill: Fill, failed: Failed) -> Result<(u32, cpal::Stream), String> {
     let stream = made.map_err(|e| format!("The sound device can't be used: {e}"))?;
     stream.play().map_err(|e| format!("The sound device can't be used: {e}"))?;
     Ok((config.sample_rate, stream))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffered_seek_and_sleep_leave_the_source_intact() {
+        let player = Player::new(Arc::new(|_, _, _| unreachable!()), Box::new(|_, _| Ok((1000, Box::new(())))),
+            Pace { rate: 1., sentence_gap: 0.15, paragraph_gap: 0.3 }, HashMap::new(), false).unwrap();
+        player.change(|s| {
+            s.lines = [0, 0, 1].map(|i| Arc::new(Line::plain(i, 0, "one two", "en"))).into();
+            s.next = 3;
+            s.whole = true;
+            s.playing = true;
+            let clip = Arc::new(Clip { samples: vec![1.; 1000], rate: 1000, words: vec![(0., 0..3), (0.5, 4..7)] });
+            for line in 0..3 {
+                s.chunks.push_back(Chunk { line, clip: clip.clone(), samples: clip.samples.clone(), gap: 20, start: 0. });
+            }
+        });
+        player.go_word(1, 4);
+        player.sleep(None, Some(0), true);
+        player.change(|s| {
+            let mut out = [0.; 100];
+            s.fill(&mut out);
+            assert_eq!((s.turn, s.chunks.len(), s.pos), (0, 2, 620));
+            assert!(out[10] > out[99] && out[10] < 0.05);
+            assert_eq!(s.chunks[0].samples[10], 1.);
+        });
+        player.sleep(None, None, false);
+        player.go(1, 0.75);
+        player.change(|s| {
+            let mut out = [0.; 100];
+            s.fill(&mut out);
+            assert_eq!(out[99], 1.);
+            assert_eq!(s.pos, 870);
+        });
+        player.sleep(None, Some(0), false);
+        player.change(|s| {
+            let mut out = [0.; 200];
+            s.fill(&mut out);
+            assert_eq!(out[149], 1.);
+            assert_eq!(out[150], 0.);
+            assert_eq!(s.chunks[0].line, 2);
+        });
+        assert!(player.now().unwrap().done);
+        player.sleep(Some(Instant::now()), None, true);
+        player.change(|s| {
+            let mut out = [1.; 100];
+            s.fill(&mut out);
+            assert_eq!(out, [0.; 100]);
+        });
+        player.sleep(None, None, true);
+        player.change(|s| {
+            let mut out = [0.; 100];
+            s.fill(&mut out);
+            assert_eq!(out[99], 1.);
+        });
+    }
 }

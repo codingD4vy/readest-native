@@ -1,0 +1,187 @@
+name: iPad preview (unsigned)
+on:
+  push:
+    branches: [ios-preview, astra/glass-031]
+permissions:
+  contents: read
+concurrency:
+  group: ios-preview-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-ios, aarch64-apple-ios-sim]
+    runs-on: macos-26
+    timeout-minutes: 100
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 3
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26 and the iPhoneOS device SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          for app in /Applications/Xcode_26*.app; do
+            if [[ -d "$app" && "$app" != *beta* ]]; then
+              export DEVELOPER_DIR="$app/Contents/Developer"
+            fi
+          done
+          : "${DEVELOPER_DIR:=$(xcode-select -p)}"
+          export DEVELOPER_DIR
+          xcodebuild -version | grep '^Xcode 26\.'
+          xcrun --sdk iphoneos --show-sdk-version | grep '^26\.'
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+      - name: Prepare locked Rust dependencies
+        run: |
+          rustup toolchain install stable --profile minimal --target "${{ matrix.target }}"
+          rustc --version
+          sh vendor.sh
+      - name: Build and verify unsigned arm64 device bundle
+        if: matrix.target == 'aarch64-apple-ios'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ios/build.sh device
+          app=target/aarch64-apple-ios/quick/Readest.app
+          plutil -lint "$app/Info.plist"
+          test "$(plutil -extract UIDeviceFamily.1 raw "$app/Info.plist")" = 2
+          test -x "$app/Readest"
+          test -s "$app/onnxruntime-LICENSE"
+          test -s "$app/onnxruntime-ThirdPartyNotices.txt"
+          xcrun nm "$app/Readest" > "$RUNNER_TEMP/symbols"
+          grep -E ' [Tt] _OrtGetApiBase$' "$RUNNER_TEMP/symbols"
+          xcrun lipo "$app/Readest" -verify_arch arm64
+          xcrun vtool -show-build "$app/Readest" | grep -E 'platform +IOS$'
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -e "$app/_CodeSignature"
+          if codesign -d "$app/Readest" 2>/dev/null; then
+            echo "::error::Expected an unsigned binary"
+            exit 1
+          fi
+          mkdir Payload
+          ditto "$app" Payload/Readest.app
+          zip -qr Readest-iPad-unsigned.ipa Payload
+          unzip -tq Readest-iPad-unsigned.ipa
+          unzip -Z1 Readest-iPad-unsigned.ipa | grep -Fx Payload/Readest.app/Readest
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'aarch64-apple-ios'
+        with:
+          name: Readest-iPad-unsigned
+          path: Readest-iPad-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Launch on an iPad simulator and check the first screen
+        if: matrix.target == 'aarch64-apple-ios-sim'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ios/build.sh simulator
+          app=target/aarch64-apple-ios-sim/quick/Readest.app
+          xcrun vtool -show-build "$app/Readest" | grep -E 'platform +IOSSIMULATOR$'
+          codesign --force --sign - "$app"
+          udid=$(xcrun simctl list -j devices available | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          pads = [d for key in sorted(devices, reverse=True)
+              if ".iOS-26-" in key for d in devices[key] if d["name"].startswith("iPad")]
+          print(next((d for d in pads if "A16" in d["name"]), pads[0])["udid"])')
+          trap 'xcrun simctl shutdown "$udid" || true' EXIT
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          bundle=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+          data=$(xcrun simctl get_app_container "$udid" "$bundle" data)
+          root="$data/Library/Application Support/Readest"
+          mkdir -p "$root"
+          echo '{"welcomed":true,"liquidGlass":true}' > "$root/mods.json"
+          export SIMCTL_CHILD_READEST_CHECK_REFLOW=1 SIMCTL_CHILD_RUST_BACKTRACE=1
+          pid=$(xcrun simctl launch --stdout="$RUNNER_TEMP/reader.out" --stderr="$RUNNER_TEMP/reader.err" "$udid" "$bundle" | awk '{print $NF}')
+          sleep 12
+          xcrun simctl io "$udid" screenshot iPad.png
+          if ! kill -0 "$pid"; then
+            echo "::error::Readest quit during startup"
+            tail -n 80 "$RUNNER_TEMP/reader.out" "$RUNNER_TEMP/reader.err" || true
+            xcrun simctl spawn "$udid" log show --last 20s --style compact --predicate 'process == "Readest" AND (messageType == error OR messageType == fault)' | tail -30 || true
+            find "$HOME/Library/Logs/DiagnosticReports" -name 'Readest-*.ips' -mmin -5 -exec head -c 8000 {} \; || true
+            exit 1
+          fi
+          # Ignore simulator chrome. A plain launch surface cannot pass this check.
+          swift - <<'SWIFT'
+          import AppKit
+          let data = try Data(contentsOf: URL(fileURLWithPath: "iPad.png"))
+          let image = NSBitmapImageRep(data: data)!
+          let w = image.pixelsWide, h = image.pixelsHigh
+          var colors = Set<Int>()
+          for y in stride(from: h/10, to: 9*h/10, by: 4) {
+              for x in stride(from: w/10, to: 9*w/10, by: 4) {
+                  if let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
+                      colors.insert(Int((c.redComponent + c.greenComponent + c.blueComponent) * 85))
+                  }
+              }
+          }
+          print("Distinct central intensities", colors.count)
+          precondition(colors.count >= 12, "No visible interface")
+          // Sample away from the status bar icons and the home indicator.
+          for y in [4, h-5] {
+              let c = image.colorAt(x: w/4, y: y)!.usingColorSpace(.deviceRGB)!
+              precondition(max(c.redComponent, c.greenComponent, c.blueComponent) > 0.03, "Black edge")
+          }
+          SWIFT
+          for i in {1..90}; do
+            grep -q 'High Accuracy inference' "$RUNNER_TEMP/reader.err" && break
+            kill -0 "$pid" || break
+            sleep 2
+          done
+          tail -30 "$RUNNER_TEMP/reader.err"
+          kill -0 "$pid"
+          grep -F 'UIKit glass button created for empty library' "$RUNNER_TEMP/reader.err"
+          grep -F 'High Accuracy inference passed' "$RUNNER_TEMP/reader.err"
+          grep -E 'UIKit scene glass planes [1-9]' "$RUNNER_TEMP/reader.err"
+          xcrun simctl terminate "$udid" "$bundle"
+          echo '{"welcomed":true,"liquidGlass":true,"trueLiquidGlass":false}' > "$root/mods.json"
+          unset SIMCTL_CHILD_READEST_CHECK_REFLOW
+          pid=$(xcrun simctl launch --stderr="$RUNNER_TEMP/off.err" "$udid" "$bundle" | awk '{print $NF}')
+          sleep 8
+          kill -0 "$pid"
+          grep -F 'UIKit scene glass planes 0' "$RUNNER_TEMP/off.err"
+          if grep -E 'UIKit scene glass planes [1-9]|UIKit glass button' "$RUNNER_TEMP/off.err"; then exit 1; fi
+          xcrun simctl io "$udid" screenshot iPad-Morphe.png
+          xcrun simctl terminate "$udid" "$bundle"
+          # A dark library on a light system must use white clock and battery icons.
+          echo '{"libraryThemeMode":"dark","themeMode":"light"}' > "$root/settings.json"
+          pid=$(xcrun simctl launch --stderr="$RUNNER_TEMP/dark.err" "$udid" "$bundle" | awk '{print $NF}')
+          sleep 8
+          kill -0 "$pid"
+          xcrun simctl io "$udid" screenshot iPad-Dark.png
+          swift - <<'SWIFT'
+          import AppKit
+          for (name, dark) in [("iPad-Morphe.png", false), ("iPad-Dark.png", true)] {
+              let image = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: name)))!
+              let w = image.pixelsWide
+              for edge in [0..<w/5, (4*w/5)..<w] {
+                  var icons = 0, paper = 0
+                  for y in 0..<48 {
+                      for x in edge {
+                          let c = image.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                          let value = (c.redComponent + c.greenComponent + c.blueComponent) / 3
+                          if dark ? value > 0.8 : value < 0.2 { icons += 1 }
+                          if dark ? value < 0.3 : value > 0.7 { paper += 1 }
+                      }
+                  }
+                  print("Status contrast", name, edge, icons, paper)
+                  precondition(icons > 100 && paper > 24 * edge.count, "Missing status contrast")
+              }
+          }
+          SWIFT
+      - if: always() && matrix.target == 'aarch64-apple-ios-sim'
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPad-first-screen
+          path: iPad*.png
+          retention-days: 7

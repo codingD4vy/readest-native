@@ -2023,7 +2023,21 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
      pub(crate) fn kind(&self) -> PrimitiveKind {
          match self {
              Primitive::Shadow(_) => PrimitiveKind::Shadow,
-@@ -803,6 +1218,7 @@
+@@ -763,10 +1178,11 @@
+             PrimitiveKind::Surface => {
+                 let surfaces_start = self.surfaces_start;
+                 let mut surfaces_end = surfaces_start + 1;
+-                self.surfaces_iter.next();
++                let first = self.surfaces_iter.next().unwrap();
+                 while self
+                     .surfaces_iter
+-                    .next_if(|surface| (surface.order, batch_kind) < max_order_and_kind)
++                    .next_if(|surface| (surface.order, batch_kind) < max_order_and_kind
++                        && (!cfg!(target_os = "macos") || (surface.order == first.order && surface.glass.is_some() == first.glass.is_some())))
+                     .is_some()
+                 {
+                     surfaces_end += 1;
+@@ -803,6 +1219,7 @@
      allow(dead_code)
  )]
  #[allow(missing_docs)]
@@ -2031,7 +2045,7 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
  pub enum PrimitiveBatch {
      Shadows(Range<usize>),
      Quads(Range<usize>),
-@@ -1164,12 +1580,151 @@
+@@ -1164,12 +1581,151 @@
      }
  }
  
@@ -2092,8 +2106,8 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
 +    pub frost: f32,
 +    /// The most its edges take of its height; no shader needs that.
 +    pub band_most: f32,
-+    /// Nothing.
-+    pub pad: f32,
++    /// Prefer system glass on supported Apple surfaces. Occupies the shader’s last padding slot.
++    pub system: f32,
 +}
 +
 +impl Glass {
@@ -2181,7 +2195,8 @@ diff -ruN gpui/src/scene.rs gpui/src/scene.rs
 +    /// A page that turns.
 +    pub leaf: Option<std::sync::Arc<Leaf>>,
      #[cfg(any(target_os = "macos", target_os = "ios"))]
-     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+-    pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
++    pub image_buffer: Option<objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>>,
  }
 diff -ruN gpui/src/style.rs gpui/src/style.rs
 --- gpui/src/style.rs
@@ -2196,11 +2211,10 @@ diff -ruN gpui/src/style.rs gpui/src/style.rs
      /// The border color of this element
      pub border_color: Option<Hsla>,
  
-@@ -710,6 +713,11 @@
+@@ -710,6 +713,10 @@
  
          window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
  
-+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
 +        if let Some(glass) = self.glass {
 +            window.paint_glass(bounds, corner_radii, glass);
 +        }
@@ -3559,24 +3573,20 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
      /// Paint a surface into the scene for the next frame at the current z-index.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
-@@ -6047,10 +6690,63 @@
+@@ -6047,10 +6690,61 @@
              order: 0,
              bounds,
              content_mask,
+-            image_buffer,
 +            glass: None,
 +            leaf: None,
-             image_buffer,
++            image_buffer: Some(image_buffer),
          });
      }
  
-+    /// The Mac's renderer has no glass yet, and paints nothing for it.
-+    #[cfg(any(target_os = "macos", target_os = "ios"))]
-+    pub fn paint_glass(&mut self, _: Bounds<Pixels>, _: Corners<Pixels>, _: crate::Glass) {}
-+
 +    /// Paints glass through which is seen what was painted before. A renderer that can't do that paints nothing.
 +    ///
 +    /// This method should only be called as part of the paint phase of element drawing.
-+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
 +    pub fn paint_glass(&mut self, bounds: Bounds<Pixels>, radii: Corners<Pixels>, mut glass: crate::Glass) {
 +        self.invalidator.debug_assert_paint();
 +        let around = Pixels(4. + glass.shadow_blur + glass.shadow_y);
@@ -3588,7 +3598,10 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
 +        glass.alpha *= self.element_opacity();
 +        let bounds = self.snap_bounds(bounds.dilate(around));
 +        let content_mask = self.snapped_content_mask();
-+        self.next_frame.scene.insert_primitive(crate::PaintSurface { order: 0, bounds, content_mask, glass: Some(glass), leaf: None });
++        self.next_frame.scene.insert_primitive(crate::PaintSurface { order: 0, bounds, content_mask, glass: Some(glass), leaf: None,
++            #[cfg(any(target_os = "macos", target_os = "ios"))]
++            image_buffer: None,
++        });
 +    }
 +
 +    /// Whether the renderer can paint a page as it bends.
@@ -3623,7 +3636,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
      /// Removes an image from the sprite atlas.
      pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
          self.image_atlas_cache.request_drop(
-@@ -6287,13 +6983,17 @@
+@@ -6287,13 +6986,17 @@
          let content_mask = self.content_mask();
          let id = self.next_hitbox_id;
          self.next_hitbox_id = self.next_hitbox_id.next();
@@ -3644,7 +3657,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
          hitbox
      }
  
-@@ -6386,6 +7086,7 @@
+@@ -6386,6 +7089,7 @@
          self.invalidator.debug_assert_paint();
  
          if focus_handle.is_focused(self) {
@@ -3652,7 +3665,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              let cx = self.to_async(cx);
              self.next_frame.input_handlers.push(Some(
                  PlatformInputHandler::new(cx, Box::new(input_handler)).with_focus(focus_handle.id),
-@@ -6446,11 +7147,17 @@
+@@ -6446,11 +7150,17 @@
      ) {
          self.invalidator.debug_assert_paint();
  
@@ -3673,7 +3686,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              },
          )));
      }
-@@ -6620,6 +7327,10 @@
+@@ -6620,6 +7330,10 @@
              self.refresh();
          }
  
@@ -3684,7 +3697,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
          // Handlers may set this to false by calling `stop_propagation`.
          cx.propagate_event = true;
          // Handlers may set this to true by calling `prevent_default`.
-@@ -6820,6 +7531,13 @@
+@@ -6820,6 +7534,13 @@
          self.touch_prediction_enabled = enabled;
      }
  
@@ -3698,7 +3711,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
      /// Runs the portable gesture recognizer over a raw touch event and
      /// dispatches whatever it resolves (scroll steps, synthesized taps)
      /// through the ordinary mouse-event path.
-@@ -6828,6 +7546,16 @@
+@@ -6828,6 +7549,16 @@
          if !self.touch_prediction_enabled {
              event.predicted_position = None;
          }
@@ -3715,7 +3728,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
          let recognized_gestures = self.touch_gestures.handle_event(&event);
          if event.phase == crate::TouchPhase::Started
              && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
-@@ -6867,7 +7595,13 @@
+@@ -6867,7 +7598,13 @@
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
                  cx.propagate_event = true;
@@ -3729,7 +3742,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              }
              RecognizedTouchGesture::Tap { down, up } => {
                  self.mouse_position = up.position;
-@@ -6875,6 +7609,7 @@
+@@ -6875,6 +7612,7 @@
                  self.dispatch_mouse_event(&down, cx);
                  cx.propagate_event = true;
                  self.dispatch_mouse_event(&up, cx);
@@ -3737,7 +3750,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              }
              RecognizedTouchGesture::TouchDrag(touch_drag) => {
                  self.mouse_position = touch_drag.start_position;
-@@ -6915,6 +7650,24 @@
+@@ -6915,6 +7653,24 @@
          }
      }
  
@@ -3762,7 +3775,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
      fn schedule_long_press_timer(&mut self, cx: &mut App) {
          self.long_press_timer.take();
          let Some((touch_id, duration)) = self.touch_gestures.pending_long_press() else {
-@@ -6940,7 +7693,7 @@
+@@ -6940,7 +7696,7 @@
  
      fn schedule_touch_momentum_tick(&mut self) {
          self.on_next_frame(|window, cx| {
@@ -3771,7 +3784,7 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
                  window.dispatch_recognized_touch_gesture(gesture, cx);
              }
              if window.touch_gestures.has_momentum() {
-@@ -12431,3 +13184,92 @@
+@@ -12431,3 +13187,92 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }

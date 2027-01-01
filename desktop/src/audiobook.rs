@@ -8,7 +8,7 @@ use crate::{
     ui::{self, Raised, icon},
 };
 use gpui::{AnyElement, Context, FontWeight, ObjectFit, Role, SharedString, Task, Window, div, prelude::*, px};
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 use crate::media_phone as souvlaki;
 use readest_core::{
     abs,

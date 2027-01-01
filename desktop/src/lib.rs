@@ -35,7 +35,7 @@ mod keys;
 mod lens;
 mod lookup;
 mod media;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 mod media_phone;
 mod glass;
 mod material;
@@ -47,7 +47,7 @@ mod peek;
 mod notebook;
 mod notes;
 mod novel;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod own;
 mod pad;
 mod page;
@@ -287,6 +287,8 @@ pub struct Readest {
     pulls: pulls::Pulls,
     /// The book that is still read aloud after it was left.
     playing: Option<reader::Reader>,
+    /// The last sleep timer can finish while a different book or dialog is open.
+    sleep_ended: Option<(String, readest_core::reader::Spot, readest_core::reader::Spot)>,
     audiobook: Option<audiobook::Audiobook>,
     podcast: Option<audiobook::Podcast>,
     pairing: Option<Box<pairing::Pairing>>,
@@ -441,7 +443,7 @@ impl Readest {
             label: None,
             pull: None,
             side_pins: 0.,
-            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), pulls: Default::default(), sheet: Default::default(), playing: None, audiobook: None, podcast: None, pairing: None, abs_libraries: None,
+            slim: false, phone: false, inset: Edges::default(), tall: 0., room: Size::default(), tray: None, trays: slim::trays(), pulls: Default::default(), sheet: Default::default(), playing: None, sleep_ended: None, audiobook: None, podcast: None, pairing: None, abs_libraries: None,
             pass: None, seen: None,
             came: None,
             going: None,
@@ -461,7 +463,7 @@ impl Readest {
         .detach();
         if own {
             Self::hear_phone(window, cx);
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::hear_pad(window, cx);
             Self::watch_catalogs(cx);
             this.look_for_update(false, cx);
@@ -754,20 +756,21 @@ impl Readest {
     }
 
     pub fn choose_files(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if folder && phone() {
+        if folder && phone() && !cfg!(target_os = "ios") {
             // The phone says what was in it.
             return drop(device::ask("folder", &readest_core::formats::ENDINGS.join(" ")));
         }
-        if folder {
+        if folder && !cfg!(target_os = "ios") {
             return self.choose_folder(cx);
         }
-        let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import books".into()) });
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: !folder, directories: folder, multiple: !folder, prompt: Some("Import books".into()) });
         cx.spawn_in(window, async move |this, cx| {
             let result = chosen.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(Ok(Some(paths))) => this.add_all(paths, false, window, cx),
                 Ok(Err(e)) => this.say(format!("Can't show the file picker: {e}. You can drop books on this window."), true, cx),
-                _ => {}
+                Err(_) => this.say("The file picker closed unexpectedly. You can drop books on this window.", true, cx),
+                Ok(Ok(None)) => {}
             });
         })
         .detach();
@@ -984,6 +987,8 @@ impl Readest {
         if phone() {
             let (around, read) = (device::around(), READS.get());
             let (cutout, buttons) = (around.cutout, around.buttons);
+            // UIKit keeps its status bar and home indicator visible while reading.
+            if cfg!(target_os = "ios") { return cutout; }
             // A page is as large with the system's bars as without them.
             return if read { Edges { top: (cutout.top - LIFT.get()).max(px(0.)), ..cutout } } else {
                 Edges { top: cutout.top.max(around.status), right: cutout.right.max(buttons.right), bottom: cutout.bottom.max(buttons.bottom), left: cutout.left.max(buttons.left) }
@@ -1156,12 +1161,14 @@ impl Readest {
             // The shelf and the books may have a theme each.
             this.theme = Theme::of(&this.settings, this.reader.is_some(), window);
             if this.reader.is_some() {
+                let title = this.camera_title(window);
+                if let Some(reader) = &mut this.reader { reader.title_above = title.is_some(); }
                 let page = this.render_reader(window, cx).into_any_element();
                 // What a phone's camera covers is of the page, too, as that comes and goes.
                 let i = this.inset;
                 let page = if i == Edges::default() { page } else {
                     let paper = div().absolute().top(-i.top).right(-i.right).bottom(-i.bottom).left(-i.left).bg(this.theme.page);
-                    div().size_full().relative().child(paper).child(page).into_any_element()
+                    div().size_full().relative().child(paper).child(page).children(title).into_any_element()
                 };
                 if motion::redux().is_some() { this.out_of_cover(page, out.clone()) } else { page }
             } else if this.browser.is_some() {
@@ -1211,6 +1218,11 @@ impl Readest {
 
     /// The dialog, as far as it has come, or as the last one goes.
     fn render_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.dialog.is_none() && let Some(r) = &self.reader
+            && self.sleep_ended.as_ref().is_some_and(|(hash, ..)| hash == &r.book.hash)
+            && let Some((_, start, end)) = self.sleep_ended.take() {
+            self.dialog = Some(Dialog::SleepEnded(start, end));
+        }
         // What is in one is on glass, if they are of that.
         let theme = self.theme;
         self.theme = theme.on_glass(glass::Kind::Menu);
@@ -1360,6 +1372,8 @@ impl Readest {
 
 impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "ios")]
+        shelf::begin_native_controls();
         motion::draw(window.frame_time());
         device::lively(false, cx);
         crate::words::speak(&self.settings.ui_language, cx);
@@ -1461,7 +1475,7 @@ impl Render for Readest {
         let app = app.child(ui::fingers_move());
         div()
             .size_full()
-            .when(phone(), |el| el.bg(if self.reader.is_some() { t.base100 } else { t.base200 }))
+            .when(phone(), |el| el.bg(if self.reader.is_some() { t.page } else { t.base200 }))
             .pt(frame.top)
             .pr(frame.right)
             .pb(frame.bottom + device::around().keyboard)
@@ -1513,7 +1527,7 @@ pub fn give_up(why: &str) -> ! {
 }
 
 /// Opens the library that is in a folder, and these books, with what draws on this system.
-pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
+pub fn run(#[cfg(not(target_os = "ios"))] app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
     #[cfg(target_os = "android")]
     let _ = gpui_mobile::android::window::ON_FIRST_PRESENT.set(|| { device::ask("presented", ""); });
     // Where desktops say which language the reader's is.
@@ -1538,7 +1552,14 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
     }
     let dir = dir.unwrap_or_else(|| give_up("This system names no folder for app data".into()));
     readest_core::flow::begin(&dir);
-    let Some(first) = windows::First::or_tell(&dir, &files).unwrap_or_else(|e| give_up(e)) else { return };
+    // A single UIKit scene owns the library. No desktop instance listener.
+    #[cfg(target_os = "ios")]
+    let first = None;
+    #[cfg(not(target_os = "ios"))]
+    let first = match windows::First::or_tell(&dir, &files).unwrap_or_else(|e| give_up(e)) {
+        None => return,
+        some => some,
+    };
     let library = readest_core::keep::place(&dir).and_then(Library::open);
     let own = library.as_ref().map(Library::font_paths).unwrap_or_default();
     std::thread::spawn(move || {
@@ -1546,6 +1567,7 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
         // One that went missing is only missing.
         own.iter().for_each(|f| drop(readest_core::fonts::add(f)));
     });
+    #[cfg(not(target_os = "ios"))]
     let app = app.with_assets(assets::Assets);
     // The Finder tells of the files it wants opened in a way of its own, also of those the app was started for.
     #[cfg(target_os = "macos")]
@@ -1557,12 +1579,12 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
         });
         asked
     };
-    app.run(move |cx: &mut App| {
+    let launch = move |cx: &mut App| {
         let library = library.unwrap_or_else(|e| give_up(e));
         assets::add_fonts(cx);
         // As the pages are.
         cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
-        windows::begin(library, dir, files, Some(first), cx).unwrap_or_else(|e| give_up(e));
+        windows::begin(library, dir, files, first, cx).unwrap_or_else(|e| give_up(e));
         #[cfg(target_os = "macos")]
         {
             use futures::StreamExt;
@@ -1577,7 +1599,15 @@ pub fn run(app: gpui::Application, dir: Option<PathBuf>, files: Vec<PathBuf>) {
             })
             .detach();
         }
-    });
+    };
+    #[cfg(not(target_os = "ios"))]
+    app.run(launch);
+    #[cfg(target_os = "ios")]
+    {
+        use gpui_mobile::ios::ffi;
+        ffi::set_app_callback_with_assets(assets::Assets, Box::new(launch));
+        ffi::run_app();
+    }
 }
 
 /// What a theme mode is called, and its picture.

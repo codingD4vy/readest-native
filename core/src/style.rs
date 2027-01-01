@@ -368,6 +368,11 @@ pub fn sheet(style: &PageStyle, g: &Geometry) -> String {
             "
         );
     }
+    let float = if width >= size * 20. { "float:right; clear:right; width:34%;" } else { "" };
+    css += &format!("html[data-pdf-reflow] .pdf-definition {{ {float} margin:0 0 0.7em 1em; padding-left:0.6em; border-left:1px solid currentColor; font-size:0.84em; text-align:left; line-height:1.3; }}");
+    if width < size * 30. && width >= size * 20. {
+        css += "html[data-pdf-reflow] .pdf-definition + p { text-align:left; }";
+    }
     css += &crate::bilingual::sheet(s);
     css += &crate::lens::sheet(s);
     css += &crate::marked::sheet(style, &link);

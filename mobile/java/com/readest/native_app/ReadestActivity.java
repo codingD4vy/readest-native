@@ -276,11 +276,17 @@ public class ReadestActivity extends GpuiInputActivity {
     private void around(WindowInsets insets) {
         float dp = getResources().getDisplayMetrics().density;
         int[] cutout = new int[4];
+        android.graphics.Rect camera = new android.graphics.Rect();
         int[] buttons = new int[4];
         int keyboard = 0;
         if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
             android.view.DisplayCutout c = insets.getDisplayCutout();
             cutout = new int[] {c.getSafeInsetLeft(), c.getSafeInsetTop(), c.getSafeInsetRight(), c.getSafeInsetBottom()};
+            if (Build.VERSION.SDK_INT >= 30 && !insets.isVisible(WindowInsets.Type.statusBars())) {
+                for (android.graphics.Rect rect : c.getBoundingRects()) {
+                    if (rect.top < cutout[1] && rect.bottom > 0) camera.union(rect);
+                }
+            }
         }
         if (Build.VERSION.SDK_INT >= 30) {
             keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom;
@@ -302,8 +308,8 @@ public class ReadestActivity extends GpuiInputActivity {
                 if (c != null) corner = Math.max(corner, c.getRadius());
             }
         }
-        tell("around", String.format(Locale.ROOT, "%f %f %f %f %f %f %f %f %f %f", cutout[0] / dp, cutout[1] / dp, cutout[2] / dp, cutout[3] / dp,
-                status / dp, buttons[0] / dp, buttons[2] / dp, buttons[3] / dp, keyboard / dp, corner / dp));
+        tell("around", String.format(Locale.ROOT, "%f %f %f %f %f %f %f %f %f %f %f %f", cutout[0] / dp, cutout[1] / dp, cutout[2] / dp, cutout[3] / dp,
+                status / dp, buttons[0] / dp, buttons[2] / dp, buttons[3] / dp, keyboard / dp, corner / dp, camera.left / dp, camera.right / dp));
     }
 
     /** Files that another app opens with this one or sends to it. */

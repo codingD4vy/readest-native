@@ -14,7 +14,7 @@ const ALL: [(&str, &str, &str); 24] = [
     ("Axis2-", "Right Stick Left", "left"), ("Axis2+", "Right Stick Right", "right"), ("Axis3-", "Right Stick Up", "up"), ("Axis3+", "Right Stick Down", "down"),
 ];
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod heard {
     use futures::channel::mpsc::{UnboundedReceiver, unbounded};
     use gilrs::{Axis, Button, EventType, Gilrs};
@@ -66,7 +66,7 @@ mod heard {
 
 impl Readest {
     /// Listens for as long as the window is there. Only the one in front heeds it.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn hear_pad(window: &mut Window, cx: &mut Context<Self>) {
         if cfg!(feature = "profiler") {
             return;

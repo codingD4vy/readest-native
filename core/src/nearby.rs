@@ -666,9 +666,9 @@ impl Nearby {
             .with_client_cert_verifier(Arc::new(Anyone)).with_single_cert(vec![own.0.clone()], PrivatePkcs8KeyDer::from(own.1.clone()).into()).map_err(|e| e.to_string())?;
         // Where another app has the port, any will do: it is told with the name.
         let listener = TcpListener::bind(("0.0.0.0", port)).or_else(|_| TcpListener::bind("0.0.0.0:0")).map_err(|e| e.to_string())?;
-        let model = if cfg!(target_os = "android") { "Android" } else if cfg!(target_os = "macos") { "macOS" } else if cfg!(windows) { "Windows" } else { "Linux" };
+        let model = if cfg!(target_os = "android") { "Android" } else if cfg!(target_os = "ios") { "iOS" } else if cfg!(target_os = "macos") { "macOS" } else if cfg!(windows) { "Windows" } else { "Linux" };
         let me = Info {
-            alias: alias.into(), version: "2.0".into(), device_model: Some(model.into()), device_type: Some(if cfg!(target_os = "android") { "mobile" } else { "desktop" }.into()),
+            alias: alias.into(), version: "2.0".into(), device_model: Some(model.into()), device_type: Some(if cfg!(any(target_os = "android", target_os = "ios")) { "mobile" } else { "desktop" }.into()),
             fingerprint, port: listener.local_addr().map_err(|e| e.to_string())?.port(), protocol: "https".into(), download: false, announce: None,
         };
         let shared = Arc::new(Shared {

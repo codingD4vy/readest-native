@@ -52,9 +52,9 @@ fn tag_counts_are_per_book() {
 impl Readest {
     pub fn tag_books(&mut self, books: Vec<String>, cx: &mut Context<Self>) {
         let library = lock(&self.library);
-        let mut all: Vec<String> = library.books().flat_map(tags).map(str::to_owned).collect();
-        all.sort_by_key(|t| (t.to_lowercase(), t.clone()));
-        all.dedup();
+        let distinct: std::collections::HashSet<_> = library.books().flat_map(tags).collect();
+        let mut all: Vec<_> = distinct.into_iter().map(str::to_owned).collect();
+        all.sort_by_cached_key(|t| (t.to_lowercase(), t.clone()));
         let picked = selected_tags(books.iter().filter_map(|h| library.book(h)));
         let tags = all.into_iter().map(|tag| {
             let on = picked.get(tag.as_str()).copied().unwrap_or(On::None);
@@ -157,6 +157,6 @@ impl Readest {
         let sure = div().id("Confirm").role(gpui::Role::Button).aria_label("Confirm").text_color(blue).child("Confirm")
             .map(|el| if changed { el.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.put_tags(window, cx))) } else { el.opacity(0.5) });
         let none = (g.tags.is_empty() && !g.naming).then(|| div().mt_4().text_center().text_size(px(14.)).line_height(px(20.)).text_color(t.quiet).child("No tags yet"));
-        self.plain_box("Tag Books", "", div().child(can).child(ui::at_times("naming", naming)).children(none), shown, sure, cx)
+        self.plain_box("Tag Books", None, div().child(can).child(ui::at_times("naming", naming)).children(none), shown, sure, cx)
     }
 }

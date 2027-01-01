@@ -1,5 +1,5 @@
 //! Liquid Glass as Morphe has it for YouTube: how strong it is for each kind of thing. The optics are in the renderer
-//! (`glass.wgsl`).
+//! (`glass.wgsl`, also translated to Metal on Macs).
 //!
 //! The numbers are those of Morphe's LiquidGlassEngine, LiquidGlassCapsule and LiquidGlassMenus, Copyright 2026 Morphe,
 //! GPL-3.0 with the terms of `licenses/MORPHE-NOTICE.txt`: https://github.com/MorpheApp/morphe-patches/pull/6768.
@@ -20,10 +20,6 @@ pub enum Kind {
     Button,
 }
 
-/// Whether the renderer can draw it. Where not, it is a color that lets through what is behind.
-/// ponytail: GPUI's Metal renderer has no such shader. Ours could take its place there as well (windows-renderer).
-pub const DRAWN: bool = !cfg!(target_os = "macos");
-
 /// How far edges bend what is behind (the least, and as much more with all of it), how wide they are, the most of its
 /// height they take, how far colors go apart, how bright highlights are.
 const LOOKS: [[f32; 7]; 3] = [[5.5, 15., 20., 12., 0.44, 3.55, 0.95], [4.5, 12., 20., 12., 0.30, 2.8, 0.88], [4., 9., 12., 6., 0.44, 2.6, 0.90]];
@@ -33,6 +29,12 @@ const GLOSS: f32 = 0.92;
 const VIBRANCE: f32 = 1.24;
 /// The tint over what is as bright as the text on it.
 const CONTRAST: f32 = 0.55;
+
+#[cfg(target_os = "ios")]
+pub fn native_available() -> bool {
+    unsafe extern "C" { fn readest_supports_glass() -> bool; }
+    unsafe { readest_supports_glass() }
+}
 
 fn wants(kind: Kind) -> bool {
     let m = mods();
@@ -62,6 +64,7 @@ pub fn glass(kind: Kind, t: &Theme) -> Option<Glass> {
     let frost = match kind { _ if solid => m.glass_blur.max(12.), Kind::Button => m.glass_blur / 2., _ => m.glass_blur };
     let (shadow_alpha, shadow_blur) = match kind { Kind::Menu => (if t.dark { 0.30 } else { 0.16 }, 18.), _ => (if t.dark { 0.22 } else { 0.09 }, 10.5) };
     Some(Glass {
+        system: (m.prefers_system_glass() && !solid && eyes().0 == 0.) as u8 as f32,
         tint: [c.r, c.g, c.b, tint],
         touch_lens: [0., 0., 0., if kind == Kind::Menu { 0. } else { 1. }],
         shift: shift + more_shift * REFRACTION,
@@ -107,7 +110,7 @@ pub fn paint_knob(middle: gpui::Point<Pixels>, high: f32, held: f32, t: &Theme, 
     let by = high * (1. + 0.3 * held);
     let at = Bounds::centered_at(middle, size(px(by * 1.55), px(by)));
     let round = (at.size.height / 2.).into();
-    let clear = glass(Kind::Button, t).filter(|_| DRAWN && held > 0.01);
+    let clear = glass(Kind::Button, t).filter(|_| held > 0.01);
     let white = white().opacity(if clear.is_some() { 1. - 0.9 * held } else { 1. });
     window.paint_drop_shadows(at, round, &[BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., if clear.is_some() { 0.18 * (1. - held) } else { 0.18 })).blur_radius(px(6.))]);
     if let Some(mut glass) = clear {
@@ -136,6 +139,17 @@ pub fn paint_slider(b: Bounds<Pixels>, part: f32, held: f32, t: &Theme, window: 
     paint_knob(point(x, b.center().y), 24., held, t, window);
 }
 
+/// A textured backdrop keeps the effect visible even over a blank library.
+pub fn sample(t: &Theme) -> gpui::Div {
+    use gpui::prelude::*;
+    let colors = [0x4268b3, 0x90ccd2, 0xf3c47c, 0xe07d63, 0xb485b4];
+    let panel = [Kind::Bar, Kind::Menu, Kind::Button].into_iter().find_map(|kind| glass(kind, t));
+    let Some(panel) = panel.filter(|_| eyes().0 == 0.) else { return gpui::div() };
+    gpui::div().mt_3().h(px(68.)).rounded_lg().overflow_hidden().relative().flex()
+        .children(colors.into_iter().cycle().take(20).map(|c| gpui::div().flex_1().h_full().bg(gpui::rgb(c))))
+        .child(gpui::div().absolute().top(px(10.)).bottom(px(10.)).left_8().right_8().rounded_full().glass(panel))
+}
+
 pub trait Glassy: Styled {
     /// Glass instead of the color, the line and the shadow it has, if that is wanted for such things.
     fn glassy(mut self, kind: Kind, t: &Theme) -> Self {
@@ -145,7 +159,7 @@ pub trait Glassy: Styled {
         if eyes().0 > 0. {
             return self.bg(t.solid).border_1().border_color(t.text);
         }
-        if DRAWN { self.glass(glass) } else { self.bg(t.solid.opacity(0.85)) }
+        self.glass(glass)
     }
 
     /// As round as it can be, where buttons are of glass: Readest's own are nearly square.

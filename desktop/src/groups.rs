@@ -88,7 +88,7 @@ pub fn cell(id: impl Into<SharedString>, name: &'static str, label: impl Into<Sh
 impl Readest {
     /// A box in the middle of the window with only its title over it. Esc or a press beside it closes it.
     /// The `list` in it scrolls, between what is above it and the buttons; that of another `page` pushes it out of the way.
-    pub fn plain_box(&self, title: &'static str, page: &str, body: Div, list: Vec<AnyElement>, sure: Stateful<Div>, cx: &mut Context<Self>) -> AnyElement {
+    pub fn plain_box(&self, title: &'static str, page: Option<&str>, body: Div, list: Vec<AnyElement>, sure: Stateful<Div>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let wide = (f32::from(self.room.width) * if self.slim { 0.95 } else { 0.7 }).clamp(256., 440.);
         let high = px(self.tall * 0.85);
@@ -98,11 +98,13 @@ impl Readest {
                 cx.notify();
             })))
             .child(sure);
-        let id = SharedString::from(format!("{title} {page}"));
+        let id = SharedString::from(format!("{title} {}", page.unwrap_or_default()));
         // As high as its lines are, with 8 px between.
         let tall = list.len().div_ceil(2) as f32 * if self.slim { 48. } else { 44. } - 8.;
+        let turns = page.is_some();
         let listed = (!list.is_empty()).then(|| ui::Tall("list".into(), tall, Box::new(move |around| {
-            ui::moves(id.clone(), ui::How::Turns, PAGE, ui::scrolls(around.mt_4(), div().id(id).child(cells(list))))
+            let rows = ui::scrolls(around.mt_4(), div().id(id.clone()).child(cells(list)));
+            if turns { ui::moves(id, ui::How::Turns, PAGE, rows) } else { rows.into_any_element() }
         })));
         let inside = div().max_h(high).p_6().flex().flex_col().text_size(px(16.)).line_height(px(24.))
             .child(div().flex_none().text_center().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child(title))
@@ -278,7 +280,7 @@ impl Readest {
             Some(group) => el.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.put_in_group(Some(group.clone()), window, cx))),
             None => el.opacity(0.5),
         });
-        self.plain_box("Group Books", &g.path, div().child(can).child(ui::at_times("naming", naming)).child(ui::at_times("way", way)), shown, sure, cx)
+        self.plain_box("Group Books", Some(&g.path), div().child(can).child(ui::at_times("naming", naming)).child(ui::at_times("way", way)), shown, sure, cx)
     }
 }
 

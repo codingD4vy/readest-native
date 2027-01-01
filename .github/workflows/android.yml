@@ -2,7 +2,7 @@
 name: Android
 on:
   push:
-    branches: [android, reflow-preview]
+    branches: [android, reflow-preview, astra/glass-031]
   workflow_dispatch:
 permissions:
   contents: read
@@ -39,6 +39,23 @@ jobs:
         run: |
           if [ -n "$KEY" ]; then echo "$KEY" | base64 -d > "$RUNNER_TEMP/key"; export ANDROID_KEY=$RUNNER_TEMP/key ANDROID_KEY_PASS=$PASS; fi; unset KEY PASS
           mobile/apk.sh ${{ matrix.arch }} ${{ matrix.arch == 'aarch64' && 'release' || 'quick' }}; rm -f "$RUNNER_TEMP/key"
+      - name: Verify ARM64 upgrade from 0.3.0
+        if: matrix.arch == 'aarch64'
+        run: |
+          set -euo pipefail
+          apk=target/readest-native-aarch64.apk
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$sdk/apksigner" ]]; then sdkmanager "build-tools;35.0.0"; fi
+          "$sdk/apksigner" verify --print-certs "$apk" > cert.txt
+          grep 'certificate SHA-256 digest:' cert.txt
+          test "$(awk '/certificate SHA-256 digest:/ {print $NF}' cert.txt)" = '933f88d254017a49b235bfee2e6ebaf1b3dc7977ee9edb593df62d62f3b1d02d'
+          "$sdk/aapt2" dump badging "$apk" > package.txt
+          head -1 package.txt
+          grep -E "^package: name='com.readest.native_app' versionCode='[0-9]+' versionName='0.3.1'" package.txt
+          code=$(head -1 package.txt | cut -d"'" -f4)
+          test "$code" -gt 2997774
+          unzip -tq "$apk"
+          sha256sum "$apk"
       - uses: actions/upload-artifact@v4
         with:
           name: readest-native-android-${{ matrix.arch }}

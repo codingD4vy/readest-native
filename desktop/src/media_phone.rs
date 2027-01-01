@@ -60,6 +60,9 @@ pub struct MediaControls;
 
 impl MediaControls {
     pub fn new(_: PlatformConfig) -> Result<Self, String> {
+        #[cfg(target_os = "ios")]
+        return Err("iOS lock-screen controls are not available".into());
+        #[cfg(target_os = "android")]
         Ok(Self)
     }
 

@@ -25,7 +25,7 @@ Readest is a web app in a window. This one draws everything itself.
 | --- | --- |
 | **No webview, no JavaScript** | The interface is drawn on the GPU by [GPUI](https://www.gpui.rs). EPUB pages are laid out by [Blitz](https://github.com/DioxusLabs/blitz) and painted by vello_cpu, PDF pages are painted by [hayro](https://github.com/LaurenzV/hayro). |
 | **Made for 120 Hz** | What moves is moved as a picture instead of being drawn again, and when nothing moves, nothing is drawn. PDFs stay under your fingers while you zoom, and sharpen when you let go. |
-| **Three looks** | Readest's own, Apple's Liquid Glass, or Google's Material 3 Expressive, each with its own icons, shapes and motion. |
+| **Three looks** | Readest's own, Liquid Glass, or Google's Material 3 Expressive, each with its own icons, shapes and motion. |
 | **Mods** | Things Readest doesn't have, all off until you turn them on. |
 
 **What stays the same:** the screens, words and keys follow Readest's, and so do its features. Sign in and your books, places, highlights, notes, settings and statistics are the same in both apps. Book hashes, page numbers and positions match Readest's, checked against its own code. For how a feature works, [Readest's documentation](https://readest.com/docs) mostly applies here too.
@@ -36,7 +36,7 @@ Under **Settings → Mods**. They stay on the device and don't sync.
 
 ### Looks
 
-- **Liquid Glass**: bars, menus and sheets bend, blur and light what is behind them, while what you read stays solid. Tint and blur are adjustable. On Macs the glass is only see-through.
+- **Liquid Glass**: bars, menus and sheets bend, blur and light what is behind them, while what you read stays solid. On macOS 26 and later, **True Liquid Glass** is on by default under **Settings → Mods → Glass**. It uses Apple's system effect for supported panels. Turn it off to use Morphe glass everywhere. The tint and blur sliders adjust Morphe glass, which also handles unsupported panels and older systems.
 - **Material 3 Expressive**: Material You colors from your wallpaper, the book's cover or the theme, with floating toolbars, connected buttons and shapes that react to a press.
 - **Interface Size**: menus and the library from 70 to 160 %, without changing the book's text.
 
@@ -131,7 +131,7 @@ cargo test --release
 
 - What moves without changing isn't drawn again: `Window::with_moving` asks where it is for each frame and moves its picture.
 - What lies still under something that moves is kept as a picture (`ui::kept`).
-- All glass that doesn't overlap other glass is drawn in one pass, and glass with nothing new behind it is drawn once and kept.
+- Glass panels that don't overlap can share a drawing pass. The wgpu renderer also caches unchanged backdrops. On macOS, AppKit draws supported glass between two Metal layers. The build translates the Morphe shader to Metal for the fallback.
 - PDF pages have a small picture under them that covers any zoom, so only the parts you see are painted sharp, and only once your fingers rest.
 - Work that takes longer than a frame waits for an animation to end.
 

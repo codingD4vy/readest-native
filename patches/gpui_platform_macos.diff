@@ -1,0 +1,19 @@
+--- gpui_platform_macos/src/platform.rs
++++ gpui_platform_macos/src/platform.rs
+@@ -871,4 +871,7 @@
+     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+         let (done_tx, done_rx) = oneshot::channel();
++        // Keep the picker above floating windows and in the same full-screen Space.
++        let app = NSApplication::sharedApplication(self.1);
++        let owner = app.keyWindow().or_else(|| app.mainWindow());
+         self.foreground_executor()
+             .spawn(async move {
+@@ -918,3 +921,7 @@
+-                panel.beginWithCompletionHandler(&handler);
++                if let Some(window) = owner.filter(|w| w.isVisible() && w.attachedSheet().is_none()) {
++                    panel.beginSheetModalForWindow_completionHandler(&window, &handler);
++                } else {
++                    panel.beginWithCompletionHandler(&handler);
++                }
+             })
+             .detach();

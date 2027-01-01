@@ -7,6 +7,289 @@ pub(super) fn needed(blocks: &[Block], image: &Image) -> bool {
         && blocks.iter().any(|b| matches!(b, Block::Source(..)))
 }
 
+// A frame can join every row on a page, leaving no initial paragraph
+// to trigger detection. A margin label can also hide a frame's edge.
+pub(super) fn frames(image: &Image, lines: &[Line]) -> Option<Vec<Block>> {
+    let mut heights: Vec<_> = lines.iter().filter(|l| l.prose.is_some() && l.role == super::Role::Body)
+        .map(|l| l.y.len()).collect();
+    if heights.len() < 4 { return None; }
+    heights.sort_unstable();
+    let em = heights[heights.len()/2].clamp(4, 128);
+    let blocks = super::bands(image, lines, 0..image.width as usize, 0..image.height as usize, em);
+    (blocks.iter().all(|b| matches!(b, Block::Source(..))) && blocks.iter().any(|b|
+        matches!(b, Block::Source(x, y) if interior(image, x, y, true).is_some()))).then_some(blocks)
+}
+
+fn interior(image: &Image, x: &Range<usize>, y: &Range<usize>, continuation: bool)
+    -> Option<(Range<usize>, Range<usize>)>
+{
+    if x.len() < image.width as usize / 3 || x.len() < 32 || y.len() < 32 {
+        return None;
+    }
+    let painted = |i, j| {
+        let at = 4 * (j * image.width as usize + i);
+        ink(&image.pixels[at..at + 4])
+    };
+    // Antialiasing can leave the outermost corner pixel unpainted.
+    let row = |j| {
+        let mut gaps = (x.start + 1..x.end - 1).filter(|&i| !painted(i, j));
+        let Some(first) = gaps.next() else { return true };
+        // Some publishers open the middle of the horizontal edge where
+        // a box continues across a page break. Both sides must be solid.
+        if !continuation { return false; }
+        let last = gaps.next_back().unwrap_or(first);
+        let gap = last - first + 1;
+        gap >= x.len() / 12 && gap <= x.len() / 4
+            && first.midpoint(last).abs_diff(x.start.midpoint(x.end)) <= 2
+            && (first..=last).all(|i| !painted(i, j))
+    };
+    let column = |i| (y.start + 1..y.end - 1).all(|j| painted(i, j));
+    let inside = |r: &Range<usize>, solid: &dyn Fn(usize) -> bool| {
+        let a = r.clone().take(5).take_while(|&v| solid(v)).count();
+        let b = r.clone().rev().take(5).take_while(|&v| solid(v)).count();
+        (a > 0 && a < 5 && b > 0 && b < 5).then_some(r.start + a..r.end - b)
+    };
+    if let Some(across) = inside(x, &column) {
+        // A slightly slanted rule can leave a partial outer scanline.
+        // Still require a complete rule immediately inside it.
+        let top = usize::from(!row(y.start));
+        let bottom = usize::from(!row(y.end - 1));
+        if let Some(down) = inside(&(y.start + top..y.end - bottom), &row) {
+            // At most one additional edge pixel can be partially
+            // covered by this same stroke. Never trim detached marks.
+            let trim = |mut range: Range<usize>, orthogonal: &Range<usize>, horizontal: bool| {
+                let touches = |i, edge| {
+                    let at = |j, k| if horizontal { painted(k, j) } else { painted(j, k) };
+                    orthogonal.clone().all(|k| !at(i, k) || at(edge, k))
+                };
+                if touches(range.start, range.start - 1) { range.start += 1; }
+                if touches(range.end - 1, range.end) { range.end -= 1; }
+                range
+            };
+            return Some((trim(across.clone(), &down, false), trim(down, &across, true)));
+        }
+    }
+    // Rounded frames have a single continuous stroke at each edge.
+    // Verify all four sides and an empty inner perimeter before trimming.
+    let pad = (x.len().min(y.len()) / 20).min(x.len() / 40);
+    if pad < 6 || !continuation { return None; }
+    let across = x.start + pad..x.end - pad;
+    let down = y.start + pad..y.end - pad;
+    let edge = |mut pixels: Range<usize>, at: &dyn Fn(usize) -> bool| {
+        let Some(first) = pixels.find(|&i| at(i)) else { return false };
+        let last = pixels.rfind(|&i| at(i)).unwrap_or(first);
+        last - first < 6 && (first..=last).all(at)
+    };
+    if !across.clone().all(|i| edge(y.start..down.start, &|j| painted(i,j))
+        && edge(down.end..y.end, &|j| painted(i,j)))
+        || !down.clone().all(|j| edge(x.start..across.start, &|i| painted(i,j))
+            && edge(across.end..x.end, &|i| painted(i,j))) { return None; }
+    Some((across, down))
+}
+
+type Region = (u32, Range<usize>, Range<usize>);
+
+fn dense_column(lines: &[Line], x: &Range<usize>, y: &Range<usize>) -> bool {
+    let mut previous = 0;
+    let mut wide = 0;
+    let mut count = 0;
+    for line in lines.iter().filter(|l| !l.y.is_empty() && !l.x.is_empty()
+        && x.contains(&l.x.start.midpoint(l.x.end)) && y.contains(&l.y.start.midpoint(l.y.end))) {
+        if line.y.start.midpoint(line.y.end) <= previous { return false; }
+        previous = line.y.end;
+        count += 1;
+        if line.x.start.abs_diff(x.start) < x.len() / 10 && line.x.len() > x.len() * 4 / 5
+            && line.prose.as_ref().is_some_and(|p|
+                p.text.split_whitespace().filter(|s| s.starts_with(char::is_alphabetic)).count() >= 6)
+        {
+            wide += 1;
+        }
+    }
+    wide >= 6 && wide * 2 >= count
+}
+
+fn framed(
+    image: &Image,
+    lines: &[Line],
+    x: &Range<usize>,
+    y: &Range<usize>,
+    protected: Option<&[&Region]>,
+) -> Option<Vec<Block>> {
+    use super::inline::{Kind, Layout};
+    let (across, down) = interior(image, x, y, protected.is_some())?;
+    let painted = |i, j| {
+        let at = 4 * (j * image.width as usize + i);
+        ink(&image.pixels[at..at + 4])
+    };
+    let mut body = lines.iter().filter(|l| across.contains(&l.x.start.midpoint(l.x.end))
+        && down.contains(&l.y.start.midpoint(l.y.end)));
+    let first = body.next()?;
+    if protected.is_none() && (first.role != super::Role::Body
+        || !first.prose.as_ref()?.parts.iter().any(|p| matches!(p.kind, Kind::Bold))
+        || body.clone().count() < 2 || body.any(|l| l.role != super::Role::Body || l.prose.is_none()))
+    {
+        return None;
+    }
+    let em = first.y.len().clamp(4, 128);
+    let pad = (em / 3).min(across.len().min(down.len()) / 4);
+    if (0..pad).any(|d| {
+        across.clone().any(|i| painted(i, down.start + d) || painted(i, down.end - 1 - d))
+            || down.clone().any(|j| painted(across.start + d, j) || painted(across.end - 1 - d, j))
+    }) {
+        return None;
+    }
+    if let Some(regions) = protected {
+        // Never read a table one row at a time. Snap its detector box
+        // outwards to empty rows and keep all columns together. Do the
+        // same for diagrams and display equations.
+        let empty = |j| across.clone().all(|i| !painted(i, j));
+        let mut spans = Vec::new();
+        for (kind, _, range) in regions {
+            let top = (down.start..=range.start.clamp(down.start, down.end - 1)).rev().find(|&j| empty(j))?;
+            let bottom = (range.end.clamp(down.start, down.end - 1)..down.end).find(|&j| empty(j))?;
+            if top < bottom { spans.push((top..bottom, *kind == 21)); }
+        }
+        spans.sort_by_key(|(r, _)| r.start);
+        let mut result = Vec::new();
+        let mut start = down.start;
+        let mut spans = spans.into_iter().peekable();
+        while let Some((mut span, mut table)) = spans.next() {
+            while let Some((other, also)) = spans.next_if(|(r, _)| r.start <= span.end) {
+                span.end = span.end.max(other.end);
+                table |= also;
+            }
+            result.extend(super::bands(image, lines, across.clone(), start..span.start, em));
+            start = span.end;
+            result.push(if table { Block::Table(across.clone(), span) } else { Block::Source(across.clone(), span) });
+        }
+        result.extend(super::bands(image, lines, across, start..down.end, em));
+        let mut prose = 0;
+        for block in &mut result {
+            if let Block::Paragraph(p) = block {
+                p.layout.get_or_insert(Layout::Inset);
+                prose += p.text.split_whitespace().count();
+            }
+        }
+        // If a weakly identified column alternates prose with broad
+        // unrecognised strips, keeping the frame preserves legibility.
+        if regions.is_empty() {
+            let strips = result.iter().filter_map(|b| match b {
+                Block::Source(a, b) if a.len() * 2 >= x.len() => Some(b.len()),
+                _ => None,
+            });
+            if strips.clone().count() >= 3 && strips.sum::<usize>() * 4 > y.len() { return None; }
+        }
+        return (prose >= 20).then_some(result);
+    }
+    let mut blocks = super::bands(image, lines, across, down, em);
+    if blocks.len() < 2 { return None; }
+    for block in &mut blocks {
+        let Block::Paragraph(p) = block else { return None };
+        if p.parts.iter().any(super::inline::Part::is_ink) { return None; }
+        if p.layout.is_none() { p.layout = Some(Layout::Inset); }
+    }
+    Some(blocks)
+}
+
+// A ruled table may already be split into alternating text and image
+// strips. Replace only the blocks between its two printed rules. Never
+// rebuild the rest of the page, which can have columns or margin notes.
+fn ruled_tables(image: &Image, blocks: &mut Vec<Block>, regions: &[Region]) {
+    let (w, h) = (image.width as usize, image.height as usize);
+    for (_, x, y) in regions.iter().filter(|(kind, x, _)| *kind == 21 && x.len() > w / 2) {
+        let pad = (x.len() / 40).max(1);
+        let rule = |edge: usize| {
+            (edge.saturating_sub(pad)..(edge + pad).min(h))
+                .filter(|&j| (x.start + pad..x.end - pad).all(|i| super::inline::painted(image, i, j)))
+                .min_by_key(|j| j.abs_diff(edge))
+        };
+        let (Some(top), Some(bottom)) = (rule(y.start), rule(y.end)) else { continue };
+        if bottom <= top + 2 * pad { continue; }
+        let Some(first) = blocks.iter().position(|b| matches!(b, Block::Source(_, r) if r.contains(&top)
+            && top - r.start < 5)) else { continue };
+        let Some(last) = blocks.iter().position(|b| matches!(b, Block::Source(_, r) if r.contains(&bottom)
+            && r.end - bottom <= 5)) else { continue };
+        if first >= last { continue; }
+        let Block::Source(_, a) = &blocks[first] else { continue };
+        let Block::Source(_, b) = &blocks[last] else { continue };
+        let down = a.start..b.end;
+        let across = x.start.saturating_sub(pad)..(x.end + pad).min(w);
+        if blocks[first..=last].iter().any(|b| match b {
+            Block::Paragraph(_) => false,
+            Block::Source(_, r) => r.start < down.start || r.end > down.end,
+            _ => true,
+        }) || down.clone().any(|j| (0..across.start).chain(across.end..w)
+            .any(|i| super::inline::painted(image, i, j))) { continue; }
+        blocks.splice(first..=last, [Block::Table(across, down)]);
+    }
+}
+
+// Blank rows inside a diagram can detach an axis label or a key.
+// Work back from a separately detected caption and require every
+// intervening block to lie inside the same chart or illustration.
+fn figures(blocks: &mut Vec<Block>, lines: &[Line], regions: &[Region]) {
+    let start = |p: &super::Prose| {
+        let offset = p.runs.first()?[2];
+        lines.iter().position(|l| l.prose.as_ref().and_then(|p| p.runs.first()).is_some_and(|r| r[2] == offset))
+    };
+    let label = |p: &super::Prose| {
+        if p.layout.is_some() || p.parts.iter().any(super::inline::Part::is_ink) { return None; }
+        let i = start(p)?;
+        let a = &lines[i];
+        if a.prose.as_ref()?.runs == p.runs {
+            return Some((a.x.clone(), a.y.clone()));
+        }
+        let b = lines.get(i + 1)?;
+        let mut both = a.prose.clone()?;
+        both.append(b.prose.as_ref()?);
+        (both.runs == p.runs && b.y.start >= a.y.end && b.y.start - a.y.end <= a.y.len())
+            .then(|| (a.x.start.min(b.x.start)..a.x.end.max(b.x.end), a.y.start..b.y.end))
+    };
+    for (_, cx, cy) in regions.iter().filter(|r| r.0 == 7) {
+        let Some(end) = blocks.iter().position(|b| matches!(b, Block::Paragraph(p)
+            if start(p).map(|i| &lines[i]).is_some_and(|l| cy.contains(&l.y.start.midpoint(l.y.end))
+                && l.y.start <= cy.start + l.y.len() / 2
+                && cx.contains(&l.x.start.midpoint(l.x.end))))) else { continue };
+        let Some((_, x, y)) = regions.iter().filter(|(kind, x, y)| matches!(kind, 3 | 14)
+            && y.end.abs_diff(cy.start) <= cy.len() && y.len() >= 3 * cy.len()
+            && x.start < cx.end && x.end > cx.start).max_by_key(|r| r.2.len()) else { continue };
+        // A caption can itself begin with a formula strip. Require
+        // the first row to be readable before gathering the figure.
+        let pad = cy.len();
+        let inside = |a: &Range<usize>, b: &Range<usize>| {
+            a.start + pad >= x.start && a.end <= x.end + pad
+                && b.start + pad >= y.start && b.end <= y.end + pad
+                && b.end <= cy.start + pad / 8
+        };
+        let mut first = end;
+        let mut image = false;
+        let mut across = x.end..x.start;
+        let mut down = y.end..y.start;
+        while first > 0 {
+            let (a, b) = match &blocks[first - 1] {
+                Block::Source(a, b) if inside(a, b) => {
+                    image = true;
+                    (a.clone(), b.clone())
+                }
+                Block::Paragraph(p) => {
+                    let Some(pair) = label(p).filter(|(a, b)| inside(a, b) && a.len() * 4 < x.len() * 3)
+                        else { break };
+                    pair
+                }
+                _ => break,
+            };
+            across.start = across.start.min(a.start);
+            across.end = across.end.max(a.end);
+            down.start = down.start.min(b.start);
+            down.end = down.end.max(b.end);
+            first -= 1;
+        }
+        if image && down.start.abs_diff(y.start) <= cy.len() && down.end.abs_diff(y.end) <= cy.len() {
+            blocks.splice(first..end, [Block::Figure(across, down)]);
+        }
+    }
+}
+
 pub(super) fn split(
     image: &Image,
     blocks: Vec<Block>,
@@ -14,9 +297,11 @@ pub(super) fn split(
     lines: &[Line],
 ) -> Vec<Block> {
     let mut regions = Vec::new();
+    let retry = blocks.iter().all(|b| matches!(b, Block::Source(..)))
+        && rows.iter().any(|row| row[0] as u32 == 22 && row[1] >= 0.5);
     for row in rows {
         let kind = row[0] as u32;
-        if !matches!(kind, 3 | 5 | 14 | 21) || row[1] < if kind == 5 { 0.28 } else { 0.47 } {
+        if !matches!(kind, 3 | 5 | 7 | 14 | 21) || row[1] < if kind == 5 { 0.28 } else { 0.47 } {
             continue;
         }
         let extent = |k: usize, limit: usize| {
@@ -30,6 +315,8 @@ pub(super) fn split(
         }
     }
     let mut result = Vec::new();
+    let mut blocks = blocks;
+    if !retry { ruled_tables(image, &mut blocks, &regions); }
     for block in blocks {
         let Block::Source(x, y) = &block else {
             result.push(block);
@@ -43,11 +330,35 @@ pub(super) fn split(
         };
         let relevant = regions
             .iter()
-            .filter(|(_, a, b)| {
-                a.start < x.end && a.end > x.start && b.start < y.end && b.end > y.start
+            .filter(|(kind, a, b)| {
+                *kind != 7 && a.start < x.end && a.end > x.start && b.start < y.end && b.end > y.start
             })
             .collect::<Vec<_>>();
-        if relevant.is_empty() {
+        let prose = rows.iter().any(|r| r[0] as u32 == 22 && r[1] >= 0.5
+            && x.contains(&((r[2].midpoint(r[6])) as usize))
+            && y.contains(&((r[3].midpoint(r[7])) as usize))
+            && (r[6] - r[2]).abs() > x.len() as f32 * 0.5);
+        // A detector can mistake the frame itself for a table. Only
+        // override the outer box for a dense single column. Interior
+        // rows still go through normal ink and text matching.
+        let outer = matches!(&relevant[..], [(21, a, b)]
+            if a.start.abs_diff(x.start) + a.end.abs_diff(x.end) < x.len() / 10
+                && b.start.abs_diff(y.start) + b.end.abs_diff(y.end) < y.len() / 10);
+        if !prose && (outer || relevant.is_empty()) && y.len() > image.height as usize / 6
+            && dense_column(lines, x, y)
+            && let Some(text) = framed(image, lines, x, y, Some(&[]))
+        {
+            result.extend(text);
+            continue;
+        }
+        if (relevant.is_empty() || retry || prose && relevant.iter().all(|(_, a, b)|
+            a.start > x.start && a.end < x.end && b.start > y.start && b.end < y.end))
+            && let Some(text) = framed(image, lines, x, y, prose.then_some(&relevant))
+        {
+            result.extend(text);
+            continue;
+        }
+        if relevant.is_empty() || retry {
             result.push(block);
             continue;
         }
@@ -66,7 +377,14 @@ pub(super) fn split(
             })
             .collect::<Vec<_>>();
         let mut cuts = vec![y.start, y.end];
-        for (_, _, box_y) in &relevant {
+        for (kind, box_x, box_y) in &relevant {
+            // If a display already encloses this crop, snapping its outer
+            // edges inward can separate a large operator from its limits.
+            if *kind == 5 && box_x.start <= x.start && x.end <= box_x.end
+                && box_y.start <= y.start && y.end <= box_y.end
+            {
+                continue;
+            }
             let radius = (box_y.len() / 4).clamp(6, 25);
             for edge in [box_y.start, box_y.end] {
                 let lo = edge.saturating_sub(radius).max(y.start + 1);
@@ -113,6 +431,7 @@ pub(super) fn split(
             }
         }
     }
+    figures(&mut result, lines, &regions);
     result
 }
 
@@ -136,6 +455,10 @@ mod tests {
         assert!(!needed(&[Block::Source(0..20, 0..40)], &image));
         assert!(needed(&[block()], &image));
         assert_eq!(split(&image, vec![block()], &[], &[]).len(), 1);
+        let enclosing = [5., 0.97, 1., 1., 16., 1., 16., 37., 1., 37.];
+        for y in 6..10 { image.pixels[(y * 20 + 6) * 4] = 255; }
+        assert_eq!(split(&image, vec![block()], &[enclosing], &[]).len(), 1);
+        for y in 6..10 { image.pixels[(y * 20 + 6) * 4] = 0; }
         let parts = split(&image, vec![block()], &[row], &[]);
         assert_eq!(parts.len(), 2);
         for y in (2..12).chain(20..36) {

@@ -1,6 +1,39 @@
 use super::{Block, HashMap, Image, Math, Prose, Range, Text, escape, ink, inline, plain};
 use super::super::Point;
 
+// A preserved list item or proof line can still share the prose margin.
+// Require multiple long lines at that edge and actual text there. This
+// leaves centered displays, figures, and multi-column pages alone.
+pub(super) fn at_margin(text: &Text, scale: f32, x: &Range<usize>, y: &Range<usize>, width: f32) -> bool {
+    let scale = f64::from(scale);
+    let left = x.start as f64 / scale;
+    let width = f64::from(width);
+    if left > width * 0.25 || text.pieces.len() > 10_000 { return false; }
+    let layout = text.layout();
+    let mut aligned = 0;
+    let mut starts_here = false;
+    for line in &layout.lines {
+        let r = line.frame;
+        let em = r.height();
+        if em <= 0. || em > width * 0.06 { continue; }
+        if r.width() > width * 0.6 && (-0.35 * em..1.45 * em).contains(&(left - r.x0)) {
+            aligned += 1;
+        }
+        if (left - r.x0).abs() < em / 3. && y.contains(&((r.center().y * scale) as usize))
+            && (y.len() as f64) < 8. * em * scale
+            && line.runs.iter().any(|&j| {
+                let run = &layout.runs[j];
+                !run.angled && !text.pieces[run.piece].invisible
+                    && text.content[run.text.clone()].chars().any(char::is_alphabetic)
+            })
+        {
+            starts_here = true;
+        }
+        if aligned >= 3 && starts_here { return true; }
+    }
+    false
+}
+
 // A section number can sit a full em away from its title. Chapter
 // openers can share a strip with a graphic. Only recover printed words
 // that agree with a bookmark pointing to this very page.

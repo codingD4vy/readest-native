@@ -12,6 +12,8 @@ use std::{cell::Cell, collections::BTreeMap, path::{Path, PathBuf}, sync::{Arc, 
 pub struct Around {
     /// The camera.
     pub cutout: Edges<Pixels>,
+    /// Horizontal extent of top cutouts while Android's status icons are hidden.
+    pub camera: [Pixels; 2],
     /// How high the status bar is, whether it shows or not.
     pub status: Pixels,
     /// The navigation bar's buttons, where the system has any.
@@ -22,6 +24,17 @@ pub struct Around {
 }
 
 impl Around {
+    /// Left edge of a title that fits entirely on one side of the camera.
+    pub fn title_left(&self, width: f32, text: f32, height: f32) -> Option<f32> {
+        let [left, right] = self.camera.map(f32::from);
+        let spare = (f32::from(self.cutout.top) - height) / 2.;
+        if spare < 2. || left < 0. || right <= left || right > width { return None; }
+        let edge = self.clearance(spare).max(12.);
+        if edge + text + 8. <= left { Some(edge) }
+        else if right + 8. + text <= width - edge { Some(width - edge - text) }
+        else { None }
+    }
+
     /// How far from the side a line in a corner is clear of it, whose letters are this far from the top or the bottom.
     pub fn clearance(&self, edge: f32) -> f32 {
         let (round, edge) = (f32::from(self.corner), edge.max(0.));
@@ -31,7 +44,7 @@ impl Around {
 
 type Word = (String, String);
 
-static AROUND: Mutex<Around> = Mutex::new(Around { cutout: Edges { top: px(0.), right: px(0.), bottom: px(0.), left: px(0.) }, status: px(0.), buttons: Edges { top: px(0.), right: px(0.), bottom: px(0.), left: px(0.) }, keyboard: px(0.), corner: px(0.) });
+static AROUND: Mutex<Around> = Mutex::new(Around { camera: [px(0.); 2], cutout: Edges { top: px(0.), right: px(0.), bottom: px(0.), left: px(0.) }, status: px(0.), buttons: Edges { top: px(0.), right: px(0.), bottom: px(0.), left: px(0.) }, keyboard: px(0.), corner: px(0.) });
 /// What the phone says waits here until there is a window to hear it.
 static WORDS: LazyLock<(UnboundedSender<Word>, Mutex<Option<UnboundedReceiver<Word>>>)> = LazyLock::new(|| {
     let (to, from) = unbounded();
@@ -51,7 +64,7 @@ pub fn types() -> bool {
 pub fn around() -> Around {
     let (a, larger) = (*AROUND.lock().unwrap(), crate::mods::mods().interface_size);
     let all = |e: Edges<Pixels>| e.map(|p| *p / larger);
-    Around { cutout: all(a.cutout), status: a.status / larger, buttons: all(a.buttons), keyboard: a.keyboard / larger, corner: a.corner / larger }
+    Around { camera: a.camera.map(|x| x / larger), cutout: all(a.cutout), status: a.status / larger, buttons: all(a.buttons), keyboard: a.keyboard / larger, corner: a.corner / larger }
 }
 
 /// The picture behind their windows, where it can be told.
@@ -59,7 +72,7 @@ pub fn wallpaper() -> Option<std::path::PathBuf> {
     // A Mac tells that only to who may control other apps.
     #[cfg(target_os = "macos")]
     return None;
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     return None;
     #[cfg(windows)]
     return std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("Microsoft/Windows/Themes/TranscodedWallpaper")).filter(|p| p.exists());
@@ -112,6 +125,8 @@ fn default(of: &[&str]) -> Option<String> {
 
 /// The color that the system has for what is chosen: on Android, the wallpaper's.
 pub fn accent() -> Option<u32> {
+    #[cfg(target_os = "ios")]
+    return None;
     #[cfg(target_os = "macos")]
     return Some(match default(&["-g", "AppleAccentColor"]).as_deref() {
         Some("-1") => 0x8c8c8c,
@@ -143,6 +158,11 @@ pub fn accent() -> Option<u32> {
 
 /// Whether the reader told the system that they want nothing to move.
 pub fn is_still() -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        unsafe extern "C" { fn readest_reduce_motion() -> bool; }
+        return unsafe { readest_reduce_motion() };
+    }
     #[cfg(target_os = "macos")]
     return default(&["com.apple.universalaccess", "reduceMotion"]).as_deref() == Some("1");
     #[cfg(target_os = "android")]
@@ -169,6 +189,14 @@ pub fn is_still() -> bool {
 
 /// How much more contrast the reader wants everywhere, 0 to 1, and whether they want nothing to be seen through.
 pub fn eyes() -> (f32, bool) {
+    #[cfg(target_os = "ios")]
+    {
+        unsafe extern "C" {
+            fn readest_increase_contrast() -> bool;
+            fn readest_reduce_transparency() -> bool;
+        }
+        return unsafe { (readest_increase_contrast() as u8 as f32, readest_reduce_transparency()) };
+    }
     #[cfg(target_os = "macos")]
     return (
         (default(&["com.apple.universalaccess", "increaseContrast"]).as_deref() == Some("1")) as u8 as f32,
@@ -230,6 +258,26 @@ fn a_dim_room_is_told_from_a_light_one() {
     assert_eq!(said, [true, true, false, false, true, true, false]);
 }
 
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+extern "C" fn readest_insets(top: f32, right: f32, bottom: f32, left: f32, keyboard: f32) {
+    let cutout = Edges { top: px(top), right: px(right), bottom: px(bottom), left: px(left) };
+    let mut current = AROUND.lock().unwrap();
+    if current.cutout == cutout && current.keyboard == px(keyboard) {
+        return;
+    }
+    *current = Around { cutout, keyboard: px(keyboard), ..Default::default() };
+    drop(current);
+    let _ = WORDS.0.unbounded_send(("around".into(), String::new()));
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+extern "C" fn readest_import_books() {
+    // Queue the action instead of reentering GPUI from UIKit.
+    told("importBooks".into(), String::new());
+}
+
 /// From the activity: what happened, and to what.
 fn told(what: String, value: String) {
     if what == "lux" {
@@ -242,11 +290,12 @@ fn told(what: String, value: String) {
     }
     if what == "around" {
         let n: Vec<_> = value.split(' ').filter_map(|n| n.parse().ok().map(px)).collect();
-        let &[left, top, right, bottom, status, first, last, under, keyboard, corner] = &n[..] else { return };
+        let &[left, top, right, bottom, status, first, last, under, keyboard, corner, ref rest @ ..] = &n[..] else { return };
+        let camera = rest.try_into().unwrap_or([px(0.); 2]);
         if keyboard == px(0.) && around().keyboard > px(0.) {
             *LOWERED.lock().unwrap() = Some(Instant::now());
         }
-        *AROUND.lock().unwrap() = Around { cutout: Edges { top, right, bottom, left }, status, buttons: Edges { left: first, right: last, bottom: under, top: px(0.) }, keyboard, corner };
+        *AROUND.lock().unwrap() = Around { camera, cutout: Edges { top, right, bottom, left }, status, buttons: Edges { left: first, right: last, bottom: under, top: px(0.) }, keyboard, corner };
     }
     if what == "browser" {
         return crate::browser::heard(&value);
@@ -368,10 +417,12 @@ pub fn recognizes() -> bool {
 
 /// Asks which voices of its own the phone has, or the computer; it may take a while to say.
 pub fn know_voices(cx: &mut Context<Readest>) {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let voices = crate::own::voices;
     #[cfg(target_os = "android")]
     let voices = || ask("voices", "");
+    #[cfg(target_os = "ios")]
+    let voices = String::new;
     let told = crate::integrations::apart(voices);
     cx.spawn(async move |this, cx| {
         if let Ok(told) = told.await && !told.starts_with('!') {
@@ -383,7 +434,12 @@ pub fn know_voices(cx: &mut Context<Readest>) {
 }
 
 /// What a voice of the phone's own, or of the computer's, makes of a text.
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
+fn spoken(_: &str, _: &str) -> Result<Said, Trouble> {
+    Err(Trouble::Offline("iOS system voices are unavailable".to_owned()))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn spoken(text: &str, voice: &str) -> Result<Said, Trouble> {
     Ok(Said { sound: crate::own::say(text, voice).map_err(Trouble::Offline)?, words: Vec::new() })
 }
@@ -517,8 +573,24 @@ impl Readest {
         }
         let s = &self.settings;
         let digit = |on: bool| if on { '1' } else { '0' };
-        let buttons = self.reader.as_ref().is_none_or(|r| r.bars) && around().buttons != Edges::default();
-        want("bars", String::from_iter([self.has_status(), buttons, self.theme.dark].map(digit)));
+        #[cfg(target_os = "ios")]
+        {
+            use gpui_mobile::{StatusBarContentStyle, SystemChromeStyle, set_system_chrome};
+            // UIKit keeps the icons visible. Only ask it to update when contrast flips.
+            thread_local! { static LIGHT: Cell<Option<bool>> = const { Cell::new(None) }; }
+            let light = crate::theme::light_ink(if self.reader.is_some() { self.theme.page } else { self.theme.base200 });
+            if LIGHT.replace(Some(light)) != Some(light) {
+                set_system_chrome(&SystemChromeStyle {
+                    status_bar_style: if light { StatusBarContentStyle::Light } else { StatusBarContentStyle::Dark },
+                    ..Default::default()
+                });
+            }
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let buttons = self.reader.as_ref().is_none_or(|r| r.bars) && around().buttons != Edges::default();
+            want("bars", String::from_iter([self.has_status(), buttons, self.theme.dark].map(digit)));
+        }
         want("turn", if self.reader.is_some() { &s.screen_orientation } else { "auto" });
         // The keys are the volume's while the voice is heard, and while there is more than the page.
         let plain = self.dialog.is_none() && self.menu.is_none() && self.reader.as_ref().is_some_and(|r| !r.bars && r.listening.heard.as_ref().is_none_or(|h| !h.playing));
@@ -546,6 +618,10 @@ impl Readest {
                 let _ = this.update_in(cx, |this, window, cx| {
                     let files = || value.lines().map(Into::into).collect();
                     match &*what {
+                        #[cfg(target_os = "ios")]
+                        "importBooks" if this.reader.is_none() && this.lock.is_none() && this.dialog.is_none() && this.menu.is_none() => {
+                            this.choose_files(false, window, cx);
+                        }
                         "open" => this.add_all(files(), true, window, cx),
                         "add" => this.add_all(files(), false, window, cx),
                         "link" => this.open_link(value, window, cx),
@@ -659,6 +735,19 @@ const HIDES: Duration = Duration::from_millis(600);
 /// The light after a finger went this far down from another: as evenly as the eye sees it, all of it in a window's height.
 fn slid(from: f32, far: f32, high: f32) -> f32 {
     (from.clamp(0., 1.).sqrt() - far / high.max(1.)).clamp(0., 1.).powi(2)
+}
+
+#[test]
+fn titles_fit_beside_reported_cutouts_only() {
+    let mut a = Around { camera: [px(160.), px(200.)], ..Default::default() };
+    a.cutout.top = px(40.);
+    assert_eq!(a.title_left(360., 130., 18.), Some(12.));
+    assert_eq!(a.title_left(360., 160., 18.), None);
+    assert_eq!(a.title_left(360., 100., 40.), None);
+    a.camera = [px(0.), px(50.)];
+    assert_eq!(a.title_left(360., 175., 18.), Some(173.));
+    a.camera = [px(0.); 2];
+    assert_eq!(a.title_left(360., 80., 18.), None);
 }
 
 #[test]

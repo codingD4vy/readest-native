@@ -235,6 +235,144 @@ pub struct Source {
     pub metadata: Meta,
 }
 
+pub fn doi(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let value = ["https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "doi:"].iter()
+        .find_map(|prefix| value.get(..prefix.len()).filter(|part| part.eq_ignore_ascii_case(prefix)).map(|_| value[prefix.len()..].trim()))
+        .unwrap_or(value);
+    let (issuer, work) = value.strip_prefix("10.")?.split_once('/')?;
+    ((4..=9).contains(&issuer.len()) && issuer.bytes().all(|c| c.is_ascii_digit()) && !work.is_empty()
+        && value.len() <= 512 && !work.chars().any(|c| c.is_whitespace() || c.is_control())).then_some(value)
+}
+
+/// Only the identifier goes to each provider, and only after an explicit lookup.
+pub fn doi_source(value: &str) -> Result<Source> {
+    let id = doi(value).ok_or("Enter a DOI in Identifier")?;
+    let path = crate::web::encoded(id);
+    let agent = crate::web::agent(false);
+    let get = |url: String| -> Result<Value> {
+        let mut response = agent.get(url).call().map_err(|e| e.to_string())?;
+        if response.status() != 200 { return Err("DOI lookup failed".into()) }
+        response.body_mut().with_config().limit(4 << 20).read_json().map_err(|e| e.to_string())
+    };
+    let crossref = get(format!("https://api.crossref.org/works/{path}"));
+    let mut metadata = crossref.as_ref().map(|data| crossref_fields(&data["message"], id)).unwrap_or_default();
+    let mut providers = Vec::new();
+    if !metadata.is_empty() { providers.push("Crossref") }
+    if metadata.len() < 2 {
+        let alex = get(format!("https://api.openalex.org/works/https://doi.org/{path}?select=doi,abstract_inverted_index,keywords"));
+        if crossref.is_err() && alex.is_err() { return Err("Could not retrieve this DOI from Crossref or OpenAlex".into()) }
+        if let Ok(record) = alex && supplement(&mut metadata, &record, id) {
+            providers.push("OpenAlex");
+        }
+    }
+    if metadata.is_empty() { return Err("No abstract or keywords found for this DOI".into()) }
+    let provider_name = providers.join(" + ");
+    Ok(Source { provider_label: format!("{provider_name} · {id}"), provider_name, confidence: 100., metadata })
+}
+
+fn crossref_fields(record: &Value, id: &str) -> Meta {
+    let mut metadata = Meta::new();
+    if !record["DOI"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(id)) { return metadata }
+    if let Some(text) = record["abstract"].as_str().filter(|v| !v.trim().is_empty()) {
+        let clean = crate::formats::html::sanitized(&text.replace("<jats:", "<").replace("</jats:", "</"));
+        if !clean.is_empty() { metadata.insert("description".into(), clean.into()); }
+    }
+    let tags = all_of(record.get("subject"));
+    if !tags.is_empty() { metadata.insert("tags".into(), tags.into()); }
+    metadata
+}
+
+fn supplement(metadata: &mut Meta, record: &Value, id: &str) -> bool {
+    if !record["doi"].as_str().and_then(doi).is_some_and(|v| v.eq_ignore_ascii_case(id)) { return false }
+    let before = metadata.len();
+    if !metadata.contains_key("tags") && let Some(keywords) = record["keywords"].as_array() {
+        let mut tags = Vec::new();
+        for name in keywords.iter().filter_map(|k| k["display_name"].as_str()).map(str::trim).filter(|s| !s.is_empty()).take(12) {
+            if !tags.contains(&name) { tags.push(name); }
+        }
+        if !tags.is_empty() { metadata.insert("tags".into(), serde_json::json!(tags)); }
+    }
+    if !metadata.contains_key("description") && let Some(index) = record["abstract_inverted_index"].as_object() {
+        // OpenAlex lists the positions of each word. Never allocate by an untrusted position.
+        let mut words = Vec::new();
+        let mut bytes = 0;
+        for (word, positions) in index {
+            for at in positions.as_array().into_iter().flatten().filter_map(Value::as_u64) {
+                bytes += word.len() + 1;
+                if bytes > 512 * 1024 { return metadata.len() != before }
+                words.push((at, word.as_str()));
+            }
+        }
+        words.sort_unstable_by_key(|w| w.0);
+        if !words.is_empty() && words.iter().enumerate().all(|(i, w)| w.0 == i as u64) {
+            let text = words.into_iter().map(|w| w.1).collect::<Vec<_>>().join(" ");
+            metadata.insert("description".into(), crate::formats::html::escape(&text).into());
+        }
+    }
+    metadata.len() != before
+}
+
+#[test]
+fn doi_lookup_only_suggests_abstract_and_subjects_of_the_matching_work() {
+    let id = doi("https://doi.org/10.1234/Some.Thing").unwrap();
+    assert!(doi("https://example.org/10.1234/a").is_none() && doi("10.1234/").is_none());
+    let work = serde_json::json!({"DOI":"10.1234/some.thing","title":"Ignore","subject":["Logic","Logic"],"abstract":"<jats:p>Text</jats:p>"});
+    let fields = crossref_fields(&work, id);
+    assert_eq!(text_of("tags", &fields), "Logic");
+    assert!(text_of("description", &fields).contains("Text"));
+    assert_eq!(fields.len(), 2);
+    assert!(crossref_fields(&work, "10.1234/different").is_empty());
+    let alex = serde_json::json!({"doi":"https://doi.org/10.1234/some.thing","keywords":[{"display_name":"Science"}],"abstract_inverted_index":{"θ":[0,2],"<":[1]}});
+    let mut extra = Meta::new();
+    assert!(!supplement(&mut extra, &alex, "10.1234/different"));
+    assert!(supplement(&mut extra, &alex, id));
+    assert_eq!(text_of("tags", &extra), "Science");
+    assert_eq!(description(&text_of("description", &extra)).text.trim(), "θ < θ");
+    assert!(!supplement(&mut extra, &alex, id));
+}
+
+#[derive(Debug, Default)]
+pub struct Description {
+    pub text: String,
+    pub emphasis: Vec<(std::ops::Range<usize>, bool, bool)>,
+}
+
+/// Convert book markup into native text runs without loading images or executing markup.
+pub fn description(value: &str) -> Description {
+    use crate::{dom::Dom, formats::html};
+    use blitz_dom::{NodeId, node::NodeData};
+    fn visit(d: &mut Description, dom: Dom, id: NodeId, bold: bool, italic: bool, depth: usize) {
+        if depth > 96 { return }
+        let tag = dom.tag(id);
+        if matches!(tag, "script" | "style" | "iframe" | "object" | "template" | "head") { return }
+        let line = matches!(tag, "p" | "div" | "blockquote" | "li" | "h1" | "h2" | "h3" | "jats:p");
+        if tag == "br" || line && !d.text.is_empty() && !d.text.ends_with('\n') { d.text.push('\n') }
+        if tag == "li" { d.text.push_str("• ") }
+        if let Some(NodeData::Text(t)) = dom.0.get_node(id).map(|n| &n.data) {
+            let start = d.text.len();
+            d.text.push_str(&t.content);
+            if (bold || italic) && start < d.text.len() { d.emphasis.push((start..d.text.len(), bold, italic)) }
+        }
+        for &child in dom.nodes(id) {
+            visit(d, dom, child, bold || matches!(tag, "b" | "strong" | "h1" | "h2" | "h3"), italic || matches!(tag, "i" | "em"), depth + 1);
+        }
+        if line && !d.text.ends_with('\n') { d.text.push('\n') }
+    }
+    let doc = html::parse(value);
+    let dom = Dom(&doc);
+    let mut result = Description::default();
+    if let Some(body) = html::body(dom) { visit(&mut result, dom, body, false, false, 0); }
+    result
+}
+
+#[test]
+fn description_preserves_nested_emphasis_without_script_text() {
+    let d = description("<p>A &amp; <b><em>θ</em></b></p><script>bad</script><li>B</li>");
+    assert_eq!(d.text.trim(), "A & θ\n• B");
+    assert_eq!(d.emphasis, [(4..6, true, true)]);
+}
+
 /// Puts what was found where nothing is locked. The fields that have it.
 pub fn take(meta: &mut Meta, source: &Source, locked: impl Fn(&str) -> bool) -> Vec<String> {
     let mut taken = Vec::new();

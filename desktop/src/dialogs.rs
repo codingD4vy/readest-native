@@ -38,6 +38,7 @@ pub enum Dialog {
     ForgetPassphrase,
     /// The Read Aloud player.
     Listen(crate::aloud::View),
+    SleepEnded(readest_core::reader::Spot, readest_core::reader::Spot),
     Audiobook(crate::audiobook::Page),
     Pairing,
     Settings(Tab),
@@ -300,6 +301,19 @@ impl Readest {
             Dialog::Bookshelves(m) => self.render_bookshelves(m, window, cx),
             Dialog::Keep(k) => self.render_keep(k, window, cx),
             Dialog::Naming => self.render_naming(cx)?,
+            Dialog::SleepEnded(start, end) => {
+                let t = self.theme;
+                let go = |label: &'static str, spot: &readest_core::reader::Spot, cx: &mut Context<Self>| {
+                    let spot = spot.clone();
+                    ui::answer(label, [t.base300, t.text], &t).on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_dialog(window, cx);
+                        this.ask(readest_core::reader::Ask::Go(spot.clone()));
+                        cx.notify();
+                    }))
+                };
+                let choices = [go("Timer start", start, cx), go("Where I stopped", end, cx)];
+                self.shade(cx).flex().items_center().justify_center().p_4().child(ui::springs(crate::motion::DIALOG, ui::alert("Sleep timer ended", Some("Where would you like to resume reading?".into()), [], choices, &t))).into_any_element()
+            }
             Dialog::Conflict => self.render_conflict(cx)?,
             Dialog::Link(l) => self.render_link(l, cx),
             Dialog::Pulled(tracker, says, part) => self.render_pull(*tracker, says, *part, cx),
@@ -481,7 +495,7 @@ impl Readest {
             cx.notify();
         }));
         let title = if of_scope { "Confirm Removal" } else { "Confirm Deletion" };
-        let inside = ui::alert(title, (!of_scope).then(|| gpui::SharedString::from(message)), scope.into_iter().chain(purge), [no, yes], &t);
+        let inside = ui::alert(title, (!of_scope).then(|| gpui::SharedString::from(message)), scope.into_iter().chain([ui::at_times("purge data", purge).into_any_element()]), [no, yes], &t);
         self.low(inside, cx)
     }
 
@@ -584,7 +598,7 @@ impl Readest {
     }
 
     fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {
-        const VERSION: &str = concat!("Readest native ", env!("CARGO_PKG_VERSION"), " (nightly c22a4fe3)");
+        const VERSION: &str = concat!("Readest native ", env!("CARGO_PKG_VERSION"), " (preview)");
         let t = self.theme;
         let blue = t.blue();
         let link = |label: &'static str, to: &'static str| ui::link(label, blue).underline().on_click(move |_, _, cx| cx.open_url(to));

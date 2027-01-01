@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04, macos-15]
+        os: [windows-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -57,16 +57,21 @@ jobs:
           path: started*.png
       - if: runner.os == 'macOS'
         run: desktop/mac/pack.sh "$PROFILE" && rm "target/$PROFILE/readest-native" "target/$PROFILE/readest-browser"
+      - name: Keep executable permissions in the Linux preview
+        if: runner.os == 'Linux'
+        run: |
+          cd "target/$PROFILE"
+          tar czf readest-native-0.3.1-linux-x86_64.tar.gz readest-native readest-browser libonnxruntime.so onnxruntime-LICENSE onnxruntime-ThirdPartyNotices.txt
+          tar tvzf readest-native-0.3.1-linux-x86_64.tar.gz
+          sha256sum readest-native-0.3.1-linux-x86_64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: readest-native-${{ runner.os }}
           path: |
-            target/${{ env.PROFILE }}/readest-native
+            target/${{ env.PROFILE }}/readest-native-0.3.1-linux-x86_64.tar.gz
             target/${{ env.PROFILE }}/readest-native.exe
-            target/${{ env.PROFILE }}/readest-browser
             target/${{ env.PROFILE }}/readest-browser.exe
             target/${{ env.PROFILE }}/readest_thumbnail.dll
-            target/${{ env.PROFILE }}/libonnxruntime.so
             target/${{ env.PROFILE }}/onnxruntime.dll
             target/${{ env.PROFILE }}/onnxruntime-*
             target/${{ env.PROFILE }}/readest-native-mac.zip

@@ -9,6 +9,10 @@ use std::{borrow::Cow, ops::Range, sync::LazyLock};
 pub(super) enum Layout {
     Heading,
     Item,
+    Inset,
+    Turn,
+    Definition,
+    Entry,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -120,10 +124,7 @@ pub(super) fn fit<'a>(p: &'a Prose, image: &Image, strip: &Range<usize>) -> Opti
         return Some(Cow::Borrowed(p));
     }
     let width = image.width as usize;
-    let painted = |x: usize, y: usize| {
-        let pos = (y * width + x) * 4;
-        ink(&image.pixels[pos..pos + 4])
-    };
+    let painted = |x, y| painted(image, x, y);
     let column = |x| strip.clone().any(|y| painted(x, y));
     let mut out = p.clone();
     let mut right = 0;
@@ -160,6 +161,97 @@ pub(super) fn fit<'a>(p: &'a Prose, image: &Image, strip: &Range<usize>) -> Opti
             ..end + usize::from(end < image.height as usize && empty(end));
     }
     Some(Cow::Owned(out))
+}
+
+pub(super) fn starts_formula(p: &Prose) -> bool {
+    p.parts.first().is_some_and(|part| part.at.start == 0 && part.is_ink())
+}
+
+// Blank rows can separate a large operator from both its limits. Keep
+// the printed stack only if every mark in both strips belongs to a
+// tall operator and widening its clip takes no ink from adjacent words.
+pub(super) fn limits(blocks: &mut Vec<super::Block>, text: &Text, image: &Image, scale: f32) {
+    use super::Block;
+    let layout = text.layout();
+    let mut i = 0;
+    while i + 2 < blocks.len() {
+        let start = i;
+        i += 1;
+        let [Block::Source(top, above), Block::Paragraph(p), Block::Source(bottom, below)] =
+            &blocks[start..start + 3] else { continue };
+        if above.end >= below.start { continue; }
+        if !p.parts.iter().any(Part::is_ink) { continue; }
+        let mut next = p.clone();
+        let mut columns = Vec::new();
+        for part in &mut next.parts {
+            let Kind::Ink(c) = &mut part.kind else { continue };
+            if c.y.len() as f32 <= 1.2 * c.em || above.len().max(below.len()) as f32 > c.em
+                || c.y.start < above.end || c.y.end > below.start
+                || (c.y.start - above.end).max(below.start - c.y.end) as f32 > 0.6 * c.em
+            {
+                continue;
+            }
+            let operator = layout.runs.iter().find(|r| {
+                let center = r.frame.center();
+                c.x.contains(&((center.x * f64::from(scale)) as usize))
+                    && c.y.contains(&((center.y * f64::from(scale)) as usize))
+                    && text.reflow_face(&text.pieces[r.piece]).math
+                    && matches!(text.content[r.text.clone()].trim(), "∧" | "∨" | "⋀" | "⋁" | "∑" | "∏" | "⋃" | "⋂")
+            });
+            let Some(op) = operator else { continue };
+            let center = (op.frame.center().x * f64::from(scale)) as usize;
+            if let Some(span) = stack(image, above, below, c, center) {
+                columns.push(span);
+            }
+        }
+        let covered = |x: &Range<usize>, y: &Range<usize>| {
+            x.clone().all(|a| columns.iter().any(|span| span.contains(&a))
+                || y.clone().all(|b| !painted(image, a, b)))
+        };
+        if !columns.is_empty() && covered(top, above) && covered(bottom, below) {
+            // The lower limit may be the only interruption in a sentence.
+            let mut end = start + 3;
+            if let Some(Block::Paragraph(tail)) = blocks.get(end)
+                && tail.layout.is_none() && super::is_cut(&next.text)
+                && (next.last.1 - tail.first.1).abs() < 0.1 * next.last.1
+                && (next.last.0 - tail.first.0).abs() <= 1.1 * next.last.1
+                && (super::super::continues_word(&next.text, &tail.text)
+                    || matches!(tail.parts.first(), Some(Part { at, kind: Kind::Ink(c) })
+                        if at.start == 0 && c.y.start >= below.end && ((c.y.start - below.end) as f32) < c.em / 2.))
+            {
+                next.append(tail);
+                end += 1;
+            }
+            blocks.splice(start..end, [Block::Paragraph(next)]);
+        }
+    }
+}
+
+pub(super) fn painted(image: &Image, x: usize, y: usize) -> bool {
+    let pos = (y * image.width as usize + x) * 4;
+    ink(&image.pixels[pos..pos + 4])
+}
+
+fn stack(image: &Image, above: &Range<usize>, below: &Range<usize>, c: &mut Clip, center: usize) -> Option<Range<usize>> {
+    let width = image.width as usize;
+    let radius = c.em.ceil() as usize;
+    let area = center.saturating_sub(radius)..(center + radius).min(width);
+    let mut span = center..center + 1;
+    for strip in [above, below] {
+        let mut xs = area.clone().filter(|&x| strip.clone().any(|y| painted(image, x, y)));
+        let left = xs.next()?;
+        let right = xs.next_back()? + 1;
+        if left.midpoint(right).abs_diff(center) > radius / 2 { return None; }
+        span.start = span.start.min(left);
+        span.end = span.end.max(right);
+    }
+    let x = c.x.start.min(span.start.saturating_sub(1))..c.x.end.max((span.end + 1).min(width));
+    if x.clone().any(|a| !c.x.contains(&a) && (above.end..below.start).any(|b| painted(image, a, b))) {
+        return None;
+    }
+    c.x = x;
+    c.y = above.start.saturating_sub(1)..(below.end + 1).min(image.height as usize);
+    Some(span)
 }
 
 pub(super) fn needed(text: &Text, options: Options) -> bool {
@@ -206,7 +298,10 @@ fn atoms<'a>(text: &'a Text, runs: &[usize]) -> Option<Vec<Atom<'a>>> {
                 text.along(piece, source.start),
                 text.along(piece, source.end),
             );
-            if !rect.is_finite() || rect.width() <= 0. || words.len() >= 512 {
+            // A combining overlay can have zero advance. It is safe only
+            // inside the crop of an actual, co-located mathematical glyph.
+            let overlay = m.as_str() == "\u{338}" && text.reflow_face(piece).math;
+            if !rect.is_finite() || rect.width() < 0. || rect.width() == 0. && !overlay || words.len() >= 512 {
                 return None;
             }
             words.push(Atom {
@@ -221,6 +316,12 @@ fn atoms<'a>(text: &'a Text, runs: &[usize]) -> Option<Vec<Atom<'a>>> {
         }
     }
     words.sort_by(|a, b| a.rect.x0.total_cmp(&b.rect.x0));
+    for mark in words.iter().filter(|w| w.rect.width() == 0.) {
+        if !words.iter().any(|w| w.rect.width() > 0. && w.rect.contains(mark.rect.center())
+            && (w.face.math || operator(w.value))) {
+            return None;
+        }
+    }
     Some(words)
 }
 
@@ -271,6 +372,19 @@ fn formula_groups(words: &mut [Atom], hints: &[Rect], em: f64, base: f64) -> boo
     if !evidence {
         return false;
     }
+    // In a line with recognized math a detector can miss a second
+    // subscript. Require a smaller lowered letter touching a single base.
+    for i in 1..words.len() {
+        let (a, b) = (&words[i - 1], &words[i]);
+        let letter = |w: &Atom| w.value.chars().count() == 1 && w.value.starts_with(char::is_alphabetic);
+        if !b.formula && letter(a) && letter(b) && (a.base - base).abs() < em * 0.1
+            && (0.5..0.85).contains(&(b.size / em)) && (0.14..0.5).contains(&((b.base - base) / em))
+            && (b.rect.x0 - a.rect.x1).abs() < em * 0.1
+        {
+            words[i - 1].formula = true;
+            words[i].formula = true;
+        }
+    }
     for i in 0..words.len() {
         if words[i].formula {
             continue;
@@ -285,6 +399,9 @@ fn formula_groups(words: &mut [Atom], hints: &[Rect], em: f64, base: f64) -> boo
             return false;
         }
         if shifted
+            || a.value == "+" && !before && !after && i > 0 && i + 1 < words.len()
+                && words[i - 1].value.ends_with(char::is_alphabetic)
+                && words[i + 1].value.starts_with(char::is_alphabetic)
             || (before || after) && (operator(a.value) || a.value.chars().all(char::is_numeric))
             || before
                 && after
@@ -364,23 +481,39 @@ pub(super) fn wrapped(
     page: usize,
     x: &Range<usize>,
     y: &Range<usize>,
+    inline: bool,
 ) -> Option<Prose> {
     let &[_, source, start, len] = before.runs.last()?;
-    if source != page || before.layout == Some(Layout::Heading) || !super::is_cut(&before.text) {
+    if source != page || before.layout == Some(Layout::Heading) {
         return None;
     }
     let layout = text.layout();
     let previous = layout.lines.iter().find(|l| {
         l.runs.iter().any(|&i| layout.runs[i].text.contains(&(start + len - 1)))
     })?;
+    // A formula at the end of a line has a placeholder in the paragraph.
+    // Check the last printed token before deciding the sentence ended.
+    if !super::is_cut(&before.text) && !(inline && before.text.ends_with(':')) {
+        let last = &layout.runs[*previous.runs.last()?];
+        let end = last.frame.center();
+        if !before.parts.last().is_some_and(|part| {
+            part.at.end == before.text.len() && matches!(&part.kind, Kind::Ink(c)
+                if c.page == page && c.x.contains(&((end.x * scale) as usize))
+                    && c.y.contains(&((end.y * scale) as usize)))
+        }) || !text.content[last.text.clone()].trim_end().ends_with(['=', '≤', '≥', '<', '>']) {
+            return None;
+        }
+    }
     let mut rows = layout.lines.iter().filter(|l| {
         let center = l.frame.center();
         x.contains(&((center.x * scale) as usize)) && y.contains(&((center.y * scale) as usize))
     });
     let row = rows.next()?;
     let em = before.last.1;
+    let hanging = (inline || before.layout == Some(Layout::Item))
+        && hanging_line(previous.frame, row.frame, em);
     if rows.next().is_some()
-        || !continues_line(previous.frame, row.frame, em)
+        || !continues_line(previous.frame, row.frame, em, hanging, inline)
         || (row.frame.x0 * scale - x.start as f64).abs() > em * scale / 3.
         || (row.frame.x1 * scale - x.end as f64).abs() > em * scale / 3.
     {
@@ -390,9 +523,15 @@ pub(super) fn wrapped(
     let stop = words.pop()?;
     if !matches!(stop.value, "." | "," | ";")
         || (stop.size - em).abs() > 0.2 * em
-        || !words.first()?.face.math
-        || !formula_groups(&mut words, &[], stop.size, stop.base)
-        || words.iter().any(|w| !w.formula || matches!(w.value, "=" | "≤" | "≥" | "<" | ">"))
+        || !inline && !words.first()?.face.math
+        || !formula_groups(&mut words, if inline { std::slice::from_ref(&row.frame) } else { &[] }, stop.size, stop.base)
+        || words.iter().enumerate().any(|(i, w)| {
+            // Some fonts overlay a bar and an equals sign to print a
+            // single relation. Keep separate equations on their own line.
+            let overlay = w.value == "=" && i > 0
+                && words[i - 1].face.math && words[i - 1].value == "|" && words[i - 1].rect.x1 > w.rect.x0;
+            !w.formula || !inline && !overlay && matches!(w.value, "=" | "≤" | "≥" | "<" | ">")
+        })
     {
         return None;
     }
@@ -417,12 +556,54 @@ pub(super) fn wrapped(
     })
 }
 
-fn continues_line(prev: Rect, row: Rect, em: f64) -> bool {
+// A wrap fills the previous line and returns to the left edge of the
+// same paragraph. An inline box on its own cannot prove a continuation.
+fn in_paragraph(prev: Rect, row: Rect, em: f64, scale: f64, detected: &[[f32; 10]]) -> bool {
+    let (mut together, mut formula) = (false, false);
+    for r in detected {
+        let at = |i: usize| f64::from(r[i]) / scale;
+        let rect = Rect::from_points((at(2), at(3)), (at(6), at(7)));
+        if !rect.contains(row.center()) { continue; }
+        match r[0] as u32 {
+            3 | 5 | 14 | 21 if r[1] >= 0.47 => return false,
+            15 if r[1] >= 0.5 && rect.intersect(row).width() >= row.width() * 0.75 => formula = true,
+            22 if r[1] >= 0.8 && rect.contains(prev.center())
+                && (prev.x1 - rect.x1).abs() < em && (row.x0 - rect.x0).abs() < 0.5 * em => together = true,
+            _ => {}
+        }
+    }
+    together && formula
+}
+
+fn hanging_line(prev: Rect, row: Rect, em: f64) -> bool {
+    prev.width() >= 16. * em && (0.6 * em..1.4 * em).contains(&(prev.x0 - row.x0))
+}
+
+fn continues_line(prev: Rect, row: Rect, em: f64, hanging: bool, inline: bool) -> bool {
     prev.width() >= 8. * em
-        && row.width() <= 4. * em
-        && (row.x0 - prev.x0).abs() < 0.4 * em
+        && row.width() <= if inline { (22. * em).min(prev.width() * 0.75) } else if hanging { 6. * em } else { 4. * em }
+        && (hanging || (row.x0 - prev.x0).abs() < 0.4 * em)
         && (0.85 * em..1.6 * em).contains(&(row.y0 - prev.y0))
         && (0.8 * em..1.35 * em).contains(&row.height())
+}
+
+fn prose_metrics(words: &[Atom]) -> Option<(f64, f64)> {
+    let prose = words.iter().filter(|w| !w.face.math && w.value.chars().all(char::is_alphabetic)
+        && w.value.chars().nth(1).is_some());
+    let longest = prose.clone().max_by_key(|w| w.value.chars().count())?;
+    // A subscript can spell out an entire word. Prefer a larger baseline
+    // only when a majority of ordinary words agree on both size and height.
+    let larger = prose.clone().find(|w| longest.size < 0.85 * w.size
+        && (longest.base - w.base).abs() > 0.14 * w.size);
+    if let Some(w) = larger {
+        let count = prose.clone().count();
+        let aligned = prose.filter(|a| (a.base - w.base).abs() < 0.1 * w.size
+            && (a.size - w.size).abs() < 0.1 * w.size).count();
+        if aligned >= 3 && aligned * 2 > count {
+            return Some((w.size, w.base));
+        }
+    }
+    Some((longest.size, longest.base))
 }
 
 fn compose(
@@ -432,22 +613,16 @@ fn compose(
     scale: f64,
     page: usize,
     math: Math,
+    references: &[Range<usize>],
 ) -> Option<Prose> {
     let mut words = atoms(text, runs)?;
     let tail =
         matches!(&words[..],[a,b] if a.face.script.is_some() && matches!(b.value,";"|"."|","));
-    let main = if tail {
-        &words[0]
+    let (em, base) = if tail {
+        (words[0].size, words[0].base)
     } else {
-        words
-            .iter()
-            .filter(|w| !w.face.math && w.value.chars().all(char::is_alphabetic))
-            .max_by_key(|w| w.value.chars().count())?
+        prose_metrics(&words)?
     };
-    if !tail && main.value.chars().count() < 2 {
-        return None;
-    }
-    let (em, base) = (main.size, main.base);
     if em * scale < 1. || !base.is_finite() {
         return None;
     }
@@ -459,6 +634,17 @@ fn compose(
     };
     if !formula_groups(&mut words, hints, em, base) {
         return None;
+    }
+    // A superscript after sentence punctuation belongs to the prose,
+    // even when the detector includes it in a formula at the right edge.
+    for i in 1..words.len() {
+        if words[i - 1].value == "." && references.contains(&words[i].source)
+            && words[i].value.bytes().all(|b| b.is_ascii_digit())
+            && words[i - 1].base - words[i].base > 0.12 * em
+        {
+            words[i - 1].formula = false;
+            words[i].formula = true;
+        }
     }
     let mut i = 0;
     while i < words.len() {
@@ -472,6 +658,13 @@ fn compose(
                 end += 1;
             }
         }
+        // A calligraphic glyph may touch a following hyphen. Include the
+        // hyphen in the crop and its text span so it paints exactly once.
+        let hyphen = a.formula && a.face.script.is_some() && end == i + 1
+            && words.get(end).is_some_and(|w| w.value == "-" && w.rect.x0 - a.rect.x1 < 0.3 * em)
+            && words.get(end + 1).is_some_and(|w| !w.formula && w.value.starts_with(char::is_alphabetic)
+                && w.source.start == words[end].source.end);
+        if hyphen { end += 1; }
         let group = &words[i..end];
         let before = i.checked_sub(1).map(|j| &words[j]);
         let after = words.get(end);
@@ -495,7 +688,14 @@ fn compose(
                 p.text.push(' ');
             }
         }
-        if !a.formula {
+        if group.len() == 1 && a.formula && (1..=3).contains(&a.value.len())
+            && a.value.bytes().all(|c| c.is_ascii_digit())
+            && references.iter().any(|r| r == &a.source)
+            && super::marks_after(&p.text)
+        {
+            p.lifted.push([p.text.len(), page, a.source.start, a.value.len()]);
+            p.text.extend(a.value.bytes().map(super::superscript));
+        } else if !a.formula {
             push_text(&mut p, text, a, page);
         } else {
             let rect = group.iter().map(|w| w.rect).reduce(|a, b| a.union(b))?;
@@ -509,7 +709,11 @@ fn compose(
                 em: (em * scale) as f32,
                 baseline: (base * scale) as f32,
             };
-            let alt = alternative(group, base, em);
+            let alt = if hyphen {
+                format!("{}-", alternative(&group[..1], base, em))
+            } else {
+                alternative(group, base, em)
+            };
             if group.len() == 1
                 && alt == a.value
                 && a.value.chars().all(|c| c.is_ascii_alphabetic())
@@ -522,6 +726,9 @@ fn compose(
                     p.runs.push([start, page, a.source.start, alt.len()]);
                 }
                 p.text.push_str(&alt);
+                if hyphen {
+                    p.runs.push([p.text.len() - 1, page, group[1].source.start, 1]);
+                }
                 p.parts.push(Part {
                     at: start..p.text.len(),
                     kind: Kind::Ink(clip),
@@ -537,7 +744,7 @@ fn compose(
     ((tail || plain(&prose, math)) && !p.runs.is_empty()).then_some(p)
 }
 
-fn style(text: &Text, p: &mut Prose) {
+pub(super) fn style(text: &Text, p: &mut Prose) {
     for &[at, _, raw, len] in &p.runs {
         let i = text.pieces.partition_point(|piece| piece.text.end <= raw);
         let Some(piece) = text.pieces.get(i) else {
@@ -591,8 +798,134 @@ fn lists(lines: &mut [Line]) {
     }
 }
 
+// A PDF can report the font's nominal height even when the visible
+// ascenders and descenders extend beyond it. Only use the measured
+// bounds of an isolated line, with blank rows on both sides.
+fn printed_bounds(l: &Line, image: &Image) -> Option<Range<usize>> {
+    let h = l.y.len();
+    let w = image.width as usize;
+    if h < 8 || l.x.len() < 6 * h || l.x.end > w || l.y.end + h / 4 >= image.height as usize {
+        return None;
+    }
+    let blank = |y: &usize| {
+        let row = *y * w;
+        !image.pixels[4 * (row + l.x.start)..4 * (row + l.x.end)].chunks_exact(4).any(ink)
+    };
+    let top = (l.y.start.saturating_sub(h / 3)..=l.y.start).rev().find(blank)? + 1;
+    let bottom = (l.y.end..=l.y.end + h / 4).find(blank)?;
+    let height = bottom.saturating_sub(top);
+    (height > h * 6 / 5 && height <= h * 7 / 5).then_some(top..bottom)
+}
+
+fn ordinary(l: &Line) -> bool {
+    l.role == Role::Body && l.prose.as_ref().is_some_and(|p| {
+        p.layout.is_none() && p.lifted.is_empty() && !p.parts.iter().any(Part::is_ink)
+            // Slashes can be division or damaged text in an italic face.
+            && !operator(&p.text) && !p.text.contains('/') && plain(&p.text, Math::Original)
+            && p.text.split_whitespace().filter(|w| w.contains(char::is_alphabetic)).nth(1).is_some()
+    })
+}
+
+// Some typesetters leave a full space after a run-in question or
+// heading. Require a following line that crosses the gap and agrees
+// with both margins. An empty gutter alone is also common in tables.
+fn split_sentence(a: &Line, b: &Line, next: &Line, image: &Image) -> bool {
+    let h = a.y.len();
+    let gap = b.x.start.saturating_sub(a.x.end);
+    if h < 4 || gap < h / 2 || gap > h * 3 / 2
+        || a.y.start.abs_diff(b.y.start) > h / 6 || b.y.len().abs_diff(h) > h / 6
+        || next.y.len().abs_diff(h) > h / 6 || next.y.start < a.y.end.saturating_sub(h / 6)
+        || next.y.start > a.y.end + h
+        || next.x.start.abs_diff(a.x.start) > h || next.x.end.abs_diff(b.x.end) > h
+        || next.x.start + h > a.x.end || next.x.end < b.x.start + h
+    {
+        return false;
+    }
+    if ![a, b, next].into_iter().all(ordinary)
+        || !a.prose.as_ref().is_some_and(|p| p.text.ends_with(['.', '?', '!']))
+        || !b.prose.as_ref().is_some_and(|p| p.text.starts_with(char::is_uppercase))
+    {
+        return false;
+    }
+    let w = image.width as usize;
+    let x = a.x.end + gap / 4..b.x.start - gap / 4;
+    let y = a.y.start.min(b.y.start)..a.y.end.max(b.y.end);
+    x.end <= w && y.end <= image.height as usize && y.into_iter().all(|row| {
+        let offset = row * w;
+        !image.pixels[4 * (offset + x.start)..4 * (offset + x.end)].chunks_exact(4).any(ink)
+    })
+}
+
+// Justification can leave a word space wide enough to split a line
+// beside inline math. Require a single detected paragraph spanning both
+// fragments, including its margins, and no competing column or display.
+fn split_math(a: &Line, b: &Line, image: &Image, scale: f64, paragraphs: &[Rect], protected: &[Rect]) -> bool {
+    let h = a.y.len();
+    let gap = b.x.start.saturating_sub(a.x.end);
+    let (Some(left), Some(right)) = (&a.prose, &b.prose) else { return false };
+    if h < 5 || gap < h / 3 || gap > h * 4 / 3
+        || a.y.start.abs_diff(b.y.start) > h / 3 || a.y.end.abs_diff(b.y.end) > h / 6
+        || [a, b].iter().any(|l| l.role != Role::Body || l.x.len() < 2 * h)
+        || [left, right].iter().any(|p| p.layout.is_some() || !p.lifted.is_empty())
+        || !left.parts.iter().chain(&right.parts).any(Part::is_ink)
+        || !left.text.chars().chain(right.text.chars()).any(char::is_alphabetic)
+    {
+        return false;
+    }
+    let em = h as f64 / scale;
+    let row = Rect::new(a.x.start as f64 / scale, a.y.start as f64 / scale,
+        b.x.end as f64 / scale, a.y.end as f64 / scale);
+    let mut covering = paragraphs.iter().filter(|p| p.y0 <= row.center().y && p.y1 >= row.center().y
+        && p.x0 < row.x1 && p.x1 > row.x0);
+    covering.next().is_some_and(|p| (p.x0 - row.x0).abs() <= 1.5 * em && (p.x1 - row.x1).abs() <= 0.5 * em)
+        && covering.next().is_none()
+        && !protected.iter().any(|r| r.intersect(row).area() > 0.)
+        && covered_gap(a, b, left, right, image)
+}
+
+// A relation can extend beyond the font's advance width. Only accept ink
+// in the word space if the fitted inline crop will reproduce every pixel.
+fn covered_gap(a: &Line, b: &Line, left: &Prose, right: &Prose, image: &Image) -> bool {
+    let band = a.y.start.min(b.y.start)..a.y.end.max(b.y.end);
+    if band.end > image.height as usize || b.x.start > image.width as usize { return false; }
+    let (Some(l), Some(r)) = (fit(left, image, &band), fit(right, image, &band)) else { return false };
+    let mut blank = 0;
+    for x in a.x.end..b.x.start {
+        let mut occupied = false;
+        for y in band.clone().filter(|&y| painted(image, x, y)) {
+            if !l.parts.iter().chain(&r.parts).any(|p| matches!(&p.kind, Kind::Ink(c)
+                if c.x.contains(&x) && c.y.contains(&y))) { return false; }
+            occupied = true;
+        }
+        if !occupied { blank += 1; }
+    }
+    blank >= (b.x.start - a.x.end) / 3
+}
+
+fn list_number(s: &str, punctuated: bool) -> Option<(bool, u16)> {
+    match s.as_bytes() {
+        [c] if punctuated && c.is_ascii_alphabetic() => Some((true, u16::from(*c))),
+        digits if digits.len() <= 3 && digits.iter().all(u8::is_ascii_digit) => Some((false, s.parse().ok()?)),
+        _ => None,
+    }
+}
+
+fn touches_formula(row: &Range<usize>, formula: &Range<usize>) -> bool {
+    let gap = row.start.max(formula.start).saturating_sub(row.end.min(formula.end));
+    gap <= row.len().min(formula.len()) / 3
+}
+
+fn underbrace_label(brace: Rect, row: Rect) -> bool {
+    let em = brace.height();
+    row.height() < 0.85 * em && row.width() < 8. * em
+        && (row.x0..row.x1).contains(&brace.center().x)
+        && (row.y0 - brace.y1).abs() < 0.5 * em
+        && row.center().y > brace.y1
+}
+
 pub(super) fn refine(
     text: &Text,
+    image: &Image,
     lines: &mut Vec<Line>,
     rows: &[[f32; 10]],
     scale: f32,
@@ -605,8 +938,13 @@ pub(super) fn refine(
     let scale = f64::from(scale);
     let layout = text.layout();
     let n = layout.lines.len();
+    let braces: Vec<_> = layout.runs.iter().filter(|r| {
+        text.content[r.text.clone()].contains(['︷', '︸', '⏟'])
+            && text.reflow_face(&text.pieces[r.piece]).math
+    }).map(|r| r.frame).collect();
     let mut hints = vec![];
     let mut headings = vec![];
+    let mut paragraphs = vec![];
     let mut protected = vec![];
     for row in rows {
         let kind = row[0] as u32;
@@ -618,19 +956,56 @@ pub(super) fn refine(
         }
         match kind {
             15 if row[1] >= 0.28 => hints.push(r),
+            22 if row[1] >= 0.8 => paragraphs.push(r),
             6 | 17 if row[1] >= 0.47 => headings.push(r),
-            3 | 5 | 14 | 21 if row[1] >= 0.28 => protected.push(r),
+            3 | 5 | 14 | 21 if row[1] >= 0.28 => protected.push((r, kind == 5 && row[1] < 0.6)),
             _ => {}
         }
     }
+    // A weak display box can include a separately detected text line
+    // immediately above a derivation. Keep protecting the derivation.
+    let protected: Vec<_> = protected.into_iter().filter_map(|(r, weak)| {
+        if weak && let Some(p) = paragraphs.iter().find(|p| {
+            (p.y0 - r.y0).abs() < p.height() * 0.3 && p.height() * 2. < r.height()
+                && p.x1 < r.center().x && hints.iter().any(|h| p.contains(h.center()))
+        }) {
+            return Some(Rect::new(r.x0, p.y1, r.x1, r.y1));
+        }
+        Some(r)
+    }).collect();
+    // Mixed sizes are only provisional. Keep them out of the first
+    // layout and let formula analysis take precedence over their text.
+    let mut changed = false;
+    let mut mixed = Vec::new();
+    for (i, l) in lines.iter_mut().enumerate() {
+        if l.role == Role::Mixed {
+            l.role = Role::Body;
+            if let Some(p) = l.prose.take() {
+                mixed.push((i, p));
+            }
+        }
+    }
+    // A raised reference on a line with mathematics is still a reference.
+    let has_notes = lines.iter().any(|l| l.role.note());
+    let references = if has_notes {
+        let sheet = super::Sheet::of(page, image.height as f32 / scale as f32, text);
+        super::furniture::parts(page, &[sheet]).marks
+    } else {
+        Vec::new()
+    };
     let mut remove = vec![false; lines.len()];
     let mut clips = vec![];
-    let mut changed = false;
     for (i, line) in layout.lines.iter().enumerate() {
         if remove[i] || lines[i].role != Role::Body {
             continue;
         }
         let mut rect = line.frame;
+        // The small label below an underbrace is part of the printed
+        // expression even if its words would otherwise be readable.
+        if braces.iter().any(|brace| underbrace_label(*brace, rect)) {
+            changed |= lines[i].prose.take().is_some();
+            continue;
+        }
         if protected.iter().any(|z| z.contains(rect.center())) {
             continue;
         }
@@ -706,10 +1081,21 @@ pub(super) fn refine(
                 break;
             }
         }
-        let Some(mut p) = compose(text, &runs, &nearby, scale, page, options.math) else {
-            continue;
-        };
-        if heading && !run_in(&p) {
+        let composed = compose(text, &runs, &nearby, scale, page, options.math, &references);
+        // Resolve a formula-only last line before adjacent image strips
+        // can swallow it and the following list item into a single crop.
+        let Some(mut p) = composed.or_else(|| {
+            let prev = i.checked_sub(1)?;
+            if joined.is_some() || remove[prev] || lines[i].prose.is_some()
+                || !in_paragraph(layout.lines[prev].frame, rect, lines[prev].prose.as_ref()?.last.1, scale, rows)
+            {
+                return None;
+            }
+            wrapped(lines[prev].prose.as_ref()?, text, scale, page, &lines[i].x, &lines[i].y, true)
+        }) else { continue };
+        if text.content[layout.runs[runs[0]].text.clone()].trim_start().starts_with('•') {
+            p.layout = Some(Layout::Item);
+        } else if heading && !run_in(&p) {
             p.layout = Some(Layout::Heading);
         }
         if let Some(j) = joined {
@@ -720,10 +1106,166 @@ pub(super) fn refine(
         }
         for part in &p.parts {
             if let Kind::Ink(c) = &part.kind {
+                // A detached overbar can be separated from its base by
+                // blank scanlines, just like the dots on i and j.
+                lines[i].dots.push(c.x.clone());
                 clips.push((c.x.clone(), lines[i].y.clone()));
             }
         }
         lines[i].prose = Some(p);
+        changed = true;
+    }
+    let safe_text = |range: Range<usize>, allow_hidden: bool| !layout.lines[range].iter().any(|l| {
+        protected.iter().chain(&hints).any(|z| z.intersect(l.frame).area() > 0.)
+            || l.runs.iter().any(|&r| {
+                let piece = &text.pieces[layout.runs[r].piece];
+                let face = text.reflow_face(piece);
+                (!allow_hidden && piece.invisible) || face.math || face.script.is_some()
+            })
+    });
+    let safe = |range| safe_text(range, false);
+    for (i, mut prose) in mixed {
+        let l = &mut lines[i];
+        // A new text row must not enable divide() to split a formula
+        // sharing its band, including an expression in another column.
+        if remove[i] || l.prose.is_some() || !safe(i..i + 1)
+            || clips.iter().any(|(_, y)| touches_formula(&l.y, y))
+        {
+            continue;
+        }
+        style(text, &mut prose);
+        l.prose = Some(prose);
+        changed = true;
+    }
+    // Keep the layout indices intact until formula analysis is finished.
+    for i in 0..n.saturating_sub(1) {
+        if remove[i] || remove[i + 1] {
+            continue;
+        }
+        let (a, b) = if lines[i].x.start < lines[i + 1].x.start { (i, i + 1) } else { (i + 1, i) };
+        let sentence = i + 2 < n && !remove[i + 2]
+            && split_sentence(&lines[a], &lines[b], &lines[i + 2], image)
+            && safe(i..i + 3);
+        if !sentence && !split_math(&lines[a], &lines[b], image, scale, &paragraphs, &protected) {
+            continue;
+        }
+        let right = lines[b].prose.take().unwrap();
+        lines[a].prose.as_mut().unwrap().append(&right);
+        lines[a].x.end = lines[b].x.end;
+        if !sentence {
+            lines[a].y = lines[a].y.start.min(lines[b].y.start)..lines[a].y.end.max(lines[b].y.end);
+        }
+        let dots = std::mem::take(&mut lines[b].dots);
+        lines[a].dots.extend(dots);
+        remove[b] = true;
+        changed = true;
+    }
+    // Confirm a sequence of labels at the same indent. A bare number
+    // also needs a hanging continuation. Never join a lone column value.
+    let mut items = Vec::new();
+    for i in 0..n.saturating_sub(1) {
+        let (label, body) = (&lines[i], &lines[i + 1]);
+        let h = body.y.len();
+        if label.role != Role::Body || label.prose.is_some() || h < 4
+            || label.x.end > body.x.start || body.x.start - label.x.end > h * 3 / 2
+            || label.y.start.abs_diff(body.y.start) > h / 6 || label.y.len().abs_diff(h) > h / 6
+            || !ordinary(body) || remove[i..i + 2].contains(&true)
+        {
+            continue;
+        }
+        let Some(words) = atoms(text, &layout.lines[i].runs) else { continue };
+        // A bullet is often a standalone glyph in a symbol font. Only
+        // accept it beside ordinary text with another aligned bullet.
+        if matches!(words.as_slice(), [a] if a.value == "•") {
+            // Body prose already passed the normal transcription checks.
+            // A hidden text layer can supply its words when the detector
+            // also sees the paragraph. The bullet itself must be visible.
+            let confirmed = paragraphs.iter().any(|p| p.contains(layout.lines[i + 1].frame.center()));
+            if safe_text(i + 1..i + 2, confirmed) {
+                items.push((i, None, false, words));
+            }
+            continue;
+        }
+        if !safe(i..i + 2) { continue; }
+        let (one, punctuated) = match words.as_slice() {
+            [one, dot] if dot.value == "." => (one, true),
+            [one] if i + 2 < n && !remove[i + 2] && ordinary(&lines[i + 2]) && safe(i + 2..i + 3) => {
+                let next = &lines[i + 2];
+                if body.x.start - label.x.end > h * 5 / 4 || next.x.start.abs_diff(body.x.start) > h / 3 || next.y.start < body.y.end
+                    || next.y.start > body.y.end + h || next.y.len().abs_diff(h) > h / 6
+                {
+                    continue;
+                }
+                (one, false)
+            }
+            _ => continue,
+        };
+        if let Some(number) = list_number(one.value, punctuated) {
+            items.push((i, Some(number), punctuated, words));
+        }
+    }
+    for (i, label, punctuated, words) in &items {
+        let i = *i;
+        let h = lines[i].y.len();
+        if !items.iter().any(|(j, other, dotted, _)| {
+            let sequence = match (label, other) {
+                (None, None) => i != *j,
+                (Some((kind, a)), Some((style, b))) =>
+                    kind == style && a.abs_diff(*b) == 1 && (*j > i) == (b > a),
+                _ => false,
+            };
+            sequence && dotted == punctuated
+                && lines[i].x.start.abs_diff(lines[*j].x.start) < h / 3
+                && lines[i + 1].x.start.abs_diff(lines[*j + 1].x.start) < h / 3
+                && lines[i].y.start.abs_diff(lines[*j].y.start) < 8 * h
+        }) {
+            continue;
+        }
+        let body = lines[i + 1].prose.take().unwrap();
+        let mut item = Prose { first: body.first, layout: Some(Layout::Item), ..Default::default() };
+        for word in words { push_text(&mut item, text, word, page); }
+        if label.is_none() {
+            // Keep the original symbol, including any protected font mark,
+            // and end the clip in the gap before the first word.
+            let x = lines[i].x.start..lines[i].x.end.midpoint(lines[i + 1].x.start);
+            let y = lines[i].y.clone();
+            clips.push((x.clone(), y.clone()));
+            item.parts = vec![Part { at: 0..item.text.len(), kind: Kind::Ink(Clip {
+                page, x, y, em: (words[0].size * scale) as f32, baseline: (words[0].base * scale) as f32,
+            }) }];
+        }
+        item.append(&body);
+        lines[i].prose = Some(item);
+        lines[i].x.end = lines[i + 1].x.end;
+        lines[i].dots = std::mem::take(&mut lines[i + 1].dots);
+        remove[i + 1] = true;
+        changed = true;
+    }
+    // Compare the original boxes throughout. Updating the previous row
+    // early could make the last line of a paragraph look like a new size.
+    let mut bounds = Vec::new();
+    for i in 0..n {
+        let l = &lines[i];
+        if remove[i] || l.role != Role::Body || l.prose.is_none() {
+            continue;
+        }
+        let heading = l.prose.as_ref().is_some_and(|p| p.layout == Some(Layout::Heading)
+            && !p.parts.iter().any(Part::is_ink) && plain(&p.text, Math::Original));
+        let aligned = |other: &Line| {
+            let h = l.y.len();
+            other.x.start.abs_diff(l.x.start) <= h && other.y.len().abs_diff(h) <= h / 6
+                && (h..=2 * h).contains(&other.y.start.abs_diff(l.y.start)) && ordinary(other)
+        };
+        if (heading || ordinary(l) && (i > 0 && aligned(&lines[i - 1])
+                || i + 1 < n && aligned(&lines[i + 1])))
+            && let Some(y) = printed_bounds(l, image)
+            && safe(i..i + 1)
+        {
+            bounds.push((i, y));
+        }
+    }
+    for (i, y) in bounds {
+        lines[i].y = y;
         changed = true;
     }
     // Unknown glyphs elsewhere on the same line must still block replacement.
@@ -735,6 +1277,30 @@ pub(super) fn refine(
     let mut keep = remove.into_iter();
     lines.retain(|_| !keep.next().unwrap());
     lists(lines);
+    // Distinguish a paragraph indent and a sequence of aligned axioms
+    // from a soft wrap. Require a separate detected block at the new line.
+    for i in 1..lines.len() {
+        let (prev, cur) = (&lines[i - 1], &lines[i]);
+        let h = cur.y.len();
+        let (Some(a), Some(b)) = (&prev.prose, &cur.prose) else { continue };
+        if cur.role != Role::Body || prev.role != Role::Body || h < 5 || b.layout.is_some()
+            || cur.y.start < prev.y.start + h / 2 || cur.y.start > prev.y.end + h
+        {
+            continue;
+        }
+        let indented = (h * 3 / 4..=h * 5 / 4).contains(&cur.x.start.saturating_sub(prev.x.start))
+            && a.text.ends_with(['.', '!', '?']) && b.text.starts_with(char::is_uppercase)
+            && b.parts.iter().any(Part::is_ink);
+        let series = cur.x.start.abs_diff(prev.x.start) < h / 3 && a.text.ends_with(',')
+            && starts_formula(a) && starts_formula(b) && cur.x.len().max(prev.x.len()) < 22 * h;
+        if (indented || series) && paragraphs.iter().any(|r| {
+            ((r.y0 * scale) as usize).abs_diff(cur.y.start) < h / 3
+                && ((r.x0 * scale) as usize).abs_diff(cur.x.start) < h / 2
+        }) {
+            lines[i].prose.as_mut().unwrap().layout = Some(Layout::Item);
+            changed = true;
+        }
+    }
     changed
 }
 
@@ -761,7 +1327,7 @@ pub(super) fn divide(
     // Closely spaced notes also share a strip. Split only if every line
     // belongs to the note area or this was already a mixed formula strip.
     if rows.len() < 2
-        || !rows.iter().all(|l| l.role == Role::Note) && !rows.iter().any(|l| {
+        || !rows.iter().all(|l| l.role.note()) && !rows.iter().any(|l| {
             l.prose
                 .as_ref()
                 .is_some_and(|p| p.parts.iter().any(Part::is_ink))
@@ -834,6 +1400,106 @@ pub(super) fn divide(
 mod tests {
     use super::super::{Block, bands};
     use super::*;
+
+    #[test]
+    fn a_split_proof_needs_one_paragraph_and_no_unaccounted_ink() {
+        let mut image = Image { width: 120, height: 30, pixels: vec![255; 120 * 30 * 4], opaque: true };
+        let mut left: Prose = "Suppose x".into();
+        left.parts.push(Part { at: 8..9, kind: Kind::Ink(Clip {
+            page: 0, x: 49..55, y: 4..10, em: 10., baseline: 10.,
+        }) });
+        let a = Line { role: Role::Body, x: 2..55, y: 1..11, prose: Some(left), dots: vec![] };
+        let b = Line { role: Role::Body, x: 65..117, y: 1..11, prose: Some("is finite.".into()), dots: vec![] };
+        let row = Rect::new(2., 1., 117., 24.);
+        let column = Rect::new(65., 1., 117., 24.);
+        for x in 50..57 {
+            image.pixels[4 * (6 * 120 + x)] = 0;
+        }
+        assert!(split_math(&a, &b, &image, 1., &[row], &[]));
+        assert!(!split_math(&a, &b, &image, 1., &[], &[]));
+        assert!(!split_math(&a, &b, &image, 1., &[row, column], &[]));
+        assert!(!split_math(&a, &b, &image, 1., &[row], &[column]));
+        image.pixels[4 * (6 * 120 + 63)] = 0;
+        assert!(!split_math(&a, &b, &image, 1., &[row], &[]));
+    }
+
+    #[test]
+    fn a_run_in_needs_one_column_clear_ink_and_ordinary_words() {
+        let mut image = Image { width: 120, height: 30, pixels: vec![255; 120 * 30 * 4], opaque: true };
+        let line = |x, y, s: &str| Line {
+            role: Role::Body, x, y, prose: Some(s.into()), dots: vec![],
+        };
+        let a = line(2..55, 1..11, "Is this possible?");
+        let b = line(65..117, 1..11, "People often");
+        let next = line(2..117, 13..23, "ask this question.");
+        assert!(split_sentence(&a, &b, &next, &image));
+        let column = line(2..55, 13..23, "Another question.");
+        assert!(!split_sentence(&a, &b, &column, &image));
+        let formula = line(65..117, 1..11, "Where x = y");
+        assert!(!split_sentence(&a, &formula, &next, &image));
+        let ratio = line(65..117, 1..11, "Given a/b");
+        assert!(!split_sentence(&a, &ratio, &next, &image));
+        let mut cell = line(65..117, 1..11, "Table entry");
+        cell.role = Role::Note;
+        assert!(!split_sentence(&a, &cell, &next, &image));
+        image.pixels[4 * (6 * 120 + 60)] = 0;
+        assert!(!split_sentence(&a, &b, &next, &image));
+    }
+
+    #[test]
+    fn measured_type_needs_clear_rows_and_cannot_swallow_a_diagram() {
+        let mut image = Image { width: 100, height: 30, pixels: vec![255; 100 * 30 * 4], opaque: true };
+        let l = Line { role: Role::Body, x: 5..92, y: 10..20, prose: Some("A longer phrase".into()), dots: vec![] };
+        for row in 8..21 {
+            image.pixels[4 * (row * 100 + 8)] = 0;
+        }
+        assert_eq!(printed_bounds(&l, &image), Some(8..21));
+        for row in 0..8 {
+            image.pixels[4 * (row * 100 + 8)] = 0;
+        }
+        assert_eq!(printed_bounds(&l, &image), None);
+    }
+
+    #[test]
+    fn a_bare_letter_or_decimal_is_not_a_list_label() {
+        assert!(list_number("A", false).is_none());
+        assert!(list_number("2.5", true).is_none());
+        assert_eq!(list_number("12", true), Some((false, 12)));
+        assert_eq!(list_number("A", true), Some((true, 65)));
+    }
+
+    #[test]
+    fn only_a_small_label_close_below_the_brace_belongs_to_it() {
+        let brace = Rect::new(20., 10., 32., 20.);
+        assert!(underbrace_label(brace, Rect::new(12., 22., 40., 29.)));
+        assert!(!underbrace_label(brace, Rect::new(12., 22., 40., 32.)));
+        assert!(!underbrace_label(brace, Rect::new(38., 22., 55., 29.)));
+        assert!(!underbrace_label(brace, Rect::new(12., 29., 40., 36.)));
+    }
+
+    #[test]
+    fn both_limits_must_fit_without_absorbing_neighboring_ink() {
+        let mut image = Image { width: 60, height: 40, pixels: vec![255; 60 * 40 * 4], opaque: true };
+        let op = Clip { page: 0, x: 18..31, y: 12..27, em: 10., baseline: 23. };
+        let bind = |image: &Image| {
+            let mut c = op.clone();
+            stack(image, &(5..10), &(29..35), &mut c, 21)?;
+            Some((c.x, c.y))
+        };
+        for x in 20..24 { image.pixels[4 * (7 * 60 + x)] = 0; }
+        assert!(bind(&image).is_none());
+        for x in 16..28 { image.pixels[4 * (31 * 60 + x)] = 0; }
+        assert_eq!(bind(&image), Some((15..31, 4..36)));
+        image.pixels[4 * (19 * 60 + 16)] = 0;
+        assert!(bind(&image).is_none());
+    }
+
+    #[test]
+    fn nearby_formula_strips_keep_their_old_boundaries() {
+        assert!(touches_formula(&(27..49), &(2..28)));
+        assert!(touches_formula(&(2..28), &(30..52)));
+        assert!(!touches_formula(&(2..28), &(44..66)));
+    }
 
     fn mixed() -> Prose {
         Prose {
@@ -935,13 +1601,54 @@ mod tests {
     }
 
     #[test]
+    fn extended_wrap_requires_both_paragraph_and_inline_evidence() {
+        let prev = Rect::new(30., 10., 290., 20.);
+        let tail = Rect::new(30., 22., 142., 33.);
+        let paragraph = [22., 0.98, 60., 18., 580., 18., 580., 66., 60., 66.];
+        let formula = [15., 0.95, 60., 44., 284., 44., 284., 66., 60., 66.];
+        let mut display = formula;
+        display[0] = 5.;
+        let check = |rows: &[[f32; 10]]| in_paragraph(prev, tail, 10., 2., rows);
+        assert!(check(&[paragraph, formula]));
+        assert!(!check(&[paragraph]));
+        assert!(!check(&[formula]));
+        assert!(!check(&[paragraph, formula, display]));
+        assert!(!in_paragraph(Rect::new(30., 10., 200., 20.), tail, 10., 2., &[paragraph, formula]));
+        assert!(continues_line(prev, tail, 10., false, true));
+        assert!(!continues_line(prev, Rect::new(80., 22., 192., 33.), 10., false, true));
+        assert!(!continues_line(prev, Rect::new(30., 38., 142., 49.), 10., false, true));
+    }
+
+    #[test]
     fn a_wrapped_term_is_aligned_with_the_previous_line() {
         let prev = Rect::new(30., 10., 290., 20.);
-        let term = |left, top, width| continues_line(prev, Rect::new(left, top, left + width, top + 11.), 10.);
+        let term = |left, top, width| continues_line(prev, Rect::new(left, top, left + width, top + 11.), 10., false, false);
         assert!(term(30., 22., 24.));
         assert!(!term(148., 22., 24.)); // centered
         assert!(!term(30., 33., 24.)); // separately spaced
         assert!(!term(30., 22., 112.)); // long expression
+        let item = |left, width| {
+            let row = Rect::new(left, 22., left + width, 33.);
+            continues_line(prev, row, 10., hanging_line(prev, row, 10.), false)
+        };
+        assert!(item(20., 58.));
+        assert!(!item(20., 71.));
+        assert!(!item(30., 58.));
+        assert!(!item(130., 58.));
+    }
+
+    #[test]
+    fn long_subscript_does_not_set_the_baseline_of_a_sentence() {
+        let word = |value, size, base| Atom {
+            value, size, base, source: 0..1, rect: Rect::ZERO,
+            face: ReflowFace::default(), formula: false,
+        };
+        let words = [
+            word("initial", 6., 10.), word("we", 10., 8.),
+            word("can", 10., 8.), word("see", 10., 8.),
+        ];
+        assert_eq!(prose_metrics(&words), Some((10., 8.)));
+        assert_eq!(prose_metrics(&words[..2]), Some((6., 10.)));
     }
 
     #[test]

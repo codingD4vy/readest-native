@@ -2665,8 +2665,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40c66e5c761edd470af0006b280667165bc660767e4baf1f426eed6315ee7c52"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2685,7 +2683,9 @@ dependencies = [
  "libc",
  "log",
  "mach2",
+ "naga",
  "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-text",
@@ -2771,8 +2771,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -5645,7 +5643,7 @@ dependencies = [
 
 [[package]]
 name = "readest-android"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -5711,8 +5709,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "readest-ios"
+version = "0.3.1"
+dependencies = [
+ "gpui-mobile",
+ "readest-core",
+ "readest-native",
+]
+
+[[package]]
 name = "readest-native"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "dirs",
  "futures",
@@ -5720,6 +5727,7 @@ dependencies = [
  "gpui",
  "gpui-mobile",
  "gpui_platform",
+ "gpui_platform_apple",
  "image",
  "jiff",
  "jni 0.22.5",

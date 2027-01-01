@@ -543,7 +543,7 @@ impl Readest {
                 let beside = |shot: &Arc<Shot>, x: f32| div().absolute().top_0().left(whole(x)).size_full().child(self.render_page(Some(shot.clone()), true)).children(Self::bubbles_on(shot)).into_any_element();
                 let mut layers: Vec<_> = self.textured(self.theme.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
                 layers.extend([beside(&from, way * width * turned), beside(&to, way * width * (turned - 1.))]);
-                layers.extend(self.render_around(around, false));
+                layers.extend(self.render_around(around, None));
                 layers.extend(around.bookmarked.then(|| crate::page::ribbon().into_any_element()));
                 layers
             }
@@ -563,7 +563,7 @@ impl Readest {
             .children(self.textured(self.theme.paper, cx))
             .child(self.render_page(Some(shot.clone()), true))
             .children(Self::bubbles_on(shot))
-            .children(self.render_around(shot, false))
+            .children(self.render_around(shot, None))
             .when(shot.bookmarked, |el| el.child(crate::page::ribbon()))
     }
 
@@ -584,7 +584,7 @@ impl Readest {
         }
         crate::page::flat(self, shot, scale, scale / window.scale_factor(), &mut sheet);
         if shot.vertical {
-            for (image, [x, y, ..]) in self.strips(shot) {
+            for (image, [x, y, ..]) in self.strips(shot, [0.; 2]) {
                 let own = image.size(0);
                 let own = (i32::from(own.width) as usize, i32::from(own.height) as usize);
                 sheet.lay((own.0, own.1, image.as_bytes(0).unwrap_or_default()), (x * scale, y * scale), scale / window.scale_factor(), 1.);

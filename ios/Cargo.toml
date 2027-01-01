@@ -1,0 +1,14 @@
+[package]
+name = "readest-ios"
+version = "0.3.1"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[target.'cfg(target_os = "ios")'.dependencies]
+readest-native = { path = "../desktop", features = ["report"] }
+readest-core = { path = "../core" }
+gpui-mobile = { git = "https://github.com/itsbalamurali/gpui-mobile", rev = "a6d4262", default-features = false, features = ["clipboard", "url_launcher"] }

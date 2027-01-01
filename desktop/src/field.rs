@@ -16,6 +16,45 @@ pub enum Typed {
     Next(bool),
 }
 
+#[derive(Default)]
+struct History {
+    undo: Vec<(String, Range<usize>, bool)>,
+    redo: Vec<(String, Range<usize>, bool)>,
+}
+
+impl History {
+    fn record(&mut self, text: &str, selection: Range<usize>, reversed: bool) {
+        self.redo.clear();
+        let mut bytes = text.len();
+        let keep = self.undo.iter().rev().take(63).take_while(|(old, ..)| {
+            bytes += old.len();
+            bytes <= 1024 * 1024
+        }).count();
+        self.undo.drain(..self.undo.len() - keep);
+        self.undo.push((text.to_owned(), selection, reversed));
+    }
+
+    fn step(&mut self, redo: bool, text: &mut String, selection: &mut Range<usize>, reversed: &mut bool) -> bool {
+        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        let Some((old, range, back)) = from.pop() else { return false };
+        to.push((std::mem::replace(text, old), std::mem::replace(selection, range), std::mem::replace(reversed, back)));
+        true
+    }
+}
+
+#[test]
+fn multiline_history_restores_selection_and_discards_abandoned_redo() {
+    let mut history = History::default();
+    let (mut text, mut range, mut back) = ("a\nb".to_string(), 1..1, false);
+    history.record("aθb", 1..3, true);
+    assert!(history.step(false, &mut text, &mut range, &mut back));
+    assert_eq!((&*text, range.clone(), back), ("aθb", 1..3, true));
+    assert!(history.step(true, &mut text, &mut range, &mut back));
+    assert!(history.step(false, &mut text, &mut range, &mut back));
+    history.record(&text, range.clone(), back);
+    assert!(!history.step(true, &mut text, &mut range, &mut back));
+}
+
 pub struct Field {
     focus: FocusHandle,
     text: String,
@@ -27,6 +66,8 @@ pub struct Field {
     /// Shown as dots, and not copied.
     secret: bool,
     lines: bool,
+    history: Option<Box<History>>,
+    drag_at: Option<Point<Pixels>>,
     /// What is in it is at its right end.
     at_end: bool,
     /// The caret is kept in view, until the wheel is turned.
@@ -59,7 +100,7 @@ impl Field {
         Self {
             focus: cx.focus_handle(), text: String::new(), hint: hint.into(), hints: Default::default(), pale: None, secret: false, lines: false, at_end: false, follows: true, ring: None, selected: 0..0,
             reversed: false, marked: None, dragging: false, over: Point::default(), laid: Vec::new(), bounds: Bounds::default(),
-            line_height: px(20.),
+            line_height: px(20.), history: None, drag_at: None,
         }
     }
 
@@ -134,6 +175,7 @@ impl Field {
     }
 
     pub fn set(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.history = None;
         self.text = text.into();
         self.selected = self.text.len()..self.text.len();
         self.marked = None;
@@ -192,6 +234,9 @@ impl Field {
 
     fn replace(&mut self, range: Range<usize>, with: &str, window: &mut Window, cx: &mut Context<Self>) {
         let with = if self.lines { with.replace("\r\n", "\n") } else { with.replace(['\r', '\n'], " ") };
+        if self.lines && !self.secret && self.marked.is_none() && self.text[range.clone()] != with {
+            self.history.get_or_insert_with(Default::default).record(&self.text, self.selected.clone(), self.reversed);
+        }
         self.text.replace_range(range.clone(), &with);
         let end = range.start + with.len();
         (self.selected, self.reversed, self.marked, self.follows) = (end..end, false, None, true);
@@ -282,6 +327,14 @@ impl Field {
             "escape" => cx.emit(Typed::Escape),
             "tab" if let Some(ring) = &self.ring => window.focus(&ring[usize::from(!select)], cx),
             "tab" => cx.emit(Typed::Next(select)),
+            key @ ("z" | "y") if (command || m.control) && self.lines && !self.secret => {
+                if self.history.as_mut().is_some_and(|h| h.step(key == "y" || select, &mut self.text, &mut self.selected, &mut self.reversed)) {
+                    self.marked = None;
+                    self.follows = true;
+                    window.notify_text_input_changed(&self.focus);
+                    cx.emit(Typed::Changed);
+                }
+            }
             "a" if command => (self.selected, self.reversed) = (0..self.text.len(), false),
             "c" if command => drop(self.copy(cx)),
             "x" if command => {
@@ -309,18 +362,22 @@ impl Field {
         } else {
             self.move_to(at, event.modifiers.shift, cx);
             self.dragging = true;
+            self.drag_at = None;
         }
         cx.notify();
     }
 
     fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.dragging {
-            self.move_to(self.at(event.position), true, cx);
+            self.drag_at = (self.lines && (event.position.y < self.bounds.top() || event.position.y > self.bounds.bottom())).then_some(event.position);
+            let point = self.drag_at.map_or(event.position, |p| point(p.x, p.y.clamp(self.bounds.top() - px(1.), self.bounds.bottom() + px(1.))));
+            self.move_to(self.at(point), true, cx);
         }
     }
 
     fn release(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.dragging = false;
+        self.drag_at = None;
     }
 
     fn of_utf16(&self, at: usize) -> usize {
@@ -396,6 +453,14 @@ impl Field {
             (_, true) => keep(self.over.y, caret.y, line_height, bounds.size.height),
             _ => self.over.y.min(high - bounds.size.height).max(px(0.)),
         };
+        if let Some(p) = self.drag_at {
+            let down = p.y > bounds.bottom();
+            let at = self.at(point(p.x, if down { bounds.bottom() + px(1.) } else { bounds.top() - px(1.) }));
+            if at != self.caret() {
+                self.move_to(at, true, cx);
+                window.request_animation_frame();
+            }
+        }
         let origin = bounds.origin - self.over;
 
         let focused = self.focus.is_focused(window);
@@ -460,8 +525,13 @@ impl Render for Field {
             .when(self.lines, |el| {
                 el.on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _, cx| {
                     let by = e.delta.pixel_delta(this.line_height).y;
-                    (this.over.y, this.follows) = ((this.over.y - by).max(px(0.)), false);
-                    cx.notify();
+                    let high = this.laid.iter().fold(px(0.), |sum, line| sum + line.size(this.line_height).height);
+                    let to = (this.over.y - by).clamp(px(0.), (high - this.bounds.size.height).max(px(0.)));
+                    if to != this.over.y {
+                        (this.over.y, this.follows) = (to, false);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
                 }))
             })
             .child(
@@ -469,6 +539,14 @@ impl Render for Field {
                     let focus = field.read(cx).focus.clone();
                     window.handle_input(&focus, ElementInputHandler::new(bounds, field.clone()), cx);
                     field.update(cx, |field, cx| field.paint(bounds, window, cx));
+                    if field.read(cx).lines && field.read(cx).dragging {
+                        // Normal move handlers only receive events inside their hitbox.
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture && !bounds.contains(&e.position) {
+                                field.update(cx, |f, cx| f.drag(e, window, cx));
+                            }
+                        });
+                    }
                 })
                 .size_full(),
             ))

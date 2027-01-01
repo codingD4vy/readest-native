@@ -160,6 +160,10 @@ pub struct Text {
     pub(super) protected: Vec<Point>,
     /// Byte positions of visible capitals printed with a small-cap glyph.
     pub(super) small_caps: Vec<usize>,
+    /// ASCII digit positions where the font explicitly draws a raised digit.
+    pub(super) superior_digits: Vec<usize>,
+    /// Discretionary breaks and the end of their glyph, outside selection offsets.
+    pub(super) soft_breaks: Vec<(usize, Point)>,
     /// Found when something is selected.
     pub(super) layout: std::cell::OnceCell<super::layout::Layout>,
 }
@@ -579,7 +583,20 @@ pub struct TextReader {
     /// How far up and down the ink of those goes that hang from their line, by what they are known by.
     inks: HashMap<u64, Option<(f64, f64)>>,
     /// Only reflow asks for glyph names. A glyph ID is local to its font.
-    caps: Option<HashMap<(u128, u32), bool>>,
+    variants: Option<HashMap<(u128, u32), Option<Variant>>>,
+}
+
+#[derive(Clone, Copy)]
+enum Variant { SmallCap, Superior }
+
+fn variant(name: &str) -> Option<Variant> {
+    if name.ends_with(".sc") {
+        Some(Variant::SmallCap)
+    } else if name.ends_with(".superior") || name.ends_with(".sups") {
+        Some(Variant::Superior)
+    } else {
+        None
+    }
 }
 
 /// What a font is told from others by, and what stands in for its letters.
@@ -620,7 +637,7 @@ impl Hasher for First {
 
 impl TextReader {
     pub fn new(page: Affine, view: kurbo::Rect, reflow: bool) -> Self {
-        Self { text: Text::default(), page, view, line: 0, last: ([true; 2], 0), end: None, now: Now::default(), open: false, font: (0, &SANS, true, ReflowFace::default()), fonts: HashMap::new(), inks: HashMap::new(), caps: reflow.then(HashMap::new) }
+        Self { text: Text::default(), page, view, line: 0, last: ([true; 2], 0), end: None, now: Now::default(), open: false, font: (0, &SANS, true, ReflowFace::default()), fonts: HashMap::new(), inks: HashMap::new(), variants: reflow.then(HashMap::new) }
     }
 
     fn remember(&mut self, space: bool) -> bool {
@@ -809,7 +826,7 @@ impl<'a> Device<'a> for TextReader {
                     // Two by one name are one font.
                     let name = data.as_ref().and_then(|d| d.postscript_name.clone()).unwrap_or_else(|| program.finish().to_string());
                     name.hash(&mut id);
-                    let reflow = if self.caps.is_some() {
+                    let reflow = if self.variants.is_some() {
                         // Standalone Type 1 and CFF programs have no SFNT font_data.
                         ReflowFace::from_font(g.postscript_name(), &name, data.as_ref().and_then(|d| d.weight), data.as_ref().is_some_and(|d| d.is_italic))
                     } else { ReflowFace::default() };
@@ -836,6 +853,14 @@ impl<'a> Device<'a> for TextReader {
                 || text.chars().all(char::is_whitespace) && matches!(&**glyph, Glyph::Outline(g) if !g.outline().is_empty()) {
                 self.text.protected.push(self.page * at * Point::new(0.25, 0.35));
             }
+            if text == "\u{ad}" && self.variants.is_some() && !vertical && !matches!(mode, DrawMode::Invisible)
+                && let Glyph::Outline(g) = &**glyph
+                && let Some(width) = g.advance_width()
+                && !g.outline().is_empty()
+            {
+                let end = self.page * at * Point::new(f64::from(width) / 1000., 0.35);
+                self.text.soft_breaks.push((self.text.content.len(), end));
+            }
             let text: String = plain(&text).chars().filter(|c| !c.is_control() && !matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')).collect();
             if text.is_empty() {
                 continue;
@@ -856,14 +881,19 @@ impl<'a> Device<'a> for TextReader {
             {
                 self.now.script = font.3.script_capital(&text, g.char_code(), g.glyph_name().as_deref());
             }
-            if let Some(caps) = &mut self.caps
+            if let Some(variants) = &mut self.variants
                 && !self.now.invisible && !font.2 && self.text.content.len() > before
-                && matches!(text.as_bytes(), [b'A'..=b'Z'])
+                && matches!(text.as_bytes(), [b'A'..=b'Z' | b'0'..=b'9'])
                 && let Glyph::Outline(g) = &**glyph
-                && *caps.entry((g.identifier().font_key(), g.glyph_id().to_u32()))
-                    .or_insert_with(|| g.glyph_name().is_some_and(|n| n.ends_with(".sc")))
             {
-                self.text.small_caps.push(self.text.content.len() - 1);
+                let form = variants.entry((g.identifier().font_key(), g.glyph_id().to_u32()))
+                    .or_insert_with(|| g.glyph_name().as_deref().and_then(variant));
+                let at = self.text.content.len() - 1;
+                match (*form, text.as_bytes()[0]) {
+                    (Some(Variant::SmallCap), b'A'..=b'Z') => self.text.small_caps.push(at),
+                    (Some(Variant::Superior), b'0'..=b'9') => self.text.superior_digits.push(at),
+                    _ => {}
+                }
             }
             // The first of a piece, set straight.
             let [a, b, c, d, ..] = (self.page * at).as_coeffs();

@@ -117,6 +117,10 @@ impl Beat {
         self.grip.is_some()
     }
 
+    pub fn scrubbed(&mut self, part: f32) {
+        self.place = Spring::at(part);
+    }
+
     pub fn place(&self) -> f32 {
         self.place.now().0.clamp(0., 1.)
     }

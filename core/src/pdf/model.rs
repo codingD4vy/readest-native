@@ -152,7 +152,7 @@ fn session() -> Result<Session> {
             // Resolve only the app's runtime. No executable code is fetched with the model.
             #[cfg(target_os = "android")]
             let runtime = PathBuf::from("libonnxruntime.so");
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let runtime = std::env::current_exe()
                 .map_err(|e| e.to_string())?
                 .with_file_name(if cfg!(target_os = "macos") {
@@ -162,10 +162,13 @@ fn session() -> Result<Session> {
                 } else {
                     "libonnxruntime.so"
                 });
-            ort::init_from(runtime)
-                .map_err(|e| format!("Could not load the bundled ONNX Runtime. {e}"))?
-                .build()
-                .map_err(|e| e.to_string())
+            #[cfg(not(target_os = "ios"))]
+            let builder = ort::init_from(runtime)
+                .map_err(|e| format!("Could not load the bundled ONNX Runtime. {e}"))?;
+            // Microsoft's iOS framework is a static archive linked into Readest.
+            #[cfg(target_os = "ios")]
+            let builder = ort::init();
+            builder.build().map_err(|e| e.to_string())
         })
         .as_ref()
         .map_err(Clone::clone)?;
@@ -238,6 +241,21 @@ impl Detector {
             .map(|row| row.try_into().unwrap())
             .collect())
     }
+}
+
+// Exercise the actual downloader, verifier and CPU graph in the simulator job.
+#[cfg(all(target_os = "ios", target_abi = "sim"))]
+pub fn check_simulator() -> Result<()> {
+    if !installed() {
+        download(|_| true)?;
+    }
+    Detector::default().detect(&crate::section::Image {
+        width: 800,
+        height: 800,
+        opaque: true,
+        pixels: vec![255; 800 * 800 * 4],
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -346,7 +346,7 @@ impl Readest {
                 (div().relative().size(px(26.)).flex().items_center().justify_center().child(crate::player::ring(part, 2., &t)).child(icon("MdStop", 11., t.text)).into_any_element(), "Stop downloading")
             }
             State::Waits => (icon("MdOutlineSchedule", 26., t.faint(0.7)).into_any_element(), "Remove from queue"),
-            State::Whole => (icon("MdOfflinePin", 26., ink).into_any_element(), "Downloaded"),
+            State::Whole => (div().size(px(26.)).flex().items_center().justify_center().rounded_full().bg(ink).into_any_element(), "Downloaded"),
             State::Failed | State::Partial => (icon("MdDownloadForOffline", 26., t.faint(0.7)).into_any_element(), "Resume download"),
             State::None => (icon("MdOutlineFileDownload", 26., t.faint(0.7)).into_any_element(), "Download chapter"),
         };
@@ -362,7 +362,8 @@ impl Readest {
                     cx.notify();
                 }))
             })
-            .child(picture);
+            .relative().child(picture)
+            .child(div().absolute().inset_0().flex().items_center().justify_center().child(ui::Check(state == State::Whole, t.base100)));
         div().w_full().pl(px(8. + 14. * c.depth as f32)).pr_2().py_2().flex().items_center().gap_3()
             .child(div().flex_1().min_w_0().flex().flex_col()
                 .child(div().flex().items_center().gap(px(6.)).when(plays, |el| el.child(icon("MdGraphicEq", 16., ink)))

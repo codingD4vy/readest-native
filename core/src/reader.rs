@@ -282,6 +282,7 @@ pub enum Tell<P> {
     Spoken(Vec<Rect>, Vec<(Rect, bool)>),
     /// How the reading aloud goes; none when it is over.
     Aloud(Option<Box<Heard>>),
+    SleepEnded(Spot, Spot),
     /// The reader moved to this page of so many, or changed a note: there is something to sync.
     /// And the CFI of the first text there.
     /// And whether the last of the book is in sight: of two pages side by side, the first counts.
@@ -775,6 +776,11 @@ impl<'a, P: Clone> Reader<'a, P> {
         if !restored && let Some(location) = location {
             reader.go_to_cfi(&location)?;
         }
+        // A saved zoom describes scale, not a deliberate pan to the left edge.
+        // An interrupted task already has an exact viewport, including its pan.
+        if !restored && reader.fixed() && reader.zoom > 1. && !reader.sideways() {
+            reader.over.0 = reader.beyond(false)?.max(0.) / 2.;
+        }
         reader.show()?;
         reader.tell_notes();
         Ok(reader)
@@ -1135,13 +1141,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 self.select(word.map(|(a, b)| Part::Note(a, b)))
             }
             Ask::SelectWord(x, y) => {
-                let word = match self.tile_at(x, y)? {
-                    Some(((i, tile), x, y)) => match &mut self.doc {
-                        Doc::Epub(_) => self.section(i)?.word_at(tile, x, y).map(|(a, b)| Part::Epub(i, a, b)),
-                        Doc::Pdf { .. } => self.text(i).word_at(x, y).map(|range| Part::Pdf(i, range)),
-                    },
-                    None => None,
-                };
+                let word = self.word_at(x, y)?;
                 self.select(word)
             }
             Ask::SelectMark(id) => {
@@ -1987,6 +1987,16 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// Makes the page that a turn would show, and stays here.
     fn peek(&mut self, by: isize) -> Result<()> {
+        // A swipe asks for both previews. Never block the real turn on
+        // analyzing the page in the opposite direction.
+        if self.reflow.is_some() && !self.flows() {
+            let columns = Geometry::new(&self.style).columns as isize;
+            let edge = if by > 0 { 2 * columns - 1 } else { -columns };
+            if !self.reach(self.at, edge).1 {
+                self.say(Tell::Peek(by, None));
+                return Ok(());
+            }
+        }
         let page = match self.turned(self.at, by)? {
             Some(to) => {
                 let here = (self.at, self.over, std::mem::take(&mut self.shown));
@@ -2058,6 +2068,16 @@ impl<'a, P: Clone> Reader<'a, P> {
         let tiles = self.tiles(i)?;
         self.at.1 = ((part * tiles as f64 + 1e-4) as usize).min(tiles - 1);
         Ok(())
+    }
+
+    fn word_at(&mut self, x: f32, y: f32) -> Result<Option<Part>> {
+        Ok(match self.tile_at(x, y)? {
+            Some(((i, tile), x, y)) => match &mut self.doc {
+                Doc::Epub(_) => self.section(i)?.word_at(tile, x, y).map(|(a, b)| Part::Epub(i, a, b)),
+                Doc::Pdf { .. } => self.text(i).word_at(x, y).map(|range| Part::Pdf(i, range)),
+            },
+            None => None,
+        })
     }
 
     fn go_to_cfi(&mut self, cfi: &str) -> Result<()> {
@@ -3609,12 +3629,23 @@ impl<'a, P: Clone> Reader<'a, P> {
             _ => (-one, 2 * one),
         };
         let mut ends = [self.reach(first, far.0), self.reach(last, far.1)];
-        let (from, to) = (ends[0].0, ends[1].0);
+        let (from, mut to) = (ends[0].0, ends[1].0);
         if !self.upward {
             ends.reverse();
         }
         for (next, _) in ends.into_iter().filter(|e| !e.1) {
             self.order_chapter(next);
+        }
+        // One PDF page can fill many screens. Use the same idle worker
+        // to keep two source pages ready, nearest first, across turns.
+        if self.reflow.is_some() {
+            let until = (last.0 + 2).min(self.sections_of_book() - 1);
+            to = to.max(until);
+            for next in last.0 + 1..=until {
+                if !self.sections.contains_key(&next) && self.order_chapter(next) {
+                    break;
+                }
+            }
         }
         for by in if self.flows() && self.upward { [-1, 1, -2] } else { [1, -1, 2] } {
             let edge = if by > 0 { last } else { first };

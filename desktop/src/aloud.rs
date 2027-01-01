@@ -249,6 +249,10 @@ impl Readest {
 
     /// `goes_on`: from the sentence that is read now.
     fn begin_aloud(&mut self, selection: bool, goes_on: bool, cx: &mut Context<Self>) {
+        self.start_voice(selection, goes_on, None, cx);
+    }
+
+    pub fn start_voice(&mut self, selection: bool, goes_on: bool, at: Option<(f32, f32)>, cx: &mut Context<Self>) {
         // Only one voice is heard.
         self.end_audiobook(cx);
         self.stop_playing();
@@ -262,12 +266,14 @@ impl Readest {
             say = speech::kept::kept(say, root, &r.book.hash, (s.tts_cache_megabytes as u64) << 20);
         }
         let say = self.as_said(crate::device::with_own_voices(say));
-        self.tell_cast();
+        if at.is_none() || self.listens().is_none() {
+            self.tell_cast();
+        }
         // For when nothing is heard of the online ones.
         static ASKED: std::sync::Once = std::sync::Once::new();
         ASKED.call_once(|| crate::device::know_voices(cx));
         let s = &self.settings;
-        self.aloud(Aloud::Start(Box::new(Voicing {
+        let voice = Box::new(Voicing {
             say,
             device: player::device(),
             pace: self.pace(),
@@ -280,7 +286,11 @@ impl Readest {
             narrated: s.tts_use_narration,
             paired: self.paired_with(),
             skips: crate::mods::skips(),
-        })));
+        });
+        self.aloud(match at {
+            Some((x, y)) => Aloud::StartAt(x, y, voice),
+            None => Aloud::Start(voice),
+        });
         cx.notify();
     }
 
@@ -340,9 +350,8 @@ impl Readest {
         }
         let s = &self.settings;
         let rest = if s.show_footer { s.margin_bottom_px.max(16.) } else { 16. };
-        // Bars that float are higher.
-        let over = match crate::glass::afloat(&t) { true if self.phone => 78., true => 68., false => 60. };
-        let bottom = rest + (over + f32::from(self.over_page().bottom) - rest) * bars;
+        // Keep the player above the bar and any tray still covering the page.
+        let bottom = rest + (self.bottom_clearance() + 8. - rest) * bars;
         let r = self.reader.as_ref()?;
         let page = r.page.clone();
         let label = page.map(|p| r.chapter(p.contents)).unwrap_or_default();
@@ -532,6 +541,11 @@ impl Readest {
         cx.notify();
     }
 
+    pub fn set_paragraph_gap(&mut self, seconds: f32) {
+        self.set(|s| s.tts_paragraph_gap = seconds);
+        self.aloud(Aloud::Pace(self.pace()));
+    }
+
     pub fn set_rate(&mut self, rate: f32) {
         self.set(|s| s.tts_rate = rate);
         let pace = self.pace();
@@ -549,6 +563,8 @@ impl Readest {
             }
             Some(Held::Place(at)) => {
                 let all = r.listening.heard.as_ref().map_or(0., |h| h.all);
+                // Keep the thumb where it was released while the reader confirms the seek.
+                r.listening.beat.scrubbed(at);
                 self.aloud(Aloud::Seek(at * all));
             }
             None => {}
@@ -598,11 +614,19 @@ impl Readest {
                     .child(div().size_6().flex().items_center().justify_center().when(timer == heard.timer, |el| el.child(icon("MdCheck", 16., t.text))))
                     .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.aloud(Aloud::Fade(crate::mods::mods().sleep_fade));
                         this.aloud(Aloud::Timer(timer));
                         this.dialog = Some(Dialog::Listen(View::Main));
                         cx.notify();
                     }))
-            }))).into_any_element(),
+            })).child({
+                let on = crate::mods::mods().sleep_fade;
+                ui::noted("Fade Out", "Lower the volume over the last 10 seconds", ui::switch("Fade Out", on, &t).on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_mods(|m| m.sleep_fade = !on, cx);
+                    this.aloud(Aloud::Fade(!on));
+                    cx.notify();
+                })), &t)
+            })).into_any_element(),
         };
         let high = window.viewport_size().height * 0.85;
         let close = ui::round("MdClose", 24., 16., "Close", &t).bg(t.base300.opacity(0.65)).on_click(cx.listener(|this, _, window, cx| {

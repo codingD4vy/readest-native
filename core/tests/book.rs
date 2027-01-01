@@ -360,6 +360,24 @@ impl Ui {
 }
 
 #[test]
+fn a_zoomed_pdf_opens_centered_and_can_still_pan() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(PAPER)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let mut look = style();
+    look.settings.zoom_level = 200.;
+    look.settings.lock_horizontal_pan = false;
+    let ui = open(&mut shelf, &hash, look);
+    let first = ui.page();
+    let edge = ui.ask(Ask::Scroll(10000., 0.));
+    assert!(first.aside > 0. && (2. * first.aside - edge.aside).abs() < 1.);
+    ui.close();
+    drop(shelf);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn interrupted_task_restores_a_zoomed_pdf_without_writing_a_new_position() {
     let (dir, mut shelf) = library();
     let book = library::copy_in(&dir, Path::new(PAPER)).unwrap();
@@ -645,6 +663,29 @@ fn a_book_is_read_into_its_xray_up_to_the_page() {
     let all = xray::mentions(std::path::Path::new(ALICE), &["Duchess".into()], None, 3).unwrap();
     assert!(by.count > 0 && by.count < all.count && all.some.len() == 3 && all.some[0].text.contains("Duchess"), "{by:?} {all:?}");
     assert!(xray::place_of(std::path::Path::new(ALICE), &all.some[0]).unwrap().starts_with("epubcfi("));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_reflow_swipe_turns_once_even_when_the_previews_are_cold() {
+    let pages: Vec<_> = (0..6).map(|n| vec![
+        (12., 55., 60., format!("Observation on sheet {n} was taken under similar conditions.")),
+    ]).collect();
+    let mut s = style();
+    s.settings.scrolled = false;
+    s.width = 390.;
+    let (ui, dir) = opened(printed(&pages).to_str().unwrap(), s);
+    ui.page();
+    ui.0.send(Ask::Reflow(Some(Default::default()))).unwrap();
+    for by in [1, -1] {
+        ui.0.send(Ask::Peek(by)).unwrap();
+    }
+    ui.0.send(Ask::Turn(1)).unwrap();
+    let first = ui.page();
+    let next = ui.page();
+    assert!(next.progress > first.progress);
+    assert_eq!(ui.ask(Ask::Turn(-1)).progress, first.progress);
+    ui.close();
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1488,7 +1529,11 @@ fn a_book_is_read_aloud() {
     ui.0.send(Ask::Aloud(Aloud::Timer(Timer::ChapterEnd))).unwrap();
     ui.0.send(Ask::Aloud(Aloud::Seek(still.all - 4.0))).unwrap();
     ui.0.send(Ask::Aloud(Aloud::Toggle)).unwrap();
+    let (start, end) = ui.until(|t| match t { Tell::SleepEnded(a, b) => Some((a, b)), _ => None });
     ui.until(|t| matches!(t, Tell::Aloud(None)).then_some(()));
+    assert_ne!(start, end);
+    ui.ask(Ask::Go(start));
+    ui.ask(Ask::Go(end));
     ui.close();
     drop(shelf);
     std::fs::remove_dir_all(dir).unwrap();
@@ -1669,6 +1714,30 @@ fn printed_with(pages: &[Vec<(f32, f32, f32, String)>], extra: impl Fn(usize) ->
     let path = library().0.join("printed.pdf");
     std::fs::write(&path, out).unwrap();
     path
+}
+
+#[test]
+fn an_imprint_above_a_numbered_header_does_not_hide_the_first_paragraph() {
+    let pages = (1..=7).map(|number| {
+        let mut lines = vec![(8., 60., 28., "Draft edition".into())];
+        if number == 4 {
+            lines.push((20., 60., 82., "4".into()));
+        } else if number != 6 {
+            lines.push((9., 60., 82., format!("Running title / {number}")));
+        }
+        lines.push((12., 60., 110., "Repeated opening words.".into()));
+        lines.extend((0..20).map(|i| (12., 60., 145. + i as f32 * 16., format!("The station recorded sample {i}."))));
+        lines
+    }).collect::<Vec<_>>();
+    let path = printed(&pages);
+    let book = pdf::reflow::book(Arc::new(Pdf::open(&path).unwrap()), Default::default());
+    for i in 0..pages.len() {
+        let html = String::from_utf8(book.read(&format!("{i}/page.xhtml")).unwrap()).unwrap();
+        assert!(!html.contains("Draft edition") && !html.contains("Running title"), "{html}");
+        assert!(html.contains("Repeated opening words."), "{html}");
+    }
+    drop(book);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[test]

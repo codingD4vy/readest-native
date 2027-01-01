@@ -635,6 +635,8 @@ impl Readest {
         let (picking, apart, low) = (shelf.picked.is_some(), crate::glass::library(&t), self.search_is_low());
         // Buttons that belong together share a capsule.
         let group = move || if apart { crate::glass::group(div(), if slim { 40. } else { 36. }, 32., &t).occlude().gap_2() } else { div().flex().items_center() };
+        // Keep the same icons and hit targets while menus and selection
+        // change. On iPad the capsule itself already uses UIKit glass.
         let actions = (apart && !shelf.all.on).then(|| group().children(self.shelf_actions(t.text, cx)));
         // The name that was large goes up into the bar as that scrolls away.
         let name = low.then(|| {
@@ -1019,6 +1021,21 @@ impl Readest {
         }
     }
 
+    fn empty_import_action(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        #[cfg(target_os = "ios")]
+        if self.use_native_buttons() {
+            return native_import().mt_12().h_11().w(px(320.)).max_w_full().into_any_element();
+        }
+        ui::plate("Import Books", t.primary, t.on_primary(), &t)
+            .mt_12()
+            .h_11()
+            .w(px(320.))
+            .max_w_full()
+            .on_click(cx.listener(|this, _, window, cx| this.choose_files(false, window, cx)))
+            .into_any_element()
+    }
+
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         div()
@@ -1046,14 +1063,7 @@ impl Readest {
                         "Drop a book anywhere on this window, or pick one from your computer."
                     }),
             )
-            .child(
-                ui::plate("Import Books", t.primary, t.on_primary(), &t)
-                    .mt_12()
-                    .h_11()
-                    .w(px(320.))
-                    .max_w_full()
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_files(false, window, cx))),
-            )
+            .child(self.empty_import_action(cx))
             .when(self.account.is_none(), |el| {
                 el.child(
                     ui::link("Sign in to sync your library", t.faint(0.7))
@@ -1809,8 +1819,8 @@ impl Readest {
                 cx.notify();
             }))
         };
-        div().absolute().bottom_4().left_0().right_0().flex().justify_center().child(
-            div()
+        div().absolute().bottom_4().left_0().right_0().flex().justify_center().child(ui::moves(
+            "library selection", ui::How::Rises(1.), motion::MENU, div()
                 .occlude()
                 .flex()
                 .items_center()
@@ -1847,7 +1857,7 @@ impl Readest {
                 .when(self.settings.localsend_enabled, |el| el.child(act("MdWifiTethering", "Nearby", any, cx, |this, picked, _, cx| this.drop_books(picked, cx))))
                 .child(act("MdDelete", "Delete", any, cx, |this, picked, _, _| this.dialog = Some(Dialog::Delete(picked, crate::dialogs::Way::All))))
                 .child(act("MdOutlineCancel", "Cancel", true, cx, |this, _, _, _| this.pick_mode(false))),
-        )
+        ))
     }
 }
 
@@ -1907,4 +1917,38 @@ impl Fallback {
             })
             .into_any_element()
     }
+}
+
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    fn readest_begin_controls();
+    fn readest_place_import(title: *const std::ffi::c_char, x: f32, y: f32, width: f32, height: f32);
+}
+
+#[cfg(target_os = "ios")]
+pub fn begin_native_controls() {
+    // A native child sits above the whole Metal surface, even during a screen transition.
+    unsafe { readest_begin_controls() }
+}
+
+#[cfg(target_os = "ios")]
+impl Readest {
+    fn use_native_buttons(&self) -> bool {
+        let m = crate::mods::mods();
+        m.liquid_glass && m.true_liquid_glass && m.glass_buttons && m.glass_library && !m.material && !self.theme.eink
+            && !self.shelf.flights.borrow().rests && self.menu.is_none() && self.dialog.is_none()
+            && self.toast.is_none() && self.adding == 0 && self.cover.is_none() && self.going.is_none()
+            && self.reader.is_none() && self.lock.is_none() && crate::glass::native_available()
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn native_import() -> impl IntoElement + Styled {
+    let title = std::ffi::CString::new(crate::words::label("Import Books")).unwrap_or_default();
+    let scale = crate::mods::size();
+    // GPUI's interface zoom changes layout units. UIKit still measures in points.
+    gpui::canvas(|_, _, _| (), move |bounds, _, _, _| unsafe {
+        readest_place_import(title.as_ptr(), f32::from(bounds.origin.x) * scale, f32::from(bounds.origin.y) * scale,
+            f32::from(bounds.size.width) * scale, f32::from(bounds.size.height) * scale);
+    })
 }

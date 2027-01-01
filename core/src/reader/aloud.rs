@@ -41,6 +41,7 @@ pub enum Timer {
 
 pub enum Aloud {
     Start(Box<Voicing>),
+    StartAt(f32, f32, Box<Voicing>),
     Stop,
     Toggle,
     /// On or back by a sentence; or by a paragraph, which in a PDF is a page.
@@ -54,6 +55,7 @@ pub enum Aloud {
     /// The start of what is to be repeated, its end, and no more of it.
     Repeat,
     Timer(Timer),
+    Fade(bool),
     /// To this second of the chapter, or this sentence of it.
     Seek(f32),
     Line(usize),
@@ -117,6 +119,8 @@ pub(super) struct Reading {
     began: bool,
     timer: Timer,
     until: Option<Instant>,
+    fade: bool,
+    timer_start: Option<Spot>,
     chapter: Option<usize>,
     repeat: Option<(usize, Option<usize>)>,
     /// The sections were made anew, so what is in them is elsewhere.
@@ -147,6 +151,20 @@ impl Reading {
 }
 
 impl<P: Clone> Reader<'_, P> {
+    fn sleep_spot(&mut self, r: &Reading, line: usize, word: Option<Range<usize>>) -> Spot {
+        match r.part(line, word) {
+            Some(Part::Epub(i, a, b)) => {
+                if let Some(cfi) = self.section(i).ok().and_then(|s| s.cfi(a, b)) {
+                    return Spot::Cfi(cfi);
+                }
+            }
+            Some(Part::Pdf(i, range)) => return Spot::Letters(i, range),
+            Some(Part::Pages(parts)) => if let Some((i, range)) = parts.into_iter().next() { return Spot::Letters(i, range) },
+            _ => {}
+        }
+        Spot::Cfi(page_cfi(r.lines[line].section))
+    }
+
     pub(super) fn lines_of(&mut self, section: usize) -> Result<Vec<Arc<Line>>> {
         self.sentences(section, false)
     }
@@ -253,7 +271,24 @@ impl<P: Clone> Reader<'_, P> {
 
     pub(super) fn aloud(&mut self, ask: Aloud) -> Result<()> {
         if let Aloud::Start(v) = ask {
-            return self.start_reading(*v);
+            return self.start_reading(*v, None);
+        }
+        if let Aloud::StartAt(x, y, v) = ask {
+            let Some(part) = self.word_at(x, y)? else { return Ok(()) };
+            let (section, place) = match part {
+                Part::Epub(i, a, _) => (i, In::Epub(a)),
+                Part::Pdf(i, range) => (i, In::Pdf(range.start)),
+                _ => return Ok(()),
+            };
+            if let Some(r) = &mut self.aloud && !r.stale
+                && let Some((line, offset)) = r.lines.iter().enumerate().find_map(|(i, l)| Some((i, l.offset_of(section, place)?))) {
+                r.player.go_word(line, offset);
+                r.follows = true;
+                r.seen = None;
+                self.select(None)?;
+                return self.hear();
+            }
+            return self.start_reading(*v, Some((section, place)));
         }
         if let Aloud::Text(section, to) = ask {
             let narrates = std::mem::take(&mut self.narrates);
@@ -289,7 +324,7 @@ impl<P: Clone> Reader<'_, P> {
         r.heard = None;
         let line = r.player.now().map_or(0, |n| n.line).min(r.lines.len() - 1);
         match ask {
-            Aloud::Start(_) | Aloud::Text(..) | Aloud::Paragraphs(..) | Aloud::Cast(_) => {}
+            Aloud::Start(_) | Aloud::StartAt(..) | Aloud::Text(..) | Aloud::Paragraphs(..) | Aloud::Cast(_) => {}
             Aloud::Stop => return self.end_reading(),
             Aloud::Toggle => r.player.play(!r.player.now().is_some_and(|n| n.playing)),
             Aloud::Pace(pace) => r.player.set(Some(pace), None),
@@ -305,8 +340,14 @@ impl<P: Clone> Reader<'_, P> {
                 r.player.repeat(r.repeat.and_then(|(a, b)| Some((a, b?))));
             }
             Aloud::Timer(timer) => {
-                (r.timer, r.chapter) = (timer, Some(r.lines[line].section));
+                r.timer_start = (timer != Timer::Off).then(|| self.sleep_spot(&r, line, r.player.now().and_then(|n| n.word)));
+                (r.timer, r.chapter) = (timer, (timer == Timer::ChapterEnd).then_some(r.lines[line].section));
                 r.until = if let Timer::Minutes(m) = timer { Some(Instant::now() + Duration::from_secs(60 * m as u64)) } else { None };
+                r.player.sleep(r.until, r.chapter, r.fade);
+            }
+            Aloud::Fade(on) => {
+                r.fade = on;
+                r.player.sleep(r.until, r.chapter, on);
             }
             Aloud::Seek(to) => {
                 let chapter = r.chapter(line);
@@ -318,7 +359,11 @@ impl<P: Clone> Reader<'_, P> {
                     here
                 });
                 // A guess is no place to begin in the middle of.
-                let within = k.filter(|&k| lengths[k].1).map_or(0.0, |_| left);
+                let within = match k {
+                    Some(k) if lengths[k].1 => left,
+                    None if lengths.last().unwrap().1 => (lengths.last().unwrap().0 - 0.05).max(0.),
+                    _ => 0.,
+                };
                 r.player.go(chapter.start + k.unwrap_or(lengths.len() - 1), within);
                 r.follows = true;
             }
@@ -407,7 +452,7 @@ impl<P: Clone> Reader<'_, P> {
         Ok(())
     }
 
-    fn start_reading(&mut self, v: Voicing) -> Result<()> {
+    fn start_reading(&mut self, v: Voicing, target: Option<(usize, In)>) -> Result<()> {
         // Where it is now, for a voice that is chosen while it reads.
         let now = self.aloud.take().filter(|_| v.goes_on).and_then(|r| {
             let line = r.lines.get(r.player.now()?.line)?;
@@ -423,6 +468,7 @@ impl<P: Clone> Reader<'_, P> {
         self.narrates = v.narrated && (own || self.paired.is_some());
         self.alone.away = false;
         let from = match self.selected.clone().filter(|_| v.selection) {
+            _ if target.is_some() => target,
             _ if now.is_some() => now,
             Some(Part::Epub(section, a, _)) => Some((section, In::Epub(a))),
             Some(Part::Sections(parts)) => parts.first().map(|&(i, a, _)| (i, In::Epub(a))),
@@ -444,13 +490,14 @@ impl<P: Clone> Reader<'_, P> {
         };
         let player = Player::new(v.say, v.device, v.pace, v.voices, v.pause_after)?;
         player.cast(self.cast.clone());
-        player.read(lines.clone(), at);
+        let word = target.and_then(|(i, place)| lines[at].offset_of(i, place));
+        player.read_from(lines.clone(), at, word);
         if v.selection {
             self.select(None)?;
         }
         self.aloud = Some(Reading {
             player, lines, next, by_word: v.by_word, hides: v.hides, follows: true, seen: None, place: (self.at, self.over), heard: None, sheet: None, told: false, began: false,
-            timer: Timer::Off, until: None, chapter: None, repeat: None, stale: false,
+            timer: Timer::Off, until: None, fade: false, timer_start: None, chapter: None, repeat: None, stale: false,
         });
         self.hear()
     }
@@ -486,6 +533,11 @@ impl<P: Clone> Reader<'_, P> {
         r.told &= now.trouble.is_some();
         let over = r.until.is_some_and(|t| t <= Instant::now()) || r.timer == Timer::ChapterEnd && r.chapter != Some(r.lines[now.line].section);
         if now.done || over {
+            // A background reader is dropped as soon as it announces that it stopped.
+            if let Some(start) = r.timer_start.take() {
+                let end = self.sleep_spot(&r, now.line, now.word);
+                self.say(Tell::SleepEnded(start, end));
+            }
             return self.end_reading();
         }
         if now.hungry {

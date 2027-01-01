@@ -513,8 +513,7 @@ impl<'a> Contents<'a> {
     fn items(&self, parent: &Dict<'a>, depth: usize, out: &mut Vec<TocItem>) {
         let mut next = parent.get::<Dict>("First");
         while let Some(item) = next.filter(|_| depth < MAX_DEPTH && out.len() < MAX_ENTRIES) {
-            let label = item.get::<object::String>("Title").map(|t| text_string(t.as_bytes())).unwrap_or_default();
-            let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+            let label = item.get::<object::String>("Title").map(|t| outline_label(t.as_bytes())).unwrap_or_default();
             let page = self.page_of(&item);
             if let (Some(section), false) = (page, label.is_empty()) {
                 out.push(TocItem { label, section, fragment: None, depth });
@@ -573,6 +572,12 @@ impl<'a> Contents<'a> {
 }
 
 
+// Some PDF producers pad bookmark titles with NULs. Decode first so the
+// zero bytes in a UTF-16 character are never mistaken for padding.
+fn outline_label(bytes: &[u8]) -> String {
+    text_string(bytes).trim_end_matches('\0').split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Text in a PDF's own encoding or, where it says so, UTF-16 or UTF-8.
 fn text_string(bytes: &[u8]) -> String {
     const HIGH: [char; 33] = [
@@ -591,6 +596,13 @@ fn text_string(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn padded_outline_titles_keep_their_decoded_characters() {
+        assert_eq!(outline_label(b"1.2  Theories\0\0"), "1.2 Theories");
+        assert_eq!(outline_label(b"\xfe\xff\x00A\x03\xb8\x01\x00\0\0"), "AθĀ");
+        assert!(outline_label(b"\0\0").is_empty());
+    }
 
     #[test]
     fn pictures_are_noted_as_a_page_is_painted_and_nobody_needs_to_finish_it() {

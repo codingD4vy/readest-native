@@ -286,6 +286,7 @@ pub struct First {
 
 impl First {
     /// None when another was there and has the files now.
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     pub fn or_tell(dir: &Path, files: &[PathBuf]) -> Result<Option<Self>, String> {
         let failed = |e: std::io::Error| format!("Can't use {}: {e}", dir.display());
         std::fs::create_dir_all(dir).map_err(failed)?;
@@ -482,5 +483,5 @@ pub fn on_top(window: &Window, on: bool) {
     }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn on_top(_: &Window, _: bool) {}

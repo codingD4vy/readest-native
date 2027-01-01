@@ -105,6 +105,18 @@ impl Line {
         Some((first.at.on(part.start.saturating_sub(first.from)), last.at.on((part.end - last.from).min(last.len))))
     }
 
+    /// Reverse the mapping used to highlight a spoken word.
+    pub fn offset_of(&self, section: usize, place: At) -> Option<usize> {
+        self.pieces.iter().find_map(|p| {
+            let delta = match (p.at, place) {
+                (At::Epub(a), At::Epub(b)) if a.node == b.node => b.offset.checked_sub(a.offset)?,
+                (At::Pdf(a), At::Pdf(b)) => b.checked_sub(a)?,
+                _ => return None,
+            };
+            (delta < p.len && self.section_at(p.from) == section).then_some(p.from + delta)
+        })
+    }
+
     pub fn whole(&self) -> Option<(At, At)> {
         self.places(0..self.text.len())
     }
@@ -281,6 +293,7 @@ impl Walk<'_> {
         static MARK: LazyLock<[Regex; 2]> = LazyLock::new(|| [r"^[\[(]?[*\d]+[)\]]?$", r"^\s*[\[(]?[*\d†‡§]+[)\]]?\s*$"].map(|r| Regex::new(r).unwrap()));
         let dom = self.dom;
         dom.is(n, &["canvas", "head", "script", "style", "rt", "rp"])
+            || dom.attr(n, "data-pdf-figure").is_some()
             || dom.has(n, "class", &["epubtype-footnote", "duokan-footnote-content", "duokan-footnote-item"])
             || dom.is(n, &["aside"]) && dom.has(n, "epub:type", &["footnote", "endnote", "note", "rearnote"])
             || dom.is(n, &["a"]) && MARK[0].is_match(&dom.text(n)) && !(self.skips.brackets == Some(false) && self.in_brackets(n))

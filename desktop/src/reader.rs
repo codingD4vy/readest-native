@@ -177,6 +177,7 @@ pub struct Reader {
     /// The bars show while the pointer is where they are, or after a click in the middle.
     near: bool,
     pub bars: bool,
+    pub title_above: bool,
     hint: Option<(SharedString, Task<()>)>,
     /// Why the last paragraphs couldn't be translated: that is said once.
     pub untranslated: Option<String>,
@@ -239,6 +240,28 @@ pub struct Reader {
     /// What is replaced in the book, in every book or in this.
     pub rules: Vec<readest_core::proofread::Rule>,
     _news: Task<()>,
+}
+
+/// Distance from a page edge and opacity for its reading label.
+/// Keep the original position if the margin is already large enough.
+fn label_position(shown: f32, moves: bool, edge: f32, height: f32, size: f32, clear: f32) -> (f32, f32) {
+    if !moves {
+        return (edge, (1. - 2. * shown).max(0.));
+    }
+    let target = clear + 4. + size * 0.75 - height / 2.;
+    (edge + (target - edge).max(0.) * shown, 1.)
+}
+
+#[test]
+fn labels_clear_controls_without_moving_a_roomy_margin() {
+    let pose = |shown, moves| label_position(shown, moves, 0., 20., 12., 70.);
+    assert_eq!(pose(0., true), (0., 1.));
+    assert_eq!(pose(0.5, false), (0., 0.));
+    assert_eq!(pose(1., false), (0., 0.));
+    assert_eq!(pose(1., true), (73., 1.));
+    assert_eq!(pose(0.5, true), (36.5, 1.));
+    assert_eq!(label_position(1., true, 0., 200., 12., 70.), (0., 1.));
+    assert_eq!(label_position(1., true, -12., 20., 12., 294.), (297., 1.));
 }
 
 /// What is over and under the page.
@@ -348,7 +371,7 @@ impl Reader {
         });
         Ok(Self {
             book, read_at, reflow_panel: None, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, waits: None, counted: Fade::eased(200., false), popup_up: Cell::default(), restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
-            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), font_wheel: 0., font_zoom: None, preparing_page: None, glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), near: false,
+            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), font_wheel: 0., font_zoom: None, preparing_page: None, glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), title_above: false, near: false,
             bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, pops: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), next: None, cover_goes: None, inked: 0, refreshes: None, solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
@@ -578,6 +601,10 @@ impl Readest {
     }
 
     fn told_by(&mut self, hash: &str, tell: Tell<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Tell::SleepEnded(start, end) = tell {
+            self.sleep_ended = Some((hash.to_owned(), start, end));
+            return cx.notify();
+        }
         if self.playing.as_ref().is_none_or(|r| r.book.hash != hash) {
             return self.told(tell, window, cx);
         }
@@ -784,6 +811,7 @@ impl Readest {
                 r.listening.speaks(rects, true, false);
                 r.listening.ahead = ahead;
             }
+            Tell::SleepEnded(..) => {} // Routed by book in told_by.
             Tell::Aloud(heard) => {
                 let over = heard.is_none();
                 r.listening.hears(heard);
@@ -866,7 +894,7 @@ impl Readest {
         let bars = if s.disable_click || (0.375..=0.625).contains(&across) { Some(!r.bars) } else { r.bars.then_some(false) };
         if let Some(to) = bars {
             // On text it may be the first of two, which pick a word: as long as Readest waits for the second.
-            if r.under == Under::Text && !s.disable_double_click {
+            if r.under == Under::Text && !s.disable_double_click || crate::mods::mods().tap_aloud {
                 r.waits = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(250)).await;
                     let _ = this.update(cx, |this, cx| {
@@ -1085,6 +1113,10 @@ impl Readest {
         self.focus.focus(window, cx);
         let Some(r) = &mut self.reader else { return };
         let at = r.at(e.position);
+        // A phone sends two taps without any preceding mouse hover. Hit-test the
+        // word on the reader thread, which also knows the current PDF transform.
+        let quick = e.click_count == 2 && r.note().is_none() && crate::mods::mods().tap_aloud
+            && (r.under == Under::Text || crate::phone());
         r.waits = None;
         if r.drawing.is_some() {
             return self.draw_from(at, None, cx);
@@ -1100,7 +1132,7 @@ impl Readest {
             r.press = None;
             r.close_popups();
             r.ask(Ask::CloseNote);
-        } else if e.click_count >= 2 && (r.under == Under::Text || e.click_count == 2 && !r.style.settings.disable_double_click) {
+        } else if quick || e.click_count >= 2 && (r.under == Under::Text || e.click_count == 2 && !r.style.settings.disable_double_click) {
             // Readest waits a quarter of a second to see whether a click stays alone. Here it counts
             // at once, and a second takes back what it did.
             match r.did.take() {
@@ -1109,6 +1141,10 @@ impl Readest {
                 None => {}
             }
             let Some(r) = &mut self.reader else { return };
+            if quick {
+                r.press = None;
+                return self.start_voice(true, false, Some(at), cx);
+            }
             // Dragging goes on by words, or by paragraphs after a third click. The tools come once it is let go of.
             r.press = (r.under == Under::Text).then_some((at, true));
             r.ask(Ask::Press { at, by: if e.click_count == 2 { By::Words } else { By::Paragraphs }, on: false });
@@ -1418,7 +1454,7 @@ impl Readest {
             let mut layers: Vec<AnyElement> = self.textured(t.paper, cx).map(|t| t.into_any_element()).into_iter().collect();
             layers.push(self.render_restyled(shot.clone(), window));
             layers.extend(self.render_ruler(window, cx));
-            layers.extend(shot.iter().filter(|_| shown < 1.).flat_map(|shot| self.render_around(shot, true)));
+            layers.extend(shot.iter().flat_map(|shot| self.render_around(shot, Some(shown))));
             layers.push(ui::hangs("ribbon", shot.as_ref().is_some_and(|p| p.bookmarked) && !bars && pulled.is_none(), crate::page::ribbon()).into_any_element());
             layers
         });
@@ -1601,6 +1637,24 @@ impl Readest {
         overs
     }
 
+    /// Paint above the clipped page only if the entire title fits beside the camera.
+    pub fn camera_title(&self, window: &Window) -> Option<Div> {
+        let around = crate::device::around();
+        let r = self.reader.as_ref()?;
+        if around.camera[1] <= px(0.) || self.has_status() || r.near() || r.shown.show_now() > 0.
+            || self.parallel.cell.is_some() || self.settings.is_side_bar_visible || r.turning.is_some()
+            || self.inset.top != around.cutout.top || r.vertical() || r.notebook.open { return None; }
+        let title = self.said(r.page.as_ref()?).title?;
+        let size = if self.settings.header_footer_font_size > 0. { self.settings.header_footer_font_size } else { 12. };
+        let mut style = window.text_style();
+        style.font_family = "Inter".into();
+        style.font_weight = if self.theme.eink { FontWeight::NORMAL } else { FontWeight::LIGHT };
+        let width = window.text_system().shape_line(title.clone().into(), px(size), &[style.to_run(title.len())], None).width();
+        let left = around.title_left(f32::from(self.room.width), f32::from(width).ceil() + 2., size * 1.5)?;
+        Some(div().absolute().top(-self.inset.top).left(px(left)).h(self.inset.top).flex().items_center()
+            .text_color(self.around_color()).font_weight(style.font_weight).text_size(px(size)).line_height(px(size * 1.5)).whitespace_nowrap().child(title))
+    }
+
     /// What the header and the footer say.
     pub fn said(&self, page: &Shot) -> Said {
         let s = &self.settings;
@@ -1665,24 +1719,43 @@ impl Readest {
     }
 
     /// The chapter's title over the page, and under it where the reader is.
-    pub fn render_around(&self, page: &Shot, hints: bool) -> Vec<AnyElement> {
-        let (t, s) = (self.theme, &self.settings);
+    pub fn render_around(&self, page: &Shot, controls: Option<f32>) -> Vec<AnyElement> {
+        // Turning pages have no controls or transient hints.
+        let shown = controls.unwrap_or(0.).clamp(0., 1.);
+        let hints = controls.is_some() && shown < 0.5;
+        let (t, s, m) = (self.theme, &self.settings, crate::mods::mods());
         let r = self.reader.as_ref().expect("an open book");
+        let mut moves = [s.show_header && m.move_header, s.show_footer && m.move_footer];
+        let mut clear = [0., 0.];
+        if shown > 0. && moves.contains(&true) {
+            clear[0] = f32::from(self.under_status()) + HEADER + if glass(Kind::Bar, &t).is_some() { 16. } else { 0. };
+            clear[1] = self.bottom_clearance();
+            // A short split window can have less space than the labels need.
+            if r.style.height < clear[0] + clear[1] + 3. * s.header_footer_font_size.max(12.) + 8. {
+                moves = [false; 2];
+            }
+        }
+        if shown >= 0.5 && !moves.contains(&true) {
+            return Vec::new();
+        }
         if page.vertical {
             let hint = r.hint.as_ref().filter(|_| hints).map(|(hint, _)| {
                 div().absolute().top_1().right_2().text_size(px(12.)).child(div().px_2().rounded_md().bg(t.page).child(hint.clone())).into_any_element()
             });
-            return self.render_strips(page).into_iter().chain(hint).collect();
+            return self.render_strips(page, clear, moves, shown).into_iter().chain(hint).collect();
         }
         let Said { title, left, clock, battery, place } = self.said(page);
         let size = if s.header_footer_font_size > 0. { s.header_footer_font_size } else { 12. };
         let color = self.around_color();
         let bands = self.bands(size);
+        let positions = [0, 1].map(|i| label_position(shown, moves[i], bands[i].0, bands[i].1, size, clear[i]));
         let line = |top: bool| {
-            let (off, high, from, to) = bands[!top as usize];
-            let line = div().absolute().left(px(from)).right(px(to)).h(px(high)).flex().items_center().text_size(px(size)).line_height(px(size * 1.5)).text_color(color);
+            let i = !top as usize;
+            let (_, high, from, to) = bands[i];
+            let (off, alpha) = positions[i];
+            let line = div().absolute().opacity(alpha).left(px(from)).right(px(to)).h(px(high)).flex().items_center().text_size(px(size)).line_height(px(size * 1.5)).text_color(color);
             let line = line.font_weight(if t.eink { FontWeight::NORMAL } else { FontWeight::LIGHT });
-            if top { line.top(px(off)) } else { line.bottom_0() }
+            if top { line.top(px(off)) } else { line.bottom(px(off)) }
         };
         // Paper under each part: where it is over text, or where the reader wants it.
         let floats = s.scrolled && !s.footer_band();
@@ -1694,17 +1767,20 @@ impl Readest {
                 None => None,
             },
         };
-        let auto = back.is_none() && s.header_footer_background != "none" && floats;
-        let under = if auto { Some(t.page.opacity(0.85)) } else { back };
+        let backing = |i: usize| {
+            let auto = (i == 1 && floats) || positions[i].0 > bands[i].0;
+            back.or_else(|| (auto && s.header_footer_background != "none").then(|| t.page.opacity(0.85)))
+        };
+        let under = backing(1);
         let pill = |el: Div, back: Option<gpui::Hsla>| el.when_some(back, |el, back| el.px(px(6.)).rounded_md().bg(back).when(t.eink, |el| el.border_1().border_color(t.text)));
         let mut lines = Vec::new();
-        if let Some(title) = title {
-            lines.push(line(true).child(pill(div().min_w_0().truncate(), back).child(title)).into_any_element());
+        if let Some(title) = title.filter(|_| positions[0].1 > 0. && !(hints && r.title_above)) {
+            lines.push(line(true).child(pill(div().min_w_0().truncate(), backing(0)).child(title)).into_any_element());
         }
         if let Some((hint, _)) = r.hint.as_ref().filter(|_| hints) {
             lines.push(line(true).justify_end().child(div().px_2().rounded_md().bg(t.page).child(hint.clone())).into_any_element());
         }
-        if !s.show_footer {
+        if !s.show_footer || positions[1].1 == 0. {
             return lines;
         }
         let bar = s.show_sticky_progress_bar.then(|| {

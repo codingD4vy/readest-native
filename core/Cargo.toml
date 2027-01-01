@@ -12,8 +12,13 @@ profiler = ["report"]
 # What took how long can be told, if it is asked for.
 report = []
 
-[dependencies]
+[target.'cfg(not(target_os = "ios"))'.dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-31"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-31"] }
+
+[dependencies]
 minijinja = { version = "2", default-features = false, features = ["builtins", "macros", "serde"] }
 blitz-dom = { path = "../vendor/blitz/packages/blitz-dom", default-features = false, features = ["floats", "svg", "woff", "system-fonts", "parallel-construct"] }
 blitz-html = { path = "../vendor/blitz/packages/blitz-html", default-features = false }

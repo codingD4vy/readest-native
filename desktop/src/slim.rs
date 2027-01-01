@@ -25,6 +25,16 @@ pub enum Tray {
     Font,
 }
 
+impl Tray {
+    fn height(self) -> f32 {
+        match self {
+            Self::Color if !phone() => 140.,
+            Self::Progress => 199.,
+            _ => 216.,
+        }
+    }
+}
+
 /// How high the bar is, with a line above its buttons, and where it floats.
 pub const BAR: f32 = 65.;
 const CAPSULE: f32 = 58.;
@@ -53,6 +63,22 @@ fn on_full(t: &Theme) -> gpui::Hsla {
 }
 
 impl Readest {
+    /// Distance from the page edge, excluding the safe area below the page.
+    pub fn bottom_clearance(&self) -> f32 {
+        let floats = crate::glass::afloat(&self.theme);
+        let bottom = f32::from(self.over_page().bottom);
+        if !self.phone {
+            return bottom + crate::reader::FOOTER + if floats { 8. } else { 0. };
+        }
+        let bar = bottom + if floats { CAPSULE + 12. } else { BAR };
+        let open = self.tray.filter(|_| self.reader.as_ref().is_some_and(|r| r.bars));
+        // A closing tray still covers the page until its last frame.
+        let high = [Tray::Color, Tray::Progress, Tray::Font].into_iter()
+            .filter(|tray| open == Some(*tray) || !self.theme.eink && self.trays[*tray as usize].show_now() > 0.)
+            .map(Tray::height).fold(0., f32::max);
+        if high == 0. { bar } else { bar + high + if floats { 8. } else { -1. } }
+    }
+
     /// The bar, as far as it has come up, with the panels behind it.
     pub fn render_bottom(&mut self, shown: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
@@ -78,10 +104,11 @@ impl Readest {
             if up == 0. {
                 continue;
             }
-            let (inside, high) = match tray {
-                Tray::Color => (self.color_tray(window, cx), if phone() { 216. } else { 140. }),
-                Tray::Progress => (self.progress_tray(cx), 199.),
-                Tray::Font => (self.font_tray(cx), 216.),
+            let high = tray.height();
+            let inside = match tray {
+                Tray::Color => self.color_tray(window, cx),
+                Tray::Progress => self.progress_tray(cx),
+                Tray::Font => self.font_tray(cx),
             };
             panels.push(
                 div().absolute().left_0().right_0().bottom(px(BAR - 1. + below - (1. - up) * high)).occlude().px_4().pt_8().pb_4()

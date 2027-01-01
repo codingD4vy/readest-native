@@ -17,6 +17,14 @@ use readest_core::{
 };
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 
+fn description(d: &edits::Description) -> gpui::StyledText {
+    gpui::StyledText::new(d.text.clone()).with_highlights(d.emphasis.iter().cloned().map(|(range, bold, italic)| (range, gpui::HighlightStyle {
+        font_weight: bold.then_some(FontWeight::BOLD),
+        font_style: italic.then_some(gpui::FontStyle::Italic),
+        ..Default::default()
+    })))
+}
+
 /// The least the panel beside the shelf takes, and what the shelf keeps.
 pub const LEAST: f32 = 400.;
 pub const SHELF: f32 = 440.;
@@ -24,6 +32,7 @@ pub const SHELF: f32 = 440.;
 pub struct Details {
     pub book: Book,
     size: Option<u64>,
+    description: std::cell::OnceCell<edits::Description>,
     /// All subjects are shown, not three.
     subjects: bool,
     busy: bool,
@@ -34,6 +43,8 @@ struct Edit {
     saved: Meta,
     meta: Meta,
     tags: String,
+    description_lines: usize,
+    preview: Option<edits::Description>,
     fields: Vec<(&'static str, Entity<Field>)>,
     _typed: Vec<Subscription>,
     locked: HashSet<String>,
@@ -63,7 +74,7 @@ const HEAD: [Shown; 3] = [("title", "Title", "Enter book title"), ("subtitle", "
 const GROUPS: [&[Shown]; 4] = [
     &[("series", "Series", "Enter series name"), ("seriesIndex", "Series Index", "Enter series index"), ("seriesTotal", "Total in Series", "Enter total books in series")],
     &[("publisher", "Publisher", "Enter publisher"), ("published", "Publication Date", "YYYY or YYYY-MM-DD"), ("language", "Language", "en, zh, fr")],
-    &[("isbn", "ISBN", "9780123456789"), ("identifier", "Identifier", "Keep existing source identifier")],
+    &[("isbn", "ISBN", "9780123456789"), ("identifier", "Identifier", "Identifier or DOI")],
     &[("subject", "Subjects", "Fiction, Science, History"), ("tags", "Tags", "Favorites, To Read")],
 ];
 const DESCRIPTION: Shown = ("description", "Description", "Enter book description");
@@ -82,7 +93,7 @@ impl Readest {
         let library = lock(&self.library);
         let book = library.book(hash).cloned()?;
         let size = std::fs::metadata(library.book_path(&book)).ok().map(|m| m.len());
-        Some(Details { book, size, subjects: false, busy: false, edit: None })
+        Some(Details { book, size, description: Default::default(), subjects: false, busy: false, edit: None })
     }
 
     pub fn show_details(&mut self, hash: &str, cx: &mut Context<Self>) {
@@ -153,7 +164,8 @@ impl Readest {
                 None => self.render_about_book(d, cx),
             },
         };
-        let inside = div().id(if edits { "edit-details" } else { "details" }).px_6().py_4().child(body);
+        let inside = div().id(if edits { "edit-details" } else { "details" }).px_6().py_4()
+            .child(ui::moves(if edits { "edit metadata" } else { "book details" }, ui::How::Fades, crate::motion::MENU, body));
         if self.slim {
             let inside = div().flex_1().min_h_0().flex().flex_col().child(self.sheet_head(title, 1., cx)).child(ui::scrolls(div().my_2().flex_1().min_h_0(), inside));
             return self.sheet_dialog(1., t.base100, inside, cx);
@@ -342,7 +354,7 @@ impl Readest {
             .child(part("Metadata", s.metadata_others_collapsed, cx, |s, v| s.metadata_others_collapsed = v, others))
             .child(part("Series", s.metadata_series_collapsed, cx, |s, v| s.metadata_series_collapsed = v, series))
             .child(div().px_4().child(self.render_book_stats(book, cx)))
-            .child(part("Description", s.metadata_description_collapsed, cx, |s, v| s.metadata_description_collapsed = v, div().text_color(t.quiet).child(get("description").map_or("No description available".into(), |d| plain(&d)))))
+            .child(part("Description", s.metadata_description_collapsed, cx, |s, v| s.metadata_description_collapsed = v, div().text_color(t.quiet).child(description(d.description.get_or_init(|| edits::description(get("description").as_deref().unwrap_or("No description available")))))))
             .into_any_element()
     }
 
@@ -444,7 +456,7 @@ impl Readest {
         }
         let all: Vec<_> = fields.iter().map(|f| f.1.clone()).collect();
         Field::ring(&all, cx);
-        let edit = Edit { meta: saved.clone(), saved, tags, fields, _typed, locked: HashSet::new(), errors: HashMap::new(), sources: HashMap::new(), cover: Cover::Same, picture: None, asks: false, found: None, search: None };
+        let edit = Edit { meta: saved.clone(), saved, tags, description_lines: 4, preview: None, fields, _typed, locked: HashSet::new(), errors: HashMap::new(), sources: HashMap::new(), cover: Cover::Same, picture: None, asks: false, found: None, search: None };
         if let Some(d) = &mut self.details {
             d.edit = Some(edit);
         }
@@ -489,6 +501,7 @@ impl Readest {
 
     fn undo_detail(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(e) = self.edit() else { return };
+        if key == "description" { e.preview = None; }
         let locked = e.locked.clone();
         for f in edits::undo(&mut e.meta, &e.saved, key, |f| locked.contains(f)) {
             e.errors.remove(f);
@@ -566,6 +579,31 @@ impl Readest {
         cx.notify();
     }
 
+    fn find_doi(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.edit() else { return };
+        let id = edits::text_of("identifier", &e.meta);
+        let requested = id.clone();
+        let owner = e.fields[0].1.entity_id();
+        e.asks = true;
+        let asked = apart(move || edits::doi_source(&id));
+        cx.spawn(async move |this, cx| {
+            let result = asked.await.unwrap_or_else(|_| Err("DOI lookup failed".into()));
+            let _ = this.update(cx, |this, cx| {
+                let Some(e) = this.edit().filter(|e| e.fields[0].1.entity_id() == owner) else { return };
+                e.asks = false;
+                if edits::text_of("identifier", &e.meta) != requested {
+                    return cx.notify();
+                }
+                match result {
+                    Ok(source) => e.found = Some(vec![(source, None)]),
+                    Err(message) => this.say(message, true, cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
     fn find_details(&mut self, cx: &mut Context<Self>) {
         if self.account.is_none() {
             return self.say("Please log in to continue", true, cx);
@@ -602,8 +640,16 @@ impl Readest {
 
     fn take_source(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(e) = self.edit() else { return };
-        let Some((source, picture)) = e.found.take().and_then(|mut f| (i < f.len()).then(|| f.swap_remove(i))) else { return };
+        let Some((mut source, picture)) = e.found.take().and_then(|mut f| (i < f.len()).then(|| f.swap_remove(i))) else { return };
+        e.preview = None;
         let locked = e.locked.clone();
+        if let Some(values) = source.metadata.remove("tags").filter(|_| !locked.contains("tags")) {
+            let mut tags = edits::words(&e.tags);
+            for tag in edits::all_of(Some(&values)) {
+                if !tags.contains(&tag) { tags.push(tag); }
+            }
+            e.tags = tags.join(", ");
+        }
         for key in edits::take(&mut e.meta, &source, |f| locked.contains(f)) {
             e.sources.insert(key, (source.provider_name.clone(), source.confidence));
         }
@@ -639,11 +685,31 @@ impl Readest {
                 .child(
                     div().min_h_8().flex().items_center().gap_2()
                         .child(div().flex_1().min_w_0().truncate().text_size(px(11.9)).text_color(t.faint(0.85)).child(if required { format!("{label} *") } else { label.to_owned() }))
+                        .when(key == "description", |el| {
+                            let resize = |delta: isize| move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                                if let Some(e) = this.edit() {
+                                    e.description_lines = e.description_lines.saturating_add_signed(delta).clamp(4, 24);
+                                    cx.notify();
+                                }
+                            };
+                            el.child(square(if e.preview.is_some() { "MdEdit" } else { "MdVisibility" }, "Preview description".into(), e.preview.is_some())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(e) = this.edit() && e.preview.take().is_none() {
+                                        e.preview = e.fields.iter().find(|f| f.0 == "description").map(|f| edits::description(f.1.read(cx).text()));
+                                    }
+                                    cx.notify();
+                                })))
+                                .child(square("MdRemove", "Shrink description".into(), false).on_click(cx.listener(resize(-4))))
+                                .child(square("MdAdd", "Expand description".into(), false).on_click(cx.listener(resize(4))))
+                        })
                         .when(edits::is_edited(&e.meta, key) && !locked, |el| el.child(square("MdRestartAlt", format!("Reset {label}").into(), false).on_click(cx.listener(move |this, _, _, cx| this.undo_detail(key, cx)))))
                         .child(square(if locked { "MdLock" } else { "MdLockOpen" }, format!("{} {label}", if locked { "Unlock" } else { "Lock" }).into(), locked).mr(px(-8.)).on_click(cx.listener(move |this, _, _, cx| this.lock_detail(key, cx)))),
                 )
                 .children(input.map(|f| {
-                    let height = if key == "description" { 84. } else { 24. };
+                    if key == "description" && let Some(d) = &e.preview {
+                        return div().text_color(t.quiet).child(description(d));
+                    }
+                    let height = if key == "description" { 21. * e.description_lines as f32 } else { 24. };
                     div().relative().h(px(height)).line_height(px(21.)).when(!(locked && f.read(cx).text().is_empty()), |el| el.child(f.clone())).when(locked, |el| el.opacity(0.5).child(div().absolute().inset_0().occlude().cursor_default()))
                 }))
                 .children(below)
@@ -694,6 +760,8 @@ impl Readest {
             .child(boxed(&[DESCRIPTION], cx))
             .child(
                 div().mt_2().flex().flex_wrap().items_center().gap_2()
+                    .when(edits::doi(&edits::text_of("identifier", &e.meta)).is_some() && !asks, |el| el.child(ui::link("Look up DOI", t.text).tooltip(ui::tip("Look up this DOI on Crossref and OpenAlex", &t))
+                        .on_click(cx.listener(|this, _, _, cx| this.find_doi(cx)))))
                     .child(div().id("Auto-Retrieve Metadata").role(gpui::Role::Button).aria_label("Auto-Retrieve Metadata").h_10().px_4().flex().items_center().gap_2().rounded_md().capsule().lined(&t).bg(t.base200).child(if asks { ui::spinner(16., t.text, &t).into_any_element() } else { icon("MdOutlineSearch", 16., t.text).into_any_element() }).child("Auto-Retrieve")
                         .map(|el| if asks { el.opacity(0.5) } else { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades_in(t, 150.).on_click(cx.listener(|this, _, _, cx| this.find_details(cx))) }))
                     .child(
@@ -759,15 +827,16 @@ impl Readest {
             let (label, across) = (if s.provider_label.is_empty() { s.provider_name.clone() } else { s.provider_label.clone() }, 128.);
             let bare = Book { title: get("title"), author: get("author"), ..Book::default() };
             row(format!("source {i}").into()).flex().items_start().gap_4()
-                .child(div().w(px(across)).h(px(across * 41. / 28.)).flex_none().map(|el| match picture {
+                .when(picture.is_some() || !bare.title.is_empty(), |el| el.child(div().w(px(across)).h(px(across * 41. / 28.)).flex_none().map(|el| match picture {
                     Some(p) => el.child(img(p.clone()).size_full().object_fit(gpui::ObjectFit::Cover)),
                     None => el.child(self.render_bare_cover(&bare, across)),
-                }))
+                })))
                 .child(
                     div().flex_1().min_w_0()
                         .child(div().mb_2().flex().items_center().justify_between().child(div().flex().items_center().gap_2().font_weight(FontWeight::MEDIUM).child(label).child(if s.confidence >= 90. { icon("MdOutlineCheck", 16., sure(s.confidence)).into_any_element() } else { div().text_color(sure(s.confidence)).child(if s.confidence >= 70. { "⚠" } else { "?" }).into_any_element() })).child(format!("{}%", s.confidence)))
                         .child(div().font_weight(FontWeight::MEDIUM).child(bare.title)).child(bare.author).child(about)
                         .when(!number.is_empty(), |el| el.child(format!("ISBN: {number}")))
+                        .when(!get("tags").is_empty(), |el| el.child(get("tags")))
                         .when(!get("description").is_empty(), |el| el.child(div().text_xs().line_clamp(3).child(plain(&get("description"))))),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.take_source(i, cx)))
