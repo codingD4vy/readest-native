@@ -238,7 +238,7 @@ impl<P: Clone> Reader<'_, P> {
         );
         let path = book.spine[section].path.clone();
         let files: sheet::Files = Arc::new(move |path| book.read(path).ok());
-        let it = sheet::sheet_of(&path, &format!("<style>{css}</style><div id=\"frame\">{html}</div>"), width, self.style.scale, self.style.dark, &self.fonts, files);
+        let it = sheet::sheet_of(&path, &format!("<style>{css}</style><div id=\"frame\">{html}</div>"), width, self.style.scale, self.style.dark, self.fonts(), files);
         let parts = it.parts.into_iter().map(self.picture).collect();
         (self.tell)(Tell::Alone { parts, height: it.height, at: i, of: count });
         self.alone.here = place.map(|p| (section, In::Epub(p)));

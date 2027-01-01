@@ -111,7 +111,7 @@ impl<P: Clone> Reader<'_, P> {
         let mut wide = 360f32.max(width / 4.0).min(widest);
         let mut tries = 0;
         let (section, high) = loop {
-            let Some(section) = Section::note(book, to, &self.style, &self.fonts, wide - 2.0 * BORDER)? else { return Ok(false) };
+            let Some(section) = Section::note(book, to, &self.style, self.fonts(), wide - 2.0 * BORDER)? else { return Ok(false) };
             let length = section.strip().0;
             let high = (length + 2.0 * BORDER).min(room);
             // One much longer than its box gets a wider one.

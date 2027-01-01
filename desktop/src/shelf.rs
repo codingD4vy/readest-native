@@ -375,8 +375,8 @@ impl Readest {
         while folders.is_some_and(|n| deep(&self.shelf) > n) {
             self.shelf.leave();
         }
-        if was.open.as_ref().is_some_and(|o| o.by == "group") {
-            self.pass = Some(crate::motion::Pass::from(was));
+        if crate::motion::redux().is_some() || was.open.as_ref().is_some_and(|o| o.by == "group") {
+            self.pass = Some(crate::motion::Pass::group(was, true));
         }
     }
 
@@ -483,7 +483,7 @@ impl Readest {
             let _ = self.shelf.fly(crate::flights::NONE, f32::from(scroll.offset().y), false);
             ui::moves("no books", ui::How::Fades, crate::motion::MENU, div().px(px(edge())).py_8().text_color(t.faint(0.6)).child("No books"))
         } else {
-            self.render_stream("shelf", &self.shelf.sections, &rows, &scroll, (high, cell), false, cx).into_any_element()
+            self.render_stream("shelf", &self.shelf.sections, &rows, &scroll, (high, cell), false, window, cx).into_any_element()
         };
         let searching = !self.shelf.search.read(cx).text().trim().is_empty();
         let refresh = !texts && !searching && !self.syncing && self.shelf.picked.is_none() && self.shelf.carry.is_none()
@@ -1303,7 +1303,7 @@ impl Readest {
                     open.from.push(at);
                     this.shelf.stale = true;
                     this.shelf.scroll.set_offset(Point::default());
-                    this.pass = Some(crate::motion::Pass::from(was));
+                    this.pass = Some(crate::motion::Pass::group(was, false));
                 } else if this.can_pin && this.settings.library_book_details_pinned && e.click_count() < 2 {
                     // Beside the shelf, one press shows the book there, and a second opens it.
                     this.show_details(&left[0], cx);
@@ -1408,14 +1408,16 @@ impl Readest {
     /// Its picture, or what stands for it.
     pub fn face(&self, book: &Book, (width, high): (f32, f32), round: f32, look: Look) -> AnyElement {
         let instead = Fallback { round, ..fallback(book, width, (look.hide || look.plain).then_some(self.theme), &self.theme) };
-        let Some(path) = self.shelf.covers.get(&book.hash).filter(|_| !look.hide) else { return instead.draw() };
+        if look.hide { return instead.draw() }
+        let Some(path) = self.shelf.covers.get(&book.hash) else { return instead.draw() };
         crate::covers::picture(&path, width, high).size_full().rounded(px(round)).object_fit(ObjectFit::Cover).with_fallback(move || instead.clone().draw()).into_any_element()
     }
 
     /// How high a book's picture is for its width, if it shows one.
     // ponytail: the pictures' sizes are read as they are first needed, about 20 µs each; on a thread of its own for libraries of many thousands
     fn shape(&self, book: &Book, look: Look) -> Option<f32> {
-        let path = self.shelf.covers.get(&book.hash).filter(|_| !look.hide)?;
+        if look.hide { return None }
+        let path = self.shelf.covers.get(&book.hash)?;
         Some(*self.shelf.shapes.borrow_mut().entry(path.clone()).or_insert_with(move || {
             image::image_dimensions(path).ok().filter(|s| s.0 > 0 && s.1 > 0).map_or(COVER, |(w, h)| h as f32 / w as f32)
         }))

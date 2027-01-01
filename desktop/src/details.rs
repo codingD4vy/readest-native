@@ -2,7 +2,7 @@
 
 use crate::{
     glass::Glassy, Menu, Readest,
-    dialogs::{Dialog, bytes, date, goodreads, language, plain, published},
+    dialogs::{Dialog, bytes, date, goodreads, language, published},
     field::{Field, Typed},
     integrations::apart,
     theme,
@@ -53,9 +53,25 @@ struct Edit {
     sources: HashMap<String, (String, f64)>,
     cover: Cover,
     picture: Option<Arc<RenderImage>>,
-    asks: bool,
-    found: Option<Vec<(Source, Option<Arc<RenderImage>>)>>,
+    lookup: Option<&'static str>,
+    found: Option<Vec<Suggestion>>,
     search: Option<Search>,
+}
+
+/// Prepare the rich text once, on the same worker as the lookup.
+struct Suggestion {
+    source: Source,
+    picture: Option<Arc<RenderImage>>,
+    doi: Option<String>,
+    summary: Option<edits::Description>,
+}
+
+impl Suggestion {
+    fn new(source: Source, picture: Option<Arc<RenderImage>>, doi: Option<String>) -> Self {
+        let text = edits::text_of("description", &source.metadata);
+        let summary = (!text.is_empty()).then(|| edits::description(&text));
+        Self { source, picture, doi, summary }
+    }
 }
 
 /// Looking for a cover on the web, and a new place to look at.
@@ -222,7 +238,7 @@ impl Readest {
         self.set(|s| s.library_group_by = by.to_owned());
         let was = self.shelf.was();
         self.shelf.show_group(by, name, cx);
-        self.pass = Some(crate::motion::Pass::from(was));
+        self.pass = Some(crate::motion::Pass::group(was, false));
         cx.notify();
     }
 
@@ -456,7 +472,7 @@ impl Readest {
         }
         let all: Vec<_> = fields.iter().map(|f| f.1.clone()).collect();
         Field::ring(&all, cx);
-        let edit = Edit { meta: saved.clone(), saved, tags, description_lines: 4, preview: None, fields, _typed, locked: HashSet::new(), errors: HashMap::new(), sources: HashMap::new(), cover: Cover::Same, picture: None, asks: false, found: None, search: None };
+        let edit = Edit { meta: saved.clone(), saved, tags, description_lines: 4, preview: None, fields, _typed, locked: HashSet::new(), errors: HashMap::new(), sources: HashMap::new(), cover: Cover::Same, picture: None, lookup: None, found: None, search: None };
         if let Some(d) = &mut self.details {
             d.edit = Some(edit);
         }
@@ -584,18 +600,18 @@ impl Readest {
         let id = edits::text_of("identifier", &e.meta);
         let requested = id.clone();
         let owner = e.fields[0].1.entity_id();
-        e.asks = true;
-        let asked = apart(move || edits::doi_source(&id));
+        e.lookup = Some("Look up DOI");
+        let asked = apart(move || edits::doi_source(&id).map(|s| Suggestion::new(s, None, edits::doi(&id).map(str::to_owned))));
         cx.spawn(async move |this, cx| {
             let result = asked.await.unwrap_or_else(|_| Err("DOI lookup failed".into()));
             let _ = this.update(cx, |this, cx| {
                 let Some(e) = this.edit().filter(|e| e.fields[0].1.entity_id() == owner) else { return };
-                e.asks = false;
+                e.lookup = None;
                 if edits::text_of("identifier", &e.meta) != requested {
                     return cx.notify();
                 }
                 match result {
-                    Ok(source) => e.found = Some(vec![(source, None)]),
+                    Ok(source) => e.found = Some(vec![source]),
                     Err(message) => this.say(message, true, cx),
                 }
                 cx.notify();
@@ -610,7 +626,7 @@ impl Readest {
         }
         let cloud = self.sync.cloud.clone();
         let Some(e) = self.edit() else { return };
-        e.asks = true;
+        e.lookup = Some("Auto-Retrieve");
         let get = |key: &str| edits::text_of(key, &e.meta);
         let (title, author, isbn) = (get("title"), get("author"), edits::check_isbn(&get("isbn")).ok());
         let language = edits::all_of(e.meta.get("language")).first().and_then(|l| l.split(['-', '_']).next().map(str::to_lowercase)).filter(|l| l.len() >= 2).unwrap_or_else(|| "en".into());
@@ -618,7 +634,7 @@ impl Readest {
             cloud.find_metadata(&title, &author, isbn.as_deref(), &language).map(|found| {
                 found.into_iter().map(|s| {
                     let cover = s.metadata.get(COVER).and_then(|u| u.as_str()).filter(|u| u.starts_with("https://")).and_then(|u| opds::picture(&Default::default(), u).ok());
-                    (s, cover.and_then(|c| crate::catalogs::decoded(&c)))
+                    Suggestion::new(s, cover.and_then(|c| crate::catalogs::decoded(&c)), None)
                 }).collect::<Vec<_>>()
             })
         });
@@ -626,7 +642,7 @@ impl Readest {
             let found = asked.await;
             let _ = this.update(cx, |this, cx| {
                 let Some(e) = this.edit() else { return };
-                e.asks = false;
+                e.lookup = None;
                 match found {
                     Ok(Ok(found)) => e.found = Some(found),
                     _ => this.say("Failed to retrieve metadata", true, cx),
@@ -640,7 +656,7 @@ impl Readest {
 
     fn take_source(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(e) = self.edit() else { return };
-        let Some((mut source, picture)) = e.found.take().and_then(|mut f| (i < f.len()).then(|| f.swap_remove(i))) else { return };
+        let Some(Suggestion { mut source, picture, .. }) = e.found.take().and_then(|mut f| (i < f.len()).then(|| f.swap_remove(i))) else { return };
         e.preview = None;
         let locked = e.locked.clone();
         if let Some(values) = source.metadata.remove("tags").filter(|_| !locked.contains("tags")) {
@@ -751,7 +767,12 @@ impl Readest {
         let bare = |name: &'static str, label: &'static str, off: bool| {
             div().id(label).role(gpui::Role::Button).aria_label(label).h_10().px_3().flex().items_center().gap(px(6.)).rounded_md().capsule().child(icon(name, 16., t.text)).child(label).map(|el| if off { el.opacity(0.5).cursor_default() } else { el.cursor_pointer().hover(move |s| s.bg(t.base200)).fades_in(t, 150.) })
         };
-        let (none, every, asks) = (e.locked.is_empty(), e.locked.len() == all, e.asks);
+        let (none, every, asks) = (e.locked.is_empty(), e.locked.len() == all, e.lookup.is_some());
+        let retrieve = |label: &'static str| {
+            let glyph = if e.lookup == Some(label) { ui::spinner(16., t.text, &t).into_any_element() } else { icon("MdOutlineSearch", 16., t.text).into_any_element() };
+            div().id(label).role(gpui::Role::Button).aria_label(label).h_10().px_3().flex().items_center().gap_2().rounded_md().capsule().lined(&t).bg(t.base200).child(glyph).child(label)
+                .map(|el| if asks { el.opacity(0.5).cursor_default() } else { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades_in(t, 150.) })
+        };
         let wrong = !e.errors.is_empty();
         let half = px((wide - 16.) / 2.);
         div().flex().flex_col().gap_4()
@@ -760,10 +781,10 @@ impl Readest {
             .child(boxed(&[DESCRIPTION], cx))
             .child(
                 div().mt_2().flex().flex_wrap().items_center().gap_2()
-                    .when(edits::doi(&edits::text_of("identifier", &e.meta)).is_some() && !asks, |el| el.child(ui::link("Look up DOI", t.text).tooltip(ui::tip("Look up this DOI on Crossref and OpenAlex", &t))
-                        .on_click(cx.listener(|this, _, _, cx| this.find_doi(cx)))))
-                    .child(div().id("Auto-Retrieve Metadata").role(gpui::Role::Button).aria_label("Auto-Retrieve Metadata").h_10().px_4().flex().items_center().gap_2().rounded_md().capsule().lined(&t).bg(t.base200).child(if asks { ui::spinner(16., t.text, &t).into_any_element() } else { icon("MdOutlineSearch", 16., t.text).into_any_element() }).child("Auto-Retrieve")
-                        .map(|el| if asks { el.opacity(0.5) } else { el.cursor_pointer().hover(move |s| s.bg(t.base300)).fades_in(t, 150.).on_click(cx.listener(|this, _, _, cx| this.find_details(cx))) }))
+                    .when(edits::doi(&edits::text_of("identifier", &e.meta)).is_some(), |el| el.child(retrieve("Look up DOI")
+                        .tooltip(ui::tip("Look up this DOI on Crossref and OpenAlex", &t))
+                        .when(!asks, |el| el.on_click(cx.listener(|this, _, _, cx| this.find_doi(cx))))))
+                    .child(retrieve("Auto-Retrieve").when(!asks, |el| el.on_click(cx.listener(|this, _, _, cx| this.find_details(cx)))))
                     .child(
                         div().flex().items_center().gap_1().border_l_1().border_color(t.base300).pl_2()
                             .child(bare("MdLockOpen", "Unlock All", none).on_click(cx.listener(|this, _, _, cx| {
@@ -799,7 +820,7 @@ impl Readest {
 
     /// What is over the form: its shade closes only this.
     fn over_edit(&self, inside: impl IntoElement, wide: f32, cx: &mut Context<Self>) -> AnyElement {
-        div().absolute().inset_0().occlude().bg(gpui::hsla(0., 0., 0., 0.5)).flex().items_center().justify_center().p_4()
+        ui::darkens(div().absolute().inset_0().occlude(), 0.5).flex().items_center().justify_center().p_4()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 if let Some(e) = this.edit() {
@@ -807,11 +828,11 @@ impl Readest {
                 }
                 cx.notify();
             }))
-            .child(ui::dialog_box(wide, &self.theme).max_h(relative(0.8)).child(inside))
+            .child(ui::springs(crate::motion::DIALOG, ui::dialog_box(wide, &self.theme).max_h(relative(0.8)).child(inside)))
             .into_any_element()
     }
 
-    fn render_sources(&self, found: &[(Source, Option<Arc<RenderImage>>)], cx: &mut Context<Self>) -> AnyElement {
+    fn render_sources(&self, found: &[Suggestion], cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             if let Some(e) = this.edit() {
@@ -820,11 +841,14 @@ impl Readest {
             cx.notify();
         };
         let row = |id: SharedString| div().id(id).role(gpui::Role::Button).w_full().p_3().rounded_md().bg(t.base200).lined(&t).cursor_pointer().hover(move |s| s.bg(t.base300.opacity(0.75))).fades_in(t, 150.);
-        let all = found.iter().enumerate().map(|(i, (s, picture))| {
+        let all = found.iter().enumerate().map(|(i, Suggestion { source: s, picture, doi, summary })| {
             let get = |key: &str| edits::text_of(key, &s.metadata);
             let about = [edits::all_of(s.metadata.get("language")).first().cloned().unwrap_or_default(), get("publisher"), get("published")].into_iter().filter(|v| !v.is_empty()).collect::<Vec<_>>().join(" • ");
             let number = Some(get("isbn")).filter(|v| !v.is_empty()).unwrap_or_else(|| get("identifier"));
-            let (label, across) = (if s.provider_label.is_empty() { s.provider_name.clone() } else { s.provider_label.clone() }, 128.);
+            let doi = doi.as_deref();
+            let label = if doi.is_some() || s.provider_label.is_empty() { &s.provider_name } else { &s.provider_label };
+            let tags = get("tags");
+            let across = 128.;
             let bare = Book { title: get("title"), author: get("author"), ..Book::default() };
             row(format!("source {i}").into()).flex().items_start().gap_4()
                 .when(picture.is_some() || !bare.title.is_empty(), |el| el.child(div().w(px(across)).h(px(across * 41. / 28.)).flex_none().map(|el| match picture {
@@ -833,11 +857,18 @@ impl Readest {
                 })))
                 .child(
                     div().flex_1().min_w_0()
-                        .child(div().mb_2().flex().items_center().justify_between().child(div().flex().items_center().gap_2().font_weight(FontWeight::MEDIUM).child(label).child(if s.confidence >= 90. { icon("MdOutlineCheck", 16., sure(s.confidence)).into_any_element() } else { div().text_color(sure(s.confidence)).child(if s.confidence >= 70. { "⚠" } else { "?" }).into_any_element() })).child(format!("{}%", s.confidence)))
-                        .child(div().font_weight(FontWeight::MEDIUM).child(bare.title)).child(bare.author).child(about)
+                        .child(div().flex().items_center().gap_2()
+                            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(label.clone()))
+                            .child(div().flex_none().flex().items_center().gap_1().text_sm()
+                                .child(if s.confidence >= 90. { icon("MdOutlineCheck", 16., sure(s.confidence)).into_any_element() } else { div().text_color(sure(s.confidence)).child(if s.confidence >= 70. { "⚠" } else { "?" }).into_any_element() })
+                                .child(format!("{}%", s.confidence))))
+                        .when_some(doi, |el, id| el.child(div().mt_1().text_xs().text_color(t.quiet).truncate().child(format!("DOI {id}"))))
+                        .when(!bare.title.is_empty(), |el| el.child(div().mt_2().font_weight(FontWeight::MEDIUM).child(bare.title)))
+                        .when(!bare.author.is_empty(), |el| el.child(bare.author))
+                        .when(!about.is_empty(), |el| el.child(about))
                         .when(!number.is_empty(), |el| el.child(format!("ISBN: {number}")))
-                        .when(!get("tags").is_empty(), |el| el.child(get("tags")))
-                        .when(!get("description").is_empty(), |el| el.child(div().text_xs().line_clamp(3).child(plain(&get("description"))))),
+                        .when(!tags.is_empty(), |el| el.child(div().mt_2().text_sm().text_color(t.quiet).child(tags)))
+                        .when_some(summary.as_ref(), |el, d| el.child(div().mt_2().text_sm().when(doi.is_none(), |el| el.line_clamp(3)).child(description(d)))),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.take_source(i, cx)))
         }).collect::<Vec<_>>();

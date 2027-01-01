@@ -76,6 +76,28 @@ struct Way {
     _until: Task<()>,
 }
 
+impl Way {
+    fn measure(wide: &Cell<Option<motion::Spring>>, to: f32) -> bool {
+        let mut w = wide.get().unwrap_or(motion::Spring::at(to));
+        if (w.to - to).abs() > 0.5 {
+            w.aim(to, motion::MENU, 1.);
+        }
+        // Store the new target even when another frame is already needed.
+        wide.replace(Some(w)).is_none() || w.now().2
+    }
+}
+
+#[test]
+fn jump_pill_keeps_the_new_width_while_the_label_is_moving() {
+    let wide = Cell::new(None);
+    assert!(Way::measure(&wide, 84.));
+    assert!(!Way::measure(&wide, 84.));
+    for width in [420., 190., 84.] {
+        assert!(Way::measure(&wide, width));
+        assert_eq!(wide.get().unwrap().to, width);
+    }
+}
+
 /// Auto Scroll, as it goes.
 pub struct Auto {
     last: Instant,
@@ -288,19 +310,22 @@ pub fn picture(image: Image) -> Arc<RenderImage> {
 }
 
 impl Reader {
-    pub fn open(app: &Readest, book: Book, resume: Option<reader::Resume>, window: &mut Window, cx: &mut Context<Readest>) -> Result<Self, String> {
-        let (path, open, rules) = {
-            let mut library = lock(&app.library);
-            (library.book_path(&book), library.open_book(&book.hash)?, library.rules(&book.hash))
+    pub fn open(app: &Readest, book: Book, open: readest_core::library::Open, resume: Option<reader::Resume>, window: &mut Window, cx: &mut Context<Readest>) -> Result<Self, String> {
+        let (path, rules, stats) = {
+            let library = lock(&app.library);
+            (library.book_path(&book), library.rules(&book.hash), library.stats.clone())
         };
-        let place = open.config().location.clone().unwrap_or_default();
+        let (place, read_at) = {
+            let config = open.config();
+            (config.location.clone().unwrap_or_default(), config.reading_time())
+        };
         let mut style = app.page_style(window);
         style.settings.proofread_rules = rules.clone();
         let (sender, told) = news::unbounded();
         let told = Rc::new(RefCell::new(told));
         let (comes, came) = mpsc::sync_channel(1);
         // What was read is written down on the book's own thread, which goes on for a moment after its window is gone.
-        let (stats, library) = (lock(&app.library).stats.clone(), app.library.clone());
+        let library = app.library.clone();
         let (hash, sync, uploads) = (book.hash.clone(), app.sync.asks(), window.picture_uploads());
         let told_of = move |t: Tell<Arc<RenderImage>>| match t {
             Tell::Read(reads) => {
@@ -334,7 +359,6 @@ impl Reader {
             }
             made
         };
-        let read_at = open.config().reading_time();
         let asks = reader::open_at(path.clone(), open, style.clone(), resume, made, told_of);
         let (usual, stats, hash) = (asks.clone(), lock(&app.library).stats.clone(), book.hash.clone());
         cx.background_spawn(async move {
@@ -2530,21 +2554,17 @@ impl Readest {
         let moves = motion::redux().is_some();
         // The words push each other out, and what is around them goes along with how long they are.
         let most = (f32::from(self.room.width) - 130.).clamp(80., 420.);
-        let words = div().relative().flex_none().max_w(px(most)).truncate().child(label);
+        let words = div().relative().min_w_0().max_w(px(most)).truncate().child(label);
         let words = if moves {
             let (wide, said) = (way.wide.clone(), way.wide.get().map(|w| w.now().0));
-            let words = words.child(gpui::canvas(move |b, window, _| {
-                let to = f32::from(b.size.width);
-                let mut w = wide.get().unwrap_or(motion::Spring::at(to));
-                if (w.to - to).abs() > 0.5 {
-                    w.aim(to, motion::MENU, 1.);
-                }
-                if w.now().2 || wide.replace(Some(w)).is_none() {
+            // Measure the destination independently of the current animated width.
+            let words = words.flex_none().child(gpui::canvas(move |b, window, _| {
+                if Way::measure(&wide, f32::from(b.size.width)) {
                     window.request_animation_frame();
                 }
             }, |_, _, _, _| ()).absolute().inset_0());
             let words = ui::moves(("way", way.forward as usize), ui::How::Beside(if way.forward { 1. } else { -1. }), motion::PAGE, words);
-            div().flex().when_some(said, |el, w| el.w(px(w))).child(words)
+            div().flex().min_w_0().overflow_hidden().when_some(said, |el, w| el.w(px(w))).child(words)
         } else {
             words
         };
@@ -2563,7 +2583,7 @@ impl Readest {
                     .font_weight(FontWeight::SEMIBOLD)
                     .raised(&t, Styled::shadow_lg)
                     .glassy(Kind::Bar, &t)
-                    .child(div().id("way back").pl_5().pr_3().h_full().flex().items_center().cursor_pointer().child(words).on_click(go))
+                    .child(div().id("way back").min_w_0().pl_5().pr_3().h_full().flex().items_center().cursor_pointer().child(words).on_click(go))
                     .child(ui::mute_button("MdClose", 18., "Close".into(), &t).ml(px(6.)).size_8().flex_none().rounded_full().hover(move |s| s.bg(t.base300)).on_click(close)),
             ),
         ))

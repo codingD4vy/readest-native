@@ -575,8 +575,6 @@ impl Section {
     /// Whether the lines of most of a book go down, by some of its chapters.
     pub fn vertical(book: &Arc<Book>, style: &PageStyle, fonts: &FontContext) -> bool {
         let count = book.spine.len();
-        let mut some = vec![count / 4, count / 2, count * 3 / 4];
-        some.dedup();
         let says = |i: usize| {
             let item = book.spine.get(i)?;
             let source = epub::decode(&book.read(&item.path).ok()?);
@@ -587,7 +585,16 @@ impl Section {
             settle(&mut doc);
             goes_down(&doc).then_some(())
         };
-        some.iter().filter(|&&i| says(i).is_some()).count() * 2 > some.len()
+        // Each distinct sample gets one vote. Only a split needs a third chapter.
+        let first = says(count / 4).is_some();
+        if count < 2 {
+            return first;
+        }
+        let second = says(count / 2).is_some();
+        if first == second {
+            return first;
+        }
+        count > 2 && says(count * 3 / 4).is_some()
     }
 
     fn read(book: &Arc<Book>, index: usize, source: &str, style: &PageStyle, fonts: &FontContext, g: &Geometry) -> HtmlDocument {

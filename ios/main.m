@@ -112,6 +112,10 @@ void readest_place_import(const char *label, float x, float y, float width, floa
 
 static NSMutableArray<ReaderGlass *> *planes;
 
+bool readest_glass_visible(void) {
+    return planes.count && !planes.firstObject.hidden;
+}
+
 void *readest_glass_layer(size_t index) {
     if (!NSThread.isMainThread || !readest_supports_glass()) return NULL;
     UIViewController *reader = (__bridge UIViewController *)gpui_ios_view_controller(gpui_ios_get_window());

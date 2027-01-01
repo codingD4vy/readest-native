@@ -208,14 +208,14 @@ impl<P: Clone> Reader<'_, P> {
 
     /// Has a chapter laid out, if none is.
     pub(super) fn order_chapter(&mut self, chapter: usize) -> bool {
-        let (Doc::Epub(book), painting) = (&self.doc, &mut self.painting) else { return false };
+        let (Doc::Epub(book), painting) = (&self.doc, &self.painting) else { return false };
         if painting.laying.is_some() || painting.broken.contains(&chapter) {
             return false;
         }
-        let job = Job::LayOut { book: book.clone(), chapter, made: painting.made, style: Box::new(self.style.clone()), fonts: self.fonts.clone() };
+        let job = Job::LayOut { book: book.clone(), chapter, made: painting.made, style: Box::new(self.style.clone()), fonts: self.fonts().clone() };
         let sent = painting.jobs.send(job).is_ok();
         if sent {
-            painting.laying = Some((chapter, painting.made));
+            self.painting.laying = Some((chapter, painting.made));
         }
         sent
     }

@@ -638,6 +638,11 @@ impl Readest {
                     }
                 }
             },
+            News::DownloadedNotes(hash) => {
+                for r in self.reader.iter().chain(&self.playing).filter(|r| r.book.hash == hash) {
+                    r.ask(readest_core::reader::Ask::NotesChanged);
+                }
+            }
             News::Downloaded(hash) => {
                 self.shelf.changed(&self.library);
                 if self.wanted.take_if(|w| *w == hash).is_some() && self.reader.is_none() {
@@ -847,19 +852,20 @@ impl Readest {
         self.dialog = None;
         self.menu = None;
         self.shelf.covers.look_again();
-        {
+        let config = {
             // Its own settings come first.
             let mut library = lock(&self.library);
             let opened = readest_core::timed!(library.open_book(hash), "reads what is known of the book");
             self.settings = readest_core::timed!(library.settings_in(opened.as_ref().ok().map(|o| o.hash.as_str())), "reads its settings");
-        }
+            opened
+        };
         // Restore against the page's full viewport, before the first reader frame.
         if resume.is_some() {
             self.set_frame(true);
         }
         let opened = match self.playing.take_if(|_| plays) {
             Some(reader) => Ok(reader),
-            None => readest_core::timed!(reader::Reader::open(self, book, resume, window, cx), "begins to read"),
+            None => readest_core::timed!(config.and_then(|open| reader::Reader::open(self, book, open, resume, window, cx)), "begins to read"),
         };
         self.parallel.aside = None;
         match opened {
@@ -875,7 +881,7 @@ impl Readest {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(900)).await;
                     let _ = this.update(cx, |this, _| if this.reader.as_ref().is_some_and(|r| r.book.hash == hash) {
-                        readest_core::timed!(this.set(|s| s.last_open_book = Some(hash)), "writes down which book it is");
+                        readest_core::timed!(this.remember_book(Some(hash)), "writes down which book it is");
                     });
                 }).detach();
                 self.show_reading();
@@ -887,6 +893,16 @@ impl Readest {
         }
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// The last book belongs to the device. Saving it does not change the
+    /// open book's view settings or require other windows to redraw their shelves.
+    fn remember_book(&mut self, hash: Option<String>) {
+        let mut library = lock(&self.library);
+        if library.settings().last_open_book != hash {
+            library.set(|s| s.last_open_book = hash.clone());
+        }
+        self.settings.last_open_book = hash;
     }
 
     /// Back to the shelf. The book's thread saves its place and notes, and ends.
@@ -913,7 +929,7 @@ impl Readest {
         } else {
             return;
         }
-        self.set(|s| s.last_open_book = None);
+        self.remember_book(None);
         self.menu = None;
     }
 
@@ -1154,7 +1170,7 @@ impl Readest {
     fn render_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let ready = self.reader.as_ref().is_some_and(|r| r.page.is_some());
         let now = |p: &mut motion::Pass| match &mut p.grows { Some(g) => g.now(ready), None => p.now() };
-        let pass = self.pass.take().filter(|_| !self.theme.eink).and_then(|mut p| { let now = now(&mut p)?; Some((p, now)) });
+        let pass = self.pass.take().filter(|p| !self.theme.eink && (p.shelf.is_none() || !cx.reduce_motion())).and_then(|mut p| { let now = now(&mut p)?; Some((p, now)) });
         self.shelf.flights.borrow_mut().rests = pass.is_some();
         let out = pass.as_ref().and_then(|p| p.0.grows.as_ref()).map(|g| g.way());
         let mut render = |this: &mut Self| {
@@ -1191,7 +1207,7 @@ impl Readest {
         // What was, is there again for as long as that takes to draw.
         let mut trade = |this: &mut Self| {
             std::mem::swap(&mut this.reader, if pass.plays { &mut this.playing } else { &mut pass.book });
-            if let Some(was) = &mut pass.shelf {
+            if let Some((was, _)) = &mut pass.shelf {
                 this.shelf.trade(was);
             }
         };
@@ -1212,7 +1228,19 @@ impl Readest {
             self.pass = Some(pass);
             return screen.into_any_element();
         }
+        let back = pass.shelf.as_ref().map(|(_, back)| *back);
         self.pass = Some(pass);
+        if let Some(back) = back.filter(|_| motion::redux().is_some()) {
+            let (parent, child) = motion::group_slide(back, shows);
+            let (old, new) = (place(old).id("was").into_any_element(), place(new).into_any_element());
+            let (under, over) = if back { (new, old) } else { (old, new) };
+            let slide = |screen: gpui::AnyElement, x: f32| ui::aside(screen, move |b, _, _| gpui::Motion {
+                by: gpui::point(b.size.width * x, px(0.)), ..Default::default()
+            });
+            return div().size_full().relative().overflow_hidden()
+                .child(slide(under, parent)).child(slide(over, child))
+                .child(div().absolute().inset_0().occlude()).into_any_element();
+        }
         div().size_full().relative().child(place(old).id("was")).child(place(new).opacity(shows).occlude()).into_any_element()
     }
 
@@ -1405,6 +1433,7 @@ impl Render for Readest {
         // What is on another screen didn't come in: it is just there.
         let scene = [self.reader.is_some(), self.browser.is_some(), self.pass.is_some(), self.lock.is_some()];
         mods::tick(self.theme.eink, std::mem::replace(&mut self.scene, scene) != scene, cx);
+        ui::hover_feedback(window, &self.theme, cx.reduce_motion());
         if mods::differs(&mut self.look, &self.theme, &self.settings, self.reader.is_some()) {
             window.dissolve(motion::dissolves());
         }

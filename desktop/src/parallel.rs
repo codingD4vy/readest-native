@@ -224,7 +224,7 @@ impl Readest {
         }
         if closed || self.parallel.others.is_empty() {
             let hash = self.reader.as_ref().map(|r| r.book.hash.clone());
-            self.set(|s| s.last_open_book = hash);
+            self.remember_book(hash);
         }
         if self.parallel.others.is_empty() {
             self.parallel = Parallel::default();

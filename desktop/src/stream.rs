@@ -237,7 +237,7 @@ impl Readest {
     }
 
     /// One shelf below the other, in `scroll`.
-    pub fn render_stream(&self, id: &'static str, sections: &[Section], rows: &[Row], scroll: &ScrollHandle, (high, cell): (f32, f32), inert: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn render_stream(&self, id: &'static str, sections: &[Section], rows: &[Row], scroll: &ScrollHandle, (high, cell): (f32, f32), inert: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         // Under a header of glass it begins below that, and goes on behind it.
         let low = if inert { 0. } else { self.floats(cx) };
@@ -291,7 +291,7 @@ impl Readest {
                     let name = div().px(px(edge())).pt(px(if slim() { 8. } else { 16. })).truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(name);
                     with(s, "its name", name.into_any_element())
                 }
-                Line::Carousel => self.render_carousel(s, on, cell, row.height, flights.as_ref().filter(|_| !s.by_hand).map(|f| (f, scroll)), cx).into_any_element(),
+                Line::Carousel => self.render_carousel(s, on, cell, row.height, flights.as_ref().filter(|_| !s.by_hand).map(|f| (f, scroll)), window, cx).into_any_element(),
                 Line::Tiles(range, add) => {
                     let tiles: Vec<_> = range.clone().map(|i| flies(s, i, self.render_cell(s, i, on, Some(cell), cx))).collect();
                     div().pl(px(side())).flex().children(tiles).when(*add, |el| el.child(with(s, "add", self.render_add_tile(cell, cx).into_any_element()))).into_any_element()
@@ -328,7 +328,7 @@ impl Readest {
         }))
     }
 
-    fn render_carousel(&self, s: &Section, on: On, cell: f32, height: f32, flights: Option<(&std::rc::Rc<std::cell::RefCell<crate::flights::Flights>>, &ScrollHandle)>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_carousel(&self, s: &Section, on: On, cell: f32, height: f32, flights: Option<(&std::rc::Rc<std::cell::RefCell<crate::flights::Flights>>, &ScrollHandle)>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let scroll = self.shelf.along(if on.inert { "preview" } else { on.shelf });
         let (count, across) = (s.items.len(), f32::from(scroll.bounds().size.width));
@@ -352,9 +352,17 @@ impl Readest {
             };
             div().absolute().top_0().left(px(cell * i as f32)).child(tile)
         }).collect();
+        // The arrows and the wheel share one destination, even on repeated clicks.
+        let id = gpui::SharedString::from(format!("carousel {}{}", on.shelf, on.inert));
+        let roll = window.use_keyed_state(id.clone(), cx, |_, _| crate::motion::Roll::default());
+        let redux = crate::motion::redux();
         let step = |forward: bool, by: f32, scroll: &ScrollHandle| {
+            let roll = roll.clone();
             let scroll = scroll.clone();
-            cx.listener(move |_, _, _, cx| {
+            cx.listener(move |_, _, window, cx| {
+                if let Some(speed) = redux {
+                    return crate::ui::roll_across(&roll, &scroll, if forward { by } else { -by }, Some(speed), window, cx);
+                }
                 let to = if forward { (at + by).min(most) } else { (at - by).max(0.) };
                 scroll.set_offset(point(px(-to), px(0.)));
                 cx.notify();
@@ -377,10 +385,12 @@ impl Readest {
                 .bg(t.base100)
                 .shadow_xs()
                 .cursor_pointer()
-                .invisible()
-                .group_hover("carousel", |s| s.visible())
+                .map(|el| match redux {
+                    Some(speed) if !self.phone => el.opacity(0.).group_hover("carousel", |s| s.opacity(1.)).fades_in(t, 200. / speed),
+                    _ => el.invisible().group_hover("carousel", |s| s.visible()).fades_in(t, 200.),
+                })
                 // The arrow occludes its own hover group when the pointer reaches it.
-                .hover(move |s| s.visible().border_color(t.text.opacity(0.3))).fades_in(t, 200.)
+                .hover(move |s| s.visible().opacity(1.).border_color(t.text.opacity(0.3)))
                 .child(icon(name, 20., t.text.opacity(0.6)))
                 .on_click(step(forward, across * 0.8, &scroll))
         };
@@ -391,8 +401,8 @@ impl Readest {
             .px(px(side()))
             .h(px(height))
             .child({
-                let strip = div().id(gpui::SharedString::from(format!("carousel {}{}", on.shelf, on.inert))).h(px(height)).overflow_x_scroll().track_scroll(&scroll);
-                strip.when(!t.eink && !cx.reduce_motion(), |el| el.child(crate::ui::carousel_wheel(scroll.clone())))
+                let strip = div().id(id).h(px(height)).overflow_x_scroll().track_scroll(&scroll);
+                strip.when(!t.eink && !cx.reduce_motion(), |el| el.child(crate::ui::carousel_wheel(scroll.clone(), roll.clone())))
                     .child(div().relative().w(px(cell * count as f32)).h_full().children(tiles))
             })
             .when(!t.eink && at > 1., |el| el.child(arrow(false)))

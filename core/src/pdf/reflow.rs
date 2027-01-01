@@ -248,7 +248,7 @@ fn plain(text: &str, math: Math) -> bool {
         c.is_ascii_alphanumeric()
             || c.is_whitespace()
             || matches!(c, 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='ɏ' | 'Α'..='ω' | 'Ѐ'..='ӿ')
-            || ".,:;!?()[]’‘“”'\"-‐‑–—…%&/=\u{ad}".contains(c)
+            || ".,:;!?()[]’‘“”'\"-‐‑–—…§%&/=\u{ad}".contains(c)
             || inline && matches!(c, '*' | '<' | '>')
             || math == Math::Text && ("+−×÷±".contains(c) || ('∀'..='⋿').contains(&c))
             // A single quoted mathematical character in ordinary prose.
@@ -2745,6 +2745,17 @@ mod tests {
             let blocks = [Block::Paragraph("The observation.¹⁷".into()), Block::Note(note.into())];
             assert_eq!(!pair_notes(&blocks).is_empty(), linked, "{note}");
         }
+    }
+
+    #[test]
+    fn section_references_are_punctuation_in_prose() {
+        for math in [Math::Auto, Math::Original, Math::Text] {
+            for text in ["In §1 I will talk about the problem.", "See § 1.2.", "Compare §§ 2–4."] {
+                assert!(plain(text, math), "{text}");
+            }
+            assert!(!plain("In §1 the area is x².", math));
+        }
+        assert!(!plain("By §1 we have x ∈ S.", Math::Auto));
     }
 
     #[test]

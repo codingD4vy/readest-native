@@ -92,13 +92,13 @@ impl<P: Clone> Reader<'_, P> {
             Some(image) => image,
             // It is drawn, so it is drawn large.
             None => {
-                let (dark, fonts, files) = (self.style.dark, self.fonts.clone(), book.clone());
+                let (dark, fonts, files) = (self.style.dark, self.fonts(), book.clone());
                 let files: sheet::Files = Arc::new(move |p| files.read(p).ok());
                 let name = path.rsplit('/').next().unwrap_or(&path).replace('"', "&quot;");
                 let html = format!("<style>html,body{{margin:0;background:transparent}} img{{display:block}}</style><img src=\"{name}\">");
                 // First how large it means to be, and then that, as fine as it may be looked at.
-                let wide = sheet::sheet_of(&path, &html, sheet::PART, 0.1, dark, &fonts, files.clone()).fit.clamp(1.0, sheet::PART);
-                let mut it = sheet::sheet_of(&path, &html, wide, (2000.0 / wide).min(8.0), dark, &fonts, files);
+                let wide = sheet::sheet_of(&path, &html, sheet::PART, 0.1, dark, fonts, files.clone()).fit.clamp(1.0, sheet::PART);
+                let mut it = sheet::sheet_of(&path, &html, wide, (2000.0 / wide).min(8.0), dark, fonts, files);
                 drawn = Some((wide.round() as u32, it.height.round() as u32));
                 if it.parts.is_empty() {
                     return Ok(());
@@ -123,10 +123,10 @@ impl<P: Clone> Reader<'_, P> {
             td,th{{border:1px solid {line};padding:8px 12px}} th{{background-color:{head};font-weight:600}} img{{max-width:100%;height:auto}} a{{color:inherit;text-decoration:none}}</style>{html}",
             style::family(&self.style.settings)
         );
-        let (files, path, fonts) = (book.clone(), book.spine[i].path.clone(), self.fonts.clone());
+        let (files, path, fonts) = (book.clone(), book.spine[i].path.clone(), self.fonts());
         let files: sheet::Files = Arc::new(move |p| files.read(p).ok());
         // Twice as fine as the screen, for it can be brought nearer.
-        let it = sheet::sheet_of(&path, &html, width, self.style.scale * 2.0, dark, &fonts, files);
+        let it = sheet::sheet_of(&path, &html, width, self.style.scale * 2.0, dark, fonts, files);
         let size = (it.fit, it.height);
         self.say(Tell::Table(Table { parts: it.parts.into_iter().map(self.picture).collect(), size }));
         Ok(())

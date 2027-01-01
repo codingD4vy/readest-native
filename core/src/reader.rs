@@ -662,7 +662,7 @@ struct Reader<'a, P> {
     // showing the previous page. Advance the displayed timestamp only on seek.
     read_at: u64,
     unsaved: bool,
-    fonts: FontContext,
+    fonts: std::cell::OnceCell<FontContext>,
     style: PageStyle,
     /// What pages are made by: they are made again only when it changes.
     /// What the pages are laid out by, and what only colors them.
@@ -752,12 +752,14 @@ impl<'a, P: Clone> Reader<'a, P> {
             None => Doc::Epub(Arc::new(crate::timed!(Book::open(&file)?, "opens the file"))),
         };
         tell(Self::opened(&doc, &style));
-        let vertical = source.is_none() && matches!(&doc, Doc::Epub(book) if crate::timed!(Section::vertical(book, &style, &fonts::of(&style.settings)), "looks which way the lines go"));
+        // Fixed pages paint without the text layout fonts. Reflow asks for them on first use.
+        let fonts = std::cell::OnceCell::new();
+        let vertical = source.is_none() && matches!(&doc, Doc::Epub(book) if crate::timed!(Section::vertical(book, &style, fonts.get_or_init(|| fonts::of(&style.settings))), "looks which way the lines go"));
         let style = Self::laid(&doc, vertical, style);
         let look = Self::look(&doc, &style);
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
-            doc, source, reflow, pdf_position: None, file, narrates: false, paired: None, painting, open, read_at: 0, unsaved: false, fonts: fonts::of(&style.settings), style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
+            doc, source, reflow, pdf_position: None, file, narrates: false, paired: None, painting, open, read_at: 0, unsaved: false, fonts, style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
             marks: HashMap::new(), names: Names::default(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
             run: None, moving: false, went: false, aside: None, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), cast: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), beside: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), vertical, picture, tell,
@@ -1374,7 +1376,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             return self.show();
         }
         self.looked_at = None;
-        self.fonts = fonts::of(&self.style.settings);
+        self.fonts.take();
         self.screens = Default::default();
         self.numbered = false;
         self.forget_chapters(|_| false);
@@ -1411,13 +1413,17 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
     }
 
+    fn fonts(&self) -> &FontContext {
+        self.fonts.get_or_init(|| fonts::of(&self.style.settings))
+    }
+
     fn section(&mut self, i: usize) -> Result<&mut Section> {
         if !self.sections.contains_key(&i) {
             self.wait_for_chapter(i)?;
         }
         let Doc::Epub(book) = &self.doc else { return Err("A PDF has no chapters".into()) };
         if !self.sections.contains_key(&i) {
-            let section = Section::load(book, i, &self.style, &self.fonts)?;
+            let section = Section::load(book, i, &self.style, self.fonts())?;
             self.sections.insert(i, section);
         }
         Ok(self.sections.get_mut(&i).unwrap())
@@ -1929,6 +1935,7 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     fn turn(&mut self, by: isize) -> Result<()> {
         if self.whole_pages() && self.zoom <= 1.0 {
+            self.upward = by < 0;
             match self.after(self.at, by)? {
                 Some(to) => (self.at, self.over.1) = (to, 0.0),
                 None if by > 0 => self.say(Tell::AtEnd),
@@ -2294,6 +2301,15 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// After the reader went somewhere: shows it, and notes it as the place to come back to.
     fn moved(&mut self) -> Result<()> {
+        if self.fixed() && !self.flows() && !self.wide.on {
+            if self.turned != 0 {
+                self.upward = self.turned < 0;
+            }
+            // A burst of turns can leave no idle time for paint_ahead to trim the cache.
+            // Keep two screens either way, including both halves of a spread.
+            let near = if self.in_pairs() { 5 } else { 2 };
+            self.pictures.retain(|key, _| key.0.abs_diff(self.at.0) <= near);
+        }
         self.over_page = None;
         self.keep_over()?;
         self.show()?;
@@ -3647,7 +3663,9 @@ impl<'a, P: Clone> Reader<'a, P> {
                 }
             }
         }
-        for by in if self.flows() && self.upward { [-1, 1, -2] } else { [1, -1, 2] } {
+        // Near the start there is no second page behind us to prepare.
+        let backwards = self.upward && (self.flows() || self.fixed() && first.0 > 1);
+        for by in if backwards { [-1, 1, -2] } else { [1, -1, 2] } {
             let edge = if by > 0 { last } else { first };
             if !self.reach(edge, by * one).1 {
                 continue;

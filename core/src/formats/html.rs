@@ -50,6 +50,8 @@ pub fn escape(s: &str) -> String {
 enum Clean {
     No,
     Yes,
+    /// Publisher abstracts use both HTML and JATS names.
+    Abstract,
     /// But for formulas.
     ButMaths,
 }
@@ -63,6 +65,14 @@ fn write(dom: Dom, n: NodeId, clean: Clean, ids: &HashMap<NodeId, String>, out: 
         NodeData::Text(t) => *out += &escape(&t.content),
         NodeData::Element(e) => {
             let tag = &*e.name.local;
+            let tag = if clean == Clean::Abstract {
+                match tag.strip_prefix("jats:").unwrap_or(tag) {
+                    "italic" => "i",
+                    "bold" => "b",
+                    "break" => "br",
+                    other => other,
+                }
+            } else { tag };
             let math = clean == Clean::ButMaths && MATHS.contains(&tag);
             let cleans = clean != Clean::No;
             if cleans && !math && GONE.contains(&tag) || dom.has(n, "class", &["sf-hidden"]) || matches!(tag, "script" | "style") {
@@ -109,6 +119,10 @@ pub fn body(dom: Dom) -> Option<NodeId> {
 
 pub fn sanitized(html: &str) -> String {
     cleaned(html, Clean::Yes)
+}
+
+pub(crate) fn sanitized_abstract(html: &str) -> String {
+    cleaned(html, Clean::Abstract)
 }
 
 /// The same, with its formulas.

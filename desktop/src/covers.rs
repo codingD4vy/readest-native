@@ -66,6 +66,9 @@ struct Kept {
 impl Kept {
     /// Takes out so many that were seen longest ago, but none of this frame.
     fn oldest(&mut self, many: usize, but: Option<Instant>) -> Vec<Sized> {
+        if many == 0 {
+            return Vec::new();
+        }
         let mut by_age: Vec<_> = self.all.iter().map(|(of, k)| (k.0, of.clone())).collect();
         by_age.sort_unstable_by_key(|k| k.0);
         by_age.truncate(many);
@@ -75,11 +78,13 @@ impl Kept {
         by_age.into_iter().map(|k| k.1).collect()
     }
 
+    /// Wait for a stable size only when a previous picture can stand in.
+    fn ready(&mut self, of: &Sized, frame: Instant) -> bool {
+        self.all.contains_key(of) || !self.last.contains_key(&of.path) || self.stays(of, frame)
+    }
+
     /// Whether a size is wanted for long enough now.
     fn stays(&mut self, of: &Sized, frame: Instant) -> bool {
-        if self.all.contains_key(of) {
-            return true;
-        }
         self.wanted.retain(|_, w| frame.duration_since(w.1) < SETTLED * 3);
         let wanted = self.wanted.entry(of.clone()).or_insert((frame, frame));
         wanted.1 = frame;
@@ -164,7 +169,7 @@ fn drawn(path: &Path, wide: f32, high: f32, window: &mut Window, cx: &mut App) -
     let size = |v: f32| (v * window.scale_factor()).ceil().max(1.) as u32;
     let of = Sized { path: path.to_owned(), wide: size(wide), high: size(high) };
     let frame = window.frame_time();
-    let settled = KEPT.with_borrow_mut(|kept| kept.stays(&of, frame));
+    let settled = KEPT.with_borrow_mut(|kept| kept.ready(&of, frame));
     if !settled && let Some(picture) = meanwhile(&of, frame, window, cx) {
         return Some(Ok(picture));
     }
@@ -223,4 +228,23 @@ fn a_size_has_to_stay() {
     let mut ask = |wide, at| kept.stays(&Sized { path: "a".into(), wide, high: 1 }, start + Duration::from_millis(at));
     // A window that is pulled, while the same cover is shown elsewhere, too.
     assert!((0..40).all(|k| !ask(100 + k as u32, k * 16) && ask(7, k * 16) == (k == 10 || k == 21 || k == 32)));
+}
+
+#[test]
+fn covers_only_wait_during_a_resize() {
+    let mut kept = Kept::default();
+    let now = Instant::now();
+    let small = Sized { path: "book".into(), wide: 120, high: 180 };
+    let large = Sized { path: small.path.clone(), wide: 140, high: 210 };
+    assert!(kept.ready(&small, now));
+    assert!(kept.wanted.is_empty());
+    kept.all.insert(small.clone(), (now, true));
+    kept.last.insert(small.path.clone(), small.clone());
+    assert!(!kept.ready(&large, now));
+    assert!(kept.ready(&large, now + SETTLED));
+    assert!(kept.oldest(0, None).is_empty());
+    assert!(kept.ready(&small, now + SETTLED));
+    assert!(kept.wanted.is_empty());
+    assert_eq!(kept.oldest(1, None).len(), 1);
+    assert!(kept.last.is_empty());
 }

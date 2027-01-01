@@ -747,7 +747,7 @@ impl Cloud {
         if let Some(bytes) = bytes {
             request = request.header("Range", format!("bytes={}-{}", bytes.start, bytes.end - 1));
         }
-        let answer = request.config().timeout_recv_body(limit).build().call()?;
+        let answer = request.config().timeout_per_read(Some(STUCK)).timeout_recv_body(limit).build().call()?;
         match answer.status().as_u16() {
             200..300 => Ok(answer),
             status => Err(Error::Other(format!("The download was refused ({status})"))),
@@ -756,11 +756,17 @@ impl Cloud {
 
     /// Gets a file in parts, several at a time.
     pub(crate) fn fetch(&self, url: &str, file: &mut fs::File, progress: &dyn Fn(u64, u64)) -> Answer<()> {
-        let first = self.get(url, Some(&(0..PART)), Some(STUCK))?;
+        // The server may send the entire file. Limit stalls, not the total time
+        // it takes to read a large book over a slow connection.
+        let first = self.get(url, Some(&(0..PART)), None)?;
         let size = first.headers().get("Content-Range").and_then(|v| v.to_str().ok()?.rsplit('/').next()?.parse::<u64>().ok());
         let Some(size) = size.filter(|_| first.status() == 206) else {
-            // It doesn't come in parts.
-            let mut answer = self.get(url, None, None)?;
+            // A 200 already contains the whole file. Only retry a partial
+            // response whose total size we couldn't determine.
+            let mut answer = if first.status() == 200 { first } else { self.get(url, None, None)? };
+            if answer.status() != 200 {
+                return Err(Error::Other("The server did not send the complete file.".into()));
+            }
             let size = answer.body().content_length().unwrap_or(0);
             let mut body = Counted { inner: answer.body_mut().with_config().limit(u64::MAX).reader(), done: 0, size, progress };
             return std::io::copy(&mut body, file).map(drop).map_err(|_| Error::Offline);
@@ -842,17 +848,17 @@ impl Cloud {
     /// Gets a file, whose hash is this if it is known.
     fn download(&self, name: &str, to: &Path, hash: Option<&str>, progress: &dyn Fn(u64, u64)) -> Answer<()> {
         let account = self.account().ok_or(Error::SignedOut)?;
-        let answer = self.call("GET", &format!("storage/download?fileKey={}", encode(&format!("{}/{name}", account.id))), None)?;
+        let answer = crate::timed!(self.call("GET", &format!("storage/download?fileKey={}", encode(&format!("{}/{name}", account.id))), None), "requests download URL")?;
         let url = answer["downloadUrl"].as_str().ok_or(Error::Other("Readest gave no place to download from".into()))?;
         let io = |e: std::io::Error| Error::Other(format!("Can't save the file: {e}"));
         let dir = to.parent().unwrap_or(to);
         fs::create_dir_all(dir).map_err(io)?;
         let part = dir.join("book.part");
         let mut file = fs::File::create(&part).map_err(io)?;
-        self.fetch(url, &mut file, progress)?;
-        file.sync_all().map_err(io)?;
+        crate::timed!(self.fetch(url, &mut file, progress), "downloads file")?;
+        crate::timed!(file.sync_all(), "flushes download").map_err(io)?;
         drop(file);
-        if let Some(hash) = hash && library::hash(&part).map_err(io)? != hash {
+        if let Some(hash) = hash && crate::timed!(library::hash(&part), "checks download").map_err(io)? != hash {
             let _ = fs::remove_file(&part);
             return Err(Error::Other("The download was not the file it should be. Please try again.".into()));
         }
@@ -1074,5 +1080,32 @@ mod tests {
         assert_eq!(safe_name(" What? A/B: \"C\" "), "What_ A_B_ _C_");
         assert_eq!(safe_name("con"), "con_");
         assert_eq!(safe_name(&"é".repeat(200)).len(), 250);
+    }
+
+    #[test]
+    fn a_server_ignoring_range_only_needs_one_request() {
+        use std::{cell::Cell, io::{BufRead, BufReader}, net::TcpListener};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            drop(listener);
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut lines = BufReader::new(&stream).lines().map(|line| line.unwrap()).take_while(|line| !line.is_empty());
+            assert!(lines.by_ref().any(|line| line.to_ascii_lowercase().starts_with("range: bytes=0-")));
+            lines.for_each(drop);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbook").unwrap();
+        });
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let cloud = Cloud::open(&path).unwrap();
+        let last = Cell::new((0, 0));
+        let result = cloud.fetch(&url, &mut fs::File::create(&path).unwrap(), &|done, size| last.set((done, size)));
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        server.join().unwrap();
+        result.unwrap();
+        assert_eq!(bytes, b"book");
+        assert_eq!(last.get(), (4, 4));
     }
 }

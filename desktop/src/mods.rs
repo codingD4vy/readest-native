@@ -265,6 +265,25 @@ impl Mods {
 }
 
 #[test]
+fn hover_feedback_follows_the_window_theme_and_motion_preferences() {
+    use crate::ui::hover_style;
+    use std::time::Duration;
+    for dark in [false, true] {
+        let t = Theme::new(crate::theme::colors("default", &[]), dark);
+        MODS.set(Some(Mods::default()));
+        assert_eq!(hover_style(&t, false), (t.primary.opacity(0.12), Duration::from_millis(200)));
+        MODS.set(Some(Mods { liquid_glass: true, ..Default::default() }));
+        assert_eq!(hover_style(&t, false), (t.text.opacity(0.11), Duration::from_millis(170)));
+        MODS.set(Some(Mods { material: true, ..Default::default() }));
+        let m = t.in_material();
+        assert_eq!(hover_style(&m, false), (m.text.opacity(0.08), Duration::from_millis(150)));
+        assert_eq!(hover_style(&m, true), (m.text.opacity(0.08), Duration::ZERO));
+        assert_eq!(hover_style(&Theme { eink: true, ..t }, false).1, Duration::ZERO);
+    }
+    MODS.set(None);
+}
+
+#[test]
 fn true_liquid_glass_is_an_apple_preference_within_the_theme() {
     let apple = cfg!(any(target_os = "macos", target_os = "ios"));
     assert!(!Mods::default().liquid_glass);
@@ -659,6 +678,15 @@ pub fn differs(was: &mut Option<Look>, t: &Theme, s: &Settings, reading: bool) -
     let behind = if reading { Some(s.background_texture_id.clone()) } else { s.library_background_texture_id.clone() };
     let now = Look(Theme { boxes: 1., ..*t }, m, behind, [s.show_pagination_buttons, s.show_footer]);
     let differs = was.replace(now.clone()).is_some_and(|was| was != now);
+    // A whole-window dissolve flattens the scene, tearing down UIKit panels
+    // until the last frame. Keep live glass in place and recolor it directly.
+    #[cfg(target_os = "ios")]
+    if differs {
+        unsafe extern "C" { fn readest_glass_visible() -> bool; }
+        if unsafe { readest_glass_visible() } {
+            return false;
+        }
+    }
     differs && mods().more_animations && motion::redux().is_some() && !motion::still()
 }
 

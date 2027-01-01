@@ -67,11 +67,30 @@ pub fn part(since: Moment, delay: f32, lasts: f32) -> f32 {
     ((since.past() * 1000. - delay) / lasts).clamp(0., 1.)
 }
 
+/// The child arrives from the right and leaves by the same edge.
+/// Keep the parent underneath so neither direction exposes the window.
+pub fn group_slide(back: bool, progress: f32) -> (f32, f32) {
+    let at = if back { 1. - progress } else { progress };
+    (-0.18 * at, 1. - at)
+}
+
+#[test]
+fn group_navigation_retraces_its_steps() {
+    assert_eq!(group_slide(false, 0.), (0., 1.));
+    assert_eq!(group_slide(true, 0.), (-0.18, 0.));
+    for i in 0..=32 {
+        let at = i as f32 / 32.;
+        let (parent, child) = group_slide(false, at);
+        assert_eq!((parent, child), group_slide(true, 1. - at));
+        assert!(parent <= 0. && parent + 1. >= child);
+    }
+}
+
 /// On the way into a book, or out of the one that is kept here to be seen leaving: one fades over the other.
 /// So do the shelf's groups.
 pub struct Pass {
     pub book: Option<Reader>,
-    pub shelf: Option<Was>,
+    pub shelf: Option<(Was, bool)>,
     /// The book that leaves is still read aloud.
     pub plays: bool,
     /// The book comes out of its cover.
@@ -96,13 +115,14 @@ impl Pass {
         Self { plays: true, ..Self::new(None) }
     }
 
-    pub fn from(shelf: Was) -> Self {
-        Self { shelf: Some(shelf), ..Self::new(None) }
+    pub fn group(shelf: Was, back: bool) -> Self {
+        Self { shelf: Some((shelf, back)), ..Self::new(None) }
     }
 
     /// How much of the new screen shows; none when it is all there.
     pub fn now(&mut self) -> Option<f32> {
-        let t = part(*self.begun.get_or_insert_with(Moment::now), 0., 300.);
+        let speed = if self.shelf.is_some() { redux().unwrap_or(1.) } else { 1. };
+        let t = part(*self.begun.get_or_insert_with(Moment::now), 0., 300. / speed);
         (t < 1.).then(|| curve(TAILWIND, t))
     }
 }
@@ -593,6 +613,19 @@ impl Roll {
         *self = Self { way, done: self.done - here, begun: Moment::now(), lasts, curve: (0.42, 0.42 * slope, 0.58, 1.) };
     }
 
+    /// Count the part still in flight when aiming at either edge of a strip.
+    pub fn across(&mut self, at: f32, max: f32, by: f32, speed: Option<f32>) {
+        let end = at + self.left();
+        let by = (end + by).clamp(0., max.max(0.)) - end;
+        if by == 0. { return; }
+        if let Some(speed) = speed {
+            self.turn(by);
+            self.lasts /= speed;
+        } else {
+            self.push(by);
+        }
+    }
+
     /// A turn of a strip, where those are animated: 0.3 s.
     pub fn turn(&mut self, by: f32) {
         *self = Self { way: self.left() + by, done: 0., begun: Moment::now(), lasts: 0.3, curve: (0.25, 0.46, 0.45, 0.94) };
@@ -626,6 +659,23 @@ mod tests {
         tick(start + Duration::from_millis(125));
         assert!((0.0385..0.04).contains(&since.past()), "{}", since.past());
         CLOCK.set(None);
+    }
+
+    #[test]
+    fn carousel_arrows_share_the_wheel_destination_and_stop_at_the_edges() {
+        let mut roll = Roll::default();
+        roll.push(120.);
+        roll.across(0., 600., 320., Some(2.));
+        assert_eq!(roll.left(), 440.);
+        assert!(roll.at(0.075) > 0. && roll.at(0.075) < 440.);
+        assert_eq!(roll.at(0.15), 440.);
+        roll.across(0., 600., 320., Some(1.));
+        assert_eq!(roll.left(), 600.);
+        roll.done = 150.;
+        roll.across(150., 600., -320., Some(1.));
+        assert_eq!(150. + roll.left(), 280.);
+        roll.across(150., 600., -320., Some(1.));
+        assert_eq!(150. + roll.left(), 0.);
     }
 
     #[test]

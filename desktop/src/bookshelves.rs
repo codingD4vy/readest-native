@@ -609,7 +609,7 @@ impl Readest {
         div().relative().child(ui::input(field, &t).w_full()).children(menu)
     }
 
-    fn render_preview(&self, m: &Manager, now: &Shelf, across: f32, high: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_preview(&self, m: &Manager, now: &Shelf, across: f32, high: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let (books, matching) = m.shown.as_ref().map_or((0, 0), |s| (s.1, s.2));
         let aside = if self.slim { 8. } else { 4. };
@@ -619,7 +619,7 @@ impl Readest {
                 let columns = self.columns(wide);
                 let cell = ((wide - 16.) / columns as f32).floor();
                 let one = std::slice::from_ref(section);
-                self.render_stream("preview", one, &self.rows(one, (cell, columns), false, window), &m.preview, (high * 2., cell), true, cx).into_any_element()
+                self.render_stream("preview", one, &self.rows(one, (cell, columns), false, window), &m.preview, (high * 2., cell), true, window, cx).into_any_element()
             }
             None => {
                 let title = now.definition.title().to_owned();

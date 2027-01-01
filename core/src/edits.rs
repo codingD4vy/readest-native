@@ -275,7 +275,7 @@ fn crossref_fields(record: &Value, id: &str) -> Meta {
     let mut metadata = Meta::new();
     if !record["DOI"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(id)) { return metadata }
     if let Some(text) = record["abstract"].as_str().filter(|v| !v.trim().is_empty()) {
-        let clean = crate::formats::html::sanitized(&text.replace("<jats:", "<").replace("</jats:", "</"));
+        let clean = crate::formats::html::sanitized_abstract(text);
         if !clean.is_empty() { metadata.insert("description".into(), clean.into()); }
     }
     let tags = all_of(record.get("subject"));
@@ -307,7 +307,9 @@ fn supplement(metadata: &mut Meta, record: &Value, id: &str) -> bool {
         words.sort_unstable_by_key(|w| w.0);
         if !words.is_empty() && words.iter().enumerate().all(|(i, w)| w.0 == i as u64) {
             let text = words.into_iter().map(|w| w.1).collect::<Vec<_>>().join(" ");
-            metadata.insert("description".into(), crate::formats::html::escape(&text).into());
+            // An inverted index usually contains plain words, including literal comparison signs.
+            let clean = if text.contains("</") { crate::formats::html::sanitized_abstract(&text) } else { crate::formats::html::escape(&text) };
+            if !clean.is_empty() { metadata.insert("description".into(), clean.into()); }
         }
     }
     metadata.len() != before
@@ -330,6 +332,22 @@ fn doi_lookup_only_suggests_abstract_and_subjects_of_the_matching_work() {
     assert_eq!(text_of("tags", &extra), "Science");
     assert_eq!(description(&text_of("description", &extra)).text.trim(), "θ < θ");
     assert!(!supplement(&mut extra, &alex, id));
+}
+
+#[test]
+fn doi_abstract_keeps_nested_emphasis_in_the_description() {
+    let id = "10.1234/article";
+    let work = serde_json::json!({"DOI":id, "abstract":"<jats:p>A <jats:italic onclick='bad()'>β <jats:bold>θ</jats:bold></jats:italic><jats:break/>B</jats:p><script>bad()</script>"});
+    let saved = text_of("description", &crossref_fields(&work, id));
+    assert_eq!(saved, "<p>A <i>β <b>θ</b></i><br/>B</p>");
+    let shown = description(&saved);
+    assert_eq!(shown.text.trim(), "A β θ\nB");
+    assert_eq!(shown.emphasis, [(2..5, false, true), (5..7, true, true)]);
+
+    let alex = serde_json::json!({"doi":id, "abstract_inverted_index":{"<em>two":[0], "words</em>":[1]}});
+    let mut extra = Meta::new();
+    assert!(supplement(&mut extra, &alex, id));
+    assert_eq!(text_of("description", &extra), "<em>two words</em>");
 }
 
 #[derive(Debug, Default)]

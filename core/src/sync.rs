@@ -93,6 +93,8 @@ pub enum News {
     /// A book's file on its way: how much of it, 0 to 1. None when that ended.
     Transfer { hash: String, done: Option<f32> },
     Downloaded(String),
+    /// Notes that arrived between a download and registration of its reader.
+    DownloadedNotes(String),
     Failed(String),
     /// The reader's own server: what is done there just now, and then how many books went or came, or what went wrong.
     Folder(folder::Kind, String),
@@ -546,13 +548,12 @@ impl Worker {
             Do::Book(hash) => {
                 let _ = self.shares.send(Share::Book(hash.clone()));
                 self.open.iter_mut().filter(|o| o.hash == hash).for_each(|o| o.asked = None);
-                let synced = self.open_book(&hash);
+                let synced = self.open_book(&hash, None);
                 self.settle(synced, false);
             }
             Do::Place(hash, known) => {
-                let synced = self.open_book(&hash);
+                let synced = self.open_book(&hash, Some(known));
                 self.settle(synced, false);
-                let _ = known.send(());
             }
             Do::Closed(hash) => {
                 self.open.retain(|o| o.hash != hash);
@@ -772,7 +773,7 @@ impl Worker {
             .filter(|b| b.unsynced || self.open.iter().any(|o| o.resuming.is_some() && o.hash == b.hash))
             .map(|b| (**b).clone()).collect();
         for book in unsynced {
-            self.book(&book)?;
+            self.book(&book, None)?;
         }
         // The open book's row changes with every page; its position says the same. It goes when it closes.
         let books_too = lock(&self.library).settings().sync_books;
@@ -1028,21 +1029,21 @@ impl Worker {
         lock(&self.readers).insert(hash.clone(), asks.clone());
         let _ = self.shares.send(Share::Book(hash.clone()));
         self.open.push(OpenBook { hash: hash.clone(), asks, since: 0, asked: None, resuming });
-        let synced = self.open_book(&hash);
+        let synced = self.open_book(&hash, None);
         self.settle(synced, false);
     }
 
-    fn open_book(&mut self, hash: &str) -> Answer<()> {
+    fn open_book(&mut self, hash: &str, known: Option<mpsc::Sender<()>>) -> Answer<()> {
         if self.cloud.account().is_none() {
             return Ok(());
         }
         let Some(book) = lock(&self.library).book(hash).cloned() else { return Ok(()) };
-        self.book(&book)
+        self.book(&book, known)
     }
 
     /// One book's place and notes, both ways. The cloud's come first: what another device did
     /// since is taken in before this one's go.
-    fn book(&mut self, book: &Book) -> Answer<()> {
+    fn book(&mut self, book: &Book, known: Option<mpsc::Sender<()>>) -> Answer<()> {
         let here = self.open.iter().position(|o| o.hash == book.hash);
         let is_open = here.is_some();
         let local = |e: String| Error::Other(e);
@@ -1052,6 +1053,8 @@ impl Worker {
         let tell_reader = |ask: Ask| {
             if let Some(reader) = &reader {
                 let _ = reader.send(ask);
+            } else if known.is_some() && matches!(ask, Ask::NotesChanged) {
+                (self.tell)(News::DownloadedNotes(book.hash.clone()));
             }
         };
 
@@ -1061,7 +1064,7 @@ impl Worker {
             let library = lock(&self.library);
             (library.settings().syncs("progress"), library.settings().syncs("note"))
         };
-        let mut positions = if ask && places { self.cloud.positions(of)? } else { Vec::new() };
+        let mut positions = if ask && places { crate::timed!(self.cloud.positions(of), "fetches reading position")? } else { Vec::new() };
         positions.retain(|(hash, _)| {
             *hash == book.hash || lock(&self.library).book(hash).is_none_or(|b| b.deleted_at.is_none())
         });
@@ -1114,8 +1117,13 @@ impl Worker {
             tell_reader(Ask::RestoreSynced(at));
             open.save().map_err(local)?;
         }
+        // The reader shares this config. It can open at the merged position
+        // while the same sync worker finishes the notes and outgoing changes.
+        if let Some(known) = &known {
+            let _ = known.send(());
+        }
         let since = here.map_or(0, |k| self.open[k].since);
-        let (notes, latest) = if ask && notes_too { self.cloud.notes(of, since)? } else { (Vec::new(), 0) };
+        let (notes, latest) = if ask && notes_too { crate::timed!(self.cloud.notes(of, since), "fetches book notes")? } else { (Vec::new(), 0) };
         let news = open.config().merge_notes(notes);
         open.save().map_err(local)?;
         if let Some(open) = here.map(|k| &mut self.open[k]) {
@@ -1345,7 +1353,7 @@ impl Transfers {
         }
         // Mostly that is known long before the book is here; a slow answer isn't waited for.
         if !up && moved.is_ok() {
-            let _ = place.recv_timeout(Duration::from_secs(2));
+            let _ = crate::timed!(place.recv_timeout(Duration::from_secs(2)), "waits for position after download");
         }
         if moved.is_ok() {
             lock(&self.library).update(hash, |b| {

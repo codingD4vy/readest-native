@@ -113,7 +113,7 @@ pub fn button(name: &'static str, icon_size: f32, label: impl Into<SharedString>
 }
 
 pub fn mute_button(name: &'static str, icon_size: f32, label: SharedString, t: &Theme) -> Stateful<Div> {
-    let (hover, hidden) = (t.base300.opacity(0.7), crate::mods::hides(&label));
+    let (hover, hidden) = (if t.material.is_some() { t.text.opacity(0.08) } else { t.on_glass(Kind::Button).base300.opacity(0.7) }, crate::mods::hides(&label));
     div()
         .id(label.clone())
         .role(Role::Button)
@@ -137,7 +137,7 @@ pub fn round(name: &'static str, across: f32, icon_size: f32, label: impl Into<S
 }
 
 fn round_in(color: Hsla, name: &'static str, across: f32, icon_size: f32, label: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
-    let (label, hover) = (label.into(), t.base300);
+    let (label, hover) = (label.into(), if t.material.is_some() { t.base200.blend(color.opacity(0.08)) } else { t.on_glass(Kind::Button).base300 });
     div()
         .id(label.clone())
         .role(Role::Button)
@@ -189,7 +189,7 @@ pub fn bare_plate(label: SharedString, back: Hsla, front: Hsla, t: &Theme) -> St
         .text_size(px(14.))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
-        .hover(|s| s.opacity(0.88))
+        .hover(move |s| if t.material.is_some() { s.bg(back.blend(front.opacity(0.08))) } else { s.opacity(0.88) })
         .fades(t)
 }
 
@@ -683,7 +683,7 @@ pub fn item_with(label: impl Into<SharedString>, icon: Option<impl IntoElement>,
 
 /// One that says something in a way of its own.
 pub fn item_of(label: SharedString, says: impl IntoElement, icon: Option<impl IntoElement>, t: &Theme) -> Stateful<Div> {
-    let hover = t.on_glass(Kind::Menu).base300;
+    let hover = if t.material.is_some() { t.text.opacity(0.08) } else { t.on_glass(Kind::Menu).base300 };
     let hidden = crate::mods::hides(&label);
     div()
         .id(label.clone())
@@ -1208,28 +1208,26 @@ fn glide(roll: Entity<Roll>, at: ScrollHandle, window: &Window) {
     });
 }
 
-fn roll_across(roll: &Entity<Roll>, at: &ScrollHandle, by: f32, window: &Window, cx: &mut App) {
+pub fn roll_across(roll: &Entity<Roll>, at: &ScrollHandle, by: f32, speed: Option<f32>, window: &Window, cx: &mut App) {
     let start = roll.update(cx, |r, _| {
-        let end = r.left() - f32::from(at.offset().x);
         let was = r.rolls();
-        r.push((end + by).clamp(0., f32::from(at.max_offset().x).max(0.)) - end);
+        r.across(-f32::from(at.offset().x), f32::from(at.max_offset().x), by, speed);
         !was && r.rolls()
     });
     if start { glide(roll.clone(), at.clone(), window); }
 }
 
 /// Handle wheel notches before the enclosing library's vertical scrollbar. A trackpad already glides.
-pub fn carousel_wheel(at: ScrollHandle) -> impl IntoElement {
+pub fn carousel_wheel(at: ScrollHandle, roll: Entity<Roll>) -> impl IntoElement {
     let strip = at.clone();
-    canvas(move |_, window, _| window.insert_hitbox(strip.bounds(), HitboxBehavior::Normal), move |_, hitbox, window, cx| {
-        let roll = window.use_keyed_state("carousel wheel", cx, |_, _| Roll::default());
+    canvas(move |_, window, _| window.insert_hitbox(strip.bounds(), HitboxBehavior::Normal), move |_, hitbox, window, _| {
         window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) { return }
             let ScrollDelta::Lines(lines) = e.delta else {
                 return roll.update(cx, |r, _| *r = Roll::default());
             };
             let across = if e.modifiers.shift && lines.x == 0. { lines.y } else if lines.x.abs() > lines.y.abs() { lines.x } else { return };
-            roll_across(&roll, &at, -across * NOTCH, window, cx);
+            roll_across(&roll, &at, -across * NOTCH, None, window, cx);
             cx.stop_propagation();
         });
     }).size_0()
@@ -1251,7 +1249,7 @@ pub fn strip(id: &'static str, tabs: impl IntoIterator<Item = impl IntoElement>,
     let row = div().id(id).flex_1().min_w_0().h_10().flex().items_center().gap_1().overflow_x_scroll().track_scroll(&handle).children(tabs);
     div().flex_1().min_w_0().flex().items_center().child(row).child(looks.size_0()).when(*more.read(cx), |el| {
         el.child(mute_button("MdChevronRight", 20., "Scroll tabs".into(), t).rounded_full().tooltip(tip("Scroll tabs", t)).on_click(move |_, window, cx| {
-            roll_across(&roll, &handle, f32::from(handle.bounds().size.width) * 0.7, window, cx);
+            roll_across(&roll, &handle, f32::from(handle.bounds().size.width) * 0.7, None, window, cx);
         }))
     })
 }
@@ -2445,6 +2443,25 @@ impl Element for Halved {
 
 /// daisyUI's and Tailwind's `ease-out`.
 pub const OUT: Bezier = (0., 0., 0.2, 1.);
+
+/// Give each window its theme's hover treatment, including custom actions
+/// outside the shared button and menu builders.
+pub fn hover_feedback(window: &mut Window, t: &Theme, reduce: bool) {
+    let (tint, duration) = hover_style(t, reduce);
+    window.control_hover = Some((tint, duration, |part| curve(OUT, part)));
+}
+
+pub(crate) fn hover_style(t: &Theme, reduce: bool) -> (Hsla, Duration) {
+    let (tint, ms) = if t.material.is_some() {
+        (t.text.opacity(0.08), 150.)
+    } else if glass(Kind::Button, t).is_some() || glass(Kind::Menu, t).is_some() {
+        (t.text.opacity(0.11), 170.)
+    } else {
+        (t.primary.opacity(0.12), 200.)
+    };
+    let ms = if reduce || t.eink { 0. } else { ms / motion::redux().unwrap_or(1.) };
+    (tint, Duration::from_millis(ms.round() as u64))
+}
 
 /// What is hovered or chosen goes over into its colors.
 pub trait Fades: InteractiveElement {
