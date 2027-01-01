@@ -3695,6 +3695,19 @@ diff -ruN gpui/src/window.rs gpui/src/window.rs
              let cx = self.to_async(cx);
              self.next_frame.input_handlers.push(Some(
                  PlatformInputHandler::new(cx, Box::new(input_handler)).with_focus(focus_handle.id),
+@@ -6407,3 +7111,12 @@
++    /// Ask iOS to present the keyboard again for the active text input.
++    #[cfg(target_os = "ios")]
++    pub fn request_text_keyboard(&self, focus_handle: &FocusHandle) {
++        if self.focused_text_input == Some(focus_handle.id) && focus_handle.is_focused(self) {
++            self.platform_window
++                .text_input_state_changed(TextInputStateChange::FocusGained);
++        }
++    }
++
+     /// Notifies native text services that the focused component's selection changed.
+     ///
+     /// Text components should call this after application-driven selection changes,
 @@ -6446,11 +7150,17 @@
      ) {
          self.invalidator.debug_assert_paint();

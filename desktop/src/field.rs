@@ -355,6 +355,9 @@ impl Field {
     }
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // iPad can dismiss the software keyboard without blurring the field.
+        #[cfg(target_os = "ios")]
+        window.request_text_keyboard(&self.focus);
         window.focus(&self.focus, cx);
         let at = self.at(event.position);
         if event.click_count == 2 {
@@ -527,9 +530,13 @@ impl Render for Field {
                     let by = e.delta.pixel_delta(this.line_height).y;
                     let high = this.laid.iter().fold(px(0.), |sum, line| sum + line.size(this.line_height).height);
                     let to = (this.over.y - by).clamp(px(0.), (high - this.bounds.size.height).max(px(0.)));
+                    // A touch pan, including momentum, stays with the scrollable
+                    // field where it began, even after reaching either end.
+                    if to != this.over.y || e.source == gpui::ScrollSource::Touch && high > this.bounds.size.height {
+                        cx.stop_propagation();
+                    }
                     if to != this.over.y {
                         (this.over.y, this.follows) = (to, false);
-                        cx.stop_propagation();
                         cx.notify();
                     }
                 }))

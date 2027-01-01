@@ -18,8 +18,8 @@ const VERSION: u32 = 3;
 // A compatible analysis change should never discard readable offline pages.
 fn engine(quality: Quality) -> u32 {
     match quality {
-        Quality::Fast => 2,
-        Quality::HighAccuracy => 10,
+        Quality::Fast => 3,
+        Quality::HighAccuracy => 11,
     }
 }
 static WRITES: Mutex<()> = Mutex::new(());

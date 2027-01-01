@@ -55,6 +55,7 @@ pub enum Aloud {
     /// The start of what is to be repeated, its end, and no more of it.
     Repeat,
     Timer(Timer),
+    SleepBookmarks(bool),
     Fade(bool),
     /// To this second of the chapter, or this sentence of it.
     Seek(f32),
@@ -120,7 +121,9 @@ pub(super) struct Reading {
     timer: Timer,
     until: Option<Instant>,
     fade: bool,
-    timer_start: Option<Spot>,
+    // Keep the original clock time until the optional start bookmark is saved.
+    timer_start: Option<(Spot, Option<jiff::Zoned>)>,
+    sleep_bookmarks: bool,
     chapter: Option<usize>,
     repeat: Option<(usize, Option<usize>)>,
     /// The sections were made anew, so what is in them is elsewhere.
@@ -163,6 +166,38 @@ impl<P: Clone> Reader<'_, P> {
             _ => {}
         }
         Spot::Cfi(page_cfi(r.lines[line].section))
+    }
+
+    // The reader may have moved away from the voice. Use the same spot as
+    // the sleep dialog, even if bookmarks were enabled partway through.
+    fn sleep_bookmark(&mut self, spot: &Spot, label: &str, time: jiff::Zoned) {
+        let text = format!("{label} at {}", time.strftime("%b %-d %-I:%M %p"));
+        let mut note = match spot {
+            Spot::Cfi(cfi) => Note::new("bookmark", cfi.clone(), text),
+            Spot::Letters(page, range) => {
+                // The label replaces the quotation. Save the source range
+                // explicitly so a PDF needn't search for the timestamp.
+                let mut note = Note::new("bookmark", page_cfi(*page), text);
+                note.page = Some(*page as f64 + 1.);
+                note.rest.insert(anchors::RANGES.into(), vec![[*page, range.start, range.end]].into());
+                note
+            }
+            Spot::Note(_) => return,
+        };
+        if self.reflow.is_some() && let Some(i) = self.doc.section_of(&note.cfi) {
+            match self.section(i) {
+                Ok(section) => if let Some((a, b)) = section.find(&note.cfi) {
+                    if let Err(e) = self.anchor_note(&mut note, &Part::Epub(i, a, b)) {
+                        self.say(Tell::Failed(e));
+                    }
+                },
+                Err(e) => self.say(Tell::Failed(e)),
+            }
+        }
+        self.open.config().booknotes.push(note);
+        if let Err(e) = self.noted() {
+            self.say(Tell::Failed(e));
+        }
     }
 
     pub(super) fn lines_of(&mut self, section: usize) -> Result<Vec<Arc<Line>>> {
@@ -339,8 +374,23 @@ impl<P: Clone> Reader<'_, P> {
                 };
                 r.player.repeat(r.repeat.and_then(|(a, b)| Some((a, b?))));
             }
+            Aloud::SleepBookmarks(on) => {
+                if on && let Some((start, pending)) = &mut r.timer_start && let Some(time) = pending.take() {
+                    self.sleep_bookmark(start, "Started sleep timer", time);
+                }
+                r.sleep_bookmarks = on;
+            }
             Aloud::Timer(timer) => {
-                r.timer_start = (timer != Timer::Off).then(|| self.sleep_spot(&r, line, r.player.now().and_then(|n| n.word)));
+                if timer == Timer::Off {
+                    r.timer_start = None;
+                } else if r.timer_start.is_none() {
+                    let start = self.sleep_spot(&r, line, r.player.now().and_then(|n| n.word));
+                    let time = jiff::Zoned::now();
+                    if r.sleep_bookmarks {
+                        self.sleep_bookmark(&start, "Started sleep timer", time.clone());
+                    }
+                    r.timer_start = Some((start, (!r.sleep_bookmarks).then_some(time)));
+                }
                 (r.timer, r.chapter) = (timer, (timer == Timer::ChapterEnd).then_some(r.lines[line].section));
                 r.until = if let Timer::Minutes(m) = timer { Some(Instant::now() + Duration::from_secs(60 * m as u64)) } else { None };
                 r.player.sleep(r.until, r.chapter, r.fade);
@@ -497,7 +547,7 @@ impl<P: Clone> Reader<'_, P> {
         }
         self.aloud = Some(Reading {
             player, lines, next, by_word: v.by_word, hides: v.hides, follows: true, seen: None, place: (self.at, self.over), heard: None, sheet: None, told: false, began: false,
-            timer: Timer::Off, until: None, fade: false, timer_start: None, chapter: None, repeat: None, stale: false,
+            timer: Timer::Off, until: None, fade: false, timer_start: None, sleep_bookmarks: false, chapter: None, repeat: None, stale: false,
         });
         self.hear()
     }
@@ -534,8 +584,11 @@ impl<P: Clone> Reader<'_, P> {
         let over = r.until.is_some_and(|t| t <= Instant::now()) || r.timer == Timer::ChapterEnd && r.chapter != Some(r.lines[now.line].section);
         if now.done || over {
             // A background reader is dropped as soon as it announces that it stopped.
-            if let Some(start) = r.timer_start.take() {
+            if let Some((start, _)) = r.timer_start.take() {
                 let end = self.sleep_spot(&r, now.line, now.word);
+                if r.sleep_bookmarks {
+                    self.sleep_bookmark(&end, "Sleep timer ended", jiff::Zoned::now());
+                }
                 self.say(Tell::SleepEnded(start, end));
             }
             return self.end_reading();

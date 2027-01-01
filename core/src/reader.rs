@@ -369,6 +369,8 @@ pub struct Page<P> {
     pub can_go_forward: bool,
     /// How often the reader jumped so far, which they may want to undo.
     pub jumps: u32,
+    /// The latest jump followed an in-book link, including a PDF destination.
+    pub linked: bool,
     pub zoom: f32,
     /// Where the window starts in the page area, when the book is a strip to scroll through.
     pub strip: Option<f32>,
@@ -379,7 +381,7 @@ pub struct Page<P> {
     pub scrolls: Option<(f32, f32)>,
     /// The end of the book is seen.
     pub end: bool,
-    /// How much of a PDF's page is out of the window across and down, and how much of that above it.
+    /// How much of the page is out of the window across and down, and how much of that above it.
     pub beyond: (f32, f32),
     pub above: f32,
     /// And how much of it is to the left of what is seen.
@@ -681,6 +683,7 @@ struct Reader<'a, P> {
     back: Vec<String>,
     forward: Vec<String>,
     jumps: u32,
+    link_jump: u32,
     /// Which way the page about to be shown was turned to.
     turned: isize,
     /// The list the last jump was a step through, if it was: more of them in a row are one jump.
@@ -760,7 +763,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let zoom = if matches!(doc, Doc::Pdf { .. }) { (style.settings.zoom_level / 100.0).clamp(0.5, 5.0) } else { 1.0 };
         let mut reader = Self {
             doc, source, reflow, pdf_position: None, file, narrates: false, paired: None, painting, open, read_at: 0, unsaved: false, fonts, style, look, sections: HashMap::new(), pictures: HashMap::new(), crops: Default::default(),
-            marks: HashMap::new(), names: Names::default(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, turned: 0,
+            marks: HashMap::new(), names: Names::default(), at: (0, 0), zoom, over: (0.0, 0.0), back: Vec::new(), forward: Vec::new(), jumps: 0, link_jump: 0, turned: 0,
             run: None, moving: false, went: false, aside: None, upward: false, selected: None, press: None, fixed: None, dragged: None, found: None, results: Arc::default(), results_in: HashMap::new(), reached: None, spoken: None, heard_to: None, skips: Default::default(), cast: Default::default(), aloud: None, alone: Default::default(), timed: Default::default(), looked_at: None, ko_layout: Default::default(), beside: Default::default(), ended: None, over_page: None, under: Under::Nothing, shown: Vec::new(), ink: Default::default(), inks: Vec::new(), wide: Default::default(), numbered: false,
             parts_of_contents: Vec::new(), places_of_contents: Vec::new(), screens: Default::default(), pulled: None, thumbs: Default::default(), vertical, picture, tell,
         };
@@ -894,7 +897,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                     (Ask::Style(_), Ask::Style(_)) | (Ask::Pull(..), Ask::Pull(..)) | (Ask::ScrollTo(_), Ask::ScrollTo(_)) | (Ask::Stretch { done: false, .. }, Ask::Stretch { .. }) | (Ask::Fraction(_), Ask::Fraction(_)) | (Ask::Point(..), Ask::Point(..))
                 )
             });
-            let ask = if self.style.vertical { ask.laid_down(self.style.height) } else { ask };
+            let ask = if self.style.vertical { ask.laid_down(self.style.height, self.zoom > 1.0) } else { ask };
             if superseded { continue }
             let preparing = matches!(ask, Ask::Reflow(Some(_))) || self.reflow.is_some() && matches!(ask,
                 Ask::Number(_) | Ask::Fraction(_) | Ask::Contents(_) | Ask::Go(_) | Ask::Section(_) | Ask::ScrollTo(_)
@@ -1077,14 +1080,14 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Scroll(x, y) => {
                 let before = (self.at, self.over);
                 let x = if self.sideways() && self.rtl() { -x } else { x };
-                self.over.0 += if self.style.settings.lock_horizontal_pan { 0.0 } else { x };
+                self.over.0 += if self.fixed() && self.style.settings.lock_horizontal_pan { 0.0 } else { x };
                 if self.sideways() {
                     // The wheel goes along the strip, unless its pages are higher than the window.
                     let higher = self.beyond(true)? > 1.0;
                     self.over.0 = before.1.0 + if higher { y } else { 0.0 };
                     self.scroll(if higher || x.abs() >= y.abs() { x } else { y })?;
                 } else if self.flows() {
-                    self.scroll(y)?;
+                    self.scroll(y / self.text_scale())?;
                 } else {
                     self.over.1 += y;
                 }
@@ -1107,6 +1110,23 @@ impl<'a, P: Clone> Reader<'a, P> {
             Ask::Spread(on) => {
                 self.wide = spread::Spread { on: on && self.fixed(), ..Default::default() };
                 self.pass()
+            }
+            // Magnify the existing layout, keeping the same point under the fingers.
+            Ask::Zoom(zoom, held) if !self.fixed() => {
+                let zoom = zoom.clamp(1.0, 5.0);
+                if let Some([(x, y), (tx, ty)]) = held {
+                    let by = zoom / self.zoom;
+                    self.over.0 = (x + self.over.0) * by - tx;
+                    if self.flows() {
+                        let top = self.window().0;
+                        self.over.1 += (y - top) / self.zoom - (ty - top) / zoom;
+                    } else {
+                        self.over.1 = (y + self.over.1) * by - ty;
+                    }
+                }
+                self.zoom = zoom;
+                self.keep_over()?;
+                self.show()
             }
             Ask::Zoom(zoom, held) => {
                 let zoom = zoom.clamp(0.5, 5.0);
@@ -1211,7 +1231,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let mut part = position - page as f32;
                 if page + 1 == pages {
                     let length = self.section(page)?.strip().0.max(1.);
-                    part *= (length - room).max(0.) / length;
+                    part *= (length - room / self.zoom).max(0.) / length;
                 }
                 self.go_to_part(page, f64::from(part))?;
                 self.moving = true;
@@ -1374,6 +1394,10 @@ impl<'a, P: Clone> Reader<'a, P> {
             // The page stays as it is.
             self.paint_anew();
             return self.show();
+        }
+        if !self.fixed() && self.zoom > 1.0 {
+            self.zoom = 1.0;
+            self.over = (0.0, 0.0);
         }
         self.looked_at = None;
         self.fonts.take();
@@ -1584,6 +1608,10 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// How much of the pages is out of the window, down or across.
     fn beyond(&mut self, down: bool) -> Result<f32> {
+        if !self.fixed() {
+            let side = if down { self.style.height } else { self.style.width };
+            return Ok(side * (self.zoom - 1.0));
+        }
         let screen = self.screen(self.at)?;
         let places = self.places(&screen);
         let seen = screen.iter().zip(&places).map(|(at, p)| self.cropped(*at, p));
@@ -1691,6 +1719,12 @@ impl<'a, P: Clone> Reader<'a, P> {
         Rect { x: snap(place.x + crop.x * scale), y: snap(place.y + crop.y * scale), width: crop.width * scale, height: crop.height * scale }
     }
 
+    // Text strips keep their vertical offsets in layout units so saved
+    // positions survive temporary zoom. PDF strips already use screen pixels.
+    fn text_scale(&self) -> f32 {
+        if self.fixed() { 1.0 } else { self.zoom }
+    }
+
     /// How much of the strip a tile takes.
     fn height_of(&mut self, at: At) -> Result<f32> {
         match &self.doc {
@@ -1708,7 +1742,7 @@ impl<'a, P: Clone> Reader<'a, P> {
 
     /// The tiles seen when the window starts `past` px into one.
     fn strip(&mut self, at: At, past: f32) -> Result<Vec<At>> {
-        let room = self.window().1 + self.wide.past;
+        let room = self.window().1 / self.text_scale() + self.wide.past;
         let (mut out, mut end) = (vec![at], self.height_of(at)? - past);
         while end < room {
             let Some(next) = self.next_on_strip(*out.last().unwrap(), 1)? else { break };
@@ -1722,7 +1756,7 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn scroll(&mut self, by: f32) -> Result<()> {
         self.scroll_on(by)?;
         // The end of the book stays at the end of the window.
-        let room = self.window().1;
+        let room = self.window().1 / self.text_scale();
         let (mut at, mut left) = (self.at, self.height_of(self.at)? - self.over.1);
         while left < room {
             let Some(next) = self.next_on_strip(at, 1)? else { return self.scroll_on(left - room) };
@@ -1780,7 +1814,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             _ if matches!(self.doc, Doc::Epub(_)) => self.section(i)?.strip().1 * tile as f32,
             _ => self.height_of((i, 0))?,
         };
-        Ok((i, (above + top - spans[k].0).max(0.0)))
+        Ok((i, (above + (top - spans[k].0) / self.text_scale()).max(0.0)))
     }
 
     /// The chapter or page the reader is at, and how much of it is before what is seen, 0 to 1.
@@ -1815,7 +1849,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         let here = self.at.0;
         if let Some((pages, room)) = self.reflow_strip() {
             let (length, tile) = self.section(here)?.strip();
-            let travel = if here + 1 == pages { length - room } else { length };
+            let travel = if here + 1 == pages { length - room / self.zoom } else { length };
             let before = tile * self.at.1 as f32 + self.over.1;
             let position = if self.at_end()? { pages as f32 } else { here as f32 + (before / travel.max(1.)).clamp(0., 1.) };
             return Ok(Some((position * room, (pages + 1) as f32 * room)));
@@ -1847,7 +1881,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 Doc::Pdf { .. } => self.height_of_page(i)?,
             };
         }
-        Ok(Some((at, of)))
+        Ok(Some((at * self.text_scale(), of * self.text_scale())))
     }
 
     /// Whether the end of the book is seen.
@@ -1901,7 +1935,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 break;
             }
             let Some(line) = self.section(i)?.line_at(tile, across, down) else { continue };
-            let (start, end) = (edge - down + line.y, edge - down + line.y + line.height);
+            let start = edge + (line.y - down) * self.zoom;
+            let end = start + line.height * self.zoom;
             if start < edge - 1.0 && end > edge + 1.0 {
                 cut = Some(if forward { cut.map_or(start, |c| c.min(start)) } else { cut.map_or(end, |c| c.max(end)) });
             }
@@ -1960,7 +1995,7 @@ impl<'a, P: Clone> Reader<'a, P> {
                 Doc::Pdf { .. } => s.scrolling_overlap,
             };
             let far = (self.window_of_lines(by > 0)? - kept).max(20.0);
-            self.scroll(far * by as f32)?;
+            self.scroll(far * by as f32 / self.text_scale())?;
             if (self.at, self.over) == before {
                 return if self.by_chapter() { self.turn_chapter(by > 0) } else { self.moved() };
             }
@@ -2228,9 +2263,9 @@ impl<'a, P: Clone> Reader<'a, P> {
             self.scroll(if self.rtl() { -x } else { x })?;
             self.over.0 += y;
         } else if self.flows() {
-            self.scroll(y)?;
-            self.over.0 += if self.fixed() { x } else { 0.0 };
-        } else if self.fixed() {
+            self.scroll(y / self.text_scale())?;
+            self.over.0 += x;
+        } else if self.fixed() || self.zoom > 1.0 {
             self.over = (self.over.0 + x, self.over.1 + y);
         }
         self.keep_over()
@@ -2394,7 +2429,11 @@ impl<'a, P: Clone> Reader<'a, P> {
             };
             // From right to left the first is the last.
             let rtl = self.rtl() && !self.style.vertical;
-            return (0..screen.len()).map(|k| (rect(if rtl { g.columns.max(1) - 1 - k } else { k }), 1.0)).collect();
+            return (0..screen.len()).map(|k| {
+                let tile = rect(if rtl { g.columns.max(1) - 1 - k } else { k });
+                let place = if self.zoom > 1.0 { tile.placed(self.zoom, -self.over.0, -self.over.1) } else { tile };
+                (place, self.zoom)
+            }).collect();
         }
         let s = &self.style;
         let header = self.pdf_header();
@@ -2434,11 +2473,11 @@ impl<'a, P: Clone> Reader<'a, P> {
     fn places_in_strip(&self, screen: &[At]) -> Vec<(Rect, f32)> {
         let s = &self.style;
         let snap = |v: f32| (v * s.scale).round() / s.scale;
-        let (mut top, rtl) = (self.window().0 - self.over.1, self.rtl());
+        let (mut top, rtl) = (self.window().0 - self.over.1 * self.text_scale(), self.rtl());
         screen.iter().map(|&(i, tile)| {
             let (width, height, scale, between) = match &self.doc {
                 // `screen` laid it out.
-                Doc::Epub(_) => (s.width, self.sections.get(&i).map_or(0.0, |section| section.tile_height(tile)), 1.0, 0.0),
+                Doc::Epub(_) => (s.width * self.zoom, self.sections.get(&i).map_or(0.0, |section| section.tile_height(tile)) * self.zoom, self.zoom, 0.0),
                 Doc::Pdf { .. } => {
                     let (crop, scale) = (self.crop((i, tile)), self.strip_scale(i));
                     let (width, height) = (crop.width * scale, crop.height * scale);
@@ -2477,13 +2516,9 @@ impl<'a, P: Clone> Reader<'a, P> {
     /// Moves back to where there is something to see.
     fn keep_over(&mut self) -> Result<()> {
         if self.flows() {
-            let most = if matches!(self.doc, Doc::Epub(_)) { 0.0 } else { self.beyond(self.sideways())? };
+            let most = self.beyond(self.sideways())?;
             self.over.0 = self.over.0.clamp(0.0, most.max(0.0));
             return self.scroll(0.0);
-        }
-        if !matches!(self.doc, Doc::Pdf { .. }) {
-            self.over = (0.0, 0.0);
-            return Ok(());
         }
         let (wide, high) = (self.beyond(false)?, self.beyond(true)?);
         self.over = (self.over.0.clamp(0.0, wide.max(0.0)), self.over.1.clamp(0.0, high.max(0.0)));
@@ -3324,7 +3359,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             Doc::Pdf { pdf, .. } => (pdf.link_at(i, across, down), None),
         };
         match pdf_link {
-            Some(Link::Book(page, _)) => return self.jump(page.parse().unwrap_or(0), None),
+            Some(Link::Book(page, _)) => return self.follow(page.parse().unwrap_or(0), None),
             Some(Link::Web(url)) => {
                 self.say(Tell::Web(url));
                 return Ok(());
@@ -3411,6 +3446,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         if let (Doc::Epub(_), Some(f)) = (&self.doc, fragment) {
             self.reached = self.section(section)?.block_of(f).map(|(a, b)| Part::Epub(section, a, b));
         }
+        self.link_jump = self.jumps + 1;
         self.jump(section, fragment)
     }
 
@@ -3529,9 +3565,10 @@ impl<'a, P: Clone> Reader<'a, P> {
                 continue;
             }
             let (image, covered, paper) = self.painted(*key, rect, place)?;
-            tiles.push(Tile { image, covered, paper, rect: *rect, ratio: 1.0, of: None });
+            let ratio = if self.fixed() { 1.0 } else { place.1 };
+            tiles.push(Tile { image, covered, paper, rect: *rect, ratio, of: None });
         }
-        let beyond = if self.fixed() { (self.beyond(false)?, self.beyond(true)?) } else { (0.0, 0.0) };
+        let beyond = if self.fixed() || self.zoom > 1.0 { (self.beyond(false)?, self.beyond(true)?) } else { (0.0, 0.0) };
         self.shown = self.highlights()?;
         let selected = match self.selected.clone() {
             Some(part) => Some((self.rects(&part)?, self.lit(&part)?, self.shapes(&part)?)),
@@ -3570,7 +3607,7 @@ impl<'a, P: Clone> Reader<'a, P> {
         };
         let fraction = |n: f32, of: f32| if of > 0.0 { (n / of).clamp(0.0, 1.0) } else { 0.0 };
         let viewport = Viewport {
-            reflow: self.reflow, section: i, part, zoom: self.zoom, size: (self.style.width, self.style.height),
+            reflow: self.reflow, section: i, part, zoom: if self.fixed() { self.zoom } else { 1.0 }, size: (self.style.width, self.style.height),
             strip: self.flows().then_some((self.at, self.over.1)),
             pan: (fraction(self.over.0, if self.sideways() { beyond.1 } else { beyond.0 }), fraction(self.over.1, beyond.1)),
         };
@@ -3584,6 +3621,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             noted: self.notes_here()?,
             can_go_forward: !self.forward.is_empty(),
             jumps: self.jumps,
+            linked: self.jumps != 0 && self.jumps == self.link_jump,
             zoom: self.zoom,
             strip: self.flows().then(|| self.window().0),
             strip_seen: self.flows().then(|| self.window()),

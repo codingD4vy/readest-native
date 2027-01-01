@@ -65,6 +65,7 @@ pub struct Mods {
     pub zoom_snaps: bool,
     /// Two fingers that quickly make a page smaller than 100% bring it back to that.
     pub zoom_back: bool,
+    pub pan_text: bool,
     /// Read Aloud leaves out what isn't the text, and which of it.
     pub clean_aloud: bool,
     pub aloud_furniture: bool,
@@ -80,6 +81,7 @@ pub struct Mods {
     pub cover_swipes: bool,
     pub player_end: bool,
     pub sleep_fade: bool,
+    pub sleep_bookmarks: bool,
     pub tap_aloud: bool,
     /// The bar at the bottom of a phone is lower, and of glass or Material no wider than its buttons.
     pub compact_bar: bool,
@@ -314,7 +316,8 @@ impl Default for Mods {
         Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false,
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             true_liquid_glass: true,
-            material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, sleep_fade: false, tap_aloud: false, compact_bar: false, move_header: false, move_footer: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
+            pan_text: false,
+            material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, sleep_fade: false, sleep_bookmarks: false, tap_aloud: false, compact_bar: false, move_header: false, move_footer: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -384,6 +387,10 @@ impl Readest {
             self.say(e.to_string(), true, cx);
         }
         cx.defer(|cx| windows::each(cx, |this, window, cx| {
+            if !mods().pan_text && let Some(r) = this.reader.as_mut().filter(|r| !r.fixed && (r.pinch.is_some() || r.zoom() > 1.)) {
+                r.pinch = None;
+                r.ask(readest_core::reader::Ask::Zoom(1., None));
+            }
             window.set_interface_size(size(), cx);
             this.reader.iter().for_each(|r| r.side.measure());
             cx.notify();
@@ -486,7 +493,7 @@ impl Readest {
         let navigation = [
             self.leads("Bottom Bar", if m.reflow_button { "PDF Reflow button enabled" } else { "Layout, buttons and swipes" }, cx, Sub::Bar),
             self.leads("Contents", format!("{} · Sidebar and chapter list", named(&CONTENTS, m.contents)), cx, Sub::Contents),
-            self.leads("Zoom", "Center, snap and pinch", cx, Sub::Zoom),
+            self.leads("Zoom", "Pan, center, snap and pinch", cx, Sub::Zoom),
         ];
         let off = m.hidden.count_ones();
         let start = ui::plate("Show", t.text.opacity(0.06), t.text, t).on_click(cx.listener(|this, _, _, cx| this.welcome(cx)));
@@ -569,6 +576,7 @@ impl Readest {
                     .when(cfg!(feature = "report"), |el| el.child(ui::card([self.mod_switch("Timing Report", "Open a book, and what took how long is copied, to paste where you report that it lags. Nothing of the book is in it", m.timing_report, cx, |m, on| m.timing_report = on)], t)))
             }
             Sub::Zoom => page("Zoom", cx).child(ui::card([
+                self.mod_switch("Pan and Zoom in Books", "Pinch or Ctrl-scroll to zoom, then drag to pan in EPUBs, reflowed PDFs and other books", m.pan_text, cx, |m, on| m.pan_text = on),
                 self.mod_switch("Zoom Toward the Center", "Keep the page centered as you zoom", m.zoom_center, cx, |m, on| m.zoom_center = on),
                 self.mod_switch("Snap to 100%", "Pause at 100% as you zoom past it", m.zoom_snaps, cx, |m, on| m.zoom_snaps = on),
                 self.mod_switch("Quick Pinch to 100%", "Pinch quickly below 100% to fit the page", m.zoom_back, cx, |m, on| m.zoom_back = on),

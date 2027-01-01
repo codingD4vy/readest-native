@@ -1,5 +1,5 @@
-//! A PDF's pages go larger and smaller with two fingers, or with Ctrl and the wheel: as they were drawn until that is
-//! over, and made anew then. Steps glide, as in Readest: see its useIframeEvents.ts and `pinchZoom` of foliate-js.
+//! Magnify pages with two fingers or Ctrl and the wheel. PDFs repaint at the new scale once the gesture ends.
+//! Steps glide, as in Readest. See its useIframeEvents.ts and `pinchZoom` of foliate-js.
 
 use crate::{Readest, motion::{self, EASE_OUT, Moment, Spring, curve, part}, reader::{Reader, Shot}};
 use gpui::{Context, PinchEvent, Task, TouchPhase, Window};
@@ -107,12 +107,16 @@ impl Stretched {
 }
 
 impl Pinch {
-    fn new(shot: &Shot, view: Point, header: f32, at: Point) -> Self {
-        let (pages, strip) = Self::bounds(shot);
+    fn new(shot: &Shot, view: Point, header: f32, at: Point, fixed: bool) -> Self {
+        let (pages, strip) = Self::bounds(shot, fixed);
         Self { ratio: 1., fingers: 1., begun: Instant::now(), apart: 1., snapped: false, armed: false, from: at, to: at, meant: false, pages, view, header, strip, glides: None, asked: None, settles: None }
     }
 
-    fn bounds(shot: &Shot) -> (Rect, Option<Strip>) {
+    fn bounds(shot: &Shot, fixed: bool) -> (Rect, Option<Strip>) {
+        if !fixed && shot.strip.is_none() {
+            // Include the page margins, even when the last column is empty.
+            return (Rect { x: -shot.aside, y: -shot.above, width: shot.size.0 * shot.zoom, height: shot.size.1 * shot.zoom }, None);
+        }
         // A horizontal strip fits the window's height at 100%. The sharp tiles can cover only part of it.
         if shot.sideways && let Some((at, width)) = shot.scrolls {
             let height = shot.size.1 * shot.zoom;
@@ -189,10 +193,10 @@ impl Pinch {
     }
 
     /// The pages are there in the size that was asked for. False if nothing was done since: then they are all there is.
-    pub fn goes_on(&mut self, shot: &Shot) -> bool {
+    pub fn goes_on(&mut self, shot: &Shot, fixed: bool) -> bool {
         let Some((ratio, to)) = self.asked.take().filter(|a| a.0 != self.ratio) else { return false };
         self.from = to;
-        (self.pages, self.strip) = Self::bounds(shot);
+        (self.pages, self.strip) = Self::bounds(shot, fixed);
         self.ratio /= ratio;
         self.fingers /= ratio;
         if let Some((was, _)) = &mut self.glides {
@@ -217,10 +221,18 @@ impl Reader {
         self.page.as_ref().map_or(1., |p| p.zoom) * self.pinch.as_ref().filter(|p| p.meant).map_or(1., |p| p.ratio)
     }
 
+    fn minimum_zoom(&self) -> f32 {
+        if self.fixed { 0.5 } else { 1. }
+    }
+
+    pub fn can_zoom_page(&self) -> bool {
+        self.fixed || crate::mods::mods().pan_text && self.note().is_none()
+    }
+
     fn begins_pinch(&mut self, at: Point) {
         let view = (self.style.width, self.style.height);
-        let header = if self.book.format == "PDF" { readest_core::style::Geometry::pdf_header(&self.style) } else { 0. };
-        self.pinch = self.page.as_ref().map(|p| Pinch::new(p, view, header, at));
+        let header = if self.fixed && self.book.format == "PDF" { readest_core::style::Geometry::pdf_header(&self.style) } else { 0. };
+        self.pinch = self.page.as_ref().map(|p| Pinch::new(p, view, header, at, self.fixed));
     }
 }
 
@@ -243,8 +255,9 @@ impl Readest {
         let Some(at) = self.reader.as_ref().map(|r| r.at(e.position)) else { return };
         let at = self.zooms_at(at);
         let (mods, moves) = (crate::mods::mods(), motion::redux().is_some());
-        let Some(r) = self.reader.as_mut().filter(|r| r.fixed && r.drawing.is_none()) else { return };
+        let Some(r) = self.reader.as_mut().filter(|r| r.can_zoom_page() && r.drawing.is_none()) else { return };
         let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
+        let min = r.minimum_zoom();
         if e.phase == TouchPhase::Started {
             r.stretch = None;
             match r.pinch.as_mut().filter(|p| p.meant && p.asked.is_none()) {
@@ -256,7 +269,7 @@ impl Readest {
         p.fingers *= 1. + e.delta;
         p.apart *= 1. + e.delta;
         if p.meant {
-            (p.fingers, p.to) = (p.fingers.clamp(0.5 / zoom, 5. / zoom), at);
+            (p.fingers, p.to) = (p.fingers.clamp(min / zoom, 5. / zoom), at);
             if !mods.zoom_snaps {
                 p.ratio = p.fingers;
             } else if p.snaps(zoom, moves) {
@@ -264,7 +277,7 @@ impl Readest {
             }
         } else if (p.fingers - 1.).abs() > 0.08 {
             (p.fingers, p.from, p.to, p.meant) = (1., at, at, true);
-            let _ = r.asks.send(Ask::Spread(true));
+            if r.fixed { let _ = r.asks.send(Ask::Spread(true)); }
         }
         if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             let ended = e.phase == TouchPhase::Ended;
@@ -294,11 +307,12 @@ impl Readest {
     fn zoom_ends(&mut self, stays: bool) {
         let Some(r) = &mut self.reader else { return };
         let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
+        let min = r.minimum_zoom();
         let Some(p) = &mut r.pinch else { return };
         // Only the menu rounds to a whole percent. Rounding here moves the ink when the sharp tiles arrive.
-        let to = (zoom * p.ratio).clamp(0.5, 5.);
+        let to = (zoom * p.ratio).clamp(min, 5.);
         if !p.meant || to == zoom || !stays {
-            if r.pinch.take().is_some_and(|p| p.meant) {
+            if r.pinch.take().is_some_and(|p| p.meant) && r.fixed {
                 r.ask(Ask::Spread(false));
             }
             return;
@@ -306,16 +320,17 @@ impl Readest {
         p.asked = Some((p.ratio, p.to));
         let held = [p.from, p.to];
         r.ask(Ask::Zoom(to, Some(held)));
-        self.set(|s| s.zoom_level = to * 100.);
+        if r.fixed { self.set(|s| s.zoom_level = to * 100.); }
     }
 
     /// So much larger, toward this place. False where pages have no zoom, or are drawn on.
     pub fn zoom_by(&mut self, by: f32, at: Point, notch: bool, cx: &mut Context<Self>) -> bool {
         let (at, glides) = (self.zooms_at(at), notch && !self.theme.eink && !cx.reduce_motion());
-        let Some(r) = self.reader.as_mut().filter(|r| r.fixed && r.drawing.is_none() && r.page.is_some()) else { return false };
+        let Some(r) = self.reader.as_mut().filter(|r| r.can_zoom_page() && r.drawing.is_none() && r.page.is_some()) else { return false };
         let zoom = r.page.as_ref().map_or(1., |p| p.zoom);
+        let min = r.minimum_zoom();
         let now = r.zoom();
-        let to = (now * by).clamp(0.5, 5.);
+        let to = (now * by).clamp(min, 5.);
         // A step past 100% ends there, and the next one goes on.
         let caught = crate::mods::mods().zoom_snaps && (now - 1.) * (to - 1.) < 0. && (now - 1.).abs() > 0.005;
         let by = if caught { 1. } else { to } / now;
@@ -325,12 +340,12 @@ impl Readest {
             }
             r.stretch = None;
             r.begins_pinch(at);
-            let _ = r.asks.send(Ask::Spread(true));
+            if r.fixed { let _ = r.asks.send(Ask::Spread(true)); }
         }
         let Some(p) = &mut r.pinch else { return true };
         p.meant = true;
         p.step(by, at, glides);
-        p.ratio = p.ratio.clamp(0.5 / zoom, 5. / zoom);
+        p.ratio = p.ratio.clamp(min / zoom, 5. / zoom);
         p.fingers = p.ratio;
         if caught && glides && motion::redux().is_some() && let Some((_, glide)) = &mut p.glides {
             *glide = Glide::springs(0.55);
@@ -348,8 +363,11 @@ impl Readest {
 
     /// Larger by so many steps of a tenth, or 0 for as large as it is at first.
     pub fn larger(&mut self, by: i32, cx: &mut Context<Self>) {
-        let Some(r) = &self.reader else { return };
-        if r.fixed {
+        let Some(r) = &mut self.reader else { return };
+        if !r.fixed && by == 0 && (r.zoom() > 1. || r.pinch.is_some()) {
+            r.pinch = None;
+            r.ask(Ask::Zoom(1., None));
+        } else if r.fixed {
             let now = r.zoom();
             let zoom = (if by == 0 { 1. } else { ((now + 0.1 * by as f32) * 10.).round() / 10. }).clamp(0.5, 5.);
             // With Animations Redux it glides there, too.

@@ -225,7 +225,7 @@ pub fn tools() -> impl Iterator<Item = &'static Tool> {
 enum Lit {
     Tint(Hsla),
     /// The letters turn light on it.
-    Turned(Hsla),
+    Turned(Hsla, f32),
 }
 
 /// What is marked on the page, or in a note over it.
@@ -306,8 +306,15 @@ impl Marks {
         for r in self.selection.iter().filter(here).filter(|_| !self.t.eink) {
             match self.lit {
                 Lit::Tint(color) => window.paint_quad(fill(level(r, origin, window), color)),
-                Lit::Turned(color) if over => window.paint_quad(fill(level(r, origin, window), color.opacity(0.35))),
-                Lit::Turned(_) => {}
+                Lit::Turned(color, blue) => {
+                    let place = level(r, origin, window);
+                    if blue < 1. {
+                        window.paint_quad(fill(place, gpui::black().opacity(0.2157 * (1. - blue))));
+                    }
+                    if over {
+                        window.paint_quad(fill(place, color.opacity(0.35 * blue)));
+                    }
+                }
             }
         }
         for r in self.found.iter().filter(here) {
@@ -331,7 +338,7 @@ impl Marks {
         match self.lit {
             _ if self.t.eink => turned.extend(self.selection.iter().filter(within_it).map(|r| (r, None))),
             // A line may be on two tiles.
-            Lit::Turned(color) => turned.extend(self.selection.iter().filter(|r| r.y < tile.rect.y + tile.rect.height && r.y + r.height > tile.rect.y).filter(|r| r.x < tile.rect.x + tile.rect.width && r.x + r.width > tile.rect.x).filter(|r| !tile.covers(r)).map(|r| (r, Some(color)))),
+            Lit::Turned(color, _) => turned.extend(self.selection.iter().filter(|r| r.y < tile.rect.y + tile.rect.height && r.y + r.height > tile.rect.y).filter(|r| r.x < tile.rect.x + tile.rect.width && r.x + r.width > tile.rect.x).filter(|r| !tile.covers(r)).map(|r| (r, Some(color)))),
             Lit::Tint(_) => {}
         }
         if !over || turned.is_empty() {
@@ -342,10 +349,16 @@ impl Marks {
         let whole = whole(tile, origin, window);
         for (r, on) in turned {
             let place = if on.is_some() { level(r, origin, window) } else { quad(r, origin) }.intersect(&whole);
-            within(place, window, |window| {
+            // Fade the reversed letters with their blue background. Other
+            // negative highlights on the same tile keep their full contrast.
+            let opacity = match (on, self.lit) {
+                (Some(_), Lit::Turned(_, blue)) => blue,
+                _ => 1.,
+            };
+            within(place, window, |window| window.with_motion(Motion { opacity, ..Default::default() }, |window| {
                 window.paint_quad(fill(place, on.unwrap_or(theme::hsla(paper ^ 0xffffff))));
                 let _ = window.paint_image(whole, whole, Corners::default(), image.clone(), 0, false);
-            });
+            }));
         }
     }
 
@@ -471,19 +484,29 @@ pub struct Restyled {
 }
 
 #[derive(Clone, Copy)]
-enum Change { Fade, Fit, Font(f32), Unveil }
+enum Change { Fade, Fit, Font(f32), Unveil, Scroll { sideways: bool }, Link(f32) }
 
 impl Restyled {
     pub fn new(from: Arc<Shot>, to: &Shot, fixed: bool, previous: Option<&Self>, previewed: bool) -> Self {
         let reflow = to.viewport.reflow.is_some();
-        if from.viewport.reflow.is_some() != reflow {
-            // The spring tracks how much reflow is visible, even if the switch reverses mid-flight.
-            let mut way = previous.filter(|old| matches!(old.change, Change::Unveil))
-                .map_or_else(|| Spring::at(if reflow { 0. } else { 1. }), |old| old.way);
-            way.aim(if reflow { 1. } else { 0. }, motion::SIDE, 1.);
-            return Self { from, way, change: Change::Unveil };
+        let unveil = from.viewport.reflow.is_some() != reflow;
+        if unveil || from.strip.is_some() != to.strip.is_some() {
+            // Track the visible fraction of one layout so a quick reversal
+            // keeps both the position and the velocity of the spring.
+            let (change, entering, lasts) = if unveil {
+                (Change::Unveil, reflow, motion::SIDE)
+            } else {
+                (Change::Scroll { sideways: from.sideways || to.sideways }, to.strip.is_some(), motion::DIALOG)
+            };
+            let mut way = previous.filter(|old| std::mem::discriminant(&old.change) == std::mem::discriminant(&change))
+                .map_or_else(|| Spring::at(if entering { 0. } else { 1. }), |old| old.way);
+            way.aim(if entering { 1. } else { 0. }, lasts, 1.);
+            return Self { from, way, change };
         }
-        let (change, lasts, damping) = if previewed && from.font_size != to.font_size {
+        let (change, lasts, damping) = if to.linked && to.jumps > from.jumps {
+            let direction = if to.progress < from.progress { -1. } else { 1. };
+            (Change::Link(direction), motion::DIALOG, 1.)
+        } else if previewed && from.font_size != to.font_size {
             // Both layouts already follow the same font size. Only the line breaks change.
             (Change::Fade, 140., 1.)
         } else if !fixed && from.font_size != to.font_size {
@@ -517,14 +540,47 @@ impl Restyled {
         if new { there } else { 1. - there }.clamp(0., 1.)
     }
 
+    // Keep each layer on its own path when reversing the transition.
+    fn scroll_layer(there: f32, strip: bool) -> (f32, f32) {
+        let opacity = Self::opacity(there, strip);
+        let offset = (1. - opacity) * if strip { 10. } else { -10. };
+        (opacity, offset)
+    }
+
     /// How much of the one that comes is seen, or of the one that goes.
     fn shows(&self, new: bool) -> gpui::Moving {
         let way = self.way;
+        let change = self.change;
+        let strip = self.from.strip.is_some() != new;
         Rc::new(move || {
             let (there, _, moves) = way.now();
-            (Motion { opacity: Self::opacity(there, new), ..Default::default() }, moves)
+            let (opacity, by) = if let Change::Scroll { sideways } = change {
+                let (opacity, offset) = Self::scroll_layer(there, strip);
+                (opacity, if sideways { point(px(offset), px(0.)) } else { point(px(0.), px(offset)) })
+            } else if let Change::Link(direction) = change {
+                // Let the destination settle in as the old passage recedes.
+                let opacity = Self::opacity(there, new);
+                let offset = if new { 22. } else { -10. };
+                (opacity, point(px(0.), px(direction * offset * (1. - opacity))))
+            } else {
+                (Self::opacity(there, new), Default::default())
+            };
+            (Motion { opacity, by, ..Default::default() }, moves)
         })
     }
+}
+
+#[test]
+fn scroll_mode_keeps_both_layouts_on_the_same_path_when_reversed() {
+    for step in -1..=101 {
+        let t = step as f32 / 100.;
+        let (page, up) = Restyled::scroll_layer(t, false);
+        let (strip, down) = Restyled::scroll_layer(t, true);
+        assert_eq!(page + strip, 1.);
+        assert!((down - up - 10.).abs() < 0.0001);
+    }
+    assert_eq!(Restyled::scroll_layer(0., false), (1., 0.));
+    assert_eq!(Restyled::scroll_layer(1., true), (1., 0.));
 }
 
 #[test]
@@ -551,9 +607,10 @@ impl Readest {
     /// the browser's own, which goes grey once the popup has the keyboard.
     fn under_selected(&self) -> Lit {
         let (t, r) = (self.theme, self.reader.as_ref().expect("an open book"));
+        let blue = if r.selects() { 1. } else if motion::redux().is_some() { r.selection_blue.show_now() } else { 0. };
         match () {
             () if t.dark => Lit::Tint(t.primary.opacity(0.4)),
-            () if r.selects() => Lit::Turned(theme::hsla(if cfg!(windows) { 0x0078d7 } else { 0x3367d1 })),
+            () if blue > 0. => Lit::Turned(theme::hsla(if cfg!(windows) { 0x0078d7 } else { 0x3367d1 }), blue),
             () => Lit::Tint(gpui::black().opacity(0.2157)),
         }
     }
@@ -620,7 +677,7 @@ impl Readest {
             window.request_animation_frame();
             return div().relative().size_full().child(text).child(sheet).into_any_element();
         }
-        if matches!(l.change, Change::Fade) {
+        if matches!(l.change, Change::Fade | Change::Scroll { .. } | Change::Link(_)) {
             let layer = |page: AnyElement| div().absolute().inset_0().child(page);
             let (goes, comes) = (l.shows(false), l.shows(true));
             let was = self.keeps_middle(Some(&l.from), self.render_page(Some(l.from.clone()), true));
@@ -666,7 +723,7 @@ impl Readest {
         match &r.restyled {
             Some(l) => match l.change {
                 Change::Font(ratio) => l.font(el, ratio),
-                Change::Fade => { let comes = l.shows(true); ui::on_its_way(el, move |_| comes).into_any_element() }
+                Change::Fade | Change::Scroll { .. } | Change::Link(_) => { let comes = l.shows(true); ui::on_its_way(el, move |_| comes).into_any_element() }
                 _ => el,
             },
             None => el,

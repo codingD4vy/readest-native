@@ -153,7 +153,7 @@ impl Readest {
     pub fn turns_pages(&self) -> bool {
         let s = &self.settings;
         let whole = |p: &Shot| p.zoom <= 1. && s.zoom_mode == "fit-page";
-        s.animated && !self.theme.eink && !s.scrolled && self.reader.as_ref().is_some_and(|r| !r.fixed || r.page.as_ref().is_some_and(|p| whole(p)))
+        s.animated && !self.theme.eink && !s.scrolled && self.reader.as_ref().is_some_and(|r| !r.fixed && r.zoom() == 1. || r.page.as_ref().is_some_and(|p| whole(p)))
     }
 
     /// A finger slides over a page that turns: to a side it takes the page with it, up it has the bars come or go.
@@ -296,10 +296,10 @@ impl Readest {
     /// Turns a page that was larger or smaller than it is to a whole one.
     fn turn_whole(&mut self, by: isize) {
         let Some(r) = &mut self.reader else { return };
-        if r.fixed && !r.style.settings.scrolled && r.page.as_ref().is_some_and(|p| p.zoom != 1.) {
+        if !r.style.settings.scrolled && r.page.as_ref().is_some_and(|p| p.zoom != 1.) {
             r.ask(Ask::Zoom(1., None));
             r.ask(Ask::Turn(by));
-            self.set(|s| s.zoom_level = 100.);
+            if r.fixed { self.set(|s| s.zoom_level = 100.); }
         } else {
             r.ask(Ask::Turn(by));
         }

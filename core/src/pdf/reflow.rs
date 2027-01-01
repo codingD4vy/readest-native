@@ -362,6 +362,19 @@ fn overprinted_accent(before: &str, after: &str) -> Option<(char, usize)> {
     (letter.len_utf8() == accent.len_utf8()).then_some((letter, base.len_utf8()))
 }
 
+fn section_heading(number: &str, title: &str) -> bool {
+    number.split('.').all(|n| (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+        && title.split_whitespace().filter(|s| s.chars().filter(|c| c.is_alphabetic()).count() >= 3).nth(1).is_some()
+        && plain(title, Math::Original)
+}
+
+// Some fonts give a separate hyphen glyph a wider advance than the
+// typesetter uses. Only tolerate the overlap inside a contiguous word.
+fn kerned_hyphen(before: &str, after: &str) -> bool {
+    before.strip_suffix('‐').is_some_and(|s| s.chars().rev().take_while(|c| c.is_alphabetic()).nth(1).is_some())
+        && after.chars().take_while(|c| c.is_alphabetic()).nth(1).is_some()
+}
+
 // The same PDF analysis used by Clean Read Aloud. Omit repeated furniture,
 // but keep the reader's footnotes, including their numbers.
 fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Options) -> Vec<Line> {
@@ -406,6 +419,18 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
             .iter()
             .map(|r| text.pieces[r.piece].size)
             .fold(0.0, f64::max);
+        // A thin vertical divider in a numbered heading can use a
+        // different face and wider spacing than the title itself.
+        let heading = role == Role::Body && matches!(runs.as_slice(), [n, bar, title]
+            if text.content[bar.text.clone()].trim() == "|"
+                && section_heading(text.content[n.text.clone()].trim(), text.content[title.text.clone()].trim())
+                && [n, title].iter().all(|r| {
+                    let face = text.reflow_face(&text.pieces[r.piece]);
+                    face.bold && !face.math && face.script.is_none()
+                })
+                && (n.frame.y0 - title.frame.y0).abs() < size / 8.
+                && (n.frame.height() - title.frame.height()).abs() < size / 8.
+                && (bar.frame.center().y - title.frame.center().y).abs() < size / 4.);
         for run in runs {
             let piece = &text.pieces[run.piece];
             visible &= !piece.invisible;
@@ -456,7 +481,9 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                     start += len;
                     part = &part[len..];
                 } else {
-                    regular &= gap < size && (gap > -0.2 * size
+                    regular &= gap < (if heading { 1.5 } else { 1. }) * size && (gap > -0.2 * size
+                        || gap > -0.3 * size && at == start && visible && uniform
+                            && kerned_hyphen(value, part) && !text.reflow_face(piece).math
                         || role == Role::Note && value.ends_with('·') && gap > -0.3 * size);
                 }
             }
@@ -504,6 +531,10 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 (text.content[layout.runs[i].text.clone()].trim() != "·")
                     .then_some((piece.place.as_coeffs()[5], piece.size, face.math || face.script.is_some()))
             }));
+        if heading && visible && regular {
+            uniform = true;
+            prose.layout = Some(inline::Layout::Heading);
+        }
         if aside { uniform = true; }
         if !uniform {
             regular &= options.quality == Quality::HighAccuracy && visible && role == Role::Body
@@ -555,7 +586,7 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 && value.chars().all(|c| c.is_ascii_digit() || ".,:;() –-".contains(c))
                 || value.contains('?') && value.contains('=') && !plain(value, options.math))
             && l.runs.iter().all(|&r| !text.reflow_face(&text.pieces[layout.runs[r].piece]).math);
-        let readable = aside || label || margin || numbered || years || plain(value, options.math)
+        let readable = heading && visible || aside || label || margin || numbered || years || plain(value, options.math)
             || role == Role::Note && citation_tail(value);
         let tail = options.quality == Quality::HighAccuracy && role == Role::Note
             && regular && visible && !value.contains('=')
@@ -833,7 +864,18 @@ fn bands(
                         && y <= l.y.end + em / 4
                 })
             };
-            if strip.clone().all(|y| {
+            // A ruled masthead can also have a vector logo between the
+            // running title and the folio. Require both ends of the strip
+            // to be accounted for, with a rule spanning most of its width.
+            let ruled = running.len() >= 2 && strip.end <= image.height as usize / 10 && strip.len() <= 2 * em
+                && right - left > w / 2
+                && running.iter().any(|l| l.x.start.abs_diff(left) <= em / 4)
+                && running.iter().any(|l| l.x.end.abs_diff(right) <= em / 4)
+                && running.iter().filter_map(|l| l.prose.as_ref()).any(|p|
+                    p.text.starts_with(|c: char| c.is_ascii_digit())
+                        && p.text.ends_with(|c: char| c.is_ascii_digit()))
+                && strip.clone().any(|y| row(y).filter(|p| ink(p)).count() * 4 >= (right - left) * 3);
+            if ruled || strip.clone().all(|y| {
                 row(y)
                     .enumerate()
                     .all(|(x, p)| !ink(p) || accounted(x + across.start, y))
@@ -943,6 +985,34 @@ fn reading_area(page: &Image, lines: &[Line], em: usize) -> Range<usize> {
     area
 }
 
+// Short columns below a spanning abstract can resemble a table. Require
+// long prose in both columns and independent agreement from file order.
+fn ordered_columns(lines: &[Line], mid: usize, body: &Range<usize>, width: usize) -> bool {
+    let mut count = [0; 2];
+    let mut wide = [0; 2];
+    let mut last_left = 0;
+    let mut first_right = usize::MAX;
+    for l in lines.iter().filter(|l| body.contains(&l.y.start.midpoint(l.y.end))) {
+        if l.x.start < mid && l.x.end > mid { return false; }
+        let Some(p) = &l.prose else { continue };
+        let right = l.x.start >= mid;
+        if l.x.len() >= width / 7 && p.text.split_whitespace().filter(|s|
+            s.chars().filter(|c| c.is_alphabetic()).nth(1).is_some()).nth(2).is_some()
+        {
+            count[right as usize] += 1;
+            wide[right as usize] += usize::from(l.x.len() >= width / 3);
+        }
+        for &[_, _, start, len] in &p.runs {
+            if right { first_right = first_right.min(start); }
+            else { last_left = last_left.max(start + len); }
+        }
+    }
+    // At least one side must be a full text column, not a group of
+    // narrow contents or index entries separated by several gutters.
+    count[0].min(count[1]) >= 4 && wide[0].max(wide[1]) >= 8
+        && last_left > 0 && first_right < usize::MAX && last_left <= first_right
+}
+
 /// A title or a footer can span two columns. Search for a sustained clear
 /// gutter in the body and move its ends to blank rows so the cuts never
 /// cross a painted glyph. Require substantial prose on both sides.
@@ -957,7 +1027,7 @@ fn gutter(page: &Image, lines: &[Line], em: usize, area: Range<usize>) -> Option
             .any(ink)
     };
     let mut best = None;
-    let mut longest = h / 2;
+    let mut longest = h / 5;
     let radius = em / 3;
     for mid in (w * 2 / 5..w * 3 / 5).step_by(radius) {
         let mut top = 0;
@@ -988,7 +1058,10 @@ fn gutter(page: &Image, lines: &[Line], em: usize, area: Range<usize>) -> Option
                         .count()
                         == 5
                 };
-                if body.len() > longest && enough(0..mid) && enough(mid..w) {
+                if body.len() > longest
+                    && (body.len() > h / 2 && enough(0..mid) && enough(mid..w)
+                        || ordered_columns(lines, mid, &body, w))
+                {
                     longest = body.len();
                     best = Some((mid, body));
                 }
@@ -2280,6 +2353,73 @@ mod tests {
                 ..Default::default()
             }
         }
+    }
+
+    #[test]
+    fn a_numbered_heading_requires_words_and_a_section_number() {
+        assert!(section_heading("2.3", "Reasons for choosing a method"));
+        assert!(!section_heading("2.", "A sentence with words"));
+        assert!(!section_heading("2", "x = y"));
+        assert!(!section_heading("1", "A long equation x = y"));
+    }
+
+    #[test]
+    fn only_hide_a_ruled_masthead_between_confirmed_running_lines() {
+        let mut image = Image { width: 240, height: 320, pixels: vec![255; 240 * 320 * 4], opaque: true };
+        let mut lines: Vec<_> = [
+            (Role::Running, 10..40, 5, "2 of 8"),
+            (Role::Running, 160..230, 5, "Running title"),
+            (Role::Body, 10..230, 40, "The first sentence on the page."),
+        ].into_iter().map(|(role, x, top, text)| {
+            for y in top..top + 8 {
+                image.pixels[(240 * y + x.start) * 4..(240 * y + x.end) * 4].fill(0);
+            }
+            Line { role, x, y: top..top + 10, dots: vec![], prose: Some(text.into()) }
+        }).collect();
+        image.pixels[(240 * 13 + 10) * 4..(240 * 13 + 230) * 4].fill(0);
+        assert!(matches!(plan(&image, &lines).unwrap().as_slice(), [Block::Paragraph(_)]));
+        lines[1].role = Role::Body;
+        assert!(matches!(plan(&image, &lines).unwrap()[0], Block::Source(..)));
+        lines[1].role = Role::Running;
+        image.pixels[(240 * 13 + 10) * 4..(240 * 13 + 230) * 4].fill(255);
+        image.pixels[(240 * 8 + 70) * 4..(240 * 8 + 85) * 4].fill(0);
+        assert!(matches!(plan(&image, &lines).unwrap()[0], Block::Source(..)));
+    }
+
+    #[test]
+    fn only_allow_kerning_inside_a_hyphenated_word() {
+        assert!(kerned_hyphen("an evidence‐", "based claim"));
+        assert!(!kerned_hyphen("x‐", "ray"));
+        assert!(!kerned_hyphen("net‐", "2"));
+        assert!(!kerned_hyphen("one−", "two"));
+        assert!(!kerned_hyphen("one‐ ", "two"));
+    }
+
+    #[test]
+    fn short_columns_need_prose_in_column_order_and_an_empty_gutter() {
+        let mut image = Image { width: 400, height: 640, pixels: vec![255; 400 * 640 * 4], opaque: true };
+        let mut lines = Vec::new();
+        for (x, y) in [(20..380, 344), (20..380, 518)] {
+            image.pixels[(400 * y + x.start) * 4..(400 * y + x.end) * 4].fill(0);
+        }
+        for i in 0..16 {
+            let x = if i < 8 { 20..190 } else { 210..380 };
+            let y = 360 + (i % 8) * 18;
+            image.pixels[(400 * y + x.start) * 4..(400 * y + x.end) * 4].fill(0);
+            let mut p: Prose = "Ordinary words in a sentence".into();
+            p.runs.push([0, 0, i * 32, p.text.len()]);
+            lines.push(Line { role: Role::Body, x, y: y..y + 10, dots: vec![], prose: Some(p) });
+        }
+        let split = |image: &Image, lines: &[Line]| gutter(image, lines, 10, 0..400).is_some();
+        assert!(split(&image, &lines));
+        for l in &mut lines { l.x.end = l.x.start + 90; }
+        assert!(!ordered_columns(&lines, 200, &(345..518), 400));
+        for l in &mut lines { l.x.end = l.x.start + 170; }
+        lines[8].prose.as_mut().unwrap().runs[0][2] = 32;
+        assert!(!split(&image, &lines));
+        lines[8].prose.as_mut().unwrap().runs[0][2] = 256;
+        image.pixels[(400 * 430 + 20) * 4..(400 * 430 + 380) * 4].fill(0);
+        assert!(!split(&image, &lines));
     }
 
     #[test]

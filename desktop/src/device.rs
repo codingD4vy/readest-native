@@ -521,7 +521,8 @@ impl Default for Light {
 impl Readest {
     /// The system's status bar shows: over the shelf, and with the reader's own bars.
     pub fn has_status(&self) -> bool {
-        self.settings.always_show_status_bar || self.reader.as_ref().is_none_or(|r| r.bars)
+        self.settings.always_show_status_bar || self.reader.as_ref().is_none_or(|r|
+            r.bars && (self.theme.eink || !r.using_camera_space()))
     }
 
     /// How much of the window's top the system has.

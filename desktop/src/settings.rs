@@ -209,6 +209,7 @@ impl Readest {
             .aria_label(id.clone())
             .h_9()
             .pl_2()
+            .rounded_full()
             .flex()
             .items_center()
             .gap_1()
@@ -237,6 +238,7 @@ impl Readest {
     /// A row that leads to a page of its own.
     pub fn leads(&self, title: &'static str, status: impl Into<SharedString>, cx: &mut Context<Self>, to: Sub) -> AnyElement {
         let (t, status) = (&self.theme, status.into());
+        let accent = t.primary;
         div()
             .id(title)
             .role(gpui::Role::Button)
@@ -247,6 +249,7 @@ impl Readest {
             .items_center()
             .gap_3()
             .cursor_pointer()
+            .hover(move |s| s.text_color(accent))
             .child(
                 div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).when(!status.is_empty(), |el| {
                     el.child(div().truncate().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.85))).text_color(t.faint(0.65)).child(status))

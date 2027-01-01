@@ -615,6 +615,7 @@ impl Readest {
                     .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.aloud(Aloud::Fade(crate::mods::mods().sleep_fade));
+                        this.aloud(Aloud::SleepBookmarks(crate::mods::mods().sleep_bookmarks));
                         this.aloud(Aloud::Timer(timer));
                         this.dialog = Some(Dialog::Listen(View::Main));
                         cx.notify();
@@ -624,6 +625,14 @@ impl Readest {
                 ui::noted("Fade Out", "Lower the volume over the last 10 seconds", ui::switch("Fade Out", on, &t).on_click(cx.listener(move |this, _, _, cx| {
                     this.change_mods(|m| m.sleep_fade = !on, cx);
                     this.aloud(Aloud::Fade(!on));
+                    cx.notify();
+                })), &t)
+            }).child({
+                let on = crate::mods::mods().sleep_bookmarks;
+                let label = "Leave bookmarks when sleep timer is enabled";
+                ui::noted(label, "Mark where the timer starts and where playback stops", ui::switch(label, on, &t).on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_mods(|m| m.sleep_bookmarks = !on, cx);
+                    this.aloud(Aloud::SleepBookmarks(!on));
                     cx.notify();
                 })), &t)
             })).into_any_element(),

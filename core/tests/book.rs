@@ -360,6 +360,65 @@ impl Ui {
 }
 
 #[test]
+fn magnifying_an_epub_keeps_the_page_and_pans_to_its_edges() {
+    let mut look = style();
+    look.settings.scrolled = false;
+    look.settings.lock_horizontal_pan = true;
+    let (ui, dir) = opened(ALICE, look);
+    let first = ui.page();
+    let near = ui.ask(Ask::Zoom(2., Some([(300., 400.), (300., 400.)])));
+    assert_eq!((near.number, near.font_size), (first.number, first.font_size));
+    assert_eq!((near.aside, near.above), (300., 400.));
+    assert_eq!(near.tiles[0].ratio, 2.);
+    assert_eq!(near.tiles[0].rect.x, 2. * first.tiles[0].rect.x - 300.);
+    assert_eq!(near.tiles[0].rect.y, 2. * first.tiles[0].rect.y - 400.);
+    let edge = ui.ask(Ask::Scroll(10000., 10000.));
+    assert_eq!((edge.aside, edge.above), first.size);
+    let reset = ui.ask(Ask::Zoom(1., None));
+    assert_eq!((reset.zoom, reset.aside, reset.above), (1., 0., 0.));
+    assert_eq!(reset.beyond, (0., 0.));
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_scrolled_book_zooms_around_the_word_and_keeps_its_unscaled_position() {
+    let mut look = style();
+    look.settings.scrolled = true;
+    look.settings.lock_horizontal_pan = true;
+    look.height = 490.;
+    let body = "<p>Beacon in the distance.</p>".repeat(100);
+    let path = made(&[&body], "");
+    let book = Arc::new(Book::open(&path).unwrap());
+    let mut page = Section::load(&book, 0, &look, &readest_core::fonts::of(&Settings::default())).unwrap();
+    let (a, b) = page.every("Beacon")[3];
+    let word = page.rects(0, a, b)[0];
+    let (ui, dir) = opened(path.to_str().unwrap(), look);
+    let first = ui.page();
+    let top = first.strip.unwrap();
+    let at = (word.x + word.width / 2., top + word.y + word.height / 2.);
+    let zoomed = ui.ask(Ask::Zoom(2., Some([at, at])));
+    assert!((zoomed.tiles[0].rect.y - (2. * top - at.1)).abs() <= 1.);
+    assert_eq!(zoomed.aside, at.0);
+    ui.0.send(Ask::SelectWord(at.0, at.1)).unwrap();
+    let selection = ui.until(|t| if let Tell::Selection(Some(s)) = t { Some(s) } else { None });
+    assert_eq!(selection.text, "Beacon");
+    ui.0.send(Ask::Deselect).unwrap();
+    ui.until(|t| matches!(t, Tell::Selection(None)).then_some(()));
+    let moved = ui.ask(Ask::Scroll(40., 100.));
+    assert_eq!(moved.aside, at.0 + 40.);
+    assert!((zoomed.tiles[0].rect.y - moved.tiles[0].rect.y - 100.).abs() <= 1.);
+    let reset = ui.ask(Ask::Zoom(1., None));
+    assert_eq!((reset.zoom, reset.aside), (1., 0.));
+    assert_eq!(json!(moved.viewport)["strip"], json!(reset.viewport)["strip"]);
+    assert_eq!(json!(moved.viewport)["zoom"], 1.);
+    assert!((reset.tiles[0].rect.y - (top + moved.tiles[0].rect.y) / 2.).abs() <= 1.);
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn a_zoomed_pdf_opens_centered_and_can_still_pan() {
     let (dir, mut shelf) = library();
     let book = library::copy_in(&dir, Path::new(PAPER)).unwrap();
@@ -494,7 +553,7 @@ fn a_book_reopens_where_it_was_with_its_highlights() {
     assert_eq!((first.number, first.numbers, first.tiles.len()), (1, 112, 1));
     // A jump from the page the book opened on can be undone too, and done again.
     let there = ui.ask(Ask::Contents(4));
-    assert!(there.back.is_some() && there.jumps == 1 && there.number == 19);
+    assert!(there.back.is_some() && there.jumps == 1 && !there.linked && there.number == 19);
     let back = ui.ask(Ask::Back);
     assert_eq!((back.progress, back.back, back.can_go_forward), (first.progress, None, true));
     assert_eq!(ui.ask(Ask::Forward).number, 19);
@@ -709,6 +768,10 @@ fn reflow_scrollbar_keeps_its_range_and_seeks_by_source_page() {
     let (start, length) = first.scrolls.unwrap();
     assert_eq!(start, 0.);
     let range = length - room;
+    let zoomed = ui.ask(Ask::Zoom(2., Some([(120., first.strip.unwrap()); 2])));
+    assert_eq!((zoomed.zoom, zoomed.aside), (2., 120.));
+    assert_eq!(zoomed.scrolls, first.scrolls);
+    ui.ask(Ask::Zoom(1., None));
     for target in [0.52, 0.2, 0.86, 1., 0., 0.52] {
         ui.0.send(Ask::ScrollTo(target * range)).unwrap();
         assert!(busy());
@@ -1228,6 +1291,14 @@ fn a_vertical_book_stands_upright() {
         ui.0.send(Ask::SelectWord(x, y)).unwrap();
         ui.until(|t| if let Tell::Selection(s) = t { Some(s.map(|s| (s.text, s.rects[0]))) } else { None })
     };
+    let near = ui.ask(Ask::Zoom(2., Some([(564., 30.); 2])));
+    assert_eq!((near.aside, near.above, near.beyond), (564., 30., page.size));
+    assert_eq!(word(564., 30.).unwrap().0, "One");
+    ui.0.send(Ask::Deselect).unwrap();
+    ui.until(|t| matches!(t, Tell::Selection(None)).then_some(()));
+    let moved = ui.ask(Ask::Scroll(-40., 50.));
+    assert_eq!((moved.aside, moved.above), (524., 80.));
+    ui.ask(Ask::Zoom(1., None));
     let (one, at) = word(564.0, 30.0).unwrap();
     assert!(one == "One" && at.height > at.width && at.x > 540.0 && (at.y - 24.0).abs() < 1.0, "{one} {at:?}");
     let (two, below) = word(564.0, at.y + at.height + 12.0).unwrap();
@@ -1259,6 +1330,12 @@ fn a_vertical_book_stands_upright() {
     assert!(strip.sideways && strip.rtl && from > 10.0 && (from - to - from.min(50.0)).abs() < 1.0, "{from} {to}");
     let first = |p: &Page<Arc<Image>>| p.tiles.iter().map(|t| t.rect.x + t.rect.width).fold(f32::MIN, f32::max);
     assert!(first(&back) < first(&strip) || back.tiles.len() > strip.tiles.len());
+    let near = ui.ask(Ask::Zoom(2., Some([(300., 200.); 2])));
+    assert!(near.sideways && near.vertical && near.aside == 200.);
+    let moved = ui.ask(Ask::Scroll(-15., 40.));
+    assert_eq!(moved.aside, 240.);
+    assert!((moved.scrolls.unwrap().0 - near.scrolls.unwrap().0 - 15.).abs() < 1.);
+    ui.ask(Ask::Zoom(1., None));
     // The reader can have it as any other.
     style.settings.writing_mode = "horizontal-tb".into();
     let page = ui.ask(Ask::Style(Box::new(style)));
@@ -1302,6 +1379,24 @@ fn a_chapter_that_goes_across_does_so_in_a_vertical_book() {
     assert!(more == "more" && (there.x - at.x).abs() < 1.0 && there.width > there.height, "{more} {there:?}");
     ui.close();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_a_link_to_another_passage_marks_the_jump_as_linked() {
+    let path = made(&[r#"<p><a href="c1.xhtml#start" id="here">Next passage</a></p>"#, r#"<p id="start">Destination</p>"#], "");
+    let book = Arc::new(Book::open(&path).unwrap());
+    let mut page = Section::load(&book, 0, &style(), &readest_core::fonts::of(&Settings::default())).unwrap();
+    let (x, y) = page.point_of_fragment("here").unwrap();
+    let (ui, dir) = opened(path.to_str().unwrap(), style());
+    let first = ui.page();
+    let rect = first.tiles[0].rect;
+    let next = ui.ask(Ask::Tap(rect.x + x + 1., rect.y + y + 1.));
+    assert!(next.linked && next.jumps == first.jumps + 1 && next.back.is_some());
+    let home = ui.ask(Ask::Number(1));
+    assert!(!home.linked && home.jumps > next.jumps);
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -1526,9 +1621,27 @@ fn a_book_is_read_aloud() {
     ui.0.send(Ask::Style(Box::new(large))).unwrap();
     ui.until(|t| match t { Tell::Page(p) if !p.spoken.is_empty() => Some(()), Tell::Spoken(r, _) if !r.is_empty() => Some(()), _ => None });
     // On to the next chapter, unless the timer ends it with this one.
+    ui.0.send(Ask::Aloud(Aloud::Timer(Timer::Minutes(30)))).unwrap();
+    ui.0.send(Ask::Aloud(Aloud::SleepBookmarks(true))).unwrap();
+    ui.0.send(Ask::Aloud(Aloud::SleepBookmarks(false))).unwrap();
+    ui.0.send(Ask::Aloud(Aloud::SleepBookmarks(true))).unwrap();
+    let is_timer = |note: &Note, label: &str| {
+        note.kind == "bookmark" && note.text.as_deref().is_some_and(|text| text.starts_with(label))
+    };
+    ui.until(|t| match t {
+        Tell::Notes(n) if n.iter().any(|n| is_timer(n, "Started sleep timer at ")) => Some(()),
+        _ => None,
+    });
+    // Changing the deadline keeps the original start bookmark.
     ui.0.send(Ask::Aloud(Aloud::Timer(Timer::ChapterEnd))).unwrap();
     ui.0.send(Ask::Aloud(Aloud::Seek(still.all - 4.0))).unwrap();
     ui.0.send(Ask::Aloud(Aloud::Toggle)).unwrap();
+    let marks = ui.until(|t| match t {
+        Tell::Notes(n) if n.iter().any(|n| is_timer(n, "Sleep timer ended at ")) => Some(n),
+        _ => None,
+    });
+    assert_eq!(marks.iter().filter(|n| is_timer(n, "Started sleep timer at ")).count(), 1);
+    assert_eq!(marks.iter().filter(|n| is_timer(n, "Sleep timer ended at ")).count(), 1);
     let (start, end) = ui.until(|t| match t { Tell::SleepEnded(a, b) => Some((a, b)), _ => None });
     ui.until(|t| matches!(t, Tell::Aloud(None)).then_some(()));
     assert_ne!(start, end);
@@ -1671,14 +1784,38 @@ fn a_pdf_is_read_aloud() {
     ui.page();
     let asked = Arc::default();
     ui.0.send(Ask::Aloud(Aloud::Start(Box::new(voicing(Arc::clone(&asked)))))).unwrap();
+    ui.heard(|h| h.playing && h.at > 0.);
+    // Off by default. Canceling at the same location leaves only the
+    // manual bookmark, then one timestamp when the option is enabled.
+    for timer in [Timer::Minutes(30), Timer::Off] {
+        ui.0.send(Ask::Aloud(Aloud::Timer(timer))).unwrap();
+    }
+    ui.0.send(Ask::Bookmark).unwrap();
+    let manual = ui.until(|t| match t {
+        Tell::Notes(n) if !n.is_empty() => { assert_eq!(n.len(), 1); Some(n[0].id.clone()) }
+        _ => None,
+    });
+    ui.0.send(Ask::Aloud(Aloud::SleepBookmarks(true))).unwrap();
+    ui.0.send(Ask::Aloud(Aloud::Timer(Timer::Minutes(30)))).unwrap();
+    let marks = ui.until(|t| match t { Tell::Notes(n) if n.len() > 1 => Some(n), _ => None });
+    assert_eq!(marks.len(), 2);
+    assert!(marks.iter().any(|n| n.id == manual));
+    let start = marks.iter().find(|n| n.id != manual).unwrap();
+    assert!(start.text.as_deref().unwrap().starts_with("Started sleep timer at "));
+    let [page, a, b]: [usize; 3] = serde_json::from_value(start.rest["pdfRanges"][0].clone()).unwrap();
+    assert!(page == 0 && a < b);
+    ui.0.send(Ask::Aloud(Aloud::Timer(Timer::Off))).unwrap();
     // To the end of its two pages, where it stops by itself.
     let mut last = 1;
     ui.until(|t| match t {
         Tell::Page(p) => { last = p.number; None }
+        Tell::SleepEnded(..) => panic!("canceled timer expired"),
+        Tell::Notes(n) => { assert_eq!(n.len(), 2); None }
         Tell::Aloud(None) => Some(()),
         _ => None,
     });
     assert_eq!(last, 2);
+    assert_eq!(ui.ask(Ask::Go(Spot::Note(start.id.clone()))).number, 1);
     let asked = asked.lock().unwrap();
     assert!(asked.len() > 40 && asked.iter().any(|a| a.0.contains("The abstract should appear at the top of the left")), "{:?}", &asked[..4]);
     ui.close();
@@ -1818,7 +1955,9 @@ fn reflow_anchors_follow_the_printed_marker_and_leave_unmatched_notes_alone() {
                 page.rects(tile, a, b).into_iter().find(|r| page.link_at(tile, r.x + 2., r.y + 2.).is_some())
             }).expect("tappable superscript");
             let rect = screen.tiles[0].rect;
-            let popup = ui.ask(Ask::Tap(rect.x + link.x + 2., rect.y + link.y + 2.)).note.expect("native EPUB footnote");
+            let opened = ui.ask(Ask::Tap(rect.x + link.x + 2., rect.y + link.y + 2.));
+            assert!(!opened.linked && opened.jumps == screen.jumps);
+            let popup = opened.note.expect("native EPUB footnote");
             assert!(!popup.tiles.is_empty());
             ui.ask(Ask::CloseNote);
             for _ in tile..page.tiles() {
