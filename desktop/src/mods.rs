@@ -274,16 +274,20 @@ impl Mods {
 
 #[test]
 fn hover_feedback_follows_the_window_theme_and_motion_preferences() {
-    use crate::ui::hover_style;
+    use crate::ui::{hover_layer, hover_style};
     use std::time::Duration;
     for dark in [false, true] {
         let t = Theme::new(crate::theme::colors("default", &[]), dark);
         MODS.set(Some(Mods::default()));
+        assert!(hover_layer(&t).is_none());
         assert_eq!(hover_style(&t, false), (t.primary.opacity(0.12), Duration::from_millis(200)));
         MODS.set(Some(Mods { liquid_glass: true, ..Default::default() }));
+        assert!(hover_layer(&t).is_some());
+        assert_eq!(hover_style(&t, true).1, Duration::ZERO);
         assert_eq!(hover_style(&t, false), (t.text.opacity(0.11), Duration::from_millis(170)));
         MODS.set(Some(Mods { material: true, ..Default::default() }));
         let m = t.in_material();
+        assert!(hover_layer(&m).is_some());
         assert_eq!(hover_style(&m, false), (m.text.opacity(0.08), Duration::from_millis(150)));
         assert_eq!(hover_style(&m, true), (m.text.opacity(0.08), Duration::ZERO));
         assert_eq!(hover_style(&Theme { eink: true, ..t }, false).1, Duration::ZERO);

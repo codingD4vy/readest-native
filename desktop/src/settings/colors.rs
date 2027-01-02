@@ -37,7 +37,7 @@ pub fn segment(label: &'static str, at: (usize, usize), on: bool, t: &Theme) -> 
         .text_size(px(ui::em(11.9)))
         .font_weight(FontWeight::MEDIUM)
         .when(on, |el| if t.eink { el.bg(t.text).text_color(t.base100) } else { el.bg(t.base300).raised(t, Styled::shadow_xs) })
-        .when(!on, |el| el.text_color(t.faint(0.6)).hover(move |s| s.text_color(text))).fades_in(t, 150.);
+        .when(!on, |el| el.text_color(t.faint(0.6)).readest_hover(t, move |s| s.text_color(text))).fades_in(t, 150.);
     ui::joined(el, at, on, t)
 }
 

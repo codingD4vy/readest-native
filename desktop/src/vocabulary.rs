@@ -420,7 +420,7 @@ impl Readest {
         let tabs = [all].iter().chain(&l.langs).map(|(code, name, count)| {
             let (on, code) = (v.filter.lang == *code, code.clone());
             div().id(SharedString::from(format!("lang {code}"))).role(Role::Button).aria_label(name.clone()).h_9().flex_none().px_4().flex().items_center().gap(px(6.)).rounded_full().font_weight(FontWeight::MEDIUM).whitespace_nowrap().cursor_pointer()
-                .map(|el| if on { el.bg(t.base200).lined(&t) } else { el.text_color(t.faint(0.6)).hover(move |s| s.text_color(t.text)) }).fades_in(t, 150.)
+                .map(|el| if on { el.bg(t.base200).lined(&t) } else { el.text_color(t.faint(0.6)).readest_hover(t, move |s| s.text_color(t.text)) }).fades_in(t, 150.)
                 .child(name.clone()).child(self.word_count(*count))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(v) = &mut this.vocabulary {

@@ -498,15 +498,18 @@ impl Readest {
         // Exercise real menu transitions on the CI simulator, never on a device.
         #[cfg(all(target_os = "ios", target_abi = "sim"))]
         if let Some(path) = std::env::var_os("READEST_MENU_CHECK") {
-            cx.spawn(async move |this, cx| {
-                for step in ["view", "app", "mods", "reflows", "choice", "dismiss", "library"] {
+            cx.spawn_in(window, async move |this, cx| {
+                for step in ["welcome", "glass", "ready", "app", "view", "mods", "reflows", "choice", "dismiss", "library"] {
                     while std::fs::read_to_string(&path).ok().as_deref() != Some(step) {
                         cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
                     }
-                    if this.update(cx, |this, cx| {
+                    if this.update_in(cx, |this, window, cx| {
                         match step {
-                            "view" => this.menu = Some(Menu::View),
-                            "app" => this.menu = Some(Menu::App),
+                            "welcome" => assert!(matches!(this.dialog, Some(Dialog::Welcome(_)))),
+                            "glass" => this.change_mods(|m| (m.material, m.liquid_glass) = (false, true), cx),
+                            "ready" => this.accept_welcome(window, cx),
+                            "app" => this.open_bar_menu(Menu::App, cx),
+                            "view" => this.open_bar_menu(Menu::View, cx),
                             "mods" => {
                                 this.tab = settings::Tab::Mods;
                                 this.open_settings(cx);
@@ -1438,8 +1441,6 @@ impl Readest {
 
 impl Render for Readest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(target_os = "ios")]
-        shelf::begin_native_controls();
         motion::draw(window.frame_time());
         device::lively(false, cx);
         crate::words::speak(&self.settings.ui_language, cx);

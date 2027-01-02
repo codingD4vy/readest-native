@@ -173,7 +173,7 @@ impl Readest {
         let listens = self.learning.as_ref().is_some_and(|l| l.id == id);
         let word = |name: &'static str, shown: String| {
             div().id(name).role(Role::Button).aria_label(format!("{label}: {shown}")).py_1().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.85))).text_color(t.faint(0.7)).child(shown)
-                .when(can, |el| el.cursor_pointer().hover(move |s| s.text_color(t.text)))
+                .when(can, |el| el.cursor_pointer().readest_hover(t, move |s| s.text_color(t.text)))
         };
         let clear = (key.is_some() && !listens).then(|| word("clear", "Clear".into()).when(can, |el| el.on_click(cx.listener(move |this, _, _, cx| {
             this.set(|s| drop(s.hardware_page_turner.bindings.insert(id.into(), None)));

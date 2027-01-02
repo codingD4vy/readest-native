@@ -489,7 +489,7 @@ impl Readest {
     fn advanced(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let turned = self.unfolded.get("Advanced").map_or(0., |f| f[1].show_now());
-        div().id("Advanced").role(Role::Button).aria_label("Advanced").py(px(3.5)).flex().items_center().gap_1().text_sm().line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.7)).cursor_pointer().hover(move |s| s.text_color(t.text)).fades_in(t, 150.)
+        div().id("Advanced").role(Role::Button).aria_label("Advanced").py(px(3.5)).flex().items_center().gap_1().text_sm().line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(t.faint(0.7)).cursor_pointer().readest_hover(t, move |s| s.text_color(t.text)).fades_in(t, 150.)
             .child(icon("MdExpandMore", 16., t.faint(0.7)).with_transformation(gpui::Transformation::rotate(gpui::percentage(turned / 2.)))).child("Advanced")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_fold("Advanced", cx);

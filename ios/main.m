@@ -1,4 +1,4 @@
-// UIKit hosts the GPUI Metal view and the optional native library actions.
+// UIKit hosts the GPUI Metal view and native glass layers.
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <stdbool.h>
@@ -7,7 +7,6 @@
 extern void *readest_start(const char *);
 extern void *gpui_ios_get_window(void);
 extern void *gpui_ios_view_controller(void *);
-extern void readest_import_books(void);
 extern void readest_insets(float, float, float, float, float);
 extern void gpui_ios_layout_view(void *);
 extern bool gpui_ios_request_frame(void *);
@@ -30,17 +29,6 @@ void readest_awake(bool enabled) {
     });
 }
 
-// Only the empty library has a separate prominent import button.
-static UIButton *importButton;
-static bool placed;
-void readest_begin_controls(void) {
-    if (!placed) return;
-    placed = false;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!placed) importButton.hidden = YES;
-    });
-}
-
 bool readest_supports_glass(void) {
     if (@available(iOS 26.0, *)) {
         return !UIAccessibilityIsReduceTransparencyEnabled()
@@ -48,35 +36,6 @@ bool readest_supports_glass(void) {
             && gpui_ios_view_controller(gpui_ios_get_window()) != NULL;
     }
     return false;
-}
-
-void readest_place_import(const char *label, float x, float y, float width, float height) {
-    if (@available(iOS 26.0, *)) {
-        UIViewController *reader = (__bridge UIViewController *)gpui_ios_view_controller(gpui_ios_get_window());
-        if (!reader || width <= 0 || height <= 0) return;
-        NSString *title = [NSString stringWithUTF8String:label];
-        if (!importButton) {
-            UIButtonConfiguration *config = [UIButtonConfiguration prominentGlassButtonConfiguration];
-            importButton = [UIButton buttonWithConfiguration:config primaryAction:nil];
-            [importButton addAction:[UIAction actionWithHandler:^(UIAction *sender) {
-                readest_import_books();
-            }] forControlEvents:UIControlEventPrimaryActionTriggered];
-#if TARGET_OS_SIMULATOR
-            fprintf(stderr, "UIKit glass button created for empty library\n");
-#endif
-        }
-        UIButton *button = importButton;
-        if (![button.configuration.title isEqualToString:title]) {
-            UIButtonConfiguration *config = button.configuration;
-            config.title = title;
-            button.configuration = config;
-        }
-        button.accessibilityLabel = title;
-        if (button.superview != reader.view) [reader.view addSubview:button];
-        button.frame = CGRectMake(x, y, width, height);
-        button.hidden = NO;
-        placed = true;
-    }
 }
 
 // The page is the reader's own CAMetalLayer. Each additional plane holds

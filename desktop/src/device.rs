@@ -275,13 +275,6 @@ extern "C" fn readest_insets(top: f32, right: f32, bottom: f32, left: f32, keybo
     let _ = WORDS.0.unbounded_send(("around".into(), String::new()));
 }
 
-#[cfg(target_os = "ios")]
-#[unsafe(no_mangle)]
-extern "C" fn readest_import_books() {
-    // Queue the action instead of reentering GPUI from UIKit.
-    told("importBooks".into(), String::new());
-}
-
 /// From the activity: what happened, and to what.
 fn told(what: String, value: String) {
     if what == "lux" {
@@ -623,10 +616,6 @@ impl Readest {
                 let _ = this.update_in(cx, |this, window, cx| {
                     let files = || value.lines().map(Into::into).collect();
                     match &*what {
-                        #[cfg(target_os = "ios")]
-                        "importBooks" if this.reader.is_none() && this.lock.is_none() && this.dialog.is_none() && this.menu.is_none() => {
-                            this.choose_files(false, window, cx);
-                        }
                         "open" => this.add_all(files(), true, window, cx),
                         "add" => this.add_all(files(), false, window, cx),
                         "link" => this.open_link(value, window, cx),

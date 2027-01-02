@@ -249,7 +249,7 @@ impl Readest {
             .items_center()
             .gap_3()
             .cursor_pointer()
-            .hover(move |s| s.text_color(accent))
+            .readest_hover(t, move |s| s.text_color(accent))
             .child(
                 div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title).when(!status.is_empty(), |el| {
                     el.child(div().truncate().text_size(px(ui::em(11.9))).line_height(px(ui::em(17.85))).text_color(t.faint(0.65)).child(status))
@@ -285,7 +285,7 @@ impl Readest {
             .flex()
             .items_center()
             .gap_2()
-            .child(parent.id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().hover(move |s| s.text_color(t.primary)).fades_in(t, 150.).child(name(from.into())).on_click(cx.listener(move |this, _, _, cx| {
+            .child(parent.id("back").role(gpui::Role::Button).aria_label(from).cursor_pointer().readest_hover(t, move |s| s.text_color(t.primary)).fades_in(t, 150.).child(name(from.into())).on_click(cx.listener(move |this, _, _, cx| {
                 back(this);
                 cx.notify();
             })))
@@ -364,6 +364,37 @@ impl Readest {
 
     pub fn render_settings(&self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        // Each page begins at its top.
+        let deep = match self.sub {
+            Some(Sub::Kosync | Sub::Readwise | Sub::Home(_) | Sub::Tracker(_)) => self.joining.as_ref().map_or(0, Joining::long),
+            Some(Sub::Translators) => 5,
+            Some(Sub::Ais(_)) => 6,
+            Some(Sub::Serving) => 7,
+            Some(Sub::Lens) => 8,
+            Some(Sub::Server(kind)) => 9 + kind as usize,
+            _ => 0,
+        };
+        let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + deep * 10 } else { 0 });
+        // The pages of a tab are further on than the tab, and so are the tabs after it.
+        let (place, seen) = ((tab as usize, id.1), window.use_keyed_state("place", cx, |_, _| ((tab as usize, id.1), gpui::ScrollHandle::new(), ui::How::Goes)));
+        // The tab has its place again when one comes back from what it leads to.
+        // The first page comes in with the dialog. Only navigation turns a page.
+        let (was, tab_at, how) = seen.update(cx, |(s, at, how), _| {
+            if *s != place {
+                *how = ui::How::Turns;
+            }
+            if s.0 != place.0 {
+                *at = Default::default();
+            }
+            (std::mem::replace(s, place), at.clone(), *how)
+        });
+        if was != place {
+            // Into what a tab leads to, and back; or from tab to tab.
+            let far = if place.0 == was.0 { 2. } else { 1. };
+            crate::motion::WAY.set(if place > was { far } else { -far });
+        }
+        // On open, the selected label comes in with its icon and the dialog.
+        let label_motion = if matches!(how, ui::How::Goes) { ui::How::Goes } else { ui::How::Fades };
         let track = ui::Track::default();
         let tabs = TABS.into_iter().filter(|tab| !crate::mods::hides_tab(tab.0)).map(|(to, name, label)| {
             let on = to == tab;
@@ -385,7 +416,7 @@ impl Readest {
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .child(icon(name, ui::big(20.), t.text))
-                .when(on, |el| track.here(el, &t, t.base300).when(!self.slim, |el| el.child(ui::moves("name", ui::How::Fades, crate::motion::TAB, label))))
+                .when(on, |el| track.here(el, &t, t.base300).when(!self.slim, |el| el.child(ui::moves("name", label_motion, crate::motion::TAB, label))))
                 .when(!on, |el| el.hover(move |s| s.bg(t.base300.opacity(0.6)))).fades(t)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     (this.tab, this.theme_editor, this.sub) = (to, None, None);
@@ -497,36 +528,7 @@ impl Readest {
             Tab::Mods if let Some(sub) = self.sub => self.mods_page(sub, window, cx),
             Tab::Mods => self.mods_tab(cx),
         };
-        // Each page begins at its top.
-        let deep = match self.sub {
-            Some(Sub::Kosync | Sub::Readwise | Sub::Home(_) | Sub::Tracker(_)) => self.joining.as_ref().map_or(0, Joining::long),
-            Some(Sub::Translators) => 5,
-            Some(Sub::Ais(_)) => 6,
-            Some(Sub::Serving) => 7,
-            Some(Sub::Lens) => 8,
-            Some(Sub::Server(kind)) => 9 + kind as usize,
-            _ => 0,
-        };
-        let id = ("tab", tab as usize + if self.theme_editor.is_some() || self.sub.is_some() { 10 + deep * 10 } else { 0 });
         let foot = self.theme_editor.as_ref().filter(|_| tab == Tab::Theme).map(|e| self.render_theme_bar(e, cx));
-        // The pages of a tab are further on than the tab, and so are the tabs after it.
-        let (place, seen) = ((tab as usize, id.1), window.use_keyed_state("place", cx, |_, _| ((tab as usize, id.1), gpui::ScrollHandle::new(), ui::How::Goes)));
-        // The tab has its place again when one comes back from what it leads to.
-        // The first page comes in with the dialog. Only navigation turns a page.
-        let (was, tab_at, how) = seen.update(cx, |(s, at, how), _| {
-            if *s != place {
-                *how = ui::How::Turns;
-            }
-            if s.0 != place.0 {
-                *at = Default::default();
-            }
-            (std::mem::replace(s, place), at.clone(), *how)
-        });
-        if was != place {
-            // Into what a tab leads to, and back; or from tab to tab.
-            let far = if place.0 == was.0 { 2. } else { 1. };
-            crate::motion::WAY.set(if place > was { far } else { -far });
-        }
         let page = ui::scrolls(div().flex_1(), div().id(id).px(px(self.side())).pt(px(if self.slim { 24. } else { 16. })).pb_6().child(page)).pages().at((id.1 < 10).then_some(tab_at));
         let page = ui::moves(("page", id.1), how, crate::motion::PAGE, page);
         if self.slim {

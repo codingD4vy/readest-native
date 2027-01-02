@@ -659,7 +659,7 @@ impl Readest {
         div().flex().flex_none().justify_center().px_4().pb_2().child(
             div().id("contents").role(gpui::Role::Button).aria_label("Search in book contents").h_9().px_4().flex().items_center().gap_2().rounded_lg().capsule().border_1()
                 .border_color(if t.eink { t.text } else { t.base200 }).bg(t.base100).text_color(t.faint(0.8)).text_size(px(14.)).font_weight(FontWeight::MEDIUM).cursor_pointer()
-                .hover(move |s| s.border_color(t.base300).bg(t.base300.opacity(0.4)).text_color(t.text)).fades_in(t, 150.)
+                .readest_hover(t, move |s| s.border_color(t.base300).bg(t.base300.opacity(0.4)).text_color(t.text)).fades_in(t, 150.)
                 .child(icon("MdManageSearch", 20., t.faint(0.8))).child("Search in book contents")
                 .on_click(cx.listener(|this, _, window, cx| this.search_in_books(true, window, cx))),
         )

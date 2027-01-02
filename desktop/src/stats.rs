@@ -318,7 +318,7 @@ impl Readest {
                 div().mb(px(6.)).w_full().flex().items_center().justify_between().gap_2()
                     .child(
                         div().min_w_0().flex_1().flex().items_center().gap_2().text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD)
-                            .child(div().id("back").role(Role::Button).aria_label(from).flex_none().cursor_pointer().hover(move |s| s.text_color(t.primary)).fades_in(t, 150.).child(from).on_click(cx.listener(|this, _, _, cx| {
+                            .child(div().id("back").role(Role::Button).aria_label(from).flex_none().cursor_pointer().readest_hover(t, move |s| s.text_color(t.primary)).fades_in(t, 150.).child(from).on_click(cx.listener(|this, _, _, cx| {
                                 this.stats_back(cx);
                             })))
                             .child(icon("MdChevronRight", 20., t.faint(0.4)))
@@ -352,7 +352,7 @@ impl Readest {
         ui::joins(div().w_full().flex().rounded_lg().p(px(2.)).bg(t.base200).lined(&t), &t).children([(0, Range::Week, "Week"), (1, Range::Month, "Month"), (2, Range::Year, "Year")].map(|(i, range, label)| {
             let on = range == now;
             let el = div().id(label).role(Role::RadioButton).aria_label(label).flex_1().flex().justify_center().rounded_md().capsule().px_3().py_1().text_sm().font_weight(FontWeight::MEDIUM).child(label)
-                .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) }).fades_in(t, 150.);
+                .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).readest_hover(t, move |s| s.text_color(t.text)) }).fades_in(t, 150.);
             self.on_stats(ui::joined(el, (i, 3), on, &t), cx, move |s| if !on {
                 WAY.set(if range == Range::Week || now == Range::Year { -1. } else { 1. });
                 set(s, range)
@@ -381,7 +381,7 @@ impl Readest {
             .child(heading("Activity", &t))
             .child(card([div().w_full().py_4().child(self.stats_map(s, &f.days, cx)).into_any_element(), leads("MdCalendarMonth", "Reading Calendar", Page::Calendar, cx)], &t))
             .when(!f.tongues.is_empty(), |el| {
-                let details = div().id("Details").role(Role::Button).aria_label("Details").cursor_pointer().flex().items_center().text_size(px(11.2)).text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)).fades_in(t, 150.).child("Details").child(icon("MdChevronRight", 16., t.faint(0.7)))
+                let details = div().id("Details").role(Role::Button).aria_label("Details").cursor_pointer().flex().items_center().text_size(px(11.2)).text_color(t.faint(0.7)).readest_hover(t, move |s| s.text_color(t.text)).fades_in(t, 150.).child("Details").child(icon("MdChevronRight", 16., t.faint(0.7)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(s) = &mut this.stats {
                             s.tongue = 0;

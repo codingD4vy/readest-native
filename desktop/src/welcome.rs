@@ -48,6 +48,19 @@ impl Readest {
         cx.notify();
     }
 
+    pub(crate) fn accept_welcome(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if let Some(Dialog::Welcome(w)) = &self.dialog {
+            let on = w.on.clone();
+            self.change_mods(|m| {
+                essentials(readest_core::phone()).iter().zip(&on).filter(|(_, on)| **on).for_each(|(e, _)| (e.set)(m, true));
+                // Material's own things move.
+                m.animations |= m.material;
+            }, cx);
+        }
+        self.close_dialog(window, cx);
+        cx.notify();
+    }
+
     pub fn render_welcome(&self, w: &Welcome, cx: &mut Context<Self>) -> AnyElement {
         let (t, now) = (self.theme, mods());
         let says = |text: &'static str| div().text_color(t.faint(0.8)).child(text);
@@ -68,18 +81,8 @@ impl Readest {
                     cx.notify();
                 }))
         });
-        let yes = ui::plate("Turn These On", t.primary, t.solid, &t).w_full().font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(|this, _, window, cx| {
-            if let Some(Dialog::Welcome(w)) = &this.dialog {
-                let on = w.on.clone();
-                this.change_mods(|m| {
-                    essentials(readest_core::phone()).iter().zip(&on).filter(|(_, on)| **on).for_each(|(e, _)| (e.set)(m, true));
-                    // Material's own things move.
-                    m.animations |= m.material;
-                }, cx);
-            }
-            this.close_dialog(window, cx);
-            cx.notify();
-        }));
+        let yes = ui::plate("Turn These On", t.primary, t.solid, &t).w_full().font_weight(FontWeight::SEMIBOLD)
+            .on_click(cx.listener(|this, _, window, cx| this.accept_welcome(window, cx)));
         let plain = Mods { welcomed: false, ..w.was } == Mods::default();
         let was = Mods { welcomed: true, ..w.was };
         let no = ui::plate(if plain { "Keep It Like Readest" } else { "Leave It As It Was" }, gpui::transparent_black(), t.text, &t).w_full().on_click(cx.listener(move |this, _, window, cx| {

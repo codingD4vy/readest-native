@@ -94,7 +94,7 @@ impl Readest {
                 let (value, name) = all[i];
                 let on = value == now;
                 let el = div().id(SharedString::from(format!("{label} {value}"))).role(Role::RadioButton).aria_label(name).flex_1().flex().justify_center().rounded_md().capsule().px_2().py_1().text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer().child(name)
-                    .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).hover(move |s| s.text_color(t.text)) }).fades_in(t, 150.);
+                    .map(|el| if on { el.bg(if t.dark { t.base300 } else { t.base100 }).raised(&t, Styled::shadow_xs) } else { el.text_color(t.faint(0.7)).readest_hover(t, move |s| s.text_color(t.text)) }).fades_in(t, 150.);
                 ui::joined(el, (i, N), on, &t).on_click(cx.listener(move |this, _, _, cx| this.quote_as(|q| set(q, value), cx)))
             })),
         )

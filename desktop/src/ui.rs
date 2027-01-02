@@ -189,7 +189,11 @@ pub fn bare_plate(label: SharedString, back: Hsla, front: Hsla, t: &Theme) -> St
         .text_size(px(14.))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
-        .hover(move |s| if t.material.is_some() { s.bg(back.blend(front.opacity(0.08))) } else { s.opacity(0.88) })
+        .map(|el| if t.material.is_some() {
+            el.hover(move |s| s.bg(back.blend(front.opacity(0.08))))
+        } else {
+            el.readest_hover(t, |s| s.opacity(0.88))
+        })
         .fades(t)
 }
 
@@ -2622,20 +2626,30 @@ pub fn hover_feedback(window: &mut Window, t: &Theme, reduce: bool) {
     }
 }
 
-pub(crate) fn hover_style(t: &Theme, reduce: bool) -> (Hsla, Duration) {
-    let (tint, ms) = if t.material.is_some() {
-        (t.text.opacity(0.08), 150.)
+// Material and Liquid Glass highlight the control surface and keep its label steady.
+pub(crate) fn hover_layer(t: &Theme) -> Option<(Hsla, f32)> {
+    if t.material.is_some() {
+        Some((t.text.opacity(0.08), 150.))
     } else if glass(Kind::Button, t).is_some() || glass(Kind::Menu, t).is_some() {
-        (t.text.opacity(0.11), 170.)
+        Some((t.text.opacity(0.11), 170.))
     } else {
-        (t.primary.opacity(0.12), 200.)
-    };
+        None
+    }
+}
+
+pub(crate) fn hover_style(t: &Theme, reduce: bool) -> (Hsla, Duration) {
+    let (tint, ms) = hover_layer(t).unwrap_or((t.primary.opacity(0.12), 200.));
     let ms = if reduce || t.eink { 0. } else { ms / motion::redux().unwrap_or(1.) };
     (tint, Duration::from_millis(ms.round() as u64))
 }
 
 /// What is hovered or chosen goes over into its colors.
 pub trait Fades: InteractiveElement {
+    /// The other themes use the window's shared hover layer instead.
+    fn readest_hover(self, t: impl std::borrow::Borrow<Theme>, style: impl FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinement) -> Self {
+        if hover_layer(t.borrow()).is_some() { self } else { self.hover(style) }
+    }
+
     /// As daisyUI has it for its buttons.
     fn fades(self, t: impl std::borrow::Borrow<Theme>) -> Self {
         if t.borrow().eink { self } else { self.fade_colors(Duration::from_millis(200), |part| curve(OUT, part)) }

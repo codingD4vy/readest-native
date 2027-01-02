@@ -914,12 +914,14 @@ impl Readest {
             .border_1()
             .border_color(if open && !glass && t.material.is_none() { t.faint(0.08) } else { gpui::transparent_black() })
             .when(open, |b| b.bg(match t.material { Some(m) => m.picked, None if glass => t.text.opacity(0.1), None => t.base300.opacity(0.5) }))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.menu = Some(menu.clone());
-                let s = &this.settings;
-                this.unfolded = [("Group by...", s.library_group_by_expanded), ("Sort by...", s.library_sort_by_expanded)].map(|(key, on)| (key, Fade::folds(on))).into();
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_bar_menu(menu.clone(), cx)))
+    }
+
+    pub(crate) fn open_bar_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        self.menu = Some(menu);
+        let s = &self.settings;
+        self.unfolded = [("Group by...", s.library_group_by_expanded), ("Sort by...", s.library_sort_by_expanded)].map(|(key, on)| (key, Fade::folds(on))).into();
+        cx.notify();
     }
 
     fn import_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1229,11 +1231,16 @@ impl Readest {
 
     fn empty_import_action(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        let button = ui::plate("Import Books", t.primary, t.on_primary(), &t);
+        // Keep the label and hit target in the same scene as the menu.
         #[cfg(target_os = "ios")]
-        if self.use_native_buttons() {
-            return native_import().mt_12().h_11().w(px(320.)).max_w_full().into_any_element();
-        }
-        ui::plate("Import Books", t.primary, t.on_primary(), &t)
+        let button = match glass(Kind::Button, &t) {
+            Some(g) if g.system != 0. && crate::mods::mods().glass_library && crate::glass::native_available() => {
+                button.glass(g).bg(t.primary.opacity(0.94))
+            }
+            _ => button,
+        };
+        button
             .mt_12()
             .h_11()
             .w(px(320.))
@@ -2118,38 +2125,4 @@ impl Fallback {
             })
             .into_any_element()
     }
-}
-
-#[cfg(target_os = "ios")]
-unsafe extern "C" {
-    fn readest_begin_controls();
-    fn readest_place_import(title: *const std::ffi::c_char, x: f32, y: f32, width: f32, height: f32);
-}
-
-#[cfg(target_os = "ios")]
-pub fn begin_native_controls() {
-    // A native child sits above the whole Metal surface, even during a screen transition.
-    unsafe { readest_begin_controls() }
-}
-
-#[cfg(target_os = "ios")]
-impl Readest {
-    fn use_native_buttons(&self) -> bool {
-        let m = crate::mods::mods();
-        m.liquid_glass && m.true_liquid_glass && m.glass_buttons && m.glass_library && !m.material && !self.theme.eink
-            && !self.shelf.flights.borrow().rests && self.menu.is_none() && self.dialog.is_none()
-            && self.toast.is_none() && self.adding == 0 && self.cover.is_none() && self.going.is_none()
-            && self.reader.is_none() && self.lock.is_none() && crate::glass::native_available()
-    }
-}
-
-#[cfg(target_os = "ios")]
-fn native_import() -> impl IntoElement + Styled {
-    let title = std::ffi::CString::new(crate::words::label("Import Books")).unwrap_or_default();
-    let scale = crate::mods::size();
-    // GPUI's interface zoom changes layout units. UIKit still measures in points.
-    gpui::canvas(|_, _, _| (), move |bounds, _, _, _| unsafe {
-        readest_place_import(title.as_ptr(), f32::from(bounds.origin.x) * scale, f32::from(bounds.origin.y) * scale,
-            f32::from(bounds.size.width) * scale, f32::from(bounds.size.height) * scale);
-    })
 }
