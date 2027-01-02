@@ -72,39 +72,74 @@ def launch(name, settings, mods, file=nil, w=524, h=880)
     end
   end
 end
-[['shelf',{libraryThemeMode:'dark'}, {liquidGlass:true}],['material',{libraryThemeMode:'light'},{material:true}]].each do |name,config,style|
-  launch(name,config,style) do |root,shot|
-    if shot
-      shot.call('grid')
-      system("xdotool mousemove --window #{root} 78 155 click 3 mousemove 1490 1050")
-      shot.call('actions')
-    else
-      lib=books.each_with_index.map do |b,i|
-        key='%032x'%(i+10)
-        path="#{root}/Books/#{key}"
-        mkdir_p path
-        File.write("#{path}/art.svg",cover(*b))
-        system("rsvg-convert #{path}/art.svg -o #{path}/cover.png && convert #{path}/cover.png #{path}/cover.jpg") or raise 'cover'
-        now=1730000000000-3600000*i
-        {hash:key,format:'EPUB',title:b[0],author:b[1],createdAt:now,updatedAt:now,downloadedAt:now,uploadedAt:now,metadata:{title:b[0]},pageCount:224+i*14,progress:([0,2,3,6,8].include?(i) ? [65+i*21,230+i*12] : nil)}
-      end
-      File.write("#{root}/library.json",lib.to_json)
-    end
+# A sample illustrated edition of Poe’s public-domain poem.
+mkdir_p 'edition/META-INF'
+File.write('edition/mimetype','application/epub+zip')
+File.write('edition/META-INF/container.xml','<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+File.write('edition/book.opf', <<~OPF)
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">poe-dream</dc:identifier><dc:title>A Dream Within a Dream</dc:title><dc:creator>Edgar Allan Poe</dc:creator><dc:language>en</dc:language></metadata>
+<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="sea" href="sea.png" media-type="image/png"/><item id="text" href="poem.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="text"/></spine></package>
+OPF
+File.write('edition/nav.xhtml','<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol><li><a href="poem.xhtml">A Dream Within a Dream</a></li></ol></nav></body></html>')
+art=<<~SVG
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="624" viewBox="0 0 1040 624">
+<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#f19069"/><stop offset="1" stop-color="#ffdc97"/></linearGradient></defs>
+<rect width="1040" height="624" fill="url(#sky)"/><circle cx="618" cy="247" r="161" fill="#fff1bc"/>
+<path fill="#bb6860" d="M0 138Q105 119 243 286L414 354H0ZM1040 234L946 253L744 339H1040Z"/>
+<path fill="#703955" d="M0 221L90 249L137 297L310 358L0 380ZM1040 246L939 300L827 332L1040 340Z"/>
+<path fill="#26717b" d="M0 321L1040 315V624H0Z"/>
+<path fill="#163254" d="M0 245L88 300L130 361L258 417L0 450ZM1040 298L955 309L891 336L783 365L1040 351Z"/>
+SVG
+r=Random.new(10)
+100.times do |n|
+  x=620+r.rand(-100..100)
+  y=r.rand(325..520)
+  art<<%Q{<path stroke="#f9b774" stroke-width="#{r.rand(2..7)}" d="M#{x} #{y}h#{r.rand(6..75)}"/>}
+end
+%w[124866 0d3959 162744].each_with_index do |c,i|
+  y=476+i*87
+  art<<%Q{<path fill="##{c}" d="M0 #{y}Q210 #{y-99} 416 #{y-10}T809 #{y-10}T1140 #{y-30}V650H0Z"/>}
+  20.times do
+    art<<%Q{<path fill="none" stroke="#61b8b0" stroke-width="3" d="M#{r.rand(1010)} #{r.rand(0..70)+y-23}q32 -8 53 1"/>}
   end
 end
-[['sepia',{themeColor:'sepia'},{liquidGlass:true}],['night',{themeMode:'dark',themeColor:'nord'},{liquidGlass:true}],['day',{themeColor:'default'},{material:true}]].each do |name,config,style|
-  launch(name,config,style,File.expand_path('core/tests/data/sample-alice.epub')) do |id,shot|
+art<<'<path fill="#10263f" d="M0 426L64 422L135 474L218 488L369 612L484 624H0ZM1039 420L1009 455L903 476L856 578L761 624H1040Z"/>'
+[[188,124,1.2],[231,166,0.78],[342,108,0.62],[794,162,0.78],[864,92,0.54]].each do |x,y,size|
+  art<<%Q{<path transform="translate(#{x} #{y}) scale(#{size})" fill="#31253c" d="M-54 -14Q-20 -16 0 3Q20 -18 46 -21Q16 -9 2 14Q-14 -4 -54 -14"/>}
+end
+File.write('sea.svg',art+'</svg>')
+system('rsvg-convert sea.svg -o edition/sea.png') or raise
+File.write('edition/poem.xhtml', <<~PAGE)
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>A Dream Within a Dream</title></head>
+<body><img style="width:100%;display:block" src="sea.png" alt="Seabirds at sunset"/>
+<h1 style="font-size:1.54em;text-align:center;margin:1em 0 0.2em">A Dream Within a Dream</h1>
+<p style="text-align:center;font-size:0.8em;letter-spacing:0.15em">EDGAR ALLAN POE</p>
+<p style="text-align:center;margin-top:1.6em;line-height:1.55">Take this kiss upon the brow!<br/>And, in parting from you now,<br/>Thus much let me avow—<br/>You are not wrong, who deem<br/>That my days have been a dream;<br/>Yet if hope has flown away<br/>In a night, or in a day,<br/>In a vision, or in none,<br/>Is it therefore the less gone?<br/>All that we see or seem<br/>Is but a dream within a dream.</p>
+</body></html>
+PAGE
+system("cd edition && zip -q0 ../poem.epub mimetype && zip -qur ../poem.epub META-INF *.opf *.xhtml *.png") or raise
+[['poem',{themeColor:'sunset',defaultFontSize:21},{material:true}],['evening',{themeColor:'nord',themeMode:'dark',defaultFontSize:21},{liquidGlass:true}]].each do |name,config,style|
+  launch(name,config,style,File.expand_path('poem.epub')) do |id,shot|
     next unless shot
-    system('xdotool key --delay 750 alt+Right alt+Right')
-    sleep 2
-    shot.call('chapter')
-    system("xdotool mousemove --window #{id} 60 332 mousedown 1 sleep 0.2 mousemove --window #{id} 400 391 sleep 0.2 mouseup 1 mousemove 1490 1050")
-    shot.call('mark')
-    system('xdotool key Escape')
-    sleep 1
-    system("xdotool mousemove --window #{id} 251 390 click 1 mousemove 1490 1050")
+    shot.call('page')
+    system('xdotool key Return')
     shot.call('controls')
-    system('xdotool key Escape key Right')
-    shot.call('next')
+    system("xdotool mousemove --window #{id} 150 838 click 1 mousemove 1490 1050")
+    shot.call('palette')
+    system('xdotool key Escape key ctrl+comma')
+    shot.call('font')
   end
+end
+launch('quote',{themeColor:'nord',themeMode:'dark'},{liquidGlass:true},File.expand_path('core/tests/data/sample-alice.epub')) do |id,shot|
+  next unless shot
+  system('xdotool key --delay 900 alt+Right alt+Right')
+  sleep 2
+  system("xdotool mousemove --window #{id} 25 182 mousedown 1 sleep 0.2 mousemove --window #{id} 342 182 sleep 0.2 mouseup 1 mousemove 1490 1050")
+  shot.call('quote')
+  system('xdotool key ctrl+h')
+  shot.call('highlight')
+  system('xdotool key Escape key n')
+  shot.call('notes')
 end
