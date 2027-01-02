@@ -153,7 +153,9 @@ impl Host {
             for (item, surface) in scene.surfaces[range.clone()].iter().enumerate() {
                 let g = surface.glass.expect("eligible glass");
                 let [x, y, w, h] = g.shape;
-                let clip = surface.content_mask.bounds;
+                // The effect casts a shadow outside the rounded shape. GPUI
+                // already padded the surface and supplied the ancestor clip.
+                let clip = surface.bounds.intersect(&surface.content_mask.bounds);
                 let values = [
                     x,
                     y,
@@ -163,10 +165,10 @@ impl Host {
                     g.radii[1],
                     g.alpha,
                     g.dark,
-                    x.max(clip.left().0),
-                    y.max(clip.top().0),
-                    (x + w).min(clip.right().0),
-                    (y + h).min(clip.bottom().0),
+                    clip.left().0,
+                    clip.top().0,
+                    clip.right().0,
+                    clip.bottom().0,
                 ];
                 unsafe { readest_glass_panel(index, item, values.as_ptr()) };
             }
