@@ -58,7 +58,7 @@ All 18 runs showed the books on an Ubuntu 24.04 virtual display at 1280 × 900 w
 | Platform | Installation |
 | --- | --- |
 | Android 8+ · ARM64 | Open the `.apk` and allow installation. |
-| iPhone & iPad · 16+ | Sign the `.ipa` or add the [SideStore source](https://github.com/codingD4vy/readest-native/releases/latest/download/sidestore.json) once 0.3.1 ships. |
+| iPhone & iPad · 16+ | Sign the `.ipa` or add the [SideStore source](https://github.com/codingD4vy/readest-native/releases/latest/download/sidestore.json). |
 | macOS · Apple silicon | Extract the app from `mac-arm64.zip`. If macOS blocks it, use **Privacy & Security → Open Anyway**. |
 | Windows 10 & 11 · x64 | Extract all of `windows-x86_64.zip` and run `readest-native.exe`. Windows may warn about the unsigned app. |
 | Linux · x86-64, glibc 2.35+ | Extract `linux-x86_64.tar.gz` and run `readest-native`. The optional browser needs WebKitGTK 4.1. |
