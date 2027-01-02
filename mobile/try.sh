@@ -32,7 +32,18 @@ if ! press sample-alice.epub 6; then
     at 70 76; press Downloads && press sample-alice.epub 6 || { echo "Missing sample in picker"; exit 1; }
 fi
 see 4-imported
-at 170 220 6; see 5-book; at 850 500; at 850 500; see 6-turned; at 500 500; see 7-bars
+# On a busy runner the reader can still be blank after the file opens.
+# Wait for the distinctive high ink coverage of the Alice cover before tapping.
+at 170 220 2
+for i in {1..20}; do
+    adb exec-out screencap -p > "$out/5-book.png"
+    ink=$(convert "$out/5-book.png" -gravity center -crop 90x80%+0+0 +repage -colorspace gray -threshold 60% -format '%[fx:1-mean]' info:) || exit 1
+    if awk -v n="$ink" 'BEGIN { exit !(n > 0.06) }'; then break; fi
+    sleep 1
+done
+echo "Cover ink fraction: $ink"
+awk -v n="$ink" 'BEGIN { exit !(n > 0.06) }' || exit 1
+see 5-book; at 850 500; at 850 500; see 6-turned; at 500 500; see 7-bars
 adb shell input keyevent BACK; sleep 3; see 8-back
 adb shell dumpsys meminfo $app | grep -E "TOTAL PSS|Native Heap:|Graphics:" | tee $out/memory.txt
 adb logcat -d --pid="$pid" > $out/log.txt; grep -v "requestNetwork" $out/log.txt | cut -c1-260 | head -150
