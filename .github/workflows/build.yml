@@ -2,7 +2,7 @@
 name: Build
 on:
   push:
-    branches-ignore: [android]
+    branches-ignore: [android, astra/android-qa-031-38ce6f1]
     paths-ignore: ['ios/**', '**.md', '.github/measure.py', '.github/workflows/measure.yml']
   workflow_dispatch:
 permissions:

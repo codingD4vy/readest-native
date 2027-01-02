@@ -1,0 +1,43 @@
+name: Verify candidate Android APK
+on:
+  push:
+    branches: [astra/android-qa-031-38ce6f1]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18447774313'
+          merge-multiple: true
+          path: target
+          github-token: ${{ github.token }}
+          run-id: 53252970017
+      - run: test -s target/readest-native-x86_64.apk
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick >/dev/null; echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          script: bash mobile/try.sh
+      # The script for one's own computer, with this machine's SDK so that it needn't fetch that again.
+      - run: |
+          mkdir -p ~/own/sdk; for part in emulator platform-tools system-images licenses; do ln -s "$ANDROID_HOME/$part" ~/own/sdk/; done
+          READEST_ANDROID=~/own EMULATOR="-no-window -no-audio -gpu swiftshader_indirect" bash mobile/emulator.sh target/readest-native-x86_64.apk
+          sleep 10; ~/own/sdk/platform-tools/adb -e shell pidof com.readest.native_app; ~/own/sdk/platform-tools/adb emu kill
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: seen-on-android
+          path: target/seen/
