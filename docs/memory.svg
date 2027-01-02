@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="376" height="256" viewBox="0 -4 376 256" role="img" aria-labelledby="title desc">
+  <title id="title">Memory · After 30 seconds</title>
+  <desc id="desc">EPUB used 259 MiB in Native and 655 MiB in Readest. PDF used 234 MiB in Native and 743 MiB in Readest.</desc>
+  <rect width="376" height="248" rx="16" fill="#122832"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="22" y="35" font-size="21" font-weight="bold" fill="#f6f8f7">Memory</text>
+    <text x="354" y="34" text-anchor="end" font-size="14" fill="#c1d2d8">After 30 seconds</text>
+    <rect x="22" y="54" width="12" height="12" rx="3" fill="#6ce4c5"/>
+    <text x="41" y="65" font-size="14" fill="#e0faf4">Native 0.3.1</text>
+    <rect x="170" y="54" width="12" height="12" rx="3" fill="#91a6bf"/>
+    <text x="189" y="65" font-size="14" fill="#dae3eb">Readest 0.12.36</text>
+    <path d="M22 82H354" stroke="#35505c"/>
+    <text x="22" y="107" font-size="15" font-weight="bold" fill="#f4f7f7">Alice in Wonderland</text>
+    <text x="354" y="107" text-anchor="end" font-size="12" font-weight="bold" letter-spacing="1" fill="#a4bcc4">EPUB</text>
+    <rect x="22" y="118" width="77.92" height="11" rx="3" fill="#6ce4c5"/>
+    <text x="354" y="129" text-anchor="end" font-size="14" font-weight="bold" fill="#82efd3">259 MiB</text>
+    <rect x="22" y="138" width="197.25" height="11" rx="3" fill="#91a6bf"/>
+    <text x="354" y="149" text-anchor="end" font-size="14" font-weight="bold" fill="#d3dfea">655 MiB</text>
+    <text x="22" y="181" font-size="15" font-weight="bold" fill="#f4f7f7">Research paper</text>
+    <text x="354" y="181" text-anchor="end" font-size="12" font-weight="bold" letter-spacing="1" fill="#a4bcc4">PDF</text>
+    <rect x="22" y="192" width="70.48" height="11" rx="3" fill="#6ce4c5"/>
+    <text x="354" y="203" text-anchor="end" font-size="14" font-weight="bold" fill="#82efd3">234 MiB</text>
+    <rect x="22" y="212" width="223.92" height="11" rx="3" fill="#91a6bf"/>
+    <text x="354" y="223" text-anchor="end" font-size="14" font-weight="bold" fill="#d3dfea">743 MiB</text>
+  </g>
+</svg>
