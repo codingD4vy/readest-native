@@ -1,95 +1,90 @@
-# Builds the app for Windows, Linux and Macs with an Apple chip, then tests it. Get it from the run's Artifacts.
-name: Build
+name: Publish Readest Native 0.3.1
 on:
   push:
-    branches-ignore: [android]
-    paths-ignore: ['ios/**', '**.md', '.github/measure.py', '.github/workflows/measure.yml']
-  workflow_dispatch:
+    branches: [astra/publish-031]
 permissions:
-  contents: read
-# A newer push takes the place of a build that isn't done, but not of a release.
-concurrency:
-  group: ${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  actions: read
+  contents: write
 env:
-  # A push is built with the quick profile, a tag or a run by hand as a release. Tests share it, so nothing is built twice.
-  PROFILE: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || github.ref_name == 'astra/rc-031') && 'release' || 'quick' }}
-  CARGO_INCREMENTAL: 0
+  VERSION_SHA: 4911d4a4d30d32128f2fc62c781016a8b44a480a
+  GH_REPO: codingD4vy/readest-native
+  GH_TOKEN: ${{ github.token }}
 jobs:
-  app:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-22.04, macos-26]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
+  stage:
+    if: github.repository == 'codingD4vy/readest-native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
     steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev fonts-dejavu
-      - id: rust
-        run: rustup toolchain install stable --profile minimal && rustc --version && echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-      - run: sh vendor.sh
-      - uses: actions/cache@v4
-        id: cargo
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target/${{ env.PROFILE }}
-          key: ${{ runner.os }}-${{ env.PROFILE }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'patches/*', 'vendor.sh') }}
-          restore-keys: ${{ runner.os }}-${{ env.PROFILE }}-${{ steps.rust.outputs.version }}-
-      - run: |
-          if [[ "${{ steps.cargo.outputs.cache-hit }}" == true ]]; then
-            find vendor -exec touch -t 202001010000 {} +
-          else
-            find vendor -exec touch {} +
-          fi
-      - uses: actions/cache@v4
-        with:
-          path: |
-            target/browser/release
-            target/explorer/release
-          key: helpers-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('browser/Cargo.*', 'explorer/Cargo.*') }}
-          restore-keys: helpers-${{ runner.os }}-${{ steps.rust.outputs.version }}-
-      # The browser is a workspace of its own as well: only it needs the system's one.
-      - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target/browser && mkdir -p "target/$PROFILE" && cp target/browser/release/readest-browser* "target/$PROFILE/"
-      # The covers in File Explorer. It is a workspace of its own.
-      - if: runner.os == 'Windows'
-        run: cargo test --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && cargo build --release --locked --manifest-path explorer/Cargo.toml --target-dir target/explorer && mkdir -p "target/$PROFILE" && cp target/explorer/release/readest_thumbnail.dll "target/$PROFILE/"
-      - run: cargo build --profile "$PROFILE" --locked -p readest-native
-      - run: python3 .github/onnx.py "target/$PROFILE"
-      # Whether it starts at all is seen by starting it; Linux has no screen here.
-      - if: runner.os != 'Linux'
-        run: bash .github/start.sh "target/$PROFILE/readest-native"
-      - if: runner.os != 'Linux' && always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: started-on-${{ runner.os }}
-          path: started*.png
-      - if: runner.os == 'macOS'
-        run: desktop/mac/pack.sh "$PROFILE" && rm "target/$PROFILE/readest-native" "target/$PROFILE/readest-browser"
-      - name: Keep executable permissions in the Linux archive
-        if: runner.os == 'Linux'
+      - name: Retrieve pinned packages and check their original SHA-256 digests
         run: |
-          cd "target/$PROFILE"
-          tar czf readest-native-0.3.1-linux-x86_64.tar.gz readest-native readest-browser libonnxruntime.so onnxruntime-LICENSE onnxruntime-ThirdPartyNotices.txt
-          tar tvzf readest-native-0.3.1-linux-x86_64.tar.gz
-          sha256sum readest-native-0.3.1-linux-x86_64.tar.gz
-      - uses: actions/upload-artifact@v4
-        with:
-          name: readest-native-${{ runner.os }}
-          path: |
-            target/${{ env.PROFILE }}/readest-native-0.3.1-linux-x86_64.tar.gz
-            target/${{ env.PROFILE }}/readest-native.exe
-            target/${{ env.PROFILE }}/readest-browser.exe
-            target/${{ env.PROFILE }}/readest_thumbnail.dll
-            target/${{ env.PROFILE }}/onnxruntime.dll
-            target/${{ env.PROFILE }}/onnxruntime-*
-            target/${{ env.PROFILE }}/readest-native-mac.zip
-      - run: cargo test --profile "$PROFILE" --locked
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/$VERSION_SHA" --jq .commit.tree.sha)" = 4aa452fb000e55cba9e86642cd000bd31580efcf
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.3.0
+          for file in RELEASE.md SHA256SUMS.txt; do
+            gh api "repos/$GH_REPO/contents/.github/release-031/$file?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw+json" > "$file"
+          done
+          mkdir dist
+          fetch() {
+            gh api "repos/$GH_REPO/actions/artifacts/$1/zip" > "$2.zip"
+            echo "$3  $2.zip" | sha256sum -c -
+          }
+          fetch 18447698063 android b62970907fd8d642dcf8449d3c67b788fc3f14fc0a2dd131fb3ad525369f18eb
+          fetch 18447673390 ios 94425c716d2e51fb4685a8c7e863d93c61a7c41b99952a76d8dd7efbeaefbe78
+          fetch 18447758109 linux 46b685fb2279e4ccf70a95fb82cb6c9acb0d0d6a02fbdf29d2fd65e87e177b0e
+          fetch 18448240325 mac 0689cfb13b034b302731673f22c85960d97781f73ee6a31d23cdd3c68402ed17
+          fetch 18447757834 windows 6e831bf8d8a31c7437846626c4e5d5f643d3540ff2b55c9c84256fdd4c22f570
+          prefix=readest-native-0.3.1
+          unzip -p android.zip readest-native-aarch64.apk > "dist/$prefix-android-arm64.apk"
+          unzip -p ios.zip "$prefix-ios-arm64.ipa" > "dist/$prefix-ios-arm64.ipa"
+          unzip -p ios.zip sidestore.json > dist/sidestore.json
+          unzip -p linux.zip "$prefix-linux-x86_64.tar.gz" > "dist/$prefix-linux-x86_64.tar.gz"
+          unzip -p mac.zip readest-native-mac.zip > "dist/$prefix-mac-arm64.zip"
+          mv windows.zip "dist/$prefix-windows-x86_64.zip"
+          cp SHA256SUMS.txt dist/
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+      - name: Upload draft and verify every GitHub asset
+        id: draft
+        run: |
+          set -euo pipefail
+          gh release create v0.3.1 dist/* --target "$VERSION_SHA" --title "Readest Native v0.3.1" --notes-file RELEASE.md --draft
+          gh api "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name=="v0.3.1" and .draft)' > draft.json
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, hashlib, os
+          d=json.loads(Path('draft.json').read_text())
+          assert d['target_commitish']==os.environ['VERSION_SHA'] and not d['prerelease']
+          assert d['body'].strip().replace('\r\n','\n')==Path('RELEASE.md').read_text().strip()
+          assets={a['name']:a for a in d['assets']}
+          assert len(assets)==7
+          for file in Path('dist').iterdir():
+              a=assets.pop(file.name)
+              assert a['state']=='uploaded' and a['size']==file.stat().st_size
+              assert a['digest']=='sha256:'+hashlib.sha256(file.read_bytes()).hexdigest()
+              print(file.name,a['digest'])
+          assert not assets
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:print('release_id='+str(d['id']),file=f)
+          PY
+  publish:
+    needs: stage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Wait for the verified main revision and publish its checked draft
+        env:
+          RID: ${{ needs.stage.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          test -n "$RID"
+          for i in {1..80}; do
+            main=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+            if [[ "$main" == "$VERSION_SHA" ]]; then break; fi
+            test "$main" = 8bc3f2f8be988430f44ed5d170d69fb2f962c93c
+            sleep 10
+          done
+          test "$main" = "$VERSION_SHA"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.3.0
+          gh api "repos/$GH_REPO/releases/$RID" | jq -e --arg sha "$VERSION_SHA" '.draft and (.tag_name=="v0.3.1") and (.target_commitish==$sha) and (.assets|length==7)'
+          gh api -X PATCH "repos/$GH_REPO/releases/$RID" -F draft=false -f make_latest=true --jq .html_url
+          test "$(gh api "repos/$GH_REPO/commits/v0.3.1" --jq .sha)" = "$VERSION_SHA"
