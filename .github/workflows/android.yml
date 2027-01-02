@@ -2,7 +2,7 @@
 name: Android
 on:
   push:
-    branches: [android, reflow-preview, astra/glass-031]
+    branches: [android, reflow-preview, astra/glass-031, astra/rc-031]
   workflow_dispatch:
 permissions:
   contents: read
@@ -69,7 +69,11 @@ jobs:
           head -1 package.txt
           grep -E "^package: name='com.readest.native_app' versionCode='[0-9]+' versionName='0.3.1'" package.txt
           code=$(head -1 package.txt | cut -d"'" -f4)
-          test "$code" -gt 2997774
+          test "$code" -gt 2998099
+          if [[ "$GITHUB_REF_NAME" == astra/rc-031 ]]; then
+            "$sdk/aapt2" dump xmltree "$apk" --file AndroidManifest.xml > manifest.txt
+            if grep -Eq 'readest[.]preview|REQUEST_INSTALL_PACKAGES' manifest.txt; then exit 1; fi
+          fi
           unzip -tq "$apk"
           sha256sum "$apk"
       - uses: actions/upload-artifact@v4

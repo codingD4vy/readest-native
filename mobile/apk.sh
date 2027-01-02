@@ -23,7 +23,7 @@ cp licenses/onnxruntime-LICENSE "$out/"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' mobile/Cargo.toml | head -1)
 # Only branch previews may install another build. Keep the channel inside the signed package.
 manifest=mobile/AndroidManifest.xml
-if [[ ${GITHUB_REPOSITORY:-} == codingD4vy/readest-native && ${GITHUB_REF_TYPE:-} == branch && ${GITHUB_REF_NAME:-} != main && ${GITHUB_REF_NAME:-} != android ]]; then
+if [[ ${GITHUB_REPOSITORY:-} == codingD4vy/readest-native && ${GITHUB_REF_TYPE:-} == branch && ${GITHUB_REF_NAME:-} != main && ${GITHUB_REF_NAME:-} != android && ${GITHUB_REF_NAME:-} != astra/rc-031 ]]; then
     manifest="$out/AndroidManifest.xml"
     python3 - "$arch" > "$manifest" <<'PYTHON'
 import base64, os, sys

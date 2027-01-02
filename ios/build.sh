@@ -14,7 +14,8 @@ sdkroot=$(xcrun --sdk "$sdk" --show-sdk-path) || {
 }
 # Keep host build scripts on macOS. rustc and cc select the SDK from the target.
 export CARGO_TARGET_DIR="$PWD/target"
-out="$CARGO_TARGET_DIR/$target/quick"
+profile=${2:-quick}
+out="$CARGO_TARGET_DIR/$target/$profile"
 mkdir -p "$out"
 # ort-sys selects the static framework. Only model data is optional at runtime.
 ort="$CARGO_TARGET_DIR/onnxruntime-ios"
@@ -30,7 +31,7 @@ slice=ios-arm64
 if [[ "$sdk" == iphonesimulator ]]; then slice=ios-arm64_x86_64-simulator; fi
 unzip -p "$package" runtimes/ios/native/onnxruntime.xcframework.zip > "$out/ios.zip"
 unzip -qo "$out/ios.zip" "onnxruntime.xcframework/$slice/*" -d "$ort"
-cargo rustc --color never --locked --profile quick -p readest-ios --target "$target" -- --print native-static-libs 2>&1 | tee "$out/link.log"
+cargo rustc --color never --locked --profile "$profile" -p readest-ios --target "$target" -- --print native-static-libs 2>&1 | tee "$out/link.log"
 flags=$(sed -n 's/^note: native-static-libs: //p' "$out/link.log" | tail -1)
 test -n "$flags" || { echo 'Missing native libraries from rustc' >&2; exit 1; }
 read -r -a libs <<< "$flags"

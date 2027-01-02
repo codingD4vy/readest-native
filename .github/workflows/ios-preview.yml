@@ -1,7 +1,7 @@
-name: iPad preview (unsigned)
+name: iPhone and iPad (unsigned)
 on:
   push:
-    branches: [ios-preview, astra/glass-031]
+    branches: [ios-preview, astra/glass-031, astra/rc-031]
 permissions:
   contents: read
 concurrency:
@@ -16,6 +16,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 100
     env:
+      PROFILE: ${{ matrix.target == 'aarch64-apple-ios' && github.ref_name == 'astra/rc-031' && 'release' || 'quick' }}
       CARGO_INCREMENTAL: 0
       CARGO_BUILD_JOBS: 3
     steps:
@@ -54,12 +55,12 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target/quick
-            target/${{ matrix.target }}/quick/build
-            target/${{ matrix.target }}/quick/deps
-            target/${{ matrix.target }}/quick/.fingerprint
-          key: ios-${{ matrix.target }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'ios/Cargo.toml', 'ios/build.sh', 'patches/*', 'vendor.sh') }}
-          restore-keys: ios-${{ matrix.target }}-${{ steps.toolchain.outputs.version }}-
+            target/${{ env.PROFILE }}
+            target/${{ matrix.target }}/${{ env.PROFILE }}/build
+            target/${{ matrix.target }}/${{ env.PROFILE }}/deps
+            target/${{ matrix.target }}/${{ env.PROFILE }}/.fingerprint
+          key: ios-${{ matrix.target }}-${{ env.PROFILE }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'ios/Cargo.toml', 'ios/build.sh', 'patches/*', 'vendor.sh') }}
+          restore-keys: ios-${{ matrix.target }}-${{ env.PROFILE }}-${{ steps.toolchain.outputs.version }}-
       # Only trust old vendor timestamps on an exact match. A fallback may have different patches.
       - run: |
           if [[ "${{ steps.cargo.outputs.cache-hit }}" == true ]]; then
@@ -72,8 +73,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash ios/build.sh device
-          app=target/aarch64-apple-ios/quick/Readest.app
+          bash ios/build.sh device "$PROFILE"
+          app=target/aarch64-apple-ios/$PROFILE/Readest.app
           plutil -lint "$app/Info.plist"
           test "$(plutil -extract UIDeviceFamily.1 raw "$app/Info.plist")" = 2
           test -x "$app/Readest"
@@ -91,15 +92,17 @@ jobs:
           fi
           mkdir Payload
           ditto "$app" Payload/Readest.app
-          zip -qr Readest-iPad-unsigned.ipa Payload
-          unzip -tq Readest-iPad-unsigned.ipa
-          python3 ios/source.py Readest-iPad-unsigned.ipa > "$RUNNER_TEMP/sidestore.json"
-          unzip -Z1 Readest-iPad-unsigned.ipa | grep -Fx Payload/Readest.app/Readest
+          zip -qr readest-native-0.3.1-ios-arm64.ipa Payload
+          unzip -tq readest-native-0.3.1-ios-arm64.ipa
+          python3 ios/source.py readest-native-0.3.1-ios-arm64.ipa > sidestore.json
+          unzip -Z1 readest-native-0.3.1-ios-arm64.ipa | grep -Fx Payload/Readest.app/Readest
       - uses: actions/upload-artifact@v4
         if: matrix.target == 'aarch64-apple-ios'
         with:
           name: Readest-iPad-unsigned
-          path: Readest-iPad-unsigned.ipa
+          path: |
+            readest-native-0.3.1-ios-arm64.ipa
+            sidestore.json
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

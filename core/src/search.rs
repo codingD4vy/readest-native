@@ -133,14 +133,19 @@ impl Query {
     fn fold(&self, text: &str) -> (Vec<char>, Vec<usize>) {
         let (mut letters, mut from) = (Vec::with_capacity(text.len()), Vec::with_capacity(text.len()));
         for (i, c) in text.char_indices() {
-            if c == '\u{ad}' || !self.rules.match_diacritics && is_combining_mark(c) {
-                continue;
-            }
             if c.is_whitespace() {
                 if letters.last() != Some(&' ') {
                     letters.push(' ');
                     from.push(i);
                 }
+                continue;
+            }
+            if c.is_ascii() {
+                letters.push(if self.rules.match_case { c } else { c.to_ascii_lowercase() });
+                from.push(i);
+                continue;
+            }
+            if c == '\u{ad}' || !self.rules.match_diacritics && is_combining_mark(c) {
                 continue;
             }
             // One kind of quotation mark finds the other.
@@ -588,6 +593,15 @@ mod tests {
 
     fn found(text: &str, query: &str, rules: Rules) -> Vec<String> {
         Query::new(query, &rules).unwrap().find(text, 100).into_iter().map(|m| if m.runs.is_empty() { text[m.range].to_owned() } else { m.runs.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>().join("|") }).collect()
+    }
+
+    #[test]
+    fn folded_search_keeps_original_byte_ranges() {
+        let phrase = "A\t\u{a0}CA\u{ad}FE\u{301}";
+        let text = format!("θ {phrase} 中");
+        let query = Query::new("a cafe", &Rules::default()).unwrap();
+        let start = "θ ".len();
+        assert_eq!(query.first(&text, 1), [start..start + phrase.len()]);
     }
 
     #[test]

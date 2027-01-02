@@ -5,11 +5,11 @@
     <key>CFBundleIdentifier</key><string>org.readest.native.localpreview</string>
     <key>CFBundleExecutable</key><string>Readest</string>
     <key>CFBundleName</key><string>Readest</string>
-    <key>CFBundleDisplayName</key><string>Readest Preview</string>
+    <key>CFBundleDisplayName</key><string>Readest Native</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.3.1</string>
-    <key>CFBundleVersion</key><string>14</string>
+    <key>CFBundleVersion</key><string>15</string>
     <key>MinimumOSVersion</key><string>16.0</string>
     <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
     <key>UISupportedInterfaceOrientations~ipad</key>
