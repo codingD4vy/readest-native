@@ -25,7 +25,7 @@ jobs:
           mkdir app
           tar -xzf readest-native-0.3.1-linux-x86_64.tar.gz -C app
           sudo apt-get update -qq
-          sudo apt-get install -y libwebkit2gtk-4.1-0 libxdo3 fonts-dejavu fonts-liberation fonts-lato librsvg2-bin openbox xdotool xvfb xauth imagemagick mesa-vulkan-drivers
+          sudo apt-get install -y libxkbcommon-x11-0 libxcb-xinput0 libxcb-shape0 libxcb-xfixes0 libxcb-randr0 libxcb-render0 libxcb-shm0 libxcb-xkb1 libxcb-cursor0 libasound2t64 libwebkit2gtk-4.1-0 libxdo3 fonts-dejavu fonts-liberation fonts-lato librsvg2-bin openbox xdotool xvfb xauth imagemagick mesa-vulkan-drivers
           xvfb-run -a -s '-screen 0 1600x1200x24' dbus-run-session -- bash -ec 'openbox & sleep 2; ruby .github/gallery.rb'
       - if: always()
         uses: actions/upload-artifact@v4
