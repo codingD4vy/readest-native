@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="376" height="248" viewBox="0 0 376 248" role="img" aria-labelledby="title desc">
+  <title id="title">CPU time · First 15 seconds</title>
+  <desc id="desc">EPUB used 1.65 s in Native and 5.55 s in Readest. PDF used 1.38 s in Native and 6.66 s in Readest.</desc>
+  <rect width="376" height="248" rx="16" fill="#122832"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="22" y="35" font-size="21" font-weight="bold" fill="#f6f8f7">CPU time</text>
+    <text x="354" y="34" text-anchor="end" font-size="14" fill="#c1d2d8">First 15 seconds</text>
+    <rect x="22" y="54" width="12" height="12" rx="3" fill="#6ce4c5"/>
+    <text x="41" y="65" font-size="14" fill="#e0faf4">Native 0.3.1</text>
+    <rect x="170" y="54" width="12" height="12" rx="3" fill="#91a6bf"/>
+    <text x="189" y="65" font-size="14" fill="#dae3eb">Readest 0.12.36</text>
+    <path d="M22 82H354" stroke="#35505c"/>
+    <text x="22" y="107" font-size="15" font-weight="bold" fill="#f4f7f7">Alice in Wonderland</text>
+    <text x="354" y="107" text-anchor="end" font-size="12" font-weight="bold" letter-spacing="1" fill="#a4bcc4">EPUB</text>
+    <rect x="22" y="118" width="56.8" height="11" rx="3" fill="#6ce4c5"/>
+    <text x="354" y="129" text-anchor="end" font-size="14" font-weight="bold" fill="#82efd3">1.65 s</text>
+    <rect x="22" y="138" width="190.96" height="11" rx="3" fill="#91a6bf"/>
+    <text x="354" y="149" text-anchor="end" font-size="14" font-weight="bold" fill="#d3dfea">5.55 s</text>
+    <text x="22" y="181" font-size="15" font-weight="bold" fill="#f4f7f7">Research paper</text>
+    <text x="354" y="181" text-anchor="end" font-size="12" font-weight="bold" letter-spacing="1" fill="#a4bcc4">PDF</text>
+    <rect x="22" y="192" width="47.64" height="11" rx="3" fill="#6ce4c5"/>
+    <text x="354" y="203" text-anchor="end" font-size="14" font-weight="bold" fill="#82efd3">1.38 s</text>
+    <rect x="22" y="212" width="229.44" height="11" rx="3" fill="#91a6bf"/>
+    <text x="354" y="223" text-anchor="end" font-size="14" font-weight="bold" fill="#d3dfea">6.66 s</text>
+  </g>
+</svg>

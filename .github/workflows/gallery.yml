@@ -2,33 +2,58 @@ name: Capture reading views
 on:
   push:
     branches: [astra/android-qa-031-38ce6f1]
-    paths: ['.github/gallery.rb', '.github/workflows/gallery.yml']
+    paths: ['.github/workflows/gallery.yml', 'README.md', 'docs/**']
 permissions:
   contents: read
-  actions: read
 jobs:
-  capture:
+  layout:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: readest-native-Linux
-          github-token: ${{ github.token }}
-          run-id: 53252970121
-      - run: |
+      - name: Verify the README at narrow and wide content widths
+        run: |
           set -eu
-          echo "064114688160863e9599621438e1508c641508040a902fc4fa486832578eb470  readest-native-0.3.1-linux-x86_64.tar.gz" |sha256sum -c -
-          mkdir app
-          tar -xzf readest-native-0.3.1-linux-x86_64.tar.gz -C app
-          sudo apt-get update -qq
-          sudo apt-get install -y libxkbcommon-x11-0 libxcb-xinput0 libxcb-shape0 libxcb-xfixes0 libxcb-randr0 libxcb-render0 libxcb-shm0 libxcb-xkb1 libxcb-cursor0 libasound2t64 libwebkit2gtk-4.1-0 libxdo3 fonts-dejavu fonts-liberation fonts-lato librsvg2-bin openbox xdotool xvfb xauth imagemagick mesa-vulkan-drivers
-          xvfb-run -a -s '-screen 0 1600x1200x24' dbus-run-session -- bash -ec 'openbox & sleep 2; ruby .github/gallery.rb'
+          mkdir gallery
+          npm install --ignore-scripts --no-audit --no-fund --no-save marked@15.0.12 playwright-core@1.52.0 github-markdown-css@5.8.1
+          node --input-type=module <<'JS'
+          import fs from 'node:fs'
+          import assert from 'node:assert/strict'
+          import {chromium} from 'playwright-core'
+          import {marked} from 'marked'
+          const html = marked.parse(fs.readFileSync('README.md', 'utf8'))
+          fs.writeFileSync('readme.html', '<meta charset="utf-8"><link rel="stylesheet" href="node_modules/github-markdown-css/github-markdown-light.css"><style>body{margin:0; padding:16px; overflow-wrap:anywhere}img{height:auto}</style><article class="markdown-body">'+html+'</article>')
+          const browser = await chromium.launch({channel:'chrome',headless:true})
+          try {
+            const page=await browser.newPage()
+            await page.route(/^https?:/, route=>route.abort())
+            await page.goto('file://'+process.cwd()+'/readme.html')
+            await page.evaluate(()=>Promise.all([...document.images].map(i=>i.decode())))
+            for(const width of [320,390,768,900]){
+              await page.setViewportSize({width,height:1120})
+              const info=await page.evaluate(()=>({
+                scroll:document.documentElement.scrollWidth,
+                images:[...document.images].map(i=>[i.offsetTop,i.offsetWidth]),
+                summary:document.querySelectorAll('details').length,
+                visible:document.querySelectorAll('details h2').length
+              }))
+              console.log('LAYOUT',width,JSON.stringify(info))
+              await page.screenshot({path:'gallery/width-'+width+'.png'})
+              assert.equal(info.images.length,5)
+              assert.equal(info.summary,8)
+              assert.equal(info.visible,0)
+              assert.ok(info.scroll<=width)
+              const [a,b,c,d,e]=info.images
+              assert.ok(a[0]===b[0] && b[0]===c[0])
+              assert.ok(d[1]>=width-33 || d[1]===376)
+              assert.equal(d[0]===e[0],width>=790)
+            }
+          } finally {await browser.close()}
+          JS
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: gallery
-          path: gallery/*.webp
+          path: gallery/*.png
