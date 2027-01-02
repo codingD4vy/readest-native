@@ -37,18 +37,20 @@ jobs:
                 scroll:document.documentElement.scrollWidth,
                 images:[...document.images].map(i=>[i.offsetTop,i.offsetWidth]),
                 summary:document.querySelectorAll('details').length,
+                caption:document.querySelector('article div p:last-child').offsetHeight,
                 visible:document.querySelectorAll('details h2').length
               }))
               console.log('LAYOUT',width,JSON.stringify(info))
               await page.screenshot({path:'gallery/width-'+width+'.png'})
               assert.equal(info.images.length,5)
               assert.equal(info.summary,8)
+              assert.ok(info.caption>=20 && info.caption<=50)
               assert.equal(info.visible,0)
               assert.ok(info.scroll<=width)
               const [a,b,c,d,e]=info.images
               assert.ok(a[0]===b[0] && b[0]===c[0])
-              assert.ok(d[1]>=width-33 || d[1]===376)
-              assert.equal(d[0]===e[0],width>=790)
+              assert.ok(d[1]>=width-33 || d[1]===360)
+              assert.equal(d[0]===e[0],width>=760)
             }
           } finally {await browser.close()}
           JS

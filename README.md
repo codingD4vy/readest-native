@@ -2,11 +2,9 @@
 
 # Readest Native
 
-**Your Readest library, in a native app.**
+**Read EPUBs and reflow PDFs.** Sync your books, notes and highlights with [Readest](https://github.com/readest/readest).
 
-Read EPUBs, reflow PDFs and pick up on another device with your notes and highlights in place.
-
-[**Download**](#download) · [Reading tools](#reading-tools) · [Switching from Readest](#switching-from-readest) · [Build](#build)
+[**Download**](#download) · [Features](#reading-tools) · [Sync](#switching-from-readest) · [Build](#build)
 
 <p>
   <img src="docs/library.webp" width="32%" alt="A shelf of classic novels in Readest Native">
@@ -15,16 +13,16 @@ Read EPUBs, reflow PDFs and pick up on another device with your notes and highli
 </p>
 
 <p>
-  <img src="docs/memory.svg" width="376" alt="Memory after 30 seconds, Native versus Readest. EPUB 259 vs 655 MiB. PDF 234 vs 743 MiB.">
-  <img src="docs/cpu.svg" width="376" alt="CPU time in the first 15 seconds, Native versus Readest. EPUB 1.65 vs 5.55 seconds. PDF 1.38 vs 6.66 seconds.">
+  <img src="docs/memory.svg" width="360" alt="Memory after 30 seconds, Native versus Readest. EPUB 259 vs 655 MiB. PDF 234 vs 743 MiB.">
+  <img src="docs/cpu.svg" width="360" alt="CPU time in the first 15 seconds, Native versus Readest. EPUB 1.65 vs 5.55 seconds. PDF 1.38 vs 6.66 seconds.">
 </p>
 
-<sub>Ubuntu 24.04 · Median of three runs per book · CPU time includes all reader processes.</sub>
+<p>Ubuntu 24.04 · Median of three runs</p>
 
 </div>
 
 <details>
-<summary><b>Benchmark details, download sizes and comparison with Native 0.3.0</b></summary>
+<summary><b>Benchmark details and download sizes</b></summary>
 
 | Book | Reader | RAM after 30 s | CPU time in first 15 s | Idle CPU (% of one core) |
 | --- | --- | ---: | ---: | ---: |
@@ -57,13 +55,13 @@ All 18 runs showed the books on an Ubuntu 24.04 virtual display at 1280 × 900 w
 
 **[Get the latest stable release](https://github.com/codingD4vy/readest-native/releases/latest)** · [Release notes](https://github.com/codingD4vy/readest-native/releases) · [Report a bug](https://github.com/codingD4vy/readest-native/issues)
 
-| Platform | Choose this file | Install |
-| --- | --- | --- |
-| Android 8+ · ARM64 | `.apk` | Open the APK and allow installation. |
-| iPhone & iPad · 16+ | `.ipa` | Sign the IPA or add the [SideStore source](https://github.com/codingD4vy/readest-native/releases/latest/download/sidestore.json) once 0.3.1 ships. |
-| macOS · Apple silicon | `mac-arm64.zip` | Extract the app. If macOS blocks it, use **Privacy & Security → Open Anyway**. |
-| Windows 10 & 11 · x64 | `windows-x86_64.zip` | Extract the entire ZIP and run `readest-native.exe`. Windows may warn about the unsigned app. |
-| Linux · x86-64, glibc 2.35+ | `linux-x86_64.tar.gz` | Extract the archive and run `readest-native`. The optional browser needs WebKitGTK 4.1. |
+| Platform | Installation |
+| --- | --- |
+| Android 8+ · ARM64 | Open the `.apk` and allow installation. |
+| iPhone & iPad · 16+ | Sign the `.ipa` or add the [SideStore source](https://github.com/codingD4vy/readest-native/releases/latest/download/sidestore.json) once 0.3.1 ships. |
+| macOS · Apple silicon | Extract the app from `mac-arm64.zip`. If macOS blocks it, use **Privacy & Security → Open Anyway**. |
+| Windows 10 & 11 · x64 | Extract all of `windows-x86_64.zip` and run `readest-native.exe`. Windows may warn about the unsigned app. |
+| Linux · x86-64, glibc 2.35+ | Extract `linux-x86_64.tar.gz` and run `readest-native`. The optional browser needs WebKitGTK 4.1. |
 
 ## Reading tools
 
