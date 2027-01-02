@@ -17,13 +17,13 @@ jobs:
         with:
           name: readest-native-Linux
           github-token: ${{ github.token }}
-          run-id: 53241825705
+          run-id: 53252970121
       - name: Compare Linux readers on the same runner
         if: runner.os == 'Linux' && github.ref_name == 'astra/rc-031'
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          echo "9c0e51d2d05dd8eda330cfef6edda255ed3f8caa6d6d3a1a5a41957b59813653  readest-native-0.3.1-linux-x86_64.tar.gz" | sha256sum -c -
+          echo "064114688160863e9599621438e1508c641508040a902fc4fa486832578eb470  readest-native-0.3.1-linux-x86_64.tar.gz" | sha256sum -c -
           mkdir -p target/release
           tar -xzf readest-native-0.3.1-linux-x86_64.tar.gz -C target/release
           curl -fsSL --retry 3 -o readest.deb https://github.com/readest/readest/releases/download/v0.12.36/Readest_0.12.36_amd64.deb
