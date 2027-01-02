@@ -38,10 +38,35 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version | grep '^26\.'
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
       - name: Prepare locked Rust dependencies
+        id: toolchain
         run: |
           rustup toolchain install stable --profile minimal --target "${{ matrix.target }}"
           rustc --version
+          sdk=iphoneos
+          if [[ "${{ matrix.target }}" == *-sim ]]; then sdk=iphonesimulator; fi
+          echo "version=$(rustc --version | cut -d' ' -f2)-$(xcodebuild -version | awk '/Build version/{print $3}')-$(xcrun --sdk "$sdk" --show-sdk-version)" >> "$GITHUB_OUTPUT"
           sh vendor.sh
+      # Device and simulator libraries have different ABIs, even on the same CPU.
+      - uses: actions/cache@v4
+        id: cargo
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/quick
+            target/${{ matrix.target }}/quick/build
+            target/${{ matrix.target }}/quick/deps
+            target/${{ matrix.target }}/quick/.fingerprint
+          key: ios-${{ matrix.target }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'ios/Cargo.toml', 'ios/build.sh', 'patches/*', 'vendor.sh') }}
+          restore-keys: ios-${{ matrix.target }}-${{ steps.toolchain.outputs.version }}-
+      # Only trust old vendor timestamps on an exact match. A fallback may have different patches.
+      - run: |
+          if [[ "${{ steps.cargo.outputs.cache-hit }}" == true ]]; then
+            find vendor -exec touch -t 202001010000 {} +
+          else
+            find vendor -exec touch {} +
+          fi
       - name: Build and verify unsigned arm64 device bundle
         if: matrix.target == 'aarch64-apple-ios'
         shell: bash

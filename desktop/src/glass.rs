@@ -111,6 +111,10 @@ pub fn paint_knob(middle: gpui::Point<Pixels>, high: f32, held: f32, t: &Theme, 
     let at = Bounds::centered_at(middle, size(px(by * 1.55), px(by)));
     let round = (at.size.height / 2.).into();
     let clear = glass(Kind::Button, t).filter(|_| held > 0.01);
+    // Like the Settings tab marker, a transient knob must not displace
+    // the reader toolbar from one of the two UIKit glass planes.
+    #[cfg(target_os = "ios")]
+    let clear = clear.filter(|g| g.system == 0. || !native_available());
     let white = white().opacity(if clear.is_some() { 1. - 0.9 * held } else { 1. });
     window.paint_drop_shadows(at, round, &[BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., if clear.is_some() { 0.18 * (1. - held) } else { 0.18 })).blur_radius(px(6.))]);
     if let Some(mut glass) = clear {

@@ -30,9 +30,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libxcb1-dev libasound2-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev fonts-dejavu
       - id: rust
         run: rustup toolchain install stable --profile minimal && rustc --version && echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-      # Cargo goes by dates: with the same ones each time, what was built from vendor/ is still good.
-      - run: sh vendor.sh && find vendor -exec touch -t 202001010000 {} +
+      - run: sh vendor.sh
       - uses: actions/cache@v4
+        id: cargo
         with:
           path: |
             ~/.cargo/registry/index
@@ -40,6 +40,20 @@ jobs:
             ~/.cargo/git/db
             target/${{ env.PROFILE }}
           key: ${{ runner.os }}-${{ env.PROFILE }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'patches/*', 'vendor.sh') }}
+          restore-keys: ${{ runner.os }}-${{ env.PROFILE }}-${{ steps.rust.outputs.version }}-
+      - run: |
+          if [[ "${{ steps.cargo.outputs.cache-hit }}" == true ]]; then
+            find vendor -exec touch -t 202001010000 {} +
+          else
+            find vendor -exec touch {} +
+          fi
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/browser/release
+            target/explorer/release
+          key: helpers-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('browser/Cargo.*', 'explorer/Cargo.*') }}
+          restore-keys: helpers-${{ runner.os }}-${{ steps.rust.outputs.version }}-
       # The browser is a workspace of its own as well: only it needs the system's one.
       - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target/browser && mkdir -p "target/$PROFILE" && cp target/browser/release/readest-browser* "target/$PROFILE/"
       # The covers in File Explorer. It is a workspace of its own.

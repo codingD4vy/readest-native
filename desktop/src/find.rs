@@ -554,7 +554,14 @@ impl Readest {
             Err(e) => return all.problem = Some(e),
         };
         all.progress = Some(0.);
-        let books: Vec<Arc<Book>> = {
+        let scope = self.shelf.search_scope();
+        let books: Vec<Arc<Book>> = if scope == Some(false) {
+            lock(&self.library).on_shelf().cloned().collect()
+        } else {
+            // Switching from title search must not inherit its filtered rows.
+            if scope == Some(true) {
+                self.shelf.arrange(&self.library, &self.settings, cx);
+            }
             let hashes = self.shelf.shown_books();
             let library = lock(&self.library);
             hashes.iter().filter_map(|h| library.book(h).cloned().map(Arc::new)).collect()
@@ -625,7 +632,7 @@ impl Readest {
     }
 
     /// Between searching for books and in them.
-    fn search_in_books(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn search_in_books(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         let all = &mut self.shelf.all;
         (all.on, all.recent, all.query, all.task) = (on, false, String::new(), None);
         self.shelf.queried();

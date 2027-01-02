@@ -18,27 +18,43 @@ jobs:
       matrix:
         arch: [aarch64, x86_64]
     runs-on: ubuntu-24.04
+    env:
+      # The preview keeps optimized code but skips release LTO. Manual ARM64 builds stay release.
+      PROFILE: ${{ (matrix.arch == 'x86_64' || (github.event_name == 'push' && github.ref == 'refs/heads/astra/glass-031')) && 'quick' || 'release' }}
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install stable --profile minimal && rustup target add ${{ matrix.arch }}-linux-android && rustc --version
-      - run: sh vendor.sh && find vendor -exec touch -t 202001010000 {} +
+      - id: rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add ${{ matrix.arch }}-linux-android
+          rustc --version
+          ndk=${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}
+          echo "version=$(rustc --version | cut -d' ' -f2)-$(basename "$ndk")" >> "$GITHUB_OUTPUT"
+      - run: sh vendor.sh
       - uses: actions/cache@v4
+        id: cargo
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target/${{ matrix.arch }}-linux-android
-            target/quick
-            target/release
-          key: android-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'patches/*', 'vendor.sh') }}
+            target/${{ env.PROFILE }}
+          key: android-${{ matrix.arch }}-${{ env.PROFILE }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'mobile/Cargo.toml', 'mobile/apk.sh', 'patches/*', 'vendor.sh') }}
+          restore-keys: android-${{ matrix.arch }}-${{ env.PROFILE }}-${{ steps.rust.outputs.version }}-
+      - run: |
+          if [[ "${{ steps.cargo.outputs.cache-hit }}" == true ]]; then
+            find vendor -exec touch -t 202001010000 {} +
+          else
+            find vendor -exec touch {} +
+          fi
       # With the key of mobile/key.sh once GitHub has that, and one of its own until then.
       - env:
           KEY: ${{ secrets.ANDROID_KEY }}
           PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           if [ -n "$KEY" ]; then echo "$KEY" | base64 -d > "$RUNNER_TEMP/key"; export ANDROID_KEY=$RUNNER_TEMP/key ANDROID_KEY_PASS=$PASS; fi; unset KEY PASS
-          mobile/apk.sh ${{ matrix.arch }} ${{ matrix.arch == 'aarch64' && 'release' || 'quick' }}; rm -f "$RUNNER_TEMP/key"
+          mobile/apk.sh ${{ matrix.arch }} "$PROFILE"; rm -f "$RUNNER_TEMP/key"
       - name: Verify ARM64 upgrade from 0.3.0
         if: matrix.arch == 'aarch64'
         run: |

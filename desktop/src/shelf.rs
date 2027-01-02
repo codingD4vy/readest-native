@@ -80,8 +80,75 @@ struct Open {
     shelf: String,
     by: String,
     name: String,
+    search_here: bool,
     /// How far down the library was, and each folder this one is in.
     from: Vec<Pixels>,
+}
+
+impl Open {
+    fn icon(&self) -> &'static str {
+        match self.by.as_str() {
+            "author" => "PiUserCircle",
+            "series" => "MdLibraryBooks",
+            "tag" => "MdLabelOutline",
+            "subject" => "MdCollectionsBookmark",
+            "status" => "MdCheckCircleOutline",
+            _ => "MdFolderOpen",
+        }
+    }
+
+    fn label(&self) -> &str {
+        if self.by == "status" && let Some(field) = bookshelves::field_of("status")
+            && let Some((_, label)) = field.choices.iter().find(|c| c.0 == self.name) {
+            return label;
+        }
+        &self.name
+    }
+
+    fn up(&mut self) -> bool {
+        self.search_here = false;
+        if self.by == "group" && let Some(up) = self.name.rfind('/') {
+            self.name.truncate(up);
+            return true;
+        }
+        false
+    }
+
+    // Resolve membership before filtering. Custom shelves may limit or
+    // exclude books, and a folder's child groups also contain matches.
+    fn search<'a>(&self, books: impl Iterator<Item = &'a Arc<Book>>, settings: &Settings, query: &str, pace: &shelf::Pace) -> Vec<Section> {
+        let contents = shelf::sections(books, settings, "", Some((&self.shelf, &self.name)), pace);
+        let members = contents.iter().flat_map(|s| &s.items).flat_map(Item::books);
+        shelf::sections(members, settings, query, None, pace)
+    }
+}
+
+#[test]
+fn scoped_search_flattens_descendants_and_respects_the_open_grouping() {
+    let member = Book {
+        hash: "member".into(), title: "A shared title".into(), group_name: Some("Physics/Optics".into()),
+        author: "Neil Gaiman, Terry Pratchett".into(), tags: Some(vec!["Red".into(), "Blue".into()]),
+        metadata: Some(serde_json::json!({"series": "Light", "subject": ["Color", "Vision"]})),
+        reading_status: Some("finished".into()), ..Default::default()
+    };
+    let outside = Book {
+        hash: "outside".into(), title: member.title.clone(), group_name: Some("Physics II".into()),
+        author: "Neil Gaiman".into(), ..Default::default()
+    };
+    let books = [Arc::new(member), Arc::new(outside)];
+    for (by, name) in [("group", "Physics"), ("group", "Physics/Optics"), ("series", "Light"),
+        ("author", "Terry Pratchett"), ("subject", "Color"), ("tag", "Blue"), ("status", "finished")] {
+        let settings = Settings { library_group_by: by.into(), ..Default::default() };
+        let mut open = Open { shelf: String::new(), name: name.into(), by: by.into(), search_here: true, from: Vec::new() };
+        let found = open.search(books.iter(), &settings, "shared", &Default::default());
+        assert_eq!(found.len(), 1, "{by}");
+        assert!(matches!(&found[0].items[..], [Item::Book(b)] if b.hash == "member"), "{by}");
+        assert!(open.search(books.iter(), &settings, "missing", &Default::default()).is_empty());
+        assert_eq!(open.up(), name == "Physics/Optics");
+        assert!(!open.search_here);
+        if name == "Physics/Optics" { assert_eq!(open.name, "Physics"); }
+        assert_eq!(shelf::sections(books.iter(), &settings, "shared", None, &Default::default())[0].items.len(), 2);
+    }
 }
 
 /// A line of the menu's sorts that is dragged up or down.
@@ -253,7 +320,7 @@ impl Shelf {
     /// Opens a group of the library itself.
     pub fn show_group(&mut self, by: &str, name: &str, cx: &mut App) {
         self.set_text("", cx);
-        self.open = Some(Open { shelf: String::new(), by: by.to_owned(), name: name.to_owned(), from: vec![px(0.)] });
+        self.open = Some(Open { search_here: false, shelf: String::new(), by: by.to_owned(), name: name.to_owned(), from: vec![px(0.)] });
         self.stale = true;
         self.scroll.set_offset(Point::default());
     }
@@ -280,6 +347,14 @@ impl Shelf {
         self.open.as_ref().map(|o| o.name.clone()).unwrap_or_default()
     }
 
+    pub fn search_scope(&self) -> Option<bool> {
+        self.open.as_ref().filter(|_| crate::mods::mods().search_group).map(|o| o.search_here)
+    }
+
+    pub fn reset_scope(&mut self) {
+        if let Some(o) = &mut self.open { o.search_here = false; }
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -297,9 +372,8 @@ impl Shelf {
         self.stale = true;
         let Some(open) = &mut self.open else { return };
         self.scroll.set_offset(point(px(0.), open.from.pop().unwrap_or_default()));
-        match open.name.rfind('/').filter(|_| open.by == "group") {
-            Some(up) => open.name.truncate(up),
-            None => self.open = None,
+        if !open.up() {
+            self.open = None;
         }
     }
 
@@ -314,6 +388,9 @@ impl Shelf {
         }
         let query = if self.all.on { "" } else { self.search.read(cx).text() };
         self.sections = Arc::new(loop {
+            if !query.trim().is_empty() && self.search_scope() == Some(true) && let Some(o) = &self.open {
+                break o.search(library.on_shelf(), settings, query, &self.pace);
+            }
             let open = self.open.as_ref().map(|o| (&*o.shelf, &*o.name));
             let sections = shelf::sections(library.on_shelf(), settings, query, open, &self.pace);
             if !sections.is_empty() || self.open.is_none() || !query.is_empty() {
@@ -582,12 +659,16 @@ impl Readest {
         let t = self.theme;
         let shelf = &self.shelf;
         let typed = !shelf.search.read(cx).text().is_empty();
-        let count = shelf.shown;
+        let count = if shelf.search_scope() == Some(false) { shelf.count } else { shelf.shown };
         let (apart, material) = (crate::glass::library(&t), t.material.filter(|_| crate::material::library(&t)));
         let all = shelf.all.on;
         // `isPhone`, which is narrower than where its layout begins.
         let (slim, small) = (self.slim, ui::wide() <= 480.);
+        let scope = shelf.open.as_ref().filter(|_| crate::mods::mods().search_group);
         let mut hints: Vec<SharedString> = Vec::new();
+        if let Some(o) = scope.filter(|o| o.search_here) {
+            hints.push(format!("Search in {}…", o.label()).into());
+        }
         if all && !small {
             hints.push(format!("Search contents in {count} book{}...", if count == 1 { "" } else { "s" }).into());
         }
@@ -609,6 +690,18 @@ impl Readest {
             .map(|el| if t.eink { el.lined(&t) } else { el.bg(material.map_or(t.base300.opacity(0.45), |m| m.high)) })
             .when(apart, |el| el.glassy(Kind::Bar, &t))
             .child(self.render_target(cx))
+            .when_some(scope, |el, o| {
+                let active = o.search_here;
+                let label = if active { "Search entire library".to_owned() } else { format!("Search only in {}", o.label()) };
+                el.child(ui::button(o.icon(), 17., label, &t).w_7().h_7().rounded_full()
+                    .when(active, |el| el.bg(t.primary.opacity(0.20)).border_1().border_color(t.tint(t.primary, 1.)))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(open) = &mut this.shelf.open { open.search_here = !active; }
+                        this.search_in_books(this.shelf.all.on, window, cx);
+                        this.shelf.field().focus_handle(cx).focus(window, cx);
+                    })))
+            })
             .child(div().ml(px(2.)).flex_1().min_w_0().h_5().font_weight(FontWeight::LIGHT).child(shelf.search.clone()).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.shelf.all.recent = true;
                 cx.notify();
@@ -1077,7 +1170,8 @@ impl Readest {
     /// Where a folder is, or what another kind of group is.
     fn render_group_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let (by, name) = self.shelf.open.as_ref().map(|o| (&*o.by, &*o.name)).unwrap_or_default();
+        let Some(open) = &self.shelf.open else { return div().into_any_element() };
+        let (by, name) = (&*open.by, &*open.name);
         if by == "group" {
             let folders: Vec<_> = ["All"].into_iter().chain(name.split('/')).map(|n| SharedString::from(n.to_owned())).collect();
             let last = folders.len() - 1;
@@ -1111,10 +1205,7 @@ impl Readest {
             "status" => "Status:",
             _ => "Group:",
         };
-        let name = match bookshelves::field_of("status").and_then(|f| f.choices.iter().find(|c| by == "status" && c.0 == name)) {
-            Some((_, label)) => label.to_string(),
-            None => name.to_owned(),
-        };
+        let name = open.label().to_owned();
         let books: Vec<_> = self.shelf.items().filter_map(|i| if let Item::Book(b) = i { Some(b.clone()) } else { None }).collect();
         let series = (by == "series").then(|| shelf::series_progress(&books));
         let next = series.as_ref().and_then(|s| {
@@ -1298,7 +1389,8 @@ impl Readest {
                     this.pick_books(&left);
                 } else if let Some(name) = &open {
                     let (at, was) = (this.shelf.scroll.offset().y, this.shelf.was());
-                    let open = this.shelf.open.get_or_insert_with(|| Open { shelf: shelf.clone(), by: by.clone(), name: String::new(), from: Vec::new() });
+                    let open = this.shelf.open.get_or_insert_with(|| Open { search_here: false, shelf: shelf.clone(), by: by.clone(), name: String::new(), from: Vec::new() });
+                    open.search_here = false;
                     open.name = name.clone();
                     open.from.push(at);
                     this.shelf.stale = true;

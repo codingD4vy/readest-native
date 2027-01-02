@@ -159,15 +159,23 @@ void readest_glass_panel(size_t index, size_t item, const float *v) {
         UIView *panel = mask.subviews.firstObject;
         plane.used = item + 1;
         CGFloat scale = plane.ink.layer.contentsScale;
-        mask.hidden = v[10] <= v[8] || v[11] <= v[9] || v[6] <= 0;
-        if (mask.hidden) return;
-        mask.frame = CGRectMake(v[8]/scale, v[9]/scale, (v[10]-v[8])/scale, (v[11]-v[9])/scale);
-        panel.frame = CGRectMake((v[0]-v[8])/scale, (v[1]-v[9])/scale, v[2]/scale, v[3]/scale);
-        panel.overrideUserInterfaceStyle = v[7] > 0.5 ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
-        panel.layer.maskedCorners = (v[4] > 0 ? kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner : 0)
-                                  | (v[5] > 0 ? kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner : 0);
-        panel.layer.cornerRadius = MAX(v[4], v[5])/scale;
-        mask.alpha = MIN(v[6], 1);
+        BOOL hidden = v[10] <= v[8] || v[11] <= v[9] || v[6] <= 0;
+        if (mask.hidden != hidden) mask.hidden = hidden;
+        if (hidden) return;
+        // GPUI submits the whole scene even if only a switch moved.
+        CGRect clip = CGRectMake(v[8]/scale, v[9]/scale, (v[10]-v[8])/scale, (v[11]-v[9])/scale);
+        CGRect frame = CGRectMake((v[0]-v[8])/scale, (v[1]-v[9])/scale, v[2]/scale, v[3]/scale);
+        UIUserInterfaceStyle style = v[7] > 0.5 ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+        CACornerMask corners = (v[4] > 0 ? kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner : 0)
+                             | (v[5] > 0 ? kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner : 0);
+        CGFloat radius = MAX(v[4], v[5])/scale;
+        CGFloat alpha = MIN(v[6], 1);
+        if (!CGRectEqualToRect(mask.frame, clip)) mask.frame = clip;
+        if (!CGRectEqualToRect(panel.frame, frame)) panel.frame = frame;
+        if (panel.overrideUserInterfaceStyle != style) panel.overrideUserInterfaceStyle = style;
+        if (panel.layer.maskedCorners != corners) panel.layer.maskedCorners = corners;
+        if (panel.layer.cornerRadius != radius) panel.layer.cornerRadius = radius;
+        if (mask.alpha != alpha) mask.alpha = alpha;
     }
 }
 
@@ -175,7 +183,7 @@ void readest_glass_finish(size_t count) {
     if (!NSThread.isMainThread) return;
     for (NSUInteger i = 0; i < planes.count; i++) {
         ReaderGlass *plane = planes[i];
-        plane.hidden = i >= count;
+        if (plane.hidden != (i >= count)) plane.hidden = i >= count;
         while (plane.masks.count > (plane.hidden ? 0 : plane.used)) {
             [plane.masks.lastObject removeFromSuperview];
             [plane.masks removeLastObject];

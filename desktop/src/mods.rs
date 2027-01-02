@@ -67,6 +67,7 @@ pub struct Mods {
     pub zoom_back: bool,
     pub pan_text: bool,
     pub scrub_bookmarks: bool,
+    pub search_group: bool,
     /// Read Aloud leaves out what isn't the text, and which of it.
     pub clean_aloud: bool,
     pub aloud_furniture: bool,
@@ -234,6 +235,8 @@ mod names {
 fn reflow_shortcut_is_opt_in_even_for_existing_compact_bars() {
     let mut old: Mods = serde_json::from_str(r#"{"compactBar":true,"pageSwipes":true}"#).unwrap();
     assert!(old.compact_bar && old.page_swipes && !old.reflow_button && !old.scrub_bookmarks);
+    assert!(!old.search_group);
+    old.search_group = true;
     old.reflow_button = true;
     assert!(serde_json::from_str::<Mods>(&serde_json::to_string(&old).unwrap()).unwrap() == old);
 }
@@ -319,7 +322,7 @@ impl Default for Mods {
         Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false,
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             true_liquid_glass: true,
-            pan_text: false, scrub_bookmarks: false,
+            pan_text: false, scrub_bookmarks: false, search_group: false,
             material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, sleep_fade: false, sleep_bookmarks: false, tap_aloud: false, compact_bar: false, center_header: false, header_in_bar: false, move_header: false, move_footer: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
@@ -376,6 +379,7 @@ impl Readest {
             cx.set_reduce_motion(crate::device::is_still());
         }
         let turned = new.material && !mods().material || new.liquid_glass && !mods().liquid_glass;
+        let scope_changed = new.search_group != mods().search_group;
         MODS.set(Some(new));
         if turned {
             look_around();
@@ -389,7 +393,11 @@ impl Readest {
         if let Err(e) = std::fs::write(&next, text).and_then(|_| std::fs::rename(&next, &file)) {
             self.say(e.to_string(), true, cx);
         }
-        cx.defer(|cx| windows::each(cx, |this, window, cx| {
+        cx.defer(move |cx| windows::each(cx, |this, window, cx| {
+            if scope_changed && this.shelf.is_open() {
+                this.shelf.reset_scope();
+                this.search_in_books(this.shelf.all.on, window, cx);
+            }
             if !mods().pan_text && let Some(r) = this.reader.as_mut().filter(|r| !r.fixed && (r.pinch.is_some() || r.zoom() > 1.)) {
                 r.pinch = None;
                 r.ask(readest_core::reader::Ask::Zoom(1., None));
@@ -498,6 +506,7 @@ impl Readest {
             }), t),
         ];
         let navigation = [
+            self.mod_switch("Search Within Group", "Show a search button for the open group, author, series or other collection", m.search_group, cx, |m, on| m.search_group = on),
             self.leads("Bottom Bar", if m.reflow_button { "PDF Reflow button enabled" } else { "Layout, buttons and swipes" }, cx, Sub::Bar),
             self.leads("Contents", format!("{} · Sidebar and chapter list", named(&CONTENTS, m.contents)), cx, Sub::Contents),
             self.leads("Zoom", "Pan, center, snap and pinch", cx, Sub::Zoom),
