@@ -543,10 +543,34 @@ fn join_around_float(blocks: &mut Vec<Block>, lines: &[Line], rows: &[[f32; 10]]
                 let move_before = !super::goes_on(&p.text);
                 if !float || l.x.end > mid || !move_before && super::is_cut(&q.text)
                     || !(super::continues_paragraph(p, q) || year) { return; }
+                // A name or acronym can start a block mid-sentence after
+                // a printed formula. Move past the entire detected paragraph,
+                // including any strips that have no text of their own.
+                let inside = |r: &[f32; 10], x: &Range<usize>, y: &Range<usize>| {
+                    (r[2]..r[6]).contains(&(x.start.midpoint(x.end) as f32))
+                        && (r[3]..r[7]).contains(&(y.start.midpoint(y.end) as f32))
+                };
+                let mut start = i;
+                if move_before && let Some(row) = rows.iter().find(|r| r[0] == 22. && r[1] >= 0.8
+                    && r[6] <= mid as f32 && inside(r, &l.x, &l.y))
+                {
+                    while start > 0 {
+                        let (x, y) = match &blocks[start - 1] {
+                            Block::Source(x, y) => (x, y),
+                            Block::Paragraph(p) => {
+                                let Some(line) = first(p) else { break };
+                                (&line.x, &line.y)
+                            }
+                            _ => break,
+                        };
+                        if x.end > mid || y.start >= l.y.start || !inside(row, x, y) { break; }
+                        start -= 1;
+                    }
+                }
                 let Block::Paragraph(tail) = blocks.remove(end) else { unreachable!() };
                 let Block::Paragraph(head) = &mut blocks[i] else { unreachable!() };
                 head.append(&tail);
-                if move_before { blocks[i..end].rotate_left(1); }
+                if move_before { blocks[start..end].rotate_right(end - i - 1); }
                 return;
             }
         }

@@ -3102,6 +3102,29 @@ mod tests {
     }
 
     #[test]
+    fn a_float_must_clear_the_whole_fragmented_paragraph() {
+        let (page, lines) = margin_page(&[
+            (20, 120, 45, 8, "Previous paragraph."),
+            (20, 120, 60, 8, "The sample includes"),
+            (20, 120, 85, 8, "and the source is"),
+            (20, 120, 100, 8, "ABC. The results are"),
+            (175, 120, 48, 8, "Figure 1. A model."),
+            (175, 120, 65, 8, "consistent with the"),
+        ]);
+        let p = |i: usize| Block::Paragraph(lines[i].prose.clone().unwrap());
+        let blocks = vec![p(0), p(1), Block::Source(20..140, 72..80), p(2), p(3),
+            Block::Figure(175..290, 4..44), p(4), p(5)];
+        let rows = [region(22., 18., 58., 145., 110.), region(22., 172., 64., 298., 92.),
+            region(14., 175., 4., 290., 44.), region(7., 172., 46., 300., 57.)];
+        let joined = guided::split(&page, blocks, &rows, &lines);
+        assert!(matches!(&joined[..], [Block::Paragraph(a), Block::Figure(..), Block::Paragraph(c),
+            Block::Paragraph(b), Block::Source(..), Block::Paragraph(d), Block::Paragraph(e)]
+            if a.text == "Previous paragraph." && c.text == "Figure 1. A model."
+                && b.text == "The sample includes" && d.text == "and the source is"
+                && e.text == "ABC. The results are consistent with the"));
+    }
+
+    #[test]
     fn sidebar_requires_an_uninterrupted_gutter() {
         let mut rows = vec![];
         let mut boxes = vec![];
