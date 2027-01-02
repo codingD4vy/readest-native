@@ -499,9 +499,12 @@ impl Readest {
         #[cfg(all(target_os = "ios", target_abi = "sim"))]
         if let Some(path) = std::env::var_os("READEST_MENU_CHECK") {
             cx.spawn_in(window, async move |this, cx| {
-                for step in ["welcome", "glass", "ready", "app", "view", "mods", "reflows", "choice", "dismiss", "library"] {
+                for step in ["welcome", "glass", "ready", "app", "view", "mods", "reflows", "choice", "dismiss", "library", "import", "details", "compact", "pdf", "epub", "shelf"] {
                     while std::fs::read_to_string(&path).ok().as_deref() != Some(step) {
                         cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+                    }
+                    while this.update(cx, |this, _| this.adding != 0).unwrap_or(false) {
+                        cx.background_executor().timer(Duration::from_millis(200)).await;
                     }
                     if this.update_in(cx, |this, window, cx| {
                         match step {
@@ -520,6 +523,23 @@ impl Readest {
                             }
                             "choice" => this.menu = Some(Menu::Choice("Reflow Quality".into())),
                             "dismiss" => this.menu = None,
+                            "import" => {
+                                let root = std::path::Path::new(&path).parent().unwrap();
+                                this.add(vec![root.join("sample-alice.epub"), root.join("sample-paper.pdf")], false, window, cx);
+                            }
+                            "details" | "pdf" | "epub" => {
+                                let format = if step == "epub" { "EPUB" } else { "PDF" };
+                                let hash = lock(&this.library).books().find(|b| b.format.eq_ignore_ascii_case(format)).expect("fixture imported").hash.clone();
+                                if step == "details" {
+                                    this.show_details(&hash, cx);
+                                } else {
+                                    if this.reader.is_some() { this.close_book(); }
+                                    this.open_book(&hash, window, cx);
+                                    assert!(this.reader.as_ref().is_some_and(|r| r.book.hash == hash));
+                                }
+                            }
+                            "compact" => this.change_mods(|m| m.hide_empty_details = true, cx),
+                            "shelf" => this.close_book(),
                             _ => (this.sub, this.dialog) = (None, None),
                         }
                         cx.notify();

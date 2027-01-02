@@ -68,6 +68,7 @@ pub struct Mods {
     pub pan_text: bool,
     pub scrub_bookmarks: bool,
     pub search_group: bool,
+    pub hide_empty_details: bool,
     /// Read Aloud leaves out what isn't the text, and which of it.
     pub clean_aloud: bool,
     pub aloud_furniture: bool,
@@ -235,7 +236,8 @@ mod names {
 fn reflow_shortcut_is_opt_in_even_for_existing_compact_bars() {
     let mut old: Mods = serde_json::from_str(r#"{"compactBar":true,"pageSwipes":true}"#).unwrap();
     assert!(old.compact_bar && old.page_swipes && !old.reflow_button && !old.scrub_bookmarks);
-    assert!(!old.search_group);
+    assert!(!old.search_group && !old.hide_empty_details);
+    old.hide_empty_details = true;
     old.search_group = true;
     old.reflow_button = true;
     assert!(serde_json::from_str::<Mods>(&serde_json::to_string(&old).unwrap()).unwrap() == old);
@@ -326,7 +328,7 @@ impl Default for Mods {
         Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false,
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             true_liquid_glass: true,
-            pan_text: false, scrub_bookmarks: false, search_group: false,
+            pan_text: false, scrub_bookmarks: false, search_group: false, hide_empty_details: false,
             material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, sleep_fade: false, sleep_bookmarks: false, tap_aloud: false, compact_bar: false, center_header: false, header_in_bar: false, move_header: false, move_footer: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
@@ -519,6 +521,7 @@ impl Readest {
         let start = ui::plate("Show", t.text.opacity(0.06), t.text, t).on_click(cx.listener(|this, _, _, cx| this.welcome(cx)));
         let customize = [
             self.leads("Features", if off == 0 { "All shown".to_owned() } else { format!("{off} hidden") }, cx, Sub::Features),
+            self.mod_switch("Hide Empty Details in Book Detail View", "Only show fields with values. Edit Metadata still shows all fields.", m.hide_empty_details, cx, |m, on| m.hide_empty_details = on),
             self.mod_switch("Invert Image in View Options", "Move the control to the reader menu", m.invert_in_menu, cx, |m, on| m.invert_in_menu = on),
             ui::noted("Essentials", "Revisit the initial setup", start, t),
         ];

@@ -205,14 +205,20 @@ jobs:
           let closed = delta(try pixels("dismiss"), reflows)
           print("Nested menu changed pixels", open, "after dismissal", closed)
           precondition(open > 20 && closed < open)
+          for (first, second) in [("details", "compact"), ("compact", "pdf"), ("pdf", "epub"), ("epub", "shelf"), ("library", "shelf")] {
+              let changed = delta(try pixels(first), try pixels(second))
+              print("Book check", device, first, second, changed)
+              precondition(changed > 40)
+          }
           SWIFT
           check_library() {
             local device="$1"
+            cp core/tests/data/sample-alice.epub core/tests/data/sample-paper.pdf "$root/"
             rm -f "$root/mods.json" "$root/menu-step"
             export SIMCTL_CHILD_READEST_MENU_CHECK="$root/menu-step"
             unset SIMCTL_CHILD_READEST_CHECK_REFLOW
             pid=$(xcrun simctl launch --stderr="$RUNNER_TEMP/$device-menu.err" "$udid" "$bundle" | awk '{print $NF}')
-            for step in welcome glass ready app view mods reflows choice dismiss library; do
+            for step in welcome glass ready app view mods reflows choice dismiss library import details compact pdf epub shelf; do
               printf %s "$step" > "$root/menu-step"
               for i in {1..40}; do
                 grep -q "Menu check $step" "$RUNNER_TEMP/$device-menu.err" && break

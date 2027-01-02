@@ -17,6 +17,32 @@ use readest_core::{
 };
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 
+// Test presence before adding a placeholder or formatting a missing Calibre boolean as a check mark.
+fn detail(value: Option<String>, hide: bool) -> Option<String> {
+    if hide { value.filter(|v| !v.trim().is_empty()) } else { Some(value.unwrap_or_else(|| "Unknown".into())) }
+}
+
+fn custom_detail(column: &serde_json::Value, hide: bool) -> Option<String> {
+    let value = &column["value"];
+    if hide && !value.is_boolean() && edits::all_of(Some(value)).is_empty() {
+        return None;
+    }
+    detail(Some(edits::column(column, published)), hide)
+}
+
+#[test]
+fn empty_details_distinguish_missing_from_actual_values() {
+    use serde_json::json;
+    assert_eq!(detail(None, false).as_deref(), Some("Unknown"));
+    assert_eq!(detail(Some("Unknown".into()), true).as_deref(), Some("Unknown"));
+    assert_eq!(detail(Some("  ".into()), true), None);
+    assert_eq!(custom_detail(&json!({"datatype":"bool","value":null}), true), None);
+    assert_eq!(custom_detail(&json!({"datatype":"bool","value":false}), true).as_deref(), Some("✗"));
+    assert_eq!(custom_detail(&json!({"value":0}), true).as_deref(), Some("0"));
+    assert_eq!(custom_detail(&json!({"value":[" ", ""]}), true), None);
+    assert_eq!(custom_detail(&json!({"datatype":"comments","value":"<p> </p>"}), true), None);
+}
+
 fn description(d: &edits::Description) -> gpui::StyledText {
     gpui::StyledText::new(d.text.clone()).with_highlights(d.emphasis.iter().cloned().map(|(range, bold, italic)| (range, gpui::HighlightStyle {
         font_weight: bold.then_some(FontWeight::BOLD),
@@ -247,7 +273,7 @@ impl Readest {
         let empty = Meta::new();
         let meta = book.metadata.as_ref().and_then(|m| m.as_object()).unwrap_or(&empty);
         let get = |key: &str| Some(edits::text_of(key, meta)).filter(|v| !v.trim().is_empty());
-        let or = |s: Option<String>| s.unwrap_or_else(|| "Unknown".into());
+        let hide = crate::mods::mods().hide_empty_details;
         let bold = |name: &'static str| div().font_weight(FontWeight::BOLD).child(name);
         // Two in a row on a phone, the second at its end; three else.
         let slim = self.slim;
@@ -323,7 +349,7 @@ impl Readest {
             .child(
                 div().flex_1().min_w_0().flex().flex_col()
                     .child(div().line_clamp(2).text_size(px(18.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child(if book.title.is_empty() { "Untitled".into_any_element() } else { ui::said(book.title.clone()).into_any_element() }))
-                    .child(div().mt_2().truncate().text_color(t.quiet).child(if book.author.is_empty() { "Unknown".into() } else { book.author.clone() }))
+                    .when_some(detail((!book.author.is_empty()).then(|| book.author.clone()), hide), |el, author| el.child(div().mt_2().truncate().text_color(t.quiet).child(author)))
                     .child(div().flex_1()).child(row),
             );
         // A part that folds.
@@ -340,37 +366,57 @@ impl Readest {
         let authors = shelf::authors(book);
         let subjects = edits::all_of(meta.get("subject"));
         let (many, all) = (subjects.len() > 3, d.subjects);
-        let some = subjects.into_iter().take(if all { usize::MAX } else { 3 }).collect();
+        let some: Vec<_> = subjects.into_iter().take(if all { usize::MAX } else { 3 }).collect();
         let wide = || div().w_full().mb_4().overflow_hidden();
+        let fields = [
+            ("Publisher", get("publisher")),
+            ("Published", get("published").map(|p| published(&p))),
+            ("Updated", (!hide || book.updated_at != 0).then(|| date(book.updated_at))),
+            ("Added", (!hide || book.created_at != 0).then(|| date(book.created_at))),
+            ("Language", Some(edits::all_of(meta.get("language")).iter().map(|l| language(l)).collect::<Vec<_>>().join(", ")).filter(|l| !l.is_empty())),
+            ("Format", Some(if self.has_reflow(book) { "PDF · Reflow saved".into() } else { book.format.clone() })),
+            ("File Size", d.size.map(bytes)),
+            ("Pages", shelf::pages(book).map(|n| n.to_string())),
+        ];
+        let fields = fields.into_iter().filter_map(|(name, v)| detail(v, hide).map(|v| (name, v))).collect::<Vec<_>>();
+        let identifier = detail(get("identifier"), hide);
+        let columns = meta.get("calibreColumns").and_then(|c| c.as_array()).into_iter().flatten()
+            .filter_map(|c| custom_detail(c, hide).map(|v| (c["name"].as_str().unwrap_or_default(), v))).collect::<Vec<_>>();
+        let mut tags = book.tags.clone().unwrap_or_default();
+        if hide { tags.retain(|v| !v.trim().is_empty()); }
+        let has_metadata = !fields.is_empty() || identifier.is_some() || !columns.is_empty() || !authors.is_empty() || !some.is_empty() || !tags.is_empty();
+        // A full-width identifier starts the following custom fields on a fresh phone row.
+        let offset = if identifier.is_some() { 0 } else { fields.len() };
         let others = div().flex().flex_wrap()
-            .child(cell(0, "Publisher".into(), or(get("publisher"))))
-            .child(cell(1, "Published".into(), or(get("published").map(|p| published(&p)))))
-            .child(cell(2, "Updated".into(), date(book.updated_at)))
-            .child(cell(3, "Added".into(), date(book.created_at)))
-            .child(cell(4, "Language".into(), or(Some(edits::all_of(meta.get("language")).iter().map(|l| language(l)).collect::<Vec<_>>().join(", ")).filter(|l| !l.is_empty()))))
-            .child(cell(5, "Format".into(), if self.has_reflow(book) { "PDF · Reflow saved".into() } else { book.format.clone() }))
-            .child(cell(6, "File Size".into(), or(d.size.map(bytes))))
-            .child(cell(7, "Pages".into(), or(shelf::pages(book).map(|n| n.to_string()))))
-            .child(div().map(|el| if slim { el.w_full() } else { el.w(relative(0.333)).pr_4() }).mb_4().overflow_hidden().child(bold("Identifier")).child(small(div()).mt(px(2.)).truncate().child(or(get("identifier")))))
-            .children(meta.get("calibreColumns").and_then(|c| c.as_array()).into_iter().flatten().enumerate().map(|(i, c)| cell(i, c["name"].as_str().unwrap_or_default().to_owned().into(), edits::column(c, published))))
-            .child(wide().child(bold(if authors.len() > 1 { "Authors" } else { "Author" })).child(self.chips("author", authors, cx)))
-            .child(wide().child(div().flex().items_center().gap_1().child(bold("Subjects")).when(many, |el| el.child(div().id("All Subjects").role(gpui::Role::Button).aria_label("Subjects").cursor_pointer().child(ui::turns("fold", icon("MdExpandMore", 16., t.text), if all { 0.5 } else { 0. }, &t)).on_click(cx.listener(move |this, _, _, cx| {
+            .children(fields.into_iter().enumerate().map(|(i, (name, v))| cell(i, name.into(), v)))
+            .when_some(identifier, |el, v| el.child(div().map(|el| if slim { el.w_full() } else { el.w(relative(0.333)).pr_4() }).mb_4().overflow_hidden().child(bold("Identifier")).child(small(div()).mt(px(2.)).truncate().child(v))))
+            .children(columns.into_iter().enumerate().map(|(i, (name, v))| cell(offset + i, name.to_owned().into(), v)))
+            .when(!hide || !authors.is_empty(), |el| el.child(wide().child(bold(if authors.len() > 1 { "Authors" } else { "Author" })).child(self.chips("author", authors, cx))))
+            .when(!hide || !some.is_empty(), |el| el.child(wide().child(div().flex().items_center().gap_1().child(bold("Subjects")).when(many, |el| el.child(div().id("All Subjects").role(gpui::Role::Button).aria_label("Subjects").cursor_pointer().child(ui::turns("fold", icon("MdExpandMore", 16., t.text), if all { 0.5 } else { 0. }, &t)).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(d) = &mut this.details {
                     d.subjects = !all;
                 }
                 cx.notify();
-            }))))).child(self.chips("subject", some, cx)))
-            .child(wide().child(bold("Tags")).child(self.chips("tag", book.tags.clone().unwrap_or_default(), cx)));
+            }))))).child(self.chips("subject", some, cx))))
+            .when(!hide || !tags.is_empty(), |el| el.child(wide().child(bold("Tags")).child(self.chips("tag", tags, cx))));
         let (series, place) = book.series().map_or((None, None), |(s, n)| (Some(s), n));
         let total = meta.get("seriesTotal").and_then(|n| n.as_f64()).filter(|n| *n > 0.);
-        let place = place.map(|p| total.map_or(p.clone(), |n| format!("{p} / {n}")));
-        let series = div().flex().child(div().map(|el| if slim { el.w_1_2() } else { el.w(relative(0.667)) }).pr_4().child(bold("Series")).child(small(div()).mt(px(2.)).child(or(series)))).child(div().flex_1().pr_1().text_right().child(bold("Series Index")).child(small(div()).mt(px(2.)).child(or(place)))).mb_4();
+        let series = detail(series, hide);
+        let place = detail(place.filter(|p| !hide || !p.trim().is_empty()).map(|p| total.map_or(p.clone(), |n| format!("{p} / {n}"))), hide);
+        let has_series = series.is_some() || place.is_some();
+        let series = div().flex().mb_4()
+            .when_some(series, |el, v| el.child(div().map(|el| if place.is_none() { el.w_full() } else if slim { el.w_1_2() } else { el.w(relative(0.667)) }).pr_4().child(bold("Series")).child(small(div()).mt(px(2.)).child(v))))
+            .when_some(place, |el, v| el.child(div().flex_1().pr_1().text_right().child(bold("Series Index")).child(small(div()).mt(px(2.)).child(v))));
+        let summary = d.description.get_or_init(|| edits::description(&get("description").unwrap_or_default()));
         let s = &self.settings;
         div().child(head)
-            .child(part("Metadata", s.metadata_others_collapsed, cx, |s, v| s.metadata_others_collapsed = v, others))
-            .child(part("Series", s.metadata_series_collapsed, cx, |s, v| s.metadata_series_collapsed = v, series))
-            .child(div().px_4().child(self.render_book_stats(book, cx)))
-            .child(part("Description", s.metadata_description_collapsed, cx, |s, v| s.metadata_description_collapsed = v, div().text_color(t.quiet).child(description(d.description.get_or_init(|| edits::description(get("description").as_deref().unwrap_or("No description available")))))))
+            .when(has_metadata, |el| el.child(part("Metadata", s.metadata_others_collapsed, cx, |s, v| s.metadata_others_collapsed = v, others)))
+            .when(has_series, |el| el.child(part("Series", s.metadata_series_collapsed, cx, |s, v| s.metadata_series_collapsed = v, series)))
+            .when(!hide || self.total.as_ref().is_some_and(|t| t.hash == book.hash), |el| el.child(div().px_4().child(self.render_book_stats(book, cx))))
+            .when(!hide || !summary.text.trim().is_empty(), |el| {
+                let body = div().text_color(t.quiet).map(|el| if summary.text.trim().is_empty() { el.child("No description available") } else { el.child(description(summary)) });
+                el.child(part("Description", s.metadata_description_collapsed, cx, |s, v| s.metadata_description_collapsed = v, body))
+            })
             .into_any_element()
     }
 
