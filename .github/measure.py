@@ -16,8 +16,10 @@ group = Path("/sys/fs/cgroup") / f"readest-{os.getpid()}"
 
 
 def blank(capture):
-    # All samples use light mode. A black virtual display can still have window borders.
-    return sum(capture.convert("L").histogram()[:16]) > capture.width * capture.height * 0.9
+    # Both fixtures open on white paper with dark ink. Ignore window decorations.
+    region = capture.convert("L").crop((140, 100, 1140, 800))
+    counts = region.histogram()
+    return sum(counts[225:]) < region.width * region.height // 2 or sum(counts[:128]) < 800
 
 
 def cpu():
@@ -33,6 +35,8 @@ def measure(name, executable, book, trial, home):
     env = dict(os.environ, HOME=str(home), READEST_NATIVE_HOME=str(data),
                XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"),
                XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"))
+    if trial == "probe":
+        env["READEST_NATIVE_TIMES"] = "1"
     # Join before exec so the GPU process, renderers and short-lived children all count.
     with (out / (label + ".log")).open("w") as log:
         app = sp.Popen(["sh", "-c", 'kill -STOP $$; exec "$@"', "reader", executable, str(book)],
@@ -57,7 +61,8 @@ def measure(name, executable, book, trial, home):
                 sp.run(["import", "-window", "root", out / "after.png"], check=True)
                 with Image.open(out / "after.png") as capture:
                     if blank(capture):
-                        sp.run(["import", "-window", windows.split()[0], out / "direct.png"], check=True)
+                        sp.run(["xwd", "-root", "-screen", "-silent", "-out", out / "frame.xwd"])
+                        sp.run(["import", "-window", windows.split()[0], out / "direct.png"])
                         raise ValueError("The virtual display did not show the book")
                 return
             mid = cpu()
@@ -90,8 +95,18 @@ if __name__ == "__main__":
     sp.run(["lscpu"], check=True)
     sp.run(["sudo", "mkdir", group], check=True)
     try:
-        with tempfile.TemporaryDirectory() as home:
-            measure(*apps[-1], Path("core/tests/data/sample-alice.epub").resolve(), "probe", Path(home))
+        for backend in ["default", "gl"]:
+            if backend == "gl":
+                os.environ.update(VK_DRIVER_FILES="/dev/null", VK_ICD_FILENAMES="/dev/null", LIBGL_ALWAYS_SOFTWARE="1")
+            try:
+                with tempfile.TemporaryDirectory() as home:
+                    measure(*apps[-1], Path("core/tests/data/sample-alice.epub").resolve(), "probe", Path(home))
+                print("Verified display", backend)
+                break
+            except Exception as error:
+                print("Probe failed", backend, error)
+                if backend == "gl":
+                    raise
         for sample in ["sample-alice.epub", "sample-paper.pdf"]:
             for i in range(3):
                 for name, exe in apps[i:] + apps[:i]:

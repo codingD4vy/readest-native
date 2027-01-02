@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   measure:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
         with:
@@ -33,8 +33,8 @@ jobs:
           mkdir previous
           tar -xzf previous.tar.gz -C previous
           sudo apt-get update -qq
-          sudo apt-get install -y libwebkit2gtk-4.1-0 libxdo3 fonts-dejavu xcompmgr python3-pil ./readest.deb openbox wmctrl xvfb xauth imagemagick mesa-vulkan-drivers
-          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- bash -ec 'openbox & sleep 2; xcompmgr -n & sleep 2; /usr/bin/python3 -u .github/measure.py'
+          sudo apt-get install -y libwebkit2gtk-4.1-0 libxdo3 fonts-dejavu x11-apps python3-pil mesa-utils ./readest.deb openbox wmctrl xvfb xauth imagemagick mesa-vulkan-drivers
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- bash -ec 'openbox & sleep 2; glxinfo -B; /usr/bin/python3 -u .github/measure.py'
       - if: always() && runner.os == 'Linux' && github.ref_name == 'astra/rc-031'
         uses: actions/upload-artifact@v4
         with:
