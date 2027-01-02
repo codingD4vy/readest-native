@@ -19,7 +19,7 @@ const VERSION: u32 = 3;
 fn engine(quality: Quality) -> u32 {
     match quality {
         Quality::Fast => 4,
-        Quality::HighAccuracy => 12,
+        Quality::HighAccuracy => 13,
     }
 }
 static WRITES: Mutex<()> = Mutex::new(());

@@ -7,6 +7,100 @@ pub(super) fn needed(blocks: &[Block], image: &Image) -> bool {
         && blocks.iter().any(|b| matches!(b, Block::Source(..)))
 }
 
+// File order can interleave short columns above a full-width illustration.
+// Only retry a whole-page fallback. Leave the entire lower panel intact.
+pub(super) fn panel_start(image: &Image, lines: &[Line]) -> Option<usize> {
+    let (w, h) = (image.width as usize, image.height as usize);
+    if lines.iter().filter(|l| l.prose.is_some() && l.x.len() >= w / 3).count() < 12 {
+        return None;
+    }
+    let row = |y: usize| image.pixels[4*y*w..4*(y+1)*w].chunks_exact(4);
+    let bar = (0..h/2).find(|&y| {
+        let mut run = 0;
+        row(y).any(|p| {
+            run = if ink(p) { run + 1 } else { 0 };
+            run > w * 3 / 4
+        })
+    })?;
+    // A rule, a table border or a background alone is not a safe cut.
+    (h/5..bar).rev().find(|&y| !row(y).any(ink))
+}
+
+pub(super) fn above_panel(
+    image: &Image, lines: &[Line], rows: &[[f32; 10]], end: usize,
+) -> Option<Vec<Block>> {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let mut heights = Vec::new();
+    let mut count = [0; 2];
+    let (mut left, mut right) = (0, w);
+    for l in lines.iter().filter(|l| l.y.start < end) {
+        if l.y.end > end || l.x.start < w/2 && l.x.end > w/2 { return None; }
+        let side = usize::from(l.x.start >= w/2);
+        if side == 0 { left = left.max(l.x.end); } else { right = right.min(l.x.start); }
+        if l.x.len() >= w/3 && l.prose.is_some() {
+            heights.push(l.y.len());
+            count[side] += 1;
+        }
+    }
+    if count[0].min(count[1]) < 6 { return None; }
+    heights.sort_unstable();
+    let em = heights[heights.len()/2].clamp(4, 128);
+    if right.checked_sub(left)? < 2*em { return None; }
+
+    // Require paragraph detections on both sides. Never cut through a
+    // detected chart, formula, picture or table, even on a clear row.
+    let mut prose = [false; 2];
+    let mut figure = false;
+    for r in rows {
+        let top = r[3].min(r[5]).min(r[7]).min(r[9]);
+        if top >= end as f32 {
+            figure |= r[0] == 14. && r[1] >= 0.5;
+        } else if matches!(r[0] as u32, 3 | 5 | 14 | 21) && r[1] >= 0.28 {
+            return None;
+        } else if r[0] == 22. && r[1] >= 0.9 && r[6]-r[2] > w as f32/3. {
+            if r[7] > end as f32 || r[2] < w as f32/2. && r[6] > w as f32/2. { return None; }
+            if r[7]-r[3] >= (4*em) as f32 {
+                prose[usize::from(r[2] >= w as f32/2.)] = true;
+            }
+        }
+    }
+    if !figure || !prose[0] || !prose[1] { return None; }
+
+    // A hairline may divide the columns. Reject any other ink in the gap.
+    let gap = left + em/3..right - em/3;
+    let mut rule: Option<(usize, usize, usize)> = None;
+    let mut height = 0;
+    for y in 0..end {
+        let pixels = &image.pixels[4*(y*w+gap.start)..4*(y*w+gap.end)];
+        let mut xs = pixels.chunks_exact(4).enumerate().filter(|(_, p)| ink(p)).map(|(x, _)| x);
+        if let Some(x) = xs.next() {
+            let last = xs.next_back().unwrap_or(x);
+            let (a, b, start) = *rule.get_or_insert((x, last, y));
+            if y != start + height { return None; }
+            height += 1;
+            if x == 0 || last+1 == gap.len() || last-x > em/5 || a.abs_diff(x) > 1 || b.abs_diff(last) > 1 {
+                return None;
+            }
+        }
+    }
+    if height > 0 && height < 4 * em { return None; }
+    let mut out = Vec::new();
+    for column in [0..gap.start, gap.end..w] {
+        let blocks = super::bands(image, lines, column, 0..end, em);
+        if !blocks.iter().any(|b| matches!(b, Block::Paragraph(_))) { return None; }
+        let mut blocks = blocks.into_iter().peekable();
+        if let (Some(Block::Paragraph(a)), Some(Block::Paragraph(b))) = (out.last_mut(), blocks.peek())
+            && super::continues_paragraph(a, b)
+        {
+            a.append(b);
+            blocks.next();
+        }
+        out.extend(blocks);
+    }
+    out.push(Block::Figure(0..w, end..h));
+    Some(out)
+}
+
 // A frame can join every row on a page, leaving no initial paragraph
 // to trigger detection. A margin label can also hide a frame's edge.
 pub(super) fn frames(image: &Image, lines: &[Line]) -> Option<Vec<Block>> {

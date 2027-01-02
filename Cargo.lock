@@ -5643,7 +5643,7 @@ dependencies = [
 
 [[package]]
 name = "readest-android"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -5710,7 +5710,7 @@ dependencies = [
 
 [[package]]
 name = "readest-ios"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "gpui-mobile",
  "readest-core",
@@ -5719,7 +5719,7 @@ dependencies = [
 
 [[package]]
 name = "readest-native"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "dirs",
  "futures",

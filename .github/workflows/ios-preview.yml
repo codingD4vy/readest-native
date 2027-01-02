@@ -1,7 +1,7 @@
 name: iPhone and iPad (unsigned)
 on:
   push:
-    branches: [ios-preview, astra/glass-031, astra/rc-031]
+    branches: [ios-preview, astra/glass-031, astra/rc-031, astra/reflow-032]
     paths-ignore: ['**.md', '.github/measure.py', '.github/workflows/measure.yml']
 permissions:
   contents: read
@@ -93,16 +93,16 @@ jobs:
           fi
           mkdir Payload
           ditto "$app" Payload/Readest.app
-          zip -qr readest-native-0.3.1-ios-arm64.ipa Payload
-          unzip -tq readest-native-0.3.1-ios-arm64.ipa
-          python3 ios/source.py readest-native-0.3.1-ios-arm64.ipa > sidestore.json
-          unzip -Z1 readest-native-0.3.1-ios-arm64.ipa | grep -Fx Payload/Readest.app/Readest
+          zip -qr readest-native-0.3.2-ios-arm64.ipa Payload
+          unzip -tq readest-native-0.3.2-ios-arm64.ipa
+          python3 ios/source.py readest-native-0.3.2-ios-arm64.ipa > sidestore.json
+          unzip -Z1 readest-native-0.3.2-ios-arm64.ipa | grep -Fx Payload/Readest.app/Readest
       - uses: actions/upload-artifact@v4
         if: matrix.target == 'aarch64-apple-ios'
         with:
           name: Readest-iPad-unsigned
           path: |
-            readest-native-0.3.1-ios-arm64.ipa
+            readest-native-0.3.2-ios-arm64.ipa
             sidestore.json
           if-no-files-found: error
           retention-days: 7

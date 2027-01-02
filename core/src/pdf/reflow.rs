@@ -1612,7 +1612,12 @@ fn popup_notes(blocks: &[Block], printed: &PrintedNotes, group: bool) -> Vec<Pai
 }
 
 fn can_join(a: &Prose, b: &Prose) -> bool {
-    let ((x, em), (left, size)) = (a.last, b.first);
+    (a.last.0 - b.first.0).abs() <= 1.5 * a.last.1 && continues_paragraph(a, b)
+}
+
+// A column break changes the left edge, but not the sentence or type size.
+fn continues_paragraph(a: &Prose, b: &Prose) -> bool {
+    let (em, size) = (a.last.1, b.first.1);
     !matches!(a.layout, Some(inline::Layout::Heading | inline::Layout::Inset | inline::Layout::Definition)) && b.layout.is_none()
         && is_cut(&a.text)
         && a.text.chars().any(char::is_lowercase)
@@ -1620,7 +1625,6 @@ fn can_join(a: &Prose, b: &Prose) -> bool {
         && goes_on(&b.text)
         && !b.text.starts_with(|c: char| c.is_numeric())
         && (em - size).abs() <= 0.14 * em
-        && (x - left).abs() <= 1.5 * em
 }
 
 fn sentences(s: &str) -> impl DoubleEndedIterator<Item = usize> + '_ {
@@ -1902,12 +1906,13 @@ impl Cache {
             let full = options.quality == Quality::HighAccuracy
                 && matches!(&blocks[..], [Block::Source(x, y)] if x.len() == image.width as usize && y.len() == image.height as usize);
             let frames = full.then(|| guided::frames(&image, &lines)).flatten();
+            let panel = full.then(|| guided::panel_start(&image, &lines)).flatten();
             let margin = full && lines.len() >= 4 && lines.iter().any(|l| margin_label(l, image.width as usize));
             // A dense proof can have notation on every line, so even a
             // full-page fallback can need inline analysis.
             let proof = full && lines.len() >= 4 && inline::needed(text, options);
             if options.quality == Quality::HighAccuracy
-                && (margin || proof || frames.is_some() || guided::needed(&blocks, &image)
+                && (margin || proof || panel.is_some() || frames.is_some() || guided::needed(&blocks, &image)
                     || blocks.iter().any(|b| matches!(b, Block::Paragraph(_))) && inline::needed(text, options))
             {
                 match self.detector.detect(&image) {
@@ -1922,6 +1927,8 @@ impl Cache {
                             if updated.iter().any(|b| matches!(b, Block::Paragraph(_))) {
                                 blocks = updated;
                             }
+                        } else if let Some(updated) = panel.and_then(|end| guided::above_panel(&image, &lines, &rows, end)) {
+                            blocks = updated;
                         } else if !full || proof && proof_layout(&rows) {
                             if refined && let Ok(updated) = plan(&image, &lines) {
                                 blocks = updated;
@@ -3018,6 +3025,56 @@ mod tests {
             Line { role: Role::Body, x, y: top..top + height, prose: Some(p), dots: vec![] }
         }).collect();
         (page, lines)
+    }
+
+    #[test]
+    fn interleaved_columns_above_a_figure_need_independent_layout_evidence() {
+        let mut rows = Vec::new();
+        for i in 0..6 {
+            rows.push((20, 124, 4 + 8*i, 6, "Left column text"));
+            rows.push((176, 124, 4 + 8*i, 6, "Right column text"));
+        }
+        let (mut page, mut lines) = margin_page(&rows);
+        page.pixels[4*320*55..4*320*58].fill(0);
+        for y in 4..50 {
+            page.pixels[4*(320*y+160)] = 0;
+        }
+        let left = [22., 0.99, 20., 4., 144., 4., 144., 50., 20., 50.];
+        let right = [22., 0.99, 176., 4., 300., 4., 300., 50., 176., 50.];
+        let figure = [14., 0.97, 0., 60., 320., 60., 320., 120., 0., 120.];
+        let end = guided::panel_start(&page, &lines).unwrap();
+        let split = |page: &Image, lines: &[Line], rows: &[[f32; 10]]|
+            guided::above_panel(page, lines, rows, end);
+        let good = [left, right, figure];
+        let blocks = split(&page, &lines, &good).unwrap();
+        assert!(matches!(blocks.last(), Some(Block::Figure(x,y)) if *x == (0..320) && *y == (end..120)));
+        let text: Vec<_> = blocks.iter().filter_map(|b| match b {
+            Block::Paragraph(p) => Some(p.text.as_str()), _ => None,
+        }).collect();
+        let text = text.join(" ");
+        assert_eq!((text.matches("Left").count(), text.matches("Right").count()), (6, 6));
+        assert!(text.rfind("Left").unwrap() < text.find("Right").unwrap());
+        // Uppercase starts a new paragraph. Lowercase can finish the left one.
+        let separate = text.len();
+        let n = blocks.len();
+        lines[1].prose.as_mut().unwrap().text.replace_range(..1, "r");
+        let joined = split(&page, &lines, &good).unwrap();
+        assert_eq!(joined.len() + 1, n);
+        assert!(joined.iter().any(|b| matches!(b, Block::Paragraph(p)
+            if p.text.contains("text right") && p.text.len() == separate)));
+        assert!(split(&page, &lines, &[left, figure]).is_none());
+        assert!(split(&page, &lines, &[left, right]).is_none());
+        for label in [3., 5., 14., 21.] {
+            let mut crossing = figure;
+            crossing[0] = label;
+            crossing[3] = 45.;
+            assert!(split(&page, &lines, &[left, right, figure, crossing]).is_none());
+        }
+        page.pixels[4*(320*32+155)] = 0;
+        assert!(split(&page, &lines, &good).is_none());
+        page.pixels[4*(320*32+155)] = 255;
+        lines[0].x.end = 200;
+        assert!(split(&page, &lines, &good).is_none());
     }
 
     #[test]

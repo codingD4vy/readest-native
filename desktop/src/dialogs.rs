@@ -13,6 +13,8 @@ use readest_core::{
     sync::Do,
 };
 
+const ABOUT_VERSION: &str = concat!("Readest Native ", env!("CARGO_PKG_VERSION"));
+
 pub enum Dialog {
     SignIn(SignIn),
     /// Those of `Readest::details`.
@@ -598,7 +600,6 @@ impl Readest {
     }
 
     fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {
-        const VERSION: &str = concat!("Readest native ", env!("CARGO_PKG_VERSION"), " (preview)");
         let t = self.theme;
         let blue = t.blue();
         let link = |label: &'static str, to: &'static str| ui::link(label, blue).underline().on_click(move |_, _, cx| cx.open_url(to));
@@ -606,8 +607,8 @@ impl Readest {
         let row = || small().flex().flex_wrap().justify_center().gap_x_1();
         let body = div().px_6().pb_10().flex().flex_col().items_center().text_center()
             .child(div().mt_8().text_size(px(24.)).line_height(px(32.)).font_weight(FontWeight::BOLD).child("Readest"))
-            .child(div().id("version").role(gpui::Role::Button).aria_label("Copy").mt_2().text_sm().text_color(t.quiet).cursor_pointer().child(VERSION).on_click(cx.listener(|this, _, _, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(VERSION.into()));
+            .child(div().id("version").role(gpui::Role::Button).aria_label("Copy").mt_2().text_sm().text_color(t.quiet).cursor_pointer().child(ABOUT_VERSION).on_click(cx.listener(|this, _, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(ABOUT_VERSION.into()));
                 this.say("Copied to clipboard", false, cx);
             })))
             .child(self.update_line(cx))
@@ -649,6 +650,11 @@ fn pill(label: impl Into<gpui::SharedString>, [back, front]: [gpui::Hsla; 2], t:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn about_shows_the_packaged_version_without_a_channel_suffix() {
+        assert_eq!(ABOUT_VERSION.strip_prefix("Readest Native "), Some(env!("CARGO_PKG_VERSION")));
+    }
 
     #[test]
     fn details_are_readable() {

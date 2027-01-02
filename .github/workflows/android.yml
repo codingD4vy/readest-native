@@ -2,7 +2,7 @@
 name: Android
 on:
   push:
-    branches: [android, reflow-preview, astra/glass-031, astra/rc-031]
+    branches: [android, reflow-preview, astra/glass-031, astra/rc-031, astra/reflow-032]
     paths-ignore: ['ios/**', '**.md', '.github/measure.py', '.github/workflows/measure.yml']
   workflow_dispatch:
 permissions:
@@ -56,7 +56,7 @@ jobs:
         run: |
           if [ -n "$KEY" ]; then echo "$KEY" | base64 -d > "$RUNNER_TEMP/key"; export ANDROID_KEY=$RUNNER_TEMP/key ANDROID_KEY_PASS=$PASS; fi; unset KEY PASS
           mobile/apk.sh ${{ matrix.arch }} "$PROFILE"; rm -f "$RUNNER_TEMP/key"
-      - name: Verify ARM64 upgrade from 0.3.0
+      - name: Verify ARM64 upgrade from 0.3.1
         if: matrix.arch == 'aarch64'
         run: |
           set -euo pipefail
@@ -68,9 +68,9 @@ jobs:
           test "$(awk '/certificate SHA-256 digest:/ {print $NF}' cert.txt)" = '933f88d254017a49b235bfee2e6ebaf1b3dc7977ee9edb593df62d62f3b1d02d'
           "$sdk/aapt2" dump badging "$apk" > package.txt
           head -1 package.txt
-          grep -E "^package: name='com.readest.native_app' versionCode='[0-9]+' versionName='0.3.1'" package.txt
+          grep -E "^package: name='com.readest.native_app' versionCode='[0-9]+' versionName='0[.]3[.]2'" package.txt
           code=$(head -1 package.txt | cut -d"'" -f4)
-          test "$code" -gt 2998099
+          test "$code" -gt 2998112
           if [[ "$GITHUB_REF_NAME" == astra/rc-031 ]]; then
             "$sdk/aapt2" dump xmltree "$apk" --file AndroidManifest.xml > manifest.txt
             if grep -Eq 'readest[.]preview|REQUEST_INSTALL_PACKAGES' manifest.txt; then exit 1; fi
