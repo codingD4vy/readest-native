@@ -348,6 +348,11 @@ impl Readest {
         let pressed = [(m.control, "ctrl+"), (m.alt, "alt+"), (m.shift, "shift+"), (m.platform, "meta+")].iter().filter(|m| m.0).map(|m| m.1).collect::<String>() + name;
         if self.learning.as_ref().is_some_and(|l| l.asks.is_none()) {
             self.learn(pressed);
+        } else if !m.modified() && self.focus.is_focused(window) && self.learning.is_none()
+            && self.reader.is_none() && self.browser.is_none() && self.podcast.is_none() && !self.on_player()
+            && self.lock.is_none() && self.cover.is_none() && self.dialog.is_none() && self.menu.is_none()
+            && self.pull.is_none() && found(&pressed, &self.settings.custom_shortcuts).is_empty() {
+            self.navigate_group(way, cx);
         } else {
             self.act_on(pressed, None, window, cx);
         }

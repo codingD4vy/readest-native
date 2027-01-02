@@ -93,6 +93,7 @@ jobs:
           ditto "$app" Payload/Readest.app
           zip -qr Readest-iPad-unsigned.ipa Payload
           unzip -tq Readest-iPad-unsigned.ipa
+          python3 ios/source.py Readest-iPad-unsigned.ipa > "$RUNNER_TEMP/sidestore.json"
           unzip -Z1 Readest-iPad-unsigned.ipa | grep -Fx Payload/Readest.app/Readest
       - uses: actions/upload-artifact@v4
         if: matrix.target == 'aarch64-apple-ios'
@@ -169,8 +170,53 @@ jobs:
           grep -F 'High Accuracy inference passed' "$RUNNER_TEMP/reader.err"
           grep -E 'UIKit scene glass planes [1-9]' "$RUNNER_TEMP/reader.err"
           xcrun simctl terminate "$udid" "$bundle"
-          echo '{"welcomed":true,"liquidGlass":true,"trueLiquidGlass":false}' > "$root/mods.json"
+          # The simulator-only driver opens the real controls and waits for each capture.
+          echo '{"welcomed":true,"liquidGlass":true,"animations":true}' > "$root/mods.json"
+          export SIMCTL_CHILD_READEST_MENU_CHECK="$root/menu-step"
           unset SIMCTL_CHILD_READEST_CHECK_REFLOW
+          pid=$(xcrun simctl launch --stderr="$RUNNER_TEMP/menu.err" "$udid" "$bundle" | awk '{print $NF}')
+          for step in view app mods reflows choice dismiss library; do
+            printf %s "$step" > "$root/menu-step"
+            for i in {1..40}; do
+              grep -q "Menu check $step" "$RUNNER_TEMP/menu.err" && break
+              kill -0 "$pid"
+              sleep 1
+            done
+            grep -F "Menu check $step" "$RUNNER_TEMP/menu.err"
+            sleep 3
+            kill -0 "$pid"
+            xcrun simctl io "$udid" screenshot "iPad-$step.png"
+          done
+          grep -E 'UIKit (scene glass|glass button)|Menu check' "$RUNNER_TEMP/menu.err"
+          grep -E 'UIKit scene glass planes [1-9]' "$RUNNER_TEMP/menu.err"
+          swift - <<'SWIFT'
+          import AppKit
+          func pixels(_ step: String) throws -> [Double] {
+              let image = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: "iPad-\(step).png")))!
+              return stride(from: 80, to: image.pixelsHigh-80, by: 8).flatMap { y in
+                  stride(from: 0, to: image.pixelsWide, by: 8).map { x -> Double in
+                      let c = image.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                      return Double(c.redComponent + c.greenComponent + c.blueComponent)
+                  }
+              }
+          }
+          func delta(_ a: [Double], _ b: [Double]) -> Int {
+              zip(a,b).filter { abs($0.0 - $0.1) > 0.15 }.count
+          }
+          let library = try pixels("library"), reflows = try pixels("reflows")
+          for name in ["view", "app", "mods", "reflows"] {
+              let n = delta(try pixels(name), library)
+              print(name, n)
+              precondition(n > 40)
+          }
+          let open = delta(try pixels("choice"), reflows)
+          let closed = delta(try pixels("dismiss"), reflows)
+          print("Nested menu changed pixels", open, "after dismissal", closed)
+          precondition(open > 20 && closed < open)
+          SWIFT
+          xcrun simctl terminate "$udid" "$bundle"
+          unset SIMCTL_CHILD_READEST_MENU_CHECK
+          echo '{"welcomed":true,"liquidGlass":true,"trueLiquidGlass":false}' > "$root/mods.json"
           pid=$(xcrun simctl launch --stderr="$RUNNER_TEMP/off.err" "$udid" "$bundle" | awk '{print $NF}')
           sleep 8
           kill -0 "$pid"
@@ -204,9 +250,28 @@ jobs:
               }
           }
           SWIFT
+          xcrun simctl shutdown "$udid"
+          # Check the same binary on a narrow phone, with native glass enabled.
+          udid=$(xcrun simctl list -j devices available | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for key in sorted(devices, reverse=True)
+              if ".iOS-26-" in key for d in devices[key] if d["name"].startswith("iPhone")))')
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          root="$(xcrun simctl get_app_container "$udid" "$bundle" data)/Library/Application Support/Readest"
+          mkdir -p "$root"
+          echo '{"welcomed":true,"liquidGlass":true}' > "$root/mods.json"
+          pid=$(xcrun simctl launch --stderr="$RUNNER_TEMP/phone.err" "$udid" "$bundle" | awk '{print $NF}')
+          sleep 12
+          kill -0 "$pid"
+          grep -E 'UIKit scene glass planes [1-9]' "$RUNNER_TEMP/phone.err"
+          xcrun simctl io "$udid" screenshot iPhone.png
       - if: always() && matrix.target == 'aarch64-apple-ios-sim'
         uses: actions/upload-artifact@v4
         with:
           name: iPad-first-screen
-          path: iPad*.png
+          path: |
+            iPad*.png
+            iPhone.png
           retention-days: 7

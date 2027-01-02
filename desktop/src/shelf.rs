@@ -85,7 +85,44 @@ struct Open {
     from: Vec<Pixels>,
 }
 
+/// A return path never holds on to the shelf's books or a rendered screen.
+struct Visit {
+    shelf: String,
+    by: String,
+    name: String,
+    at: Pixels,
+}
+
+impl Visit {
+    fn enter(self, current: &mut Option<Open>, scroll: &ScrollHandle) {
+        let mut from = current.take().map(|o| o.from).unwrap_or_default();
+        from.push(scroll.offset().y);
+        *current = Some(Open { shelf: self.shelf, by: self.by, name: self.name, search_here: false, from });
+        scroll.set_offset(point(px(0.), self.at));
+    }
+
+    fn available(&self, sections: &[Section], settings: &Settings) -> bool {
+        // Book details open a group across the whole library, even when its shelf is hidden.
+        if self.shelf.is_empty() {
+            return self.by == settings.library_group_by;
+        }
+        sections.iter().any(|s| s.shelf.id == self.shelf && s.group_by == self.by
+            && s.items.iter().any(|i| matches!(i, Item::Group { name, .. } if *name == self.name)))
+    }
+}
+
 impl Open {
+    fn leave(current: &mut Option<Self>, scroll: &ScrollHandle, forward: Option<&mut Vec<Visit>>) {
+        let Some(open) = current else { return };
+        if let Some(forward) = forward {
+            forward.push(Visit { shelf: open.shelf.clone(), by: open.by.clone(), name: open.name.clone(), at: scroll.offset().y });
+        }
+        scroll.set_offset(point(px(0.), open.from.pop().unwrap_or_default()));
+        if !open.up() {
+            *current = None;
+        }
+    }
+
     fn icon(&self) -> &'static str {
         match self.by.as_str() {
             "author" => "PiUserCircle",
@@ -121,6 +158,59 @@ impl Open {
         let members = contents.iter().flat_map(|s| &s.items).flat_map(Item::books);
         shelf::sections(members, settings, query, None, pace)
     }
+}
+
+#[test]
+fn forward_restores_each_folder_and_uses_the_latest_parent_scroll() {
+    let scroll = ScrollHandle::new();
+    let mut current = None;
+    let mut forward = Vec::new();
+    let at = |y| scroll.set_offset(point(px(0.), px(y)));
+    for (name, y) in [("Physics", -120.), ("Physics/Optics", -60.)] {
+        at(y);
+        Visit { shelf: "custom".into(), by: "group".into(), name: name.into(), at: px(0.) }.enter(&mut current, &scroll);
+    }
+    current.as_mut().unwrap().search_here = true;
+    at(-25.);
+    for y in [-60., -120.] {
+        Open::leave(&mut current, &scroll, Some(&mut forward));
+        assert_eq!(scroll.offset().y, px(y));
+    }
+    assert!(current.is_none());
+    at(-77.);
+    for (name, y) in [("Physics", -60.), ("Physics/Optics", -25.)] {
+        forward.pop().unwrap().enter(&mut current, &scroll);
+        let open = current.as_ref().unwrap();
+        assert_eq!((&*open.shelf, &*open.name, open.search_here), ("custom", name, false));
+        assert_eq!(scroll.offset().y, px(y));
+        at(-14.);
+    }
+    for y in [-14., -77.] {
+        Open::leave(&mut current, &scroll, None);
+        assert_eq!(scroll.offset().y, px(y));
+    }
+    assert!(forward.is_empty());
+}
+
+#[test]
+fn forward_checks_shelf_grouping_and_membership_and_keeps_slashes_in_tags() {
+    let books = [Arc::new(Book { tags: Some(vec!["A/B".into()]), ..Default::default() })];
+    let settings = Settings { library_group_by: "tag".into(), ..Default::default() };
+    let sections = shelf::sections(books.iter(), &settings, "", None, &Default::default());
+    let mut visit = Visit { shelf: sections[0].shelf.id.clone(), by: "tag".into(), name: "A/B".into(), at: px(-8.) };
+    assert!(visit.available(&sections, &settings));
+    assert!(!visit.available(&[], &settings));
+    visit.by = "group".into();
+    assert!(!visit.available(&sections, &settings));
+    visit.by = "tag".into();
+    visit.shelf = "removed".into();
+    assert!(!visit.available(&sections, &settings));
+    visit.shelf.clear();
+    assert!(visit.available(&[], &settings));
+    let (mut current, scroll) = (None, ScrollHandle::new());
+    visit.enter(&mut current, &scroll);
+    Open::leave(&mut current, &scroll, None);
+    assert!(current.is_none());
 }
 
 #[test]
@@ -170,6 +260,7 @@ pub struct Shelf {
     search: Entity<Field>,
     /// The search in the books' texts.
     pub all: AllBooks,
+    forward: Vec<Visit>,
     open: Option<Open>,
     pub sections: Arc<Vec<Section>>,
     /// Set when `items` have to be worked out again.
@@ -259,7 +350,7 @@ impl Shelf {
         cx.subscribe_in(&search, window, |this, _, typed: &Typed, window, cx| this.typed_for_books(typed, window, cx))
         .detach();
         Self {
-            search, all: AllBooks::default(), open: None, sections: Arc::default(), stale: true, settles: None, picked: None, covers: Covers::default(), rows: Default::default(), letters: Default::default(), shapes: Default::default(), count: 0, shown: 0,
+            search, all: AllBooks::default(), forward: Vec::new(), open: None, sections: Arc::default(), stale: true, settles: None, picked: None, covers: Covers::default(), rows: Default::default(), letters: Default::default(), shapes: Default::default(), count: 0, shown: 0,
             reflows: Default::default(), refresh_pull: None,
             scroll: ScrollHandle::new(), at: Default::default(), along: HashMap::from([("preview".into(), ScrollHandle::new())]), look: Look::default(), lines: Default::default(),
             pace: Default::default(), timed: false, sorting: None, carry: None, places: Default::default(), flights: Default::default(), faces: Default::default(),
@@ -320,6 +411,7 @@ impl Shelf {
     /// Opens a group of the library itself.
     pub fn show_group(&mut self, by: &str, name: &str, cx: &mut App) {
         self.set_text("", cx);
+        self.forward.clear();
         self.open = Some(Open { search_here: false, shelf: String::new(), by: by.to_owned(), name: name.to_owned(), from: vec![px(0.)] });
         self.stale = true;
         self.scroll.set_offset(Point::default());
@@ -367,16 +459,6 @@ impl Shelf {
         self.sections.iter().flat_map(|s| &s.items)
     }
 
-    /// Out of a folder, to the one it is in.
-    fn leave(&mut self) {
-        self.stale = true;
-        let Some(open) = &mut self.open else { return };
-        self.scroll.set_offset(point(px(0.), open.from.pop().unwrap_or_default()));
-        if !open.up() {
-            self.open = None;
-        }
-    }
-
     pub fn arrange(&mut self, library: &Shared, settings: &Settings, cx: &App) {
         if !std::mem::take(&mut self.stale) {
             return;
@@ -397,7 +479,8 @@ impl Shelf {
                 break sections;
             }
             // The last book left the folder: back out of it.
-            self.leave();
+            self.forward.clear();
+            Open::leave(&mut self.open, &self.scroll, None);
         });
         self.stale = false;
         self.shown = self.items().flat_map(Item::books).map(|b| &*b.hash).collect::<HashSet<_>>().len();
@@ -448,12 +531,41 @@ impl Readest {
     fn up_to(&mut self, folders: Option<usize>) {
         let was = self.shelf.was();
         let deep = |shelf: &Shelf| shelf.open.as_ref().map_or(0, |o| 1 + o.name.matches('/').count());
-        self.shelf.leave();
-        while folders.is_some_and(|n| deep(&self.shelf) > n) {
-            self.shelf.leave();
+        let shelf = &mut self.shelf;
+        loop {
+            Open::leave(&mut shelf.open, &shelf.scroll, Some(&mut shelf.forward));
+            if folders.is_none_or(|n| deep(shelf) <= n) { break; }
         }
+        shelf.stale = true;
         if crate::motion::redux().is_some() || was.open.as_ref().is_some_and(|o| o.by == "group") {
             self.pass = Some(crate::motion::Pass::group(was, true));
+        }
+    }
+
+    fn enter_group(&mut self, visit: Visit) {
+        let was = self.shelf.was();
+        visit.enter(&mut self.shelf.open, &self.shelf.scroll);
+        self.shelf.stale = true;
+        self.pass = Some(crate::motion::Pass::group(was, false));
+    }
+
+    pub fn navigate_group(&mut self, way: gpui::NavigationDirection, cx: &App) {
+        let shelf = &self.shelf;
+        if shelf.picked.is_some() || shelf.carry.is_some() || cx.has_active_drag()
+            || self.searches_books() || !shelf.search.read(cx).text().trim().is_empty() {
+            return;
+        }
+        match way {
+            gpui::NavigationDirection::Back => { self.shelf_back(); }
+            gpui::NavigationDirection::Forward => {
+                self.shelf.arrange(&self.library, &self.settings, cx);
+                let Some(visit) = self.shelf.forward.pop() else { return };
+                if visit.available(&self.shelf.sections, &self.settings) {
+                    self.enter_group(visit);
+                } else {
+                    self.shelf.forward.clear();
+                }
+            }
         }
     }
 
@@ -846,6 +958,7 @@ impl Readest {
             self.choose(label, on, cx, move |this, _, _| {
                 this.set(|s| s.library_group_by = by.into());
                 this.shelf.open = None;
+                this.shelf.forward.clear();
             })
             .py(low)
         };
@@ -1388,14 +1501,8 @@ impl Readest {
                 if this.shelf.picked.is_some() || e.modifiers().secondary(cx) {
                     this.pick_books(&left);
                 } else if let Some(name) = &open {
-                    let (at, was) = (this.shelf.scroll.offset().y, this.shelf.was());
-                    let open = this.shelf.open.get_or_insert_with(|| Open { search_here: false, shelf: shelf.clone(), by: by.clone(), name: String::new(), from: Vec::new() });
-                    open.search_here = false;
-                    open.name = name.clone();
-                    open.from.push(at);
-                    this.shelf.stale = true;
-                    this.shelf.scroll.set_offset(Point::default());
-                    this.pass = Some(crate::motion::Pass::group(was, false));
+                    this.shelf.forward.clear();
+                    this.enter_group(Visit { shelf: shelf.clone(), by: by.clone(), name: name.clone(), at: px(0.) });
                 } else if this.can_pin && this.settings.library_book_details_pinned && e.click_count() < 2 {
                     // Beside the shelf, one press shows the book there, and a second opens it.
                     this.show_details(&left[0], cx);

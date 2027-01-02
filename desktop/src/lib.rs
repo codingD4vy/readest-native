@@ -495,6 +495,36 @@ impl Readest {
         } else if own && !this.alone {
             this.welcome_once(cx);
         }
+        // Exercise real menu transitions on the CI simulator, never on a device.
+        #[cfg(all(target_os = "ios", target_abi = "sim"))]
+        if let Some(path) = std::env::var_os("READEST_MENU_CHECK") {
+            cx.spawn(async move |this, cx| {
+                for step in ["view", "app", "mods", "reflows", "choice", "dismiss", "library"] {
+                    while std::fs::read_to_string(&path).ok().as_deref() != Some(step) {
+                        cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+                    }
+                    if this.update(cx, |this, cx| {
+                        match step {
+                            "view" => this.menu = Some(Menu::View),
+                            "app" => this.menu = Some(Menu::App),
+                            "mods" => {
+                                this.tab = settings::Tab::Mods;
+                                this.open_settings(cx);
+                            }
+                            "reflows" => {
+                                this.sub = Some(settings::Sub::Reflows);
+                                this.look_at_reflows(cx);
+                            }
+                            "choice" => this.menu = Some(Menu::Choice("Reflow Quality".into())),
+                            "dismiss" => this.menu = None,
+                            _ => (this.sub, this.dialog) = (None, None),
+                        }
+                        cx.notify();
+                        eprintln!("Menu check {step}");
+                    }).is_err() { break; }
+                }
+            }).detach();
+        }
         this
     }
 

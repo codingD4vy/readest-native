@@ -91,6 +91,13 @@ impl Host {
         if scene.over.is_some() {
             return Vec::new();
         }
+        // Departing menus can still be in the scene at zero opacity. Do not
+        // spend one of the two UIKit planes on an invisible batch.
+        batches.retain(|batch| match batch {
+            PrimitiveBatch::Surfaces(range) => scene.surfaces[range.clone()]
+                .iter().any(|s| s.glass.is_none_or(|g| g.alpha > 0.)),
+            _ => true,
+        });
         // A shader lens must still sample everything below it. Never split below
         // an effect that needs the original canvas.
         let mut cuts = Vec::new();
@@ -104,7 +111,10 @@ impl Host {
             }
             if group.iter().any(|s| {
                 s.glass.is_none_or(|g| {
+                    // UIVisualEffectView requires opaque ancestors. Let Morphe
+                    // composite fractional opacity, including the backdrop it samples.
                     g.system == 0.
+                        || (g.alpha > 0. && g.alpha < 1.)
                         || g.shape[2] <= 0.
                         || g.shape[3] <= 0.
                         || g.bubble_alpha > 0.

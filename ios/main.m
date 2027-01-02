@@ -126,9 +126,9 @@ void *readest_glass_layer(size_t index) {
     if (index == planes.count) {
         ReaderGlass *plane = [[ReaderGlass alloc] initWithFrame:view.bounds];
         [planes addObject:plane];
-        [view insertSubview:plane atIndex:index];
     }
     ReaderGlass *plane = planes[index];
+    if (plane.superview != view) [view insertSubview:plane atIndex:index];
     plane.used = 0;
     if (!CGRectEqualToRect(plane.frame, view.bounds)) {
         plane.frame = view.bounds;
@@ -168,14 +168,12 @@ void readest_glass_panel(size_t index, size_t item, const float *v) {
         UIUserInterfaceStyle style = v[7] > 0.5 ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
         CACornerMask corners = (v[4] > 0 ? kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner : 0)
                              | (v[5] > 0 ? kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner : 0);
-        CGFloat radius = MAX(v[4], v[5])/scale;
-        CGFloat alpha = MIN(v[6], 1);
+        CGFloat radius = MIN(MAX(v[4], v[5]), MIN(v[2], v[3]) / 2) / scale;
         if (!CGRectEqualToRect(mask.frame, clip)) mask.frame = clip;
         if (!CGRectEqualToRect(panel.frame, frame)) panel.frame = frame;
         if (panel.overrideUserInterfaceStyle != style) panel.overrideUserInterfaceStyle = style;
         if (panel.layer.maskedCorners != corners) panel.layer.maskedCorners = corners;
         if (panel.layer.cornerRadius != radius) panel.layer.cornerRadius = radius;
-        if (mask.alpha != alpha) mask.alpha = alpha;
     }
 }
 

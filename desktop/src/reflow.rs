@@ -334,6 +334,9 @@ impl Readest {
                     if action != Action::Prepare && let Some(reader) = this.reader.as_ref().filter(|r| r.book.hash == hash) {
                         reader.ask(Ask::ReflowChanged { quality, cleared: action == Action::Clear });
                     }
+                    if action == Action::Clear {
+                        this.say("Cleared saved reflow pages for this version.", false, cx);
+                    }
                     if result == Ok(true) { this.celebrate(Finished::Book(hash, quality), cx); }
                     // Preparation already sent the final summary, even on pause.
                     if action == Action::Prepare { return cx.notify() }
@@ -424,19 +427,20 @@ impl Readest {
         let panel = div().child(ui::heading("High Accuracy", &t)).child(self.model_controls(cx));
         let Some(books) = &state.books else { return panel.child(hint("Checking saved pages…")) };
         if books.is_empty() {
-            return panel.child(hint("Open a PDF and choose Reflow in View Options. Pages are saved on this device as you read."));
+            return panel.child(ui::moves("no saved reflows", ui::How::Rises(0.25), motion::MENU,
+                hint("Open a PDF and choose Reflow in View Options. Pages are saved on this device as you read.")));
         }
         let total: u64 = books.iter().filter_map(|(_, _, s)| s.as_ref()).map(|s| s.bytes).sum();
         let installed = model::installed();
-        let rows = books.iter().enumerate().map(|(i, (book, options, saved))| {
+        let rows = books.iter().map(|(book, options, saved)| {
             let label = if options.quality == Quality::Fast { "Fast" } else { "High Accuracy" };
-            div().id(("saved-pdf", i)).w_full().py_3()
+            div().id(SharedString::from(format!("saved-pdf {} {label}", book.hash))).w_full().py_3()
                 .child(div().line_clamp(2).font_weight(FontWeight::MEDIUM).child(book.title.clone()))
                 .child(div().mt_1().text_sm().text_color(t.quiet).child(format!("{label} · {}", description(saved.as_ref()))))
                 .child(self.page_actions(&book.hash, *options, saved.as_ref(), installed, cx)).into_any_element()
         }).collect::<Vec<_>>();
         panel.child(ui::heading(format!("Saved pages · {}", bytes(total)), &t).mt_0())
-            .when(state.clearing, |el| el.child(hint("Clearing saved pages…")))
+            .child(ui::at_times("clearing reflows", state.clearing.then(|| hint("Clearing saved pages…"))))
             .when(total > 0 && !state.clearing && state.active.is_none() && state.transfer.is_none(), |el| {
                 let toggle = |label, confirm, cx: &mut Context<Self>| {
                     ui::plate(label, t.base200, t.text, &t).px_3().h(px(44.))
@@ -446,16 +450,21 @@ impl Readest {
                         }))
                 };
                 let row = div().px_4().py_2();
-                if !state.confirm_clear { return el.child(row.child(toggle("Clear All Saved Reflows", true, cx))) }
-                let n = books.iter().filter(|(_, _, s)| s.is_some()).map(|(b, _, _)| &b.hash).collect::<HashSet<_>>().len();
-                let noun = if n == 1 { "book" } else { "books" };
-                el.child(row.child(format!("Clear Fast and High Accuracy pages for {n} {noun} ({}) on this device?", bytes(total)))
-                    .child(div().mt_2().text_sm().text_color(t.quiet).child("Your PDFs, notes, positions, settings and downloaded model will stay."))
-                    .child(div().mt_2().flex().gap_2().child(toggle("Cancel", false, cx))
-                        .child(ui::plate("Clear All", t.base200, t.text, &t).px_3().h(px(44.))
-                            .on_click(cx.listener(|this, _, _, cx| this.clear_saved_reflows(cx))))))
+                let el = el.child(ui::at_times("offer clear", (!state.confirm_clear).then(|| {
+                    div().px_4().py_2().child(toggle("Clear All Saved Reflows", true, cx))
+                })));
+                el.child(ui::at_times("confirm clear", state.confirm_clear.then(|| {
+                    let n = books.iter().filter(|(_, _, s)| s.is_some()).map(|(b, _, _)| &b.hash).collect::<HashSet<_>>().len();
+                    let noun = if n == 1 { "book" } else { "books" };
+                    row.child(format!("Clear Fast and High Accuracy pages for {n} {noun} ({}) on this device?", bytes(total)))
+                        .child(div().mt_2().text_sm().text_color(t.quiet).child("Your PDFs, notes, positions, settings and downloaded model will stay."))
+                        .child(div().mt_2().flex().gap_2().child(toggle("Cancel", false, cx))
+                            .child(ui::plate("Clear All", t.base200, t.text, &t).px_3().h(px(44.))
+                                .on_click(cx.listener(|this, _, _, cx| this.clear_saved_reflows(cx)))))
+                })))
             })
-            .child(ui::card(rows, &t))
+            // A fast clear can finish between frames. Animate the changed list itself.
+            .child(ui::moves(("saved reflows", books.len()), ui::How::Fades, motion::MENU, ui::card(rows, &t)))
             .child(hint("Preparation starts near your reading position and continues through the whole book. Clearing saved pages keeps your PDF, reading position and notes."))
     }
 
@@ -466,7 +475,9 @@ impl Readest {
             if book != hash || *q != quality && self.sub == Some(Sub::Reflows) {
                 return div();
             }
-            if *action == Action::Clear { return div().child(hint("Clearing saved pages…")) }
+            if *action == Action::Clear {
+                return div().child(ui::moves("clearing version", ui::How::Fades, motion::MENU, hint("Clearing saved pages…")));
+            }
             let label = if stop.load(Relaxed) { "Pausing…" } else if *q == quality { "Pause" }
                 else if *q == Quality::Fast { "Pause Fast" } else { "Pause High Accuracy" };
             let stop = stop.clone();
