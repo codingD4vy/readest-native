@@ -2,6 +2,7 @@ name: iPhone and iPad (unsigned)
 on:
   push:
     branches: [ios-preview, astra/glass-031, astra/rc-031]
+    paths-ignore: ['**.md', '.github/measure.py', '.github/workflows/measure.yml']
 permissions:
   contents: read
 concurrency:

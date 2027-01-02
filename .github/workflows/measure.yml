@@ -1,0 +1,43 @@
+name: Compare Linux reader packages
+on:
+  push:
+    branches: [astra/rc-031]
+    paths: ['.github/measure.py', '.github/workflows/measure.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: readest-native-Linux
+          github-token: ${{ github.token }}
+          run-id: 53241825705
+      - name: Compare Linux readers on the same runner
+        if: runner.os == 'Linux' && github.ref_name == 'astra/rc-031'
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          echo "9c0e51d2d05dd8eda330cfef6edda255ed3f8caa6d6d3a1a5a41957b59813653  readest-native-0.3.1-linux-x86_64.tar.gz" | sha256sum -c -
+          mkdir -p target/release
+          tar -xzf readest-native-0.3.1-linux-x86_64.tar.gz -C target/release
+          curl -fsSL --retry 3 -o readest.deb https://github.com/readest/readest/releases/download/v0.12.36/Readest_0.12.36_amd64.deb
+          curl -fsSL --retry 3 -o previous.tar.gz https://github.com/codingD4vy/readest-native/releases/download/v0.3.0/readest-native-0.3.0-linux-x86_64.tar.gz
+          echo '4a27f43a08a1af29b1f9d127e820299b6029aed2610c775eb6763fd9b1b68ad6  readest.deb' | sha256sum -c -
+          echo '4af9ae1a28871bea3bcf6bc7ab1d1f65bdd00f971e47215eb15c30c2c517e99d  previous.tar.gz' | sha256sum -c -
+          mkdir previous
+          tar -xzf previous.tar.gz -C previous
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-0 libxdo3 fonts-dejavu xcompmgr python3-pil ./readest.deb openbox wmctrl xvfb xauth imagemagick mesa-vulkan-drivers
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- bash -ec 'openbox & sleep 2; xcompmgr -n & sleep 2; /usr/bin/python3 -u .github/measure.py'
+      - if: always() && runner.os == 'Linux' && github.ref_name == 'astra/rc-031'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-reader-measurements
+          path: measurements/
+          if-no-files-found: error

@@ -6,12 +6,18 @@ import signal
 import subprocess as sp
 import tempfile
 import time
+from PIL import Image
 
 out = Path("measurements")
 out.mkdir(exist_ok=True)
 apps = [("readest", "/usr/bin/readest"), ("030", "previous/readest-native"),
         ("031", "target/release/readest-native")]
 group = Path("/sys/fs/cgroup") / f"readest-{os.getpid()}"
+
+
+def blank(capture):
+    # All samples use light mode. A black virtual display can still have window borders.
+    return sum(capture.convert("L").histogram()[:16]) > capture.width * capture.height * 0.9
 
 
 def cpu():
@@ -39,12 +45,21 @@ def measure(name, executable, book, trial, home):
             start = time.monotonic()
             app.send_signal(signal.SIGCONT)
             time.sleep(7)
+            if trial == "probe":
+                sp.run(["import", "-window", "root", out / "before.png"], check=True)
             windows = sp.check_output(["wmctrl", "-l"], text=True)
             print(label, windows.strip())
             for line in windows.splitlines():
                 if "readest" in line.lower() or len(windows.splitlines()) == 1:
                     sp.run(["wmctrl", "-ir", line.split()[0], "-b", "add,maximized_vert,maximized_horz"], check=True)
             time.sleep(max(0, start + 15 - time.monotonic()))
+            if trial == "probe":
+                sp.run(["import", "-window", "root", out / "after.png"], check=True)
+                with Image.open(out / "after.png") as capture:
+                    if blank(capture):
+                        sp.run(["import", "-window", windows.split()[0], out / "direct.png"], check=True)
+                        raise ValueError("The virtual display did not show the book")
+                return
             mid = cpu()
             idle = time.monotonic()
             time.sleep(15)
@@ -61,6 +76,9 @@ def measure(name, executable, book, trial, home):
                          pss_kib=sum(pss), start_cpu_s=mid-base, idle_core_percent=100*(end-mid)/seconds)
             print(stats)
             sp.run(["import", "-window", "root", out / (label + ".png")], check=True)
+            with Image.open(out / (label + ".png")) as capture:
+                if blank(capture):
+                    raise ValueError(f"{label} did not paint the book")
             (out / (label + ".json")).write_text(json.dumps(stats))
         finally:
             app.kill()
@@ -72,6 +90,8 @@ if __name__ == "__main__":
     sp.run(["lscpu"], check=True)
     sp.run(["sudo", "mkdir", group], check=True)
     try:
+        with tempfile.TemporaryDirectory() as home:
+            measure(*apps[-1], Path("core/tests/data/sample-alice.epub").resolve(), "probe", Path(home))
         for sample in ["sample-alice.epub", "sample-paper.pdf"]:
             for i in range(3):
                 for name, exe in apps[i:] + apps[:i]:

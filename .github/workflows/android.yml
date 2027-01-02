@@ -3,6 +3,7 @@ name: Android
 on:
   push:
     branches: [android, reflow-preview, astra/glass-031, astra/rc-031]
+    paths-ignore: ['ios/**', '**.md', '.github/measure.py', '.github/workflows/measure.yml']
   workflow_dispatch:
 permissions:
   contents: read

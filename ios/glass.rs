@@ -153,9 +153,9 @@ impl Host {
             for (item, surface) in scene.surfaces[range.clone()].iter().enumerate() {
                 let g = surface.glass.expect("eligible glass");
                 let [x, y, w, h] = g.shape;
-                // The effect casts a shadow outside the rounded shape. GPUI
-                // already padded the surface and supplied the ancestor clip.
-                let clip = surface.bounds.intersect(&surface.content_mask.bounds);
+                // UIKit determines its own shadow extent. Only the ancestor
+                // mask clips it, including when the panel is inside a scroll view.
+                let clip = surface.content_mask.bounds;
                 let values = [
                     x,
                     y,

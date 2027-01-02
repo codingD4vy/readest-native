@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches-ignore: [android]
+    paths-ignore: ['ios/**', '**.md', '.github/measure.py', '.github/workflows/measure.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -92,22 +93,3 @@ jobs:
             target/${{ env.PROFILE }}/onnxruntime-*
             target/${{ env.PROFILE }}/readest-native-mac.zip
       - run: cargo test --profile "$PROFILE" --locked
-      - name: Compare Linux readers on the same runner
-        if: runner.os == 'Linux' && github.ref_name == 'astra/rc-031'
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          curl -fsSL --retry 3 -o readest.deb https://github.com/readest/readest/releases/download/v0.12.36/Readest_0.12.36_amd64.deb
-          curl -fsSL --retry 3 -o previous.tar.gz https://github.com/codingD4vy/readest-native/releases/download/v0.3.0/readest-native-0.3.0-linux-x86_64.tar.gz
-          echo '4a27f43a08a1af29b1f9d127e820299b6029aed2610c775eb6763fd9b1b68ad6  readest.deb' | sha256sum -c -
-          echo '4af9ae1a28871bea3bcf6bc7ab1d1f65bdd00f971e47215eb15c30c2c517e99d  previous.tar.gz' | sha256sum -c -
-          mkdir previous
-          tar -xzf previous.tar.gz -C previous
-          sudo apt-get install -y ./readest.deb openbox wmctrl xvfb xauth imagemagick mesa-vulkan-drivers
-          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- bash -ec 'openbox & sleep 2; python3 -u .github/measure.py'
-      - if: always() && runner.os == 'Linux' && github.ref_name == 'astra/rc-031'
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-reader-measurements
-          path: measurements/
-          if-no-files-found: error
