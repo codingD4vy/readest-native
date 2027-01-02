@@ -63,6 +63,7 @@ pub struct Beat {
     plays: Spring,
     /// The push that a button gets: how far, and which it is: one on or back, of sentences or paragraphs.
     nudge: (Spring, bool, bool),
+    marker: Option<motion::Moment>,
     /// How far it is in the chapter.
     place: Spring,
     /// What was marked, and how far it is on its way from there.
@@ -81,7 +82,7 @@ pub struct Beat {
 impl Default for Beat {
     fn default() -> Self {
         let still = Spring::at(0.);
-        Self { plays: still, nudge: (still, false, false), place: still, from: None, grip: None, slides: still, falls: false, strong: Cell::new(still), slot: Rc::default() }
+        Self { plays: still, nudge: (still, false, false), marker: None, place: still, from: None, grip: None, slides: still, falls: false, strong: Cell::new(still), slot: Rc::default() }
     }
 }
 
@@ -110,6 +111,10 @@ impl Beat {
             }
             self.nudge.0.push(if on { 1. } else { -1. } * if sentence { 4. } else { 6. }, motion::TAB);
         }
+    }
+
+    pub fn highlight(&mut self) {
+        self.marker = motion::redux().map(|_| motion::Moment::now());
     }
 
     /// The cover is held.
@@ -260,6 +265,39 @@ pub fn step_picture(beat: &Beat, name: &'static str, across: f32, color: Hsla, o
     // Apple's get larger more than they go.
     let (large, by) = if apple() { (1. + by.abs() * 0.05, by * 0.5) } else { (1., by) };
     picture.with_transformation(gpui::Transformation::scale(size(large, large)).with_translation(point(px(by), px(0.)))).into_any_element()
+}
+
+fn stroke(part: f32) -> (f32, f32) {
+    let t = (part / 0.55).clamp(0., 1.);
+    let ink = (part * 10.).min(1.) * ((1. - part) / 0.32).clamp(0., 1.);
+    (t * t * (3. - 2. * t), ink)
+}
+
+#[test]
+fn highlight_stroke_finishes_before_it_fades() {
+    assert_eq!(stroke(0.), (0., 0.));
+    assert_eq!(stroke(0.6), (1., 1.));
+    assert_eq!(stroke(1.), (1., 0.));
+    for i in 1..=100 {
+        let (a, b) = stroke(i as f32 / 100.);
+        assert!(a >= stroke((i-1) as f32 / 100.).0 && (0.0..=1.0).contains(&b));
+    }
+}
+
+/// Draw one highlighter stroke underneath the pencil, then let it dry away.
+pub fn marker(beat: &Beat, across: f32, color: Hsla, t: &Theme, window: &mut gpui::Window) -> AnyElement {
+    let pencil = |ink| icon("PiPencilSimpleLine", across, ink);
+    let Some((since, speed)) = beat.marker.zip(motion::redux()).filter(|_| !t.eink) else { return pencil(color).into_any_element() };
+    let part = motion::part(since, 0., 560. / speed);
+    if part >= 1. { return pencil(color).into_any_element() }
+    window.request_animation_frame();
+    let (drawn, strength) = stroke(part);
+    let by = (drawn - 0.5) * across * 0.30 * strength;
+    let lift = -across * 0.10 * strength;
+    let mark = div().absolute().left(px(across * 0.08)).bottom_0().w(px(across * 0.84 * drawn)).h(px(across * 0.16)).rounded_full().bg(t.primary.opacity(0.8 * strength));
+    div().relative().size(px(across)).flex_none().child(mark)
+        .child(pencil(crate::material::between(color, t.primary, strength)).with_transformation(gpui::Transformation::scale(size(1., 1.)).with_translation(point(px(by), px(lift)))))
+        .into_any_element()
 }
 
 /// How far the chapter is, around something: from the top on, as a clock goes.

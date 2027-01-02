@@ -92,6 +92,7 @@ impl Readest {
         let t = self.theme;
         let open = self.menu == Some(Menu::Color(id.clone()));
         let dropper = done.is_some();
+        let key = id.clone();
         let swatch = div()
             .id(id.clone())
             .role(gpui::Role::Button)
@@ -118,7 +119,7 @@ impl Readest {
             }));
         let swatch = match square || t.eink {
             true => swatch.into_any_element(),
-            false => ui::presses("swatch", [1.1, 1.1], 150., crate::motion::TAILWIND, swatch).into_any_element(),
+            false => ui::presses(key, [1.1, 1.1], 150., crate::motion::TAILWIND, swatch).into_any_element(),
         };
         let swatch = div().flex().items_center().gap(px(6.)).child(swatch).when(dropper, |el| el.child(div().size_7().flex().items_center().justify_center().child(ui::icon("CgColorPicker", 20., t.faint(0.6)))));
         div().relative().child(swatch).when(open, |el| el.children(self.picker.as_ref().map(|p| ui::drop_down(Anchor::TopRight, self.render_picker(p, cx)))))

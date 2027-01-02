@@ -21,8 +21,21 @@ cp licenses/onnxruntime-LICENSE "$out/"
 "$ndk/bin/llvm-strip" -o "$out/lib/$abi/libreadest_android.so" "target/$target/$profile/libreadest_android.so"
 # Its number has to grow with every build: ten minutes each. Before the Java, which knows the resources by numbers made here.
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' mobile/Cargo.toml | head -1)
+# Only branch previews may install another build. Keep the channel inside the signed package.
+manifest=mobile/AndroidManifest.xml
+if [[ ${GITHUB_REPOSITORY:-} == codingD4vy/readest-native && ${GITHUB_REF_TYPE:-} == branch && ${GITHUB_REF_NAME:-} != main && ${GITHUB_REF_NAME:-} != android ]]; then
+    manifest="$out/AndroidManifest.xml"
+    python3 - "$arch" > "$manifest" <<'PYTHON'
+import base64, os, sys
+branch = base64.b64encode(os.environ['GITHUB_REF_NAME'].encode()).decode()
+identity = ':'.join(('preview', branch, os.environ['GITHUB_SHA'], os.environ['GITHUB_RUN_ID'], sys.argv[1]))
+with open('mobile/AndroidManifest.xml') as source:
+    print(source.read().replace('<application ', '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application ')
+          .replace('</application>', f'    <meta-data android:name="readest.preview" android:value="{identity}" />\n    </application>'))
+PYTHON
+fi
 "$tools/aapt2" compile --dir mobile/res -o "$out/res.zip"
-"$tools/aapt2" link -o "$out/bare.apk" -I "$platform" --manifest mobile/AndroidManifest.xml --java "$out/r" --min-sdk-version $least --target-sdk-version 35 --version-code $(( $(date +%s) / 600 )) --version-name "$version" "$out/res.zip"
+"$tools/aapt2" link -o "$out/bare.apk" -I "$platform" --manifest "$manifest" --java "$out/r" --min-sdk-version $least --target-sdk-version 35 --version-code $(( $(date +%s) / 600 )) --version-name "$version" "$out/res.zip"
 java=$(cargo metadata --format-version 1 --locked | python3 -c "import json,sys,os; print(next(os.path.dirname(p['manifest_path']) for p in json.load(sys.stdin)['packages'] if p['name']=='gpui-mobile'))")/src
 # On a computer with only what runs Java, JAVAC can be "java -jar ecj.jar".
 ${JAVAC:-javac} -nowarn -proc:none -source 8 -target 8 -bootclasspath "$platform:$tools/core-lambda-stubs.jar" -d "$out/classes" "$java"/android/java/dev/gpui/mobile/{GpuiInputActivity,GpuiPathPicker,GpuiPlatformView}.java "$java"/packages/clipboard/java/dev/gpui/mobile/*.java mobile/java/com/readest/native_app/*.java "$out"/r/com/readest/native_app/R.java

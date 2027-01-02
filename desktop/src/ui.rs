@@ -726,6 +726,7 @@ pub fn switch_if(can: bool, small: bool, label: &'static str, on: bool, t: &Them
         .role(Role::Switch)
         .aria_label(label)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .rounded_full()
         .w(px(wide))
         .h(px(high))
         .flex_none()
@@ -2247,6 +2248,97 @@ impl Press {
     }
 }
 
+/// A single spring per window, shared by all the ordinary clickable controls.
+/// The topmost action wins so a nested button never also compresses its row.
+#[derive(Default)]
+struct ButtonPress {
+    target: Option<GlobalElementId>,
+    press: Press,
+}
+
+fn press_spring(spring: &mut Spring, to: f32, down: bool) {
+    if spring.to != to {
+        if down { spring.aim(to, 134., 0.92); } else { spring.aim(to, 238., 0.60); }
+    }
+}
+
+impl gpui::ControlPress for ButtonPress {
+    fn input(&mut self, event: &dyn std::any::Any, target: Option<&GlobalElementId>) -> bool {
+        let p = &mut self.press;
+        let down = if let Some(e) = event.downcast_ref::<gpui::TouchEvent>() {
+            if !p.contact(e, target.is_some()) { return false }
+            p.finger.is_some()
+        } else if let Some(e) = event.downcast_ref::<MouseDownEvent>() {
+            if e.button != MouseButton::Left || target.is_none() { return false }
+            p.down = Some((e.position, Moment::now()));
+            true
+        } else if let Some((start, _)) = p.down {
+            let released = event.downcast_ref::<MouseUpEvent>().is_some_and(|e| e.button == MouseButton::Left);
+            let away = event.downcast_ref::<MouseMoveEvent>().is_some_and(|e| (e.position - start).magnitude() > 10.);
+            if !released && !away && !event.is::<gpui::MouseExitEvent>() { return false }
+            p.down = None;
+            false
+        } else {
+            return false;
+        };
+        if down && self.target.as_ref() != target {
+            self.target = target.cloned();
+            p.spring = None;
+        }
+        let spring = p.spring.get_or_insert_with(|| Spring::at(0.));
+        press_spring(spring, down as u8 as f32, down);
+        // A very short tap may land and lift between two frames.
+        if !down && spring.now().0 < 0.1 && spring.now().1 <= 0. && (event.is::<MouseUpEvent>()
+            || event.downcast_ref::<gpui::TouchEvent>().is_some_and(|e| e.phase == TouchPhase::Ended)) {
+            spring.push(0.65, 200.);
+        }
+        true
+    }
+
+    fn motion(&self, id: &GlobalElementId, bounds: Bounds<Pixels>) -> Option<gpui::Moving> {
+        if self.target.as_ref() != Some(id) { return None }
+        let spring = self.press.spring?;
+        if spring.to == 0. && !spring.now().2 { return None }
+        let around = bounds.center();
+        // Small icons give like covers. A full-width row moves only a few pixels.
+        let depth = (6. / f32::from(bounds.size.width.max(bounds.size.height)).max(1.)).min(0.085);
+        Some(Rc::new(move || {
+            let (at, _, moves) = spring.now();
+            let scale = 1. - depth * at.clamp(-0.18, 1.);
+            (gpui::Motion { scale, around, ..Default::default() }, moves)
+        }))
+    }
+}
+
+#[test]
+fn redux_buttons_press_on_contact_without_moving_the_hit_target() {
+    use gpui::ControlPress;
+    let id = GlobalElementId::default();
+    let mut button = ButtonPress::default();
+    let touch = |phase, x| gpui::TouchEvent {
+        id: gpui::TouchId(4), phase, position: point(px(x), px(0.)), ..Default::default()
+    };
+    let area = Bounds::new(point(px(2.), px(6.)), size(px(40.), px(32.)));
+    let start = Instant::now();
+    motion::tick(start);
+    assert!(!button.input(&touch(TouchPhase::Started, 0.), None));
+    assert!(button.input(&touch(TouchPhase::Started, 0.), Some(&id)));
+    motion::tick(start + Duration::from_millis(32));
+    let (held, _) = button.motion(&id, area).unwrap()();
+    assert!(held.scale < 1. && held.scale >= 0.915);
+    assert_eq!(held.around, area.center());
+    let row = Bounds::new(area.origin, size(px(320.), px(44.)));
+    assert!(button.motion(&id, row).unwrap()().0.scale > held.scale);
+    assert!(button.input(&touch(TouchPhase::Moved, 13.), None));
+    assert_eq!(button.press.spring.unwrap().to, 0.);
+    assert!(!button.input(&touch(TouchPhase::Ended, 13.), None));
+    for i in 2..50 { motion::tick(start + Duration::from_millis(i * 32)); }
+    assert!(button.motion(&id, area).is_none());
+    assert!(button.input(&touch(TouchPhase::Started, 0.), Some(&id)));
+    assert!(button.input(&touch(TouchPhase::Ended, 0.), Some(&id)));
+    assert!(button.press.spring.unwrap().now().1 > 0.);
+}
+
 #[test]
 fn shelf_feedback_releases_on_lift_scroll_or_cancellation() {
     let mut press = Press::default();
@@ -2292,7 +2384,10 @@ impl Presses {
 }
 
 impl RenderOnce for Presses {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Dialog pills and auto-scroll controls have their own press size.
+        // Give them the same immediate contact and release as covers.
+        self.spring |= self.to[1] < 1. && window.control_press.is_some();
         let press = window.use_keyed_state(self.id, cx, |_, _| Press { size: Glide::at(1.), ..Default::default() });
         let waits = self.held.is_some();
         let long = press.update(cx, |p, _| {
@@ -2310,13 +2405,7 @@ impl RenderOnce for Presses {
             let to = if held == Some(true) { self.to[1] } else if p.over { self.to[0] } else { 1. };
             let (by, moves) = if self.spring {
                 let spring = p.spring.get_or_insert_with(|| Spring::at(1.));
-                if spring.to != to {
-                    if held == Some(true) {
-                        spring.aim(to, 134., 0.92);
-                    } else {
-                        spring.aim(to, 238., 0.60);
-                    }
-                }
+                press_spring(spring, to, held == Some(true));
                 let (by, _, moves) = spring.now();
                 (by, moves)
             } else {
@@ -2355,7 +2444,11 @@ impl Element for Zoomed {
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), hit: &mut Option<gpui::Hitbox>, window: &mut Window, cx: &mut App) {
+        // The book or swatch already moves. Its nested actions still respond.
+        let custom = window.custom_press;
+        window.custom_press |= self.press.is_some();
         window.with_zoom(self.by, |window| self.child.paint(window, cx));
+        window.custom_press = custom;
         let (Some(press), Some(hit)) = (self.press.clone(), hit.take()) else { return };
         // A phone can synthesize the mouse click only on lift. Start visual
         // feedback at first contact, leaving taps, long presses and scrolling
@@ -2365,7 +2458,7 @@ impl Element for Zoomed {
             window.on_mouse_event(move |e: &gpui::TouchEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture { return }
                 if e.phase != TouchPhase::Started && press.read(cx).finger.is_none() { return }
-                let over = e.phase == TouchPhase::Started && area.is_hovered(window);
+                let over = e.phase == TouchPhase::Started && area.is_hovered(window) && window.pressed_control().is_none();
                 if !over && press.read(cx).finger.is_none() { return }
                 if press.update(cx, |p, _| p.contact(e, over)) {
                     window.refresh();
@@ -2375,7 +2468,7 @@ impl Element for Zoomed {
         window.on_mouse_event({
             let (press, hit) = (press.clone(), hit.clone());
             move |e: &gpui::MouseDownEvent, phase, window, cx| {
-                if phase == gpui::DispatchPhase::Capture && e.button == MouseButton::Left && hit.is_hovered(window) {
+                if phase == gpui::DispatchPhase::Capture && e.button == MouseButton::Left && hit.is_hovered(window) && window.pressed_control().is_none() {
                     press.update(cx, |p, _| (p.down, p.spent) = (Some((e.position, Moment::now())), false));
                     window.refresh();
                 }
@@ -2522,6 +2615,11 @@ pub const OUT: Bezier = (0., 0., 0.2, 1.);
 pub fn hover_feedback(window: &mut Window, t: &Theme, reduce: bool) {
     let (tint, duration) = hover_style(t, reduce);
     window.control_hover = Some((tint, duration, |part| curve(OUT, part)));
+    if reduce || t.eink || motion::redux().is_none() {
+        window.control_press = None;
+    } else if window.control_press.is_none() {
+        window.control_press = Some(Box::<ButtonPress>::default());
+    }
 }
 
 pub(crate) fn hover_style(t: &Theme, reduce: bool) -> (Hsla, Duration) {

@@ -73,7 +73,7 @@ struct State {
     pause_after: bool,
     deadline: Option<Instant>,
     last_section: Option<usize>,
-    fade: bool,
+    fade: SleepFade,
     attack: usize,
     begin_word: Option<(usize, usize)>,
     /// From a sentence to another, again and again.
@@ -126,6 +126,10 @@ impl State {
     fn seek(&mut self, line: usize, seconds: f32) {
         self.begin_word = None;
         self.attack = self.device as usize / 200;
+        if self.deadline.is_none() {
+            // A seek has its own attack. Recompute any chapter fade from the new position.
+            self.fade = SleepFade::new(self.fade.enabled);
+        }
         // Keep the worker and the rest of the queue when the target is already decoded.
         if self.trouble.is_none() && let Some(i) = self.chunks.iter().position(|c| c.line == line && seconds >= c.start) {
             self.chunks.drain(..i);
@@ -151,7 +155,8 @@ impl State {
             }
             samples += c.gap + c.samples.len();
         }
-        (self.next >= self.lines.len() || self.lines[self.next].section != section).then(|| samples.saturating_sub(self.pos))
+        // A temporary end of the queue is not the end of a chapter.
+        self.lines.get(self.next).map_or(self.whole, |next| next.section != section).then(|| samples.saturating_sub(self.pos))
     }
 
     /// Fills what the device plays next.
@@ -188,9 +193,7 @@ impl State {
                     self.attack -= 1;
                 }
             }
-            if self.fade && let Some(left) = remaining {
-                fade_out(audio, left - done, self.device as usize * 10);
-            }
+            self.fade.apply(audio, remaining.map(|left| left - done), self.device as usize, self.last_section.is_some());
             (self.pos, done) = (self.pos + n, done + n);
             let clip = &chunk.clip;
             // The samples left, not those gone: a sentence may have been entered in its middle.
@@ -209,10 +212,40 @@ impl State {
     }
 }
 
-fn fade_out(audio: &mut [f32], left: usize, length: usize) {
-    if left >= length + audio.len() { return }
-    for (i, x) in audio.iter_mut().enumerate() {
-        *x *= (left.saturating_sub(i) as f32 / length.max(1) as f32).min(1.);
+struct SleepFade {
+    enabled: bool,
+    length: Option<usize>,
+    gain: f32,
+}
+
+impl SleepFade {
+    fn new(enabled: bool) -> Self {
+        Self { enabled, length: None, gain: 1. }
+    }
+
+    fn apply(&mut self, audio: &mut [f32], left: Option<usize>, rate: usize, chapter: bool) {
+        let left = left.filter(|_| self.enabled);
+        let length = left.map_or(0, |samples| *self.length.get_or_insert_with(|| {
+            // Keep the first two thirds clear. For a chapter we may only
+            // know the boundary once its final sentences are buffered.
+            let span = if chapter { (samples / 3).max(rate * AHEAD as usize) } else { samples / 3 };
+            span.min(15 * 60 * rate).min(samples).max(1)
+        }));
+        let left = left.unwrap_or(usize::MAX);
+        if self.gain == 1. && left.saturating_sub(audio.len()) >= length { return }
+        // Cancelling or extending an active timer brings speech back gently.
+        let rise = 1. / (2 * rate.max(1)) as f32;
+        for (i, x) in audio.iter_mut().enumerate() {
+            let remaining = left.saturating_sub(i + 1);
+            let target = if remaining >= length { 1. } else {
+                // Zero slope at both ends, about -7.5 dB halfway and -22 dB at 3/4.
+                let elapsed = 1. - remaining as f32 / length as f32;
+                let quiet = 1. - elapsed * elapsed;
+                quiet * quiet * quiet
+            };
+            self.gain = target.min(self.gain + rise);
+            *x *= self.gain;
+        }
     }
 }
 
@@ -245,7 +278,7 @@ impl Player {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 lines: Vec::new(), whole: false, next: 0, skip: 0.0, turn: 0, chunks: VecDeque::new(), pos: 0, now: None, playing: false, pause_after,
-                deadline: None, last_section: None, fade: false, attack: 0, begin_word: None, again: None, pace, voices, cast: Arc::default(), online: true, device: 0, skipped: 0, trouble: None, lengths: HashMap::new(), speech: (0.0, 0.0), quit: false,
+                deadline: None, last_section: None, fade: SleepFade::new(false), attack: 0, begin_word: None, again: None, pace, voices, cast: Arc::default(), online: true, device: 0, skipped: 0, trouble: None, lengths: HashMap::new(), speech: (0.0, 0.0), quit: false,
             }),
             changed: Condvar::new(),
         });
@@ -328,7 +361,12 @@ impl Player {
     }
 
     pub fn sleep(&self, deadline: Option<Instant>, section: Option<usize>, fade: bool) {
-        self.change(|s| (s.deadline, s.last_section, s.fade) = (deadline, section, fade));
+        self.change(|s| {
+            if (s.deadline, s.last_section, s.fade.enabled) != (deadline, section, fade) {
+                (s.deadline, s.last_section) = (deadline, section);
+                s.fade = SleepFade { gain: s.fade.gain, ..SleepFade::new(fade) };
+            }
+        });
     }
 
     /// Another speed or voice: the sentence begins again with it.
@@ -690,6 +728,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sleep_fade_is_continuous_across_buffers_and_ends_in_silence() {
+        for (seconds, span) in [(60, 20), (300, 100), (1800, 600), (3600, 900), (28800, 900)] {
+            let mut fade = SleepFade::new(true);
+            let mut audio = vec![1.; seconds * 10];
+            for (i, chunk) in audio.chunks_mut(37).enumerate() {
+                fade.apply(chunk, Some(seconds * 10 - i * 37), 10, false);
+            }
+            let start = (seconds - span) * 10;
+            assert!(audio[..start].iter().all(|&x| x == 1.));
+            assert!(audio.windows(2).all(|x| x[1] <= x[0] && x[1] >= 0.));
+            assert_eq!(audio[start + span * 5 - 1], 0.75f32.powi(3));
+            assert_eq!(audio.last(), Some(&0.));
+        }
+    }
+
+    #[test]
+    fn chapter_fade_waits_for_the_boundary_and_rescheduling_does_not_jump() {
+        let mut fade = SleepFade::new(true);
+        let mut audio = [1.; 100];
+        fade.apply(&mut audio, None, 100, true);
+        assert_eq!(audio, [1.; 100]);
+        fade.apply(&mut audio, Some(200), 100, true);
+        assert!(audio[0] > 0.999 && audio[99] < 0.5);
+        for enabled in [true, false] {
+            let mut resumed = SleepFade { gain: audio[99], ..SleepFade::new(enabled) };
+            let mut out = [1.; 210];
+            resumed.apply(&mut out, Some(6000), 100, false);
+            assert!(out[0] > audio[99] && out[0] - audio[99] < 0.01);
+            assert_eq!(out[209], 1.);
+        }
+    }
+
+    #[test]
     fn buffered_seek_and_sleep_leave_the_source_intact() {
         let player = Player::new(Arc::new(|_, _, _| unreachable!()), Box::new(|_, _| Ok((1000, Box::new(())))),
             Pace { rate: 1., sentence_gap: 0.15, paragraph_gap: 0.3 }, HashMap::new(), false).unwrap();
@@ -709,7 +780,7 @@ mod tests {
             let mut out = [0.; 100];
             s.fill(&mut out);
             assert_eq!((s.turn, s.chunks.len(), s.pos), (0, 2, 620));
-            assert!(out[10] > out[99] && out[10] < 0.05);
+            assert!(out[10] > out[99] && out[10] > 0.99);
             assert_eq!(s.chunks[0].samples[10], 1.);
         });
         player.sleep(None, None, false);

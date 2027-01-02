@@ -1,0 +1,113 @@
+--- gpui/src/window.rs
++++ gpui/src/window.rs
+@@ -1087,4 +1087,13 @@
+ /// Where something is that is on its way, and whether it goes on.
+ pub type Moving = Rc<dyn Fn() -> (Motion, bool)>;
++
++/// Optional visual feedback for the innermost clickable control.
++/// Input is observed before dispatch and never consumed.
++pub trait ControlPress {
++    /// Whether a change calls for a new frame.
++    fn input(&mut self, event: &dyn Any, target: Option<&GlobalElementId>) -> bool;
++    /// A paint-only transform. The hitbox keeps its full size.
++    fn motion(&self, id: &GlobalElementId, bounds: Bounds<Pixels>) -> Option<Moving>;
++}
+
+ /// What is on its way.
+@@ -1145,4 +1154,5 @@
+     pub(crate) scene: Scene,
+     pub(crate) hitboxes: Vec<Hitbox>,
++    pub(crate) controls: FxHashMap<HitboxId, GlobalElementId>,
+     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
+     pub(crate) deferred_draws: Vec<DeferredDraw>,
+@@ -1207,4 +1217,5 @@
+             scene: Scene::default(),
+             hitboxes: Vec::new(),
++            controls: FxHashMap::default(),
+             window_control_hitboxes: Vec::new(),
+             deferred_draws: Vec::new(),
+@@ -1245,4 +1256,5 @@
+         self.left = 0..0;
+         self.hitboxes.clear();
++        self.controls.clear();
+         self.window_control_hitboxes.clear();
+         self.deferred_draws.clear();
+@@ -1630,4 +1642,8 @@
+     /// Default tint and transition for clickable controls in this window.
+     pub control_hover: Option<(Hsla, Duration, fn(f32) -> f32)>,
++    /// Pointer and touch feedback for buttons and links.
++    pub control_press: Option<Box<dyn ControlPress>>,
++    /// The next clickable element provides its own press feedback.
++    pub custom_press: bool,
+     dissolves: Option<Leaves>,
+     /// What the window was, which fades over what it is.
+@@ -2876,4 +2892,6 @@
+             clock: None,
+             control_hover: None,
++            control_press: None,
++            custom_press: false,
+             dissolves: None,
+             over: None,
+@@ -5152,4 +5170,11 @@
+
+     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
++        if self.control_press.is_some() {
++            for hit in &self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index] {
++                if let Some(id) = self.rendered_frame.controls.get(&hit.id) {
++                    self.next_frame.controls.insert(hit.id, id.clone());
++                }
++            }
++        }
+         self.next_frame.hitboxes.extend(
+             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
+@@ -7718,4 +7743,10 @@
+             }
+         });
++    }
++
++    /// The topmost ordinary control, including one nested inside a custom button.
++    pub fn pressed_control(&self) -> Option<&GlobalElementId> {
++        let hits = &self.mouse_hit_test;
++        hits.ids.iter().take(hits.hover_hitbox_count).find_map(|id| self.rendered_frame.controls.get(id))
+     }
+
+@@ -7731,4 +7762,9 @@
+         }
+
++        if let Some(mut press) = self.control_press.take() {
++            let changed = press.input(event, self.pressed_control());
++            self.control_press = Some(press);
++            if changed { self.refresh(); }
++        }
+         let mut mouse_listeners = mem::take(&mut self.rendered_frame.mouse_listeners);
+
+--- gpui/src/elements/div.rs
++++ gpui/src/elements/div.rs
+@@ -2726,5 +2726,17 @@
+                 }
+
+-                window.with_element_opacity(style.opacity, |window| {
++                let moving = if let (Some(press), Some(id), Some(hit)) = (&window.control_press, global_id, hitbox)
++                    && !self.click_listeners.is_empty() && !std::mem::take(&mut window.custom_press)
++                    && self.drag_listener.is_none() && style.opacity.unwrap_or(1.) >= 0.5
++                    && (style.mouse_cursor == Some(crate::CursorStyle::PointingHand)
++                        || style.mouse_cursor.is_none() && matches!(self.override_role, Some(accesskit::Role::Button
++                            | accesskit::Role::MenuItem | accesskit::Role::Link | accesskit::Role::Tab
++                            | accesskit::Role::CheckBox | accesskit::Role::RadioButton | accesskit::Role::ComboBox)))
++                    && !matches!(self.override_role, Some(accesskit::Role::Switch | accesskit::Role::Slider))
++                {
++                    window.next_frame.controls.insert(hit.id, id.clone());
++                    press.motion(id, bounds)
++                } else { None };
++                let paint = |window: &mut Window| window.with_element_opacity(style.opacity, |window| {
+                     style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
+                         window.with_text_style(style.text_style().cloned(), |window| {
+@@ -2817,4 +2829,8 @@
+                     });
+                 });
++                match moving {
++                    Some(motion) => window.with_moving(motion, paint),
++                    None => paint(window),
++                }
+
+                 ((), element_state)

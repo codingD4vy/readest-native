@@ -559,6 +559,8 @@ public class ReadestActivity extends GpuiInputActivity {
         if (it == null) return "";
         try {
             switch (what) {
+                case "check-preview": return PreviewUpdate.check(it);
+                case "install-preview": return PreviewUpdate.install(it, value);
                 case "presented": it.runOnUiThread(it::firstBuffer); break;
                 case "restore": return it.restore;
                 case "bars": it.runOnUiThread(() -> it.bars(value.charAt(0) == '1', value.charAt(1) == '1', value.charAt(2) == '1')); break;

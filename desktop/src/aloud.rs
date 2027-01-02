@@ -133,6 +133,8 @@ pub struct Listening {
     waits: Option<Instant>,
     /// The first is heard of it.
     pub begins: bool,
+    /// The persistent player appeared or left since the last page layout.
+    pub player_changed: bool,
     pub fetched: Option<crate::chapters::Fetched>,
 }
 
@@ -140,11 +142,12 @@ impl Listening {
     pub fn new() -> Self {
         Self {
             heard: None, spoken: Vec::new(), ahead: Vec::new(), shows: Default::default(), sheet: ListState::new(0, ListAlignment::Top, px(200.)).measure_all(), line: usize::MAX, glide: Roll::default(), put: 0., looks: None, held: None,
-            over: false, since: Instant::now(), card: Fade::new(300.), beat: Beat::default(), waits: None, begins: false, fetched: None,
+            over: false, since: Instant::now(), card: Fade::new(300.), beat: Beat::default(), waits: None, begins: false, player_changed: false, fetched: None,
         }
     }
 
     pub fn hears(&mut self, heard: Option<Box<Heard>>) {
+        self.player_changed |= self.heard.is_some() != heard.is_some();
         self.begins = self.heard.is_none();
         self.beat.hears(self.heard.as_deref(), heard.as_deref());
         if let Some(h) = &heard {
@@ -433,7 +436,7 @@ impl Readest {
             .child(line(r.listening.beat.place(), if t.eink { t.text } else { t.primary }));
         let row = div().h(px(CARD)).flex().items_center().text_color(t.text);
         let row = if minimal {
-            let marks = div().id("Highlight").role(Role::Button).aria_label("Highlight").tooltip(ui::tip("Highlight", &t)).w(px(56.)).p_1().flex().justify_center().cursor_pointer().child(icon("PiPencilSimpleLine", 26., t.faint(0.7)))
+            let marks = div().id("Highlight").role(Role::Button).aria_label("Highlight").tooltip(ui::tip("Highlight", &t)).w(px(56.)).p_1().flex().justify_center().cursor_pointer().child(beat::marker(&r.listening.beat, 26., t.faint(0.7), &t, window))
                 .on_click(cx.listener(|this, _, window, cx| _ = this.reader_action("onTTSHighlightSentence", "", false, window, cx)));
             let time = div().id("time").role(Role::Button).aria_label("Open Read Aloud player").min_w(px(56.)).flex().flex_col().items_center().cursor_pointer()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(format!("-{}", clock(left, false))))
@@ -682,7 +685,7 @@ impl Readest {
                     }))
             })).child({
                 let on = crate::mods::mods().sleep_fade;
-                ui::noted("Fade Out", "Lower the volume over the last 10 seconds", ui::switch("Fade Out", on, &t).on_click(cx.listener(move |this, _, _, cx| {
+                ui::noted("Fade Out", "Gently fade over the final third of the timer, up to 15 minutes, or as the chapter ends", ui::switch("Fade Out", on, &t).on_click(cx.listener(move |this, _, _, cx| {
                     this.change_mods(|m| m.sleep_fade = !on, cx);
                     this.aloud(Aloud::Fade(!on));
                     cx.notify();
@@ -886,7 +889,7 @@ impl Readest {
             .child(tile("Speed", div().text_sm().font_weight(FontWeight::SEMIBOLD).child(rate(self.settings.tts_rate)).into_any_element(), "Speed".into(), View::Speed, cx))
             .child(tile("Voice", glyph("RiVoiceAiFill"), voice.into(), View::Voice, cx))
             .child(tile("Sleep Timer", glyph("MdAlarm"), SharedString::from(timer), View::Timer, cx))
-            .child(tile("Highlight", glyph("PiPencilSimpleLine"), "Highlight".into(), View::Main, cx).on_click(cx.listener(|this, _, window, cx| _ = this.reader_action("onTTSHighlightSentence", "", false, window, cx))));
+            .child(tile("Highlight", beat::marker(&l.beat, 18., t.text, &t, window), "Highlight".into(), View::Main, cx).on_click(cx.listener(|this, _, window, cx| _ = this.reader_action("onTTSHighlightSentence", "", false, window, cx))));
 
         div().w_full().pt_4().pb_4().flex().flex_col().items_center().gap_4()
             .child(div().w_full().flex().items_center().gap_3()

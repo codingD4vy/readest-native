@@ -1074,6 +1074,7 @@ impl Readest {
             "onTTSGoNextSentence" | "onTTSGoPreviousSentence" if heard => r.ask(Ask::Aloud(Aloud::Step { on: id == "onTTSGoNextSentence", sentence: true })),
             "onTTSGoNextParagraph" | "onTTSGoPreviousParagraph" if heard => r.ask(Ask::Aloud(Aloud::Step { on: id == "onTTSGoNextParagraph", sentence: false })),
             "onTTSHighlightSentence" | "onTTSHighlightParagraph" if heard => {
+                r.listening.beat.highlight();
                 r.silent = true;
                 r.ask(Ask::Aloud(Aloud::Mark { paragraph: id == "onTTSHighlightParagraph", style, color }));
             }
@@ -1495,10 +1496,15 @@ impl Readest {
                 r.font_zoom = None;
             }
         }
+        let player_changed = std::mem::take(&mut r.listening.player_changed);
         if style != r.style {
             let resized = (style.width, style.height) != (r.style.width, r.style.height);
             let colors = |s: &PageStyle| (s.settings.apply_theme_to_p_d_f, s.settings.invert_img_color_in_dark, s.settings.scrolled);
-            r.goes_over = motion::redux().is_some() && same_window && !pulled && if resized { r.fixed } else { colors(&style) != colors(&r.style) || crate::mods::mods().more_animations };
+            // The minimal player and corner cover reserve a bottom margin.
+            // Keep the ink steady while the player itself animates in or out.
+            let player_margin = player_changed && (style.settings.margin_bottom_px != r.style.settings.margin_bottom_px
+                || style.settings.compact_margin_bottom_px != r.style.settings.compact_margin_bottom_px);
+            r.goes_over = !player_margin && motion::redux().is_some() && same_window && !pulled && if resized { r.fixed } else { colors(&style) != colors(&r.style) || crate::mods::mods().more_animations };
             // Text beside a sidebar that comes or goes only moves: it is as it will be as soon as that is there.
             let slides = same_window && motion::redux().is_some();
             r.style = style.clone();
