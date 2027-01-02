@@ -543,6 +543,31 @@ fn a_highlight_can_be_wherever_its_text_is() {
 }
 
 #[test]
+fn scrubbing_to_a_bookmark_uses_its_anchor_and_one_history_entry() {
+    let (dir, mut shelf) = library();
+    let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();
+    let hash = book.hash.clone();
+    shelf.add(book);
+    let ui = open(&mut shelf, &hash, style());
+    ui.page();
+    let marked = ui.ask(Ask::Contents(4));
+    ui.0.send(Ask::Bookmark).unwrap();
+    let id = ui.until(|t| match t {
+        Tell::Notes(n) if !n.is_empty() => Some(n[0].id.clone()),
+        _ => None,
+    });
+    assert!(ui.page().bookmarked);
+    let origin = ui.ask(Ask::Number(1));
+    ui.ask(Ask::Fraction(0.7));
+    let there = ui.ask(Ask::ScrubBookmark(id));
+    assert!(there.bookmarked);
+    assert_eq!(there.number, marked.number);
+    assert_eq!(ui.ask(Ask::Back).number, origin.number);
+    ui.close();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_book_reopens_where_it_was_with_its_highlights() {
     let (dir, mut shelf) = library();
     let book = library::copy_in(&dir, Path::new(ALICE)).unwrap();

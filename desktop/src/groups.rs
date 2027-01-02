@@ -10,12 +10,15 @@ use crate::{
 };
 use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, Hsla, Role, SharedString, Stateful, Window, div, prelude::*, px, relative};
 use readest_core::{bookshelves, library::{Book, lock}, shelf::{self, Item}, sync::Do};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct Groups {
     books: Vec<String>,
     /// Those there are, the one that was last read in first.
     all: Vec<String>,
+    parents: HashSet<String>,
+    grouped: bool,
+    navigated: bool,
     /// The one picked.
     group: Option<String>,
     /// The groups in this one are shown.
@@ -29,6 +32,10 @@ pub struct Groups {
 
 fn parent(name: &str) -> &str {
     name.rsplit_once('/').map_or("", |n| n.0)
+}
+
+fn parents(all: &[String]) -> HashSet<String> {
+    all.iter().map(|name| parent(name)).filter(|p| !p.is_empty()).map(str::to_owned).collect()
 }
 
 /// When a book in a group, or in one in it, was last read.
@@ -124,9 +131,11 @@ impl Readest {
         of.sort();
         of.dedup();
         drop(library);
+        let grouped = !of.is_empty();
+        let selected: HashSet<_> = books.iter().collect();
         let group = if of.len() == 1 { of.pop() } else { None };
         let whole = self.shelf.sections.iter().filter(|s| s.group_by == "group").flat_map(|s| &s.items).find_map(|item| match item {
-            Item::Group { name, books: its, .. } if its.len() == books.len() && its.iter().all(|b| books.contains(&b.hash)) => Some(name.clone()),
+            Item::Group { name, books: its, .. } if its.len() == books.len() && its.iter().all(|b| selected.contains(&b.hash)) => Some(name.clone()),
             _ => None,
         });
         let name = cx.new(|cx| Field::new("", cx));
@@ -142,7 +151,7 @@ impl Readest {
             cx.notify();
         })
         .detach();
-        self.dialog = Some(Dialog::Groups(Groups { path: group.as_deref().map(parent).unwrap_or_default().into(), books, all, group, whole, name, naming: None }));
+        self.dialog = Some(Dialog::Groups(Groups { path: group.as_deref().map(parent).unwrap_or_default().into(), books, parents: parents(&all), all, grouped, navigated: false, group, whole, name, naming: None }));
     }
 
     fn groups(&mut self) -> Option<&mut Groups> {
@@ -180,6 +189,7 @@ impl Readest {
         if !g.all.contains(&name) {
             // First, where it is seen at once.
             g.all.insert(0, name.clone());
+            if !parent(&name).is_empty() { g.parents.insert(parent(&name).into()); }
         }
         if !parent(&name).is_empty() {
             WAY.set(2.);
@@ -222,10 +232,7 @@ impl Readest {
     pub fn render_groups(&self, g: &Groups, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let blue: Hsla = t.blue();
-        let grouped = {
-            let library = lock(&self.library);
-            g.books.iter().filter_map(|h| library.book(h)).any(|b| b.group_name.as_ref().is_some_and(|n| !n.is_empty()))
-        };
+        let grouped = g.grouped;
         let can = acts([
             act("HiOutlineFolderRemove", "Remove From Group", grouped).when(grouped, |el| el.on_click(cx.listener(|this, _, window, cx| this.put_in_group(None, window, cx)))),
             act("HiOutlineFolderAdd", "Create New Group", true).on_click(cx.listener(|this, _, window, cx| this.asks_name(false, window, cx))),
@@ -235,6 +242,7 @@ impl Readest {
             el.id(SharedString::from(id)).role(Role::Button).px_2().py_1().rounded(px(4.)).cursor_pointer().hover(move |s| s.bg(t.base300)).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(g) = this.groups() {
                     WAY.set(if to.len() < g.path.len() { -2. } else { 2. });
+                    g.navigated = true;
                     g.path = to.clone();
                 }
                 cx.notify();
@@ -258,7 +266,7 @@ impl Readest {
         let shown: Vec<AnyElement> = g.all.iter().filter(|n| parent(n) == g.path).map(|name| {
             let (on, picked, into) = (g.group.as_ref() == Some(name), name.clone(), name.clone());
             let leaf = name.rsplit('/').next().unwrap_or(name).to_owned();
-            let inner = g.all.iter().any(|n| n.starts_with(&format!("{name}/")));
+            let inner = g.parents.contains(name);
             div().flex().gap_1()
                 .child(cell(name.clone(), "HiOutlineFolder", leaf, on.then_some("MdCheck"), &t).max_w(relative(0.9)).on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(g) = this.groups() {
@@ -280,13 +288,22 @@ impl Readest {
             Some(group) => el.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.put_in_group(Some(group.clone()), window, cx))),
             None => el.opacity(0.5),
         });
-        self.plain_box("Group Books", Some(&g.path), div().child(can).child(ui::at_times("naming", naming)).child(ui::at_times("way", way)), shown, sure, cx)
+        self.plain_box("Group Books", g.navigated.then_some(g.path.as_str()), div().child(can).child(ui::at_times("naming", naming)).child(ui::at_times("way", way)), shown, sure, cx)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::untitled;
+    use super::{parents, untitled};
+
+    #[test]
+    fn group_arrows_belong_to_exact_parents() {
+        let all = ["A", "AB", "AB/C", "AB/C/D", "AB/E"].map(String::from);
+        let branches = parents(&all);
+        assert_eq!(branches.len(), 2);
+        assert!(branches.contains("AB") && branches.contains("AB/C"));
+        assert!(!branches.contains("A"));
+    }
 
     #[test]
     fn a_new_group_has_the_next_number() {

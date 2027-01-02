@@ -2219,6 +2219,7 @@ pub struct Presses {
     curve: Bezier,
     /// What half a second of it does.
     held: Option<Held>,
+    spring: bool,
 }
 
 type Held = Box<dyn Fn(&mut Window, &mut App)>;
@@ -2230,13 +2231,55 @@ struct Press {
     /// It was held, or moved away, so letting go isn't a click any more.
     spent: bool,
     size: Glide,
+    spring: Option<Spring>,
+    finger: Option<(gpui::TouchId, Point<Pixels>)>,
+}
+
+impl Press {
+    fn contact(&mut self, event: &gpui::TouchEvent, over: bool) -> bool {
+        if self.finger.is_some_and(|(id, _)| id != event.id) { return false }
+        let next = match event.phase {
+            TouchPhase::Started if over => Some((event.id, event.position)),
+            TouchPhase::Moved => self.finger.filter(|(_, at)| (event.position - *at).magnitude() <= 10.),
+            _ => None,
+        };
+        std::mem::replace(&mut self.finger, next) != next
+    }
+}
+
+#[test]
+fn shelf_feedback_releases_on_lift_scroll_or_cancellation() {
+    let mut press = Press::default();
+    let mut contact = |id, phase, x| press.contact(&gpui::TouchEvent {
+        id: gpui::TouchId(id), phase, position: gpui::point(px(x), px(0.)), ..Default::default()
+    }, true);
+    assert!(contact(1, TouchPhase::Started, 0.));
+    assert!(!contact(2, TouchPhase::Ended, 0.));
+    assert!(!contact(1, TouchPhase::Moved, 9.));
+    assert!(contact(1, TouchPhase::Moved, 11.));
+    assert!(!contact(1, TouchPhase::Moved, 0.));
+    assert!(contact(3, TouchPhase::Started, 0.));
+    assert!(contact(3, TouchPhase::Cancelled, 0.));
+    assert!(contact(4, TouchPhase::Started, 0.));
+    assert!(contact(4, TouchPhase::Ended, 0.));
+    assert!(press.finger.is_none() && press.down.is_none() && !press.spent);
 }
 
 pub fn presses(id: impl Into<ElementId>, to: [f32; 2], lasts: f32, curve: Bezier, child: impl IntoElement) -> Presses {
-    Presses { id: id.into(), child: child.into_any_element(), to, delay: 0., lasts, curve, held: None }
+    Presses { id: id.into(), child: child.into_any_element(), to, delay: 0., lasts, curve, held: None, spring: false }
 }
 
 impl Presses {
+    /// Covers have room to move. A full-width row needs a lighter touch.
+    pub fn shelf(mut self) -> Self {
+        self.spring = motion::redux().is_some();
+        if self.spring {
+            self.delay = 0.;
+            self.to[1] = if self.to[1] < 1. { 0.935 } else { 0.982 };
+        }
+        self
+    }
+
     pub fn after(mut self, delay: f32) -> Self {
         self.delay = delay;
         self
@@ -2263,15 +2306,30 @@ impl RenderOnce for Presses {
             window.on_next_frame(move |window, cx| does(window, cx));
         }
         let (by, moves) = press.update(cx, |p, _| {
-            let held = p.down.map(|(_, since)| since.past() >= self.delay);
+            let held = if self.spring && p.finger.is_some() { Some(true) } else { p.down.map(|(_, since)| since.past() >= self.delay) };
             let to = if held == Some(true) { self.to[1] } else if p.over { self.to[0] } else { 1. };
-            let (by, moves) = p.size.go(to, self.lasts, self.curve);
+            let (by, moves) = if self.spring {
+                let spring = p.spring.get_or_insert_with(|| Spring::at(1.));
+                if spring.to != to {
+                    if held == Some(true) {
+                        spring.aim(to, 134., 0.92);
+                    } else {
+                        spring.aim(to, 238., 0.60);
+                    }
+                }
+                let (by, _, moves) = spring.now();
+                (by, moves)
+            } else {
+                p.spring = None;
+                p.finger = None;
+                p.size.go(to, self.lasts, self.curve)
+            };
             (by, moves || held == Some(false) || waits && p.down.is_some())
         });
         if moves {
             window.request_animation_frame();
         }
-        Zoomed { child: self.child, by: (by * 200.).round() / 200., press: Some(press) }
+        Zoomed { child: self.child, by: if self.spring { by } else { (by * 200.).round() / 200. }, press: Some(press) }
     }
 }
 
@@ -2299,6 +2357,21 @@ impl Element for Zoomed {
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), hit: &mut Option<gpui::Hitbox>, window: &mut Window, cx: &mut App) {
         window.with_zoom(self.by, |window| self.child.paint(window, cx));
         let (Some(press), Some(hit)) = (self.press.clone(), hit.take()) else { return };
+        // A phone can synthesize the mouse click only on lift. Start visual
+        // feedback at first contact, leaving taps, long presses and scrolling
+        // entirely to the existing gesture handlers.
+        if press.read(cx).spring.is_some() {
+            let (press, area) = (press.clone(), hit.clone());
+            window.on_mouse_event(move |e: &gpui::TouchEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture { return }
+                if e.phase != TouchPhase::Started && press.read(cx).finger.is_none() { return }
+                let over = e.phase == TouchPhase::Started && area.is_hovered(window);
+                if !over && press.read(cx).finger.is_none() { return }
+                if press.update(cx, |p, _| p.contact(e, over)) {
+                    window.refresh();
+                }
+            });
+        }
         window.on_mouse_event({
             let (press, hit) = (press.clone(), hit.clone());
             move |e: &gpui::MouseDownEvent, phase, window, cx| {

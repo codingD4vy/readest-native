@@ -500,7 +500,15 @@ impl Readest {
 
     fn set_frame(&self, reading: bool) {
         READS.set(reading);
-        LIFT.set(if self.settings.show_header { px((16. - self.settings.margin_top_px).max(0.)) } else { px(f32::MAX) });
+        // At small margins the header can share the cutout band only when it
+        // needn't stay centered or compete with the system's status icons.
+        let lift = if !self.settings.show_header { f32::MAX }
+            else if self.settings.always_show_status_bar {
+                let around = device::around();
+                f32::from(around.cutout.top - around.status).min(0.)
+            } else if mods::mods().center_header { 0. }
+            else { (16. - self.settings.margin_top_px).max(0.) };
+        LIFT.set(px(lift));
     }
 
     /// Which of Readest's layouts the window has room for.

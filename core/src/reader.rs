@@ -114,6 +114,8 @@ pub enum Ask {
     Results(Arc<Vec<(usize, Vec<Spot>)>>),
     /// 0 to 1 through the book.
     Fraction(f64),
+    /// A bookmark reached in the same history gesture as a fractional drag.
+    ScrubBookmark(String),
     /// A page number, from 1.
     Number(u64),
     /// Back from a jump, and there again.
@@ -894,13 +896,13 @@ impl<'a, P: Clone> Reader<'a, P> {
             let superseded = queue.front().is_some_and(|next| {
                 matches!(
                     (&ask, next),
-                    (Ask::Style(_), Ask::Style(_)) | (Ask::Pull(..), Ask::Pull(..)) | (Ask::ScrollTo(_), Ask::ScrollTo(_)) | (Ask::Stretch { done: false, .. }, Ask::Stretch { .. }) | (Ask::Fraction(_), Ask::Fraction(_)) | (Ask::Point(..), Ask::Point(..))
+                    (Ask::Style(_), Ask::Style(_)) | (Ask::Pull(..), Ask::Pull(..)) | (Ask::ScrollTo(_), Ask::ScrollTo(_)) | (Ask::Stretch { done: false, .. }, Ask::Stretch { .. }) | (Ask::Fraction(_) | Ask::ScrubBookmark(_), Ask::Fraction(_) | Ask::ScrubBookmark(_)) | (Ask::Point(..), Ask::Point(..))
                 )
             });
             let ask = if self.style.vertical { ask.laid_down(self.style.height, self.zoom > 1.0) } else { ask };
             if superseded { continue }
             let preparing = matches!(ask, Ask::Reflow(Some(_))) || self.reflow.is_some() && matches!(ask,
-                Ask::Number(_) | Ask::Fraction(_) | Ask::Contents(_) | Ask::Go(_) | Ask::Section(_) | Ask::ScrollTo(_)
+                Ask::Number(_) | Ask::Fraction(_) | Ask::ScrubBookmark(_) | Ask::Contents(_) | Ask::Go(_) | Ask::Section(_) | Ask::ScrollTo(_)
                 | Ask::Turn(_) | Ask::Pages(_) | Ask::Back | Ask::Forward | Ask::Tap(..) | Ask::Along(..));
             if preparing { self.say(Tell::Reflowing(true)); }
             let result = crate::timed!(self.answer(ask), "answers");
@@ -926,7 +928,7 @@ impl<'a, P: Clone> Reader<'a, P> {
             return Ok(());
         }
         let run = match &ask {
-            Ask::Fraction(_) => Some(Run::Slider),
+            Ask::Fraction(_) | Ask::ScrubBookmark(_) => Some(Run::Slider),
             Ask::Go(Spot::Note(_)) => Some(Run::Notes),
             Ask::Go(_) => Some(Run::Results),
             _ => None,
@@ -996,14 +998,8 @@ impl<'a, P: Clone> Reader<'a, P> {
                 let Some(item) = self.toc().get(i).cloned() else { return Ok(()) };
                 self.jump(item.section, item.fragment.as_deref())
             }
-            Ask::Go(spot) => {
-                self.jumps += 1;
-                if !goes_on {
-                    self.remember();
-                }
-                self.go(&spot)?;
-                self.moved()
-            }
+            Ask::ScrubBookmark(id) => self.visit(Spot::Note(id), goes_on),
+            Ask::Go(spot) => self.visit(spot, goes_on),
             Ask::Along(section, part) => {
                 self.went = false;
                 if section >= self.sections_of_book() {
@@ -2172,6 +2168,13 @@ impl<'a, P: Clone> Reader<'a, P> {
         }
         self.go_to_fraction(remote.percentage.unwrap_or(0.0).clamp(0.0, 1.0))?;
         Ok(false)
+    }
+
+    fn visit(&mut self, spot: Spot, goes_on: bool) -> Result<()> {
+        self.jumps += 1;
+        if !goes_on { self.remember(); }
+        self.go(&spot)?;
+        self.moved()
     }
 
     fn go(&mut self, spot: &Spot) -> Result<()> {

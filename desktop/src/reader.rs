@@ -39,6 +39,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod scrub;
+
 pub const HEADER: f32 = 44.;
 pub const FOOTER: f32 = 52.;
 /// Auto Scroll's paces, in percent.
@@ -201,6 +203,8 @@ pub struct Reader {
     near: bool,
     pub bars: bool,
     pub title_above: bool,
+    /// Measured each frame between the actual groups of toolbar buttons.
+    title_slot: Rc<Cell<Bounds<Pixels>>>,
     hint: Option<(SharedString, Task<()>)>,
     /// Why the last paragraphs couldn't be translated: that is said once.
     pub untranslated: Option<String>,
@@ -234,6 +238,7 @@ pub struct Reader {
     pub corner: Option<crate::handles::Corner>,
     pub touched: bool,
     pub slide: Option<f32>,
+    scrub: scrub::Scrub,
     pub number: Option<Entity<Field>>,
     pub side: Side,
     /// While the reader draws.
@@ -269,6 +274,36 @@ pub struct Reader {
 // first half of the interval to clear the toolbar, including on reversal.
 fn header_phases(shown: f32) -> (f32, f32) {
     ((2. * shown).clamp(0., 1.), (2. * shown - 1.).clamp(0., 1.))
+}
+
+/// Interpolate the label box, keeping its left edge fixed beside a camera
+/// until even the top of the lettering can pass underneath it.
+fn toolbar_label(from: (f32, f32, f32), to: (f32, f32, f32), below: Option<f32>, moved: f32) -> (f32, f32, f32) {
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    // Clear the cutout early, leaving most of the motion for the longer
+    // horizontal trip. Ease both ends so the change of direction is smooth.
+    let (down, across) = if let Some(edge) = below {
+        let down = 1. - (1. - moved).powi(3);
+        let remaining = ((to.1 - edge) / (to.1 - from.1).max(1.)).clamp(0., 1.).cbrt();
+        let t = (1. - (1. - moved) / remaining.max(0.001)).max(0.);
+        (down, t * t * (3. - 2. * t))
+    } else { (moved, moved) };
+    (mix(from.0, to.0, across), mix(from.1, to.1, down), mix(from.2, to.2, across))
+}
+
+#[test]
+fn chapter_label_retraces_its_path_and_fits_the_toolbar() {
+    let from = (12., 20., 132.);
+    for to in [(64., 62., 80.), (90., 66., 132.), (96., 62., 0.)] {
+        let pose = |shown| toolbar_label(from, to, Some(49.), header_phases(shown).0);
+        assert_eq!(pose(0.), from);
+        for step in (0..=100).chain((0..100).rev()) {
+            let shown = step as f32 / 100.;
+            let (x, y, w) = pose(shown);
+            if y <= 49. { assert_eq!((x, w), (from.0, from.2)); }
+            if header_phases(shown).1 > 0. { assert_eq!((x, y, w), to); }
+        }
+    }
 }
 
 /// Distance from a page edge and opacity for its reading label.
@@ -417,8 +452,8 @@ impl Reader {
         });
         Ok(Self {
             book, read_at, reflow_panel: None, aside, path, asks, contents: Arc::default(), numbers: Arc::default(), ticks: Arc::default(), fixed: false, sheets: None, printed: false, languages: Vec::new(), narrated: false, notes: Arc::default(), place, page: None, fresh: Rc::new(Cell::new(true)), told, came, goes_over: false, waits: None, counted: Fade::eased(200., false), selection_blue: Fade::new(180.), popup_up: Cell::default(), restyled: None, room: Default::default(), resized: Instant::now(), prompt: true, style, under: Under::Nothing, reached: None,
-            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), font_wheel: 0., font_zoom: None, preparing_page: None, glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), title_above: false, near: false,
-            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, pops: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), next: None, cover_goes: None, inked: 0, refreshes: None, solo: None, viewer: None, file: None, rules, _news: news,
+            area: Rc::default(), selection: None, chosen: None, reading: false, silent: false, writing: None, over: None, press: None, pressed: None, hand: None, wheel: (0., None), font_wheel: 0., font_zoom: None, preparing_page: None, glide: Roll::default(), across: Roll::default(), grip: None, shown: Fade::new(300.), title_above: false, title_slot: Rc::default(), near: false,
+            bars: false, hint: None, untranslated: None, did: None, idle: None, auto: None, _clock: clock, way: None, pops: None, turning: None, swipe: None, pan: None, slides_on: None, pulled: None, light: Default::default(), stretch: None, pinch: None, slides: 0., corner: None, touched: false, slide: None, scrub: Default::default(), number: None, side: Side::new(window, cx), listening: Listening::new(), drawing: None, unfolded: None, negatives: Default::default(), strips: Default::default(), vim: None, ruler: Default::default(), links: Default::default(), notebook: Default::default(), xray: Default::default(), chats: Default::default(), next: None, cover_goes: None, inked: 0, refreshes: None, solo: None, viewer: None, file: None, rules, _news: news,
         })
     }
 
@@ -1431,6 +1466,7 @@ impl Readest {
         let (mut style, shows) = (self.page_style(window), self.shows());
         let t = self.theme;
         self.speed_entry(window, cx);
+        self.check_scrubber(cx);
         let (room, pulled) = (self.room, self.pull.is_some() || self.parallel.cell.is_some_and(|c| c.pulled));
         let r = self.reader.as_mut().expect("an open book");
         // Keep selection feedback immediate while dragging. Ease only the
@@ -1524,7 +1560,9 @@ impl Readest {
             // Beside another book, that one is over them all: see `render_over_pages`.
             true if self.phone && self.parallel.cell.is_some() => div().into_any_element(),
             true if self.phone => ui::turned(div().absolute().inset_0().child(self.render_bottom(shown, window, cx))),
-            true => self.render_footer(cx).into_any_element(),
+            true => div().absolute().inset_0().child(self.render_footer(cx))
+                .children(self.scrub_label().map(|label| div().absolute().bottom(px(FOOTER + 16.)).left_4().right_4()
+                    .flex().justify_center().child(label.shadow_md()))).into_any_element(),
             false => div().into_any_element(),
         };
         let r = self.reader.as_ref().expect("an open book");
@@ -1589,17 +1627,23 @@ impl Readest {
                 let over = self.over_page();
                 let sky = div().absolute().top(-under).left(-over.left).right(-over.right).h(under).bg(t.material.map_or(t.base100, |m| m.bar));
                 let header = if s.show_header { header_phases(shown).1 } else { shown };
+                let chapter = shot.as_ref().filter(|p| !p.vertical && s.show_header && crate::mods::mods().header_in_bar)
+                    .and_then(|p| self.said(p).title);
                 let all = div().absolute().top(under).left(over.left).right(over.right).bottom(if self.phone { px(0.) } else { over.bottom });
-                let all = all.when(header > 0., |el| el.child(div().absolute().inset_0().opacity(header)
+                // Lay out the buttons even before they fade in so the title
+                // always has this frame's destination, including on reversal.
+                let all = all.when(header > 0. || chapter.is_some(), |el| el.child(div().absolute().inset_0().opacity(header)
                         .when(readest_core::phone() && glass(Kind::Bar, &t).is_none(), |el| el.child(sky))
-                        .child(ui::turned(div().size_full().child(self.render_header(window, cx))))))
+                        .child(ui::turned(div().size_full().child(self.render_header(chapter.is_some(), window, cx))))))
                     .child(div().absolute().inset_0().opacity(shown).child(footer)
                         .when(s.show_pagination_buttons, |el| el.child(self.side_buttons(cx))));
                 // The fading bars and their buttons occlude the page. Keep its edge motion active above both.
                 el.child(all.when(!bars && !drawing && !self.slim && !self.phone, |el| {
                     let edge = || div().absolute().left_0().right_0().on_mouse_move(cx.listener(Self::moved));
                     el.child(edge().top_0().h(px(HEADER))).child(edge().bottom_0().h(px(FOOTER)))
-                }))
+                })).when_some(chapter.filter(|_| !r.title_above), |el, title| {
+                    el.child(self.toolbar_chapter(title, shown, None, window))
+                })
             })
             .children(self.render_back_to_voice(cx))
             .children(auto)
@@ -1717,16 +1761,62 @@ impl Readest {
         let shown = if self.theme.eink { f32::from(r.near() as u8) } else { r.shown.show_now() };
         if around.camera[1] <= px(0.) || self.has_status() || shown >= 0.5
             || self.parallel.cell.is_some() || self.settings.is_side_bar_visible || r.turning.is_some()
-            || self.inset.top != around.cutout.top || r.vertical() || r.notebook.open { return None; }
+            || self.inset.top <= px(0.) || r.vertical() || r.notebook.open { return None; }
         let title = self.said(r.page.as_ref()?).title?;
         let size = if self.settings.header_footer_font_size > 0. { self.settings.header_footer_font_size } else { 12. };
         let mut style = window.text_style();
         style.font_family = "Inter".into();
         style.font_weight = if self.theme.eink { FontWeight::NORMAL } else { FontWeight::LIGHT };
         let width = window.text_system().shape_line(title.clone().into(), px(size), &[style.to_run(title.len())], None).width();
-        let left = around.title_left(f32::from(self.room.width), f32::from(width).ceil() + 2., size * 1.5)?;
-        Some(div().absolute().opacity(1. - header_phases(shown).0).top(-self.inset.top).left(px(left)).h(self.inset.top).flex().items_center()
+        let m = crate::mods::mods();
+        let left = around.title_left(f32::from(self.room.width), f32::from(width).ceil() + 2., size * 1.5, m.center_header)?;
+        if m.header_in_bar && shown > 0. {
+            return Some(self.toolbar_chapter(title, shown, Some(left), window));
+        }
+        Some(div().absolute().opacity(1. - header_phases(shown).0).top(-self.inset.top).left(px(left)).h(around.cutout.top).flex().items_center()
             .text_color(self.around_color()).font_weight(style.font_weight).text_size(px(size)).line_height(px(size * 1.5)).whitespace_nowrap().child(title))
+    }
+
+    /// One label, laid out after the actual toolbar. Shrink its text box to
+    /// fit (and let GPUI truncate) without pushing either button group aside.
+    fn toolbar_chapter(&self, title: String, shown: f32, camera: Option<f32>, window: &Window) -> Div {
+        let slot = self.reader.as_ref().unwrap().title_slot.clone();
+        let moved = header_phases(shown).0;
+        let font = if self.settings.header_footer_font_size > 0. { self.settings.header_footer_font_size } else { 12. };
+        let mut style = window.text_style();
+        style.font_family = "Inter".into();
+        style.font_weight = if self.theme.eink { FontWeight::NORMAL } else { FontWeight::LIGHT };
+        let width = window.text_system().shape_line(title.clone().into(), px(font), &[style.to_run(title.len())], None).width();
+        let width = f32::from(width).ceil() + 2.;
+        let (off, high, from, to) = self.bands(font)[0];
+        let center = crate::mods::mods().center_header;
+        let top = f32::from(self.inset.top);
+        let cutout = f32::from(crate::device::around().cutout.top);
+        let over = self.over_page();
+        let ink = self.around_color();
+        let line = div().flex().items_center().text_color(ink).font_weight(style.font_weight)
+            .text_size(px(font)).line_height(px(font * 1.5)).child(div().min_w_0().truncate().child(ui::said(title)));
+        div().absolute().inset_0().child(canvas(move |page, window, cx| {
+            let gap = slot.get();
+            let room = f32::from(page.size.width);
+            let w = width.min((room - from - to).max(0.));
+            let start = match camera {
+                Some(x) => (x, cutout / 2. - top, width),
+                None => (if center { (room - w) / 2. } else { from }, off + high / 2., w),
+            };
+            let mut x = f32::from(gap.center().x - page.left());
+            if crate::words::from_right() { x = room + f32::from(over.left - over.right) - x; }
+            let available = (f32::from(gap.size.width) - 12.).max(0.);
+            let end_width = if available >= font * 2. && font * 1.5 <= HEADER { width.min(available) } else { 0. };
+            let end = (x - end_width / 2., f32::from(gap.center().y - page.top()), end_width);
+            let below = camera.map(|_| cutout - top + font * 0.75);
+            let (x, y, w) = toolbar_label(start, end, below, moved);
+            let mut label = line.w(px(w)).h(px(font * 1.5)).overflow_hidden()
+                .when(end_width == 0., |el| el.opacity(1. - moved)).into_any_element();
+            let at = page.origin + point(px(x), px(y - font * 0.75));
+            label.prepaint_as_root(at, size(gpui::AvailableSpace::Definite(px(w)), gpui::AvailableSpace::Definite(px(font * 1.5))), window, cx);
+            label
+        }, |_, mut label, window, cx| label.paint(window, cx)).absolute().inset_0())
     }
 
     /// What the header and the footer say.
@@ -1779,16 +1869,20 @@ impl Readest {
         let (s, r, around) = (&self.settings, self.reader.as_ref().expect("an open book"), crate::device::around());
         let (from, to) = if r.fixed { (24., 24.) } else { Geometry::new(&r.style).beside };
         // The reading margin is independent of temporary controls.
-        let least = if s.always_show_status_bar { around.cutout.top.max(around.status / 2.) } else { around.cutout.top };
         let [upper, lower] = [s.margin_top_px.max(16.), s.margin_bottom_px.max(18.)];
-        let top = (f32::from(least) + (s.margin_top_px - 16.).min(0.)).max(0.);
+        let center = crate::mods::mods().center_header;
+        let top = if s.always_show_status_bar { f32::from(around.cutout.top.max(around.status)) }
+            else if center { f32::from(around.cutout.top) }
+            else { (f32::from(around.cutout.top) + (s.margin_top_px - 16.).min(0.)).max(0.) };
         let round = |edge: f32, high: f32| around.clearance(edge + (high - size) / 2.);
         let (inset, outer) = (self.inset_here().map(|i| f32::from(*i)), self.outer());
         // The camera, and round corners, are at the window's edges.
         let top = if outer.top { top } else { 0. };
         let (above, below) = (if outer.top { round(top, upper) } else { 0. }, if outer.bottom { round(inset.bottom, lower) } else { 0. });
+        let (left, right) = (from.max(above - inset.left), to.max(above - inset.right));
+        let (left, right) = if center { (left.max(right), left.max(right)) } else { (left, right) };
         [
-            (top - inset.top, upper, from.max(above - inset.left), to.max(above - inset.right)),
+            (top - inset.top, upper, left, right),
             (0., lower, from.max(below - inset.left), to.max(below - inset.right).max(self.beside_cover())),
         ]
     }
@@ -1828,8 +1922,8 @@ impl Readest {
             let part = if i == 0 && moves[i] { moved } else { shown };
             label_position(part, moves[i], bands[i].0, bands[i].1, size, clear[i])
         });
-        if controls.is_some() && r.title_above {
-            positions[0].1 = if moves[0] { moved } else { 0. };
+        if controls.is_some() && (r.title_above || (m.header_in_bar && shown > 0.)) {
+            positions[0].1 = if moves[0] && !m.header_in_bar { moved } else { 0. };
         }
         let line = |top: bool| {
             let i = !top as usize;
@@ -1854,16 +1948,14 @@ impl Readest {
             back.or_else(|| (auto && s.header_footer_background != "none").then(|| t.page.opacity(0.85)))
         };
         let under = backing(1);
-        let pill = |el: Div, back: Option<gpui::Hsla>| el.when_some(back, |el, back| el.px(px(6.)).rounded_md().bg(back).when(t.eink, |el| el.border_1().border_color(t.text)));
+        // Inset the paper, never the text. A new background must not reflow
+        // the progress bar or move the numbers at either end of the line.
+        let pill = |el: Div, back: Option<gpui::Hsla>| el.when_some(back, |el, back| el.px(px(6.)).mx(px(-6.)).rounded_md().bg(back).when(t.eink, |el| el.border_1().border_color(t.text)));
         let mut lines = Vec::new();
         if let Some(title) = title.filter(|_| positions[0].1 > 0.) {
-            let mut label = div().min_w_0().truncate();
-            if back.is_none() && !t.eink && let Some(bg) = backing(0) {
-                label = label.px(px(6. * moved)).rounded_md().bg(bg.opacity(moved));
-            } else {
-                label = pill(label, backing(0));
-            }
-            lines.push(line(true).child(label.child(title)).into_any_element());
+            let bg = backing(0).map(|bg| if back.is_none() && !t.eink { bg.opacity(moved) } else { bg });
+            let label = pill(div().min_w_0().truncate(), bg);
+            lines.push(line(true).when(m.center_header, |el| el.justify_center()).child(label.child(ui::said(title))).into_any_element());
         }
         if let Some((hint, _)) = r.hint.as_ref().filter(|_| hints) {
             lines.push(line(true).justify_end().child(div().px_2().rounded_md().bg(t.page).child(hint.clone())).into_any_element());
@@ -2061,7 +2153,7 @@ impl Readest {
             })
     }
 
-    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_header(&self, chapter: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let r = self.reader.as_ref().expect("an open book");
         let marked = r.page.as_ref().is_some_and(|p| p.bookmarked);
@@ -2098,7 +2190,7 @@ impl Readest {
             })
             .flex()
             .items_center()
-            .when(Self::room(window).width >= px(640.) && self.page_room(window) >= 350., |el| {
+            .when(!chapter && Self::room(window).width >= px(640.) && self.page_room(window) >= 350., |el| {
                 el.child(
                     div().absolute().inset_0().when(floats, |el| el.bottom(px(8.))).flex().items_center().justify_center().child(
                         div().max_w_1_2().truncate().text_xs().line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(crate::ui::said(r.book.title.clone())),
@@ -2120,7 +2212,10 @@ impl Readest {
                     .when(self.settings.show_instant_draw_button && self.reflow_mode() != Some(true), |el| el.child(act("PiScribbleLoop", 18., "Instant Draw").on_click(cx.listener(|this, _, _, cx| this.toggle_drawing(cx)))))
                     .when(self.settings.enable_annotation_quick_actions, |el| el.child(self.quick_button(cx).ml(px(6.)))),
             )
-            .child(div().flex_1())
+            .child(div().flex_1().min_w_0().when(chapter, |el| {
+                let slot = r.title_slot.clone();
+                el.relative().h_full().child(canvas(move |at, _, _| slot.set(at), |_, _, _, _| ()).absolute().inset_0())
+            }))
             .child(
                 div()
                     .flex()
@@ -2515,6 +2610,7 @@ impl Readest {
         let r = self.reader.as_ref().expect("an open book");
         let at = r.slide.unwrap_or_else(|| r.page.as_ref().map_or(0., |p| p.progress as f32));
         let app = cx.entity();
+        let marks = r.track_marks(at);
         // A browser's range input, which Readest's is.
         let blue = theme::hsla(if t.dark { 0x99c8ff } else { 0x0075ff });
         let (apple, held) = (glass(Kind::Button, &t).is_some(), r.slide.is_some());
@@ -2535,42 +2631,23 @@ impl Readest {
                         window.paint_quad(fill(Bounds::new(bar.origin, size(x + px(8.), px(8.))), blue).corner_radii(px(4.)));
                         window.paint_quad(fill(Bounds::new(b.origin + point(x, px(0.)), size(px(16.), px(16.))), blue).corner_radii(px(8.)));
                     }
-                    let to = move |p: Point<Pixels>| ((p.x - b.origin.x - px(8.)) / (b.size.width - px(16.))).clamp(0., 1.);
-                    let slide = move |app: &Entity<Self>, to: Option<f32>, cx: &mut gpui::App| {
+                    let pad = px(if !marks.precise() { 8. } else if t.material.is_some() { 2. } else if apple { 18.6 } else { 8. });
+                    marks.paint(b, pad, &t, window);
+                    let width = (b.size.width - pad * 2.).max(px(1.));
+                    ui::follow_track("slider", hit.clone(), false, window, cx, move |p, done, _, cx| {
+                        let to = ((p.x - b.left() - pad) / width).clamp(0., 1.);
                         app.update(cx, |this, cx| {
                             if let Some(r) = &mut this.reader {
-                                if let Some(to) = to {
-                                    r.ask(Ask::Fraction(f64::from(to)));
-                                }
-                                r.slide = to;
+                                r.scrub_to(to, f32::from(width), done);
                             }
                             cx.notify();
                         });
-                    };
-                    let down = app.clone();
-                    window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-                        if phase.bubble() && e.button == MouseButton::Left && hit.is_hovered(window) {
-                            slide(&down, Some(to(e.position)), cx);
-                        }
-                    });
-                    let moved = app.clone();
-                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                        if phase.capture() && moved.read(cx).reader.as_ref().is_some_and(|r| r.slide.is_some()) {
-                            slide(&moved, (e.pressed_button == Some(MouseButton::Left)).then(|| to(e.position)), cx);
-                        }
-                    });
-                    let up = app.clone();
-                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                        if phase.capture() && up.read(cx).reader.as_ref().is_some_and(|r| r.slide.is_some()) {
-                            slide(&up, None, cx);
-                        }
                     });
                 },
             )
             .size_full(),
         )
         .relative()
-        .child(ui::finger())
     }
 
     /// After a jump: the way back.

@@ -226,7 +226,7 @@ impl Readest {
             let sun = |size, color| icon("PiSun", size, color).into_any_element();
             // As evenly as the eye sees it.
             let light = Track { label: "Screen Brightness", now: level.sqrt() * 100., from: 0., to: 100., step: 1., high: 44., steps: false, ends: [sun(16., on_full(&t)), sun(24., t.text)], bubble: div().child(format!("{:.0}", level * 100.)).into_any_element() };
-            self.track(light, cx, |this, to, done, _| this.light_up((to * to / 100.).round() / 100., done)).mb_8()
+            self.track(light, cx, |this, to, done, _, _| this.light_up((to * to / 100.).round() / 100., done)).mb_8()
         });
         div().w_full()
             .children(light)
@@ -240,16 +240,13 @@ impl Readest {
         let page = r.page.clone();
         let (number, numbers) = page.as_ref().map_or((0, 0), |p| (p.number, p.numbers));
         let at = r.slide.unwrap_or(if numbers > 0 { number as f32 / numbers as f32 } else { 0. });
-        let pill = div().rounded_full().bg(t.base100).lined(&t).px_2().py_1().text_size(px(16.)).line_height(px(24.)).child(self.page_number(true, cx));
+        let pill = self.scrub_label().unwrap_or_else(|| div().rounded_full().bg(t.base100).lined(&t).px_2().py_1().text_size(px(16.)).line_height(px(24.)).child(self.page_number(true, cx)));
         let slide = Track {
             label: "Reading Progress", now: at * 100., from: 0., to: 100., step: 1., high: big(28.), steps: false, ends: [div().into_any_element(), div().into_any_element()],
             bubble: div().child(format!("{:.0}%", at * 100.)).into_any_element(),
         };
-        let slide = self.track(slide, cx, |this, to, done, _| {
-            if let Some(r) = &mut this.reader {
-                r.ask(Ask::Fraction(f64::from(to) / 100.));
-                r.slide = (!done).then_some(to / 100.);
-            }
+        let slide = self.track(slide, cx, |this, to, done, width, _| {
+            if let Some(r) = &mut this.reader { r.scrub_to(to / 100., width, done); }
         });
         let (back, forward) = page.as_ref().map_or((false, false), |p| (p.back.is_some(), p.can_go_forward));
         let rtl = r.rtl();
@@ -297,24 +294,25 @@ impl Readest {
             }));
         let half = || div().flex_1().min_w_0();
         div().w_full().flex().flex_col().gap_8()
-            .child(self.track(letters, cx, |this, to, _, _| this.set(|s| s.default_font_size = to)))
+            .child(self.track(letters, cx, |this, to, _, _, _| this.set(|s| s.default_font_size = to)))
             .child(
                 div().w_full().flex().gap_6()
-                    .child(half().child(self.track(margin, cx, |this, to, _, _| {
+                    .child(half().child(self.track(margin, cx, |this, to, _, _, _| {
                         let margin = (to / 100. * 88.).round();
                         this.set(|s| {
                             (s.margin_top_px, s.margin_bottom_px, s.margin_left_px, s.margin_right_px) = (margin, margin / 2., margin / 2., margin / 2.);
                             s.gap_percent = (to / 10.).round();
                         });
                     })))
-                    .child(half().child(self.track(lines, cx, |this, to, _, _| this.set(|s| s.line_height = to / 10.)))),
+                    .child(half().child(self.track(lines, cx, |this, to, _, _, _| this.set(|s| s.line_height = to / 10.)))),
             )
             .child(more)
     }
 
     /// Readest's `Slider`: a round track, filled up to a bubble on it.
-    fn track(&self, track: Track, cx: &mut Context<Self>, set: impl Fn(&mut Self, f32, bool, &mut Context<Self>) + 'static) -> Stateful<Div> {
+    fn track(&self, track: Track, cx: &mut Context<Self>, set: impl Fn(&mut Self, f32, bool, f32, &mut Context<Self>) + 'static) -> Stateful<Div> {
         let (t, high) = (self.theme, track.high);
+        let marks = self.reader.as_ref().filter(|_| track.label == "Reading Progress").map(|r| r.track_marks(track.now / 100.));
         let (now, from, to, step) = (track.now, track.from, track.to, track.step);
         let part = ((now - from) / (to - from)).clamp(0., 1.);
         let set = std::rc::Rc::new(set);
@@ -324,7 +322,7 @@ impl Readest {
             let end = div().id(if up { "more" } else { "less" }).occlude().absolute().top_0().bottom_0().max_w(px(high * 1.5)).w(gpui::relative(if up { 1. - part } else { part }));
             let end = end.on_click(cx.listener(move |this, _, _, cx| {
                 let value = ((now + if up { step } else { -step }).clamp(from, to) / step).round() * step;
-                set(this, value, true, cx);
+                set(this, value, true, 0., cx);
                 cx.notify();
             }));
             let room = div().absolute().top_0().bottom_0();
@@ -339,12 +337,16 @@ impl Readest {
                 if part > 0. {
                     window.paint_quad(fill(Bounds::new(b.origin, size((b.size.width - px(high)) * part + px(high), b.size.height)), t.material.map_or(t.base300, |_| t.primary)).corner_radii(round));
                 }
-                // The place of a browser's own thumb, 16 px wide, in whole percents.
+                let precise = marks.as_ref().is_some_and(|m| m.precise());
+                let pad = if precise { round } else { px(8.) };
+                if let Some(m) = &marks { m.paint(b, pad, &t, window); }
+                let width = (b.size.width - pad * 2.).max(px(1.));
+                // Keep the original whole-percent steps for ordinary controls.
                 ui::follow_track(track.label, hitbox, track.steps, window, cx, move |p, done, _, cx| {
-                    let at = (((p.x - b.origin.x - px(8.)) / (b.size.width - px(16.))).clamp(0., 1.) * 100.).floor();
-                    let value = ((from + at / 100. * (to - from)) / step).round() * step;
+                    let at = ((p.x - b.left() - pad) / width).clamp(0., 1.) * 100.;
+                    let value = if precise { at } else { ((from + at.floor() / 100. * (to - from)) / step).round() * step };
                     let _ = this.update(cx, |this, cx| {
-                        set(this, value, done, cx);
+                        set(this, value, done, f32::from(width), cx);
                         cx.notify();
                     });
                 });

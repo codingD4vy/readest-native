@@ -744,7 +744,54 @@ fn compose(
     ((tail || plain(&prose, math)) && !p.runs.is_empty()).then_some(p)
 }
 
+// Retain printed quantifiers even if the reader's text font lacks those
+// glyphs. The original Unicode and byte ranges stay in the paragraph.
+pub(super) fn quantifiers(
+    p: &mut Prose, text: &Text, runs: &[usize], scale: f64, page: usize, covered: &mut Vec<Rect>,
+) -> Option<()> {
+    let words = atoms(text, runs)?;
+    let symbol = |w: &Atom| matches!(w.value, "∀" | "∃");
+    let mut parts = Vec::new();
+    // Keep the bound variable with its quantifier. A gap may separate
+    // two bindings or a binding and a predicate, as in ∀x ∃y R(x,y).
+    let binds = |a: &Atom, b: &Atom| {
+        let letter = |w: &Atom| w.value.chars().count() == 1 && w.value.starts_with(char::is_alphabetic);
+        a.source.end == b.source.start
+            || letter(a) && text.content[..a.source.start].ends_with(['∀', '∃'])
+                && (symbol(b) || letter(b) && text.content[b.source.end..].starts_with('('))
+    };
+    for group in words.chunk_by(binds) {
+        if group.iter().any(symbol) {
+            parts.push(expression(p, &text.content, group, scale, page)?);
+        }
+    }
+    if parts.is_empty() { return None }
+    p.parts = parts;
+    covered.extend(words.iter().filter(|w| symbol(w)).map(|w| w.rect));
+    Some(())
+}
+
+fn expression(p: &Prose, original: &str, group: &[Atom], scale: f64, page: usize) -> Option<Part> {
+    let first = group.first()?;
+    let source = first.source.start..group.last()?.source.end;
+    let &[offset, _, raw, _] = p.runs.iter().find(|r| (r[2]..r[2] + r[3]).contains(&source.start))?;
+    let start = offset + (source.start - raw);
+    let at = start..start + source.len();
+    if p.text.get(at.clone())? != original.get(source)? { return None }
+    let rect = group.iter().map(|w| w.rect).reduce(|a, b| a.union(b))?;
+    let px = |v: f64| (v * scale).round() as usize;
+    let clip = Clip {
+        page,
+        x: px(rect.x0)..px(rect.x1),
+        y: px(rect.y0)..px(rect.y1),
+        em: (first.size * scale) as f32,
+        baseline: (first.base * scale) as f32,
+    };
+    Some(Part { at, kind: Kind::Ink(clip) })
+}
+
 pub(super) fn style(text: &Text, p: &mut Prose) {
+    let existing = p.parts.len();
     for &[at, _, raw, len] in &p.runs {
         let i = text.pieces.partition_point(|piece| piece.text.end <= raw);
         let Some(piece) = text.pieces.get(i) else {
@@ -758,11 +805,13 @@ pub(super) fn style(text: &Text, p: &mut Prose) {
         } else {
             continue;
         };
+        if p.parts[..existing].iter().any(|part| part.at.start < at + len && part.at.end > at) { continue }
         p.parts.push(Part {
             at: at..at + len,
             kind,
         });
     }
+    if existing > 0 { p.parts.sort_by_key(|part| part.at.start); }
 }
 
 fn run_in(p: &Prose) -> bool {
@@ -1020,7 +1069,7 @@ pub(super) fn refine(
             changed |= !p.parts.is_empty() || heading;
             // Keep a reliable, same-baseline transcription, including named
             // groups such as SO(3) and a series of ordinary italic variables.
-            if !p.lifted.is_empty()
+            if !p.lifted.is_empty() || p.parts.iter().any(Part::is_ink)
                 || !operator(&p.text)
                     && !line.runs.iter().any(|&r| {
                         let piece = &text.pieces[layout.runs[r].piece];
@@ -1635,6 +1684,28 @@ mod tests {
         assert!(!item(20., 71.));
         assert!(!item(30., 58.));
         assert!(!item(130., 58.));
+    }
+
+    #[test]
+    fn an_inline_expression_keeps_the_whole_token_and_exact_utf8_offsets() {
+        let mut p = Prose {
+            text: "Use ∀x here".into(),
+            runs: vec![[0, 1, 5, 7], [7, 1, 12, 6]],
+            ..Default::default()
+        };
+        let atom = |value, source, x| Atom {
+            value, source, rect: Rect::new(x, 0., x + 5., 10.),
+            size: 10., base: 8., face: ReflowFace::default(), formula: false,
+        };
+        let group = [atom("∀", 9..12, 10.), atom("x", 12..13, 18.)];
+        let original = "Text Use ∀x here";
+        let part = expression(&p, original, &group, 2., 1).unwrap();
+        assert_eq!(part.at, 4..8);
+        assert!(matches!(&part.kind, Kind::Ink(c) if c.x == (20..46) && c.y == (0..20)));
+        p.parts.push(part);
+        assert!(p.inline(0..p.text.len()).contains(">∀x</span> here"));
+        p.text.insert(7, ' ');
+        assert!(expression(&p, original, &group, 2., 1).is_none());
     }
 
     #[test]

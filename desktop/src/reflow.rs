@@ -3,7 +3,7 @@ use crate::{Readest, dialogs::bytes, integrations::apart, mods, motion, settings
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AnyElement, Context, Div, FontWeight, Role, SharedString, div, prelude::*, px};
 use readest_core::{cfi, library::{Book, lock}, pdf::{model, plans, reflow::{Math, Notes, Options, Quality}}, reader::Ask};
-use std::{cell::{Cell, RefCell}, collections::HashMap, fs, io, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}}, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, io, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}}, time::{Duration, Instant}};
 
 pub const QUALITY: [(Quality, &str); 2] = [(Quality::Fast, "Fast"), (Quality::HighAccuracy, "High Accuracy")];
 pub const MATH: [(Math, &str); 3] = [(Math::Auto, "Automatic"), (Math::Original, "As printed"), (Math::Text, "Prefer text")];
@@ -45,6 +45,8 @@ pub struct Saved {
     known: RefCell<HashMap<String, (u64, bool)>>,
     books: Option<Vec<(Arc<Book>, Options, Option<plans::Summary>)>>,
     scanning: Option<gpui::Task<()>>,
+    confirm_clear: bool,
+    clearing: bool,
     more: Option<(String, Quality)>,
     transfer: Option<(Arc<AtomicBool>, Option<u64>)>,
     active: Option<(String, Quality, Arc<AtomicBool>, Action)>,
@@ -123,6 +125,7 @@ impl Readest {
     // Keep the current rows and scroll position until the refreshed totals arrive.
     fn scan_reflows(&mut self, cx: &mut Context<Self>) {
         self.shelf.reflows.more = None;
+        self.shelf.reflows.confirm_clear = false;
         let defaults = mods::mods().reflow;
         let current = self.reader.as_ref().map(|r| r.book.hash.clone());
         let library = self.library.clone();
@@ -207,6 +210,55 @@ impl Readest {
             })
     }
 
+    fn clear_saved_reflows(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.shelf.reflows;
+        if !std::mem::take(&mut state.confirm_clear) { return }
+        let hashes: HashSet<_> = state.books.iter().flatten().filter(|(_, _, s)| s.is_some())
+            .map(|(book, _, _)| book.hash.clone()).collect();
+        if hashes.is_empty() { return }
+        if BUSY.swap(true, Relaxed) {
+            return self.say("Wait for the current reflow or download to finish.", false, cx);
+        }
+        state.clearing = true;
+        state.more = None;
+        state.finished = None;
+        let library = self.library.clone();
+        let done = apart(move || {
+            let dirs: Vec<_> = {
+                let library = lock(&library);
+                hashes.iter().map(|hash| library.book_dir(hash)).collect()
+            };
+            let failed = dirs.iter().filter(|dir| plans::clear(dir).is_err()).count();
+            (hashes, failed)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = done.await;
+            BUSY.store(false, Relaxed);
+            let _ = this.update(cx, |this, cx| {
+                this.shelf.reflows.clearing = false;
+                let Ok((hashes, failed)) = result else {
+                    this.say("Clearing saved pages stopped unexpectedly.", true, cx);
+                    return this.refresh_reflows(cx);
+                };
+                let refresh = move |this: &mut Self, cx: &mut Context<Self>| {
+                    if let Some(reader) = &this.reader && hashes.contains(&reader.book.hash)
+                        && let Some(options) = reader.page.as_ref().and_then(|p| p.viewport.reflow) {
+                        reader.ask(Ask::ReflowChanged { quality: options.quality, cleared: true });
+                    }
+                    this.refresh_reflows(cx);
+                };
+                refresh(this, cx);
+                this.tell_others(cx, refresh);
+                if failed == 0 {
+                    this.say("Cleared saved reflow pages.", false, cx);
+                } else {
+                    this.say(format!("Couldn’t clear saved pages for {failed} of the selected books."), true, cx);
+                }
+            });
+        }).detach();
+        cx.notify();
+    }
+
     fn run_reflow(&mut self, hash: String, quality: Quality, action: Action, cx: &mut Context<Self>) {
         if BUSY.swap(true, Relaxed) {
             return self.say("A reflow is already in progress.", false, cx);
@@ -214,6 +266,7 @@ impl Readest {
         let stop = Arc::new(AtomicBool::new(false));
         self.shelf.reflows.more = None;
         self.shelf.reflows.finished = None;
+        self.shelf.reflows.confirm_clear = false;
         self.shelf.reflows.active = Some((hash.clone(), quality, stop.clone(), action));
         let (library, defaults) = (self.library.clone(), mods::mods().reflow);
         let current = self.reader.as_ref().map(|r| r.book.hash.clone());
@@ -381,8 +434,27 @@ impl Readest {
                 .child(div().line_clamp(2).font_weight(FontWeight::MEDIUM).child(book.title.clone()))
                 .child(div().mt_1().text_sm().text_color(t.quiet).child(format!("{label} · {}", description(saved.as_ref()))))
                 .child(self.page_actions(&book.hash, *options, saved.as_ref(), installed, cx)).into_any_element()
-        });
+        }).collect::<Vec<_>>();
         panel.child(ui::heading(format!("Saved pages · {}", bytes(total)), &t).mt_0())
+            .when(state.clearing, |el| el.child(hint("Clearing saved pages…")))
+            .when(total > 0 && !state.clearing && state.active.is_none() && state.transfer.is_none(), |el| {
+                let toggle = |label, confirm, cx: &mut Context<Self>| {
+                    ui::plate(label, t.base200, t.text, &t).px_3().h(px(44.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.shelf.reflows.confirm_clear = confirm;
+                            cx.notify();
+                        }))
+                };
+                let row = div().px_4().py_2();
+                if !state.confirm_clear { return el.child(row.child(toggle("Clear All Saved Reflows", true, cx))) }
+                let n = books.iter().filter(|(_, _, s)| s.is_some()).map(|(b, _, _)| &b.hash).collect::<HashSet<_>>().len();
+                let noun = if n == 1 { "book" } else { "books" };
+                el.child(row.child(format!("Clear Fast and High Accuracy pages for {n} {noun} ({}) on this device?", bytes(total)))
+                    .child(div().mt_2().text_sm().text_color(t.quiet).child("Your PDFs, notes, positions, settings and downloaded model will stay."))
+                    .child(div().mt_2().flex().gap_2().child(toggle("Cancel", false, cx))
+                        .child(ui::plate("Clear All", t.base200, t.text, &t).px_3().h(px(44.))
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_saved_reflows(cx))))))
+            })
             .child(ui::card(rows, &t))
             .child(hint("Preparation starts near your reading position and continues through the whole book. Clearing saved pages keeps your PDF, reading position and notes."))
     }
@@ -406,7 +478,7 @@ impl Readest {
                 .child(ui::plate(label, t.base200, t.text, &t).mt_2()
                     .on_click(cx.listener(move |_, _, _, cx| { stop.store(true, Relaxed); cx.notify(); })));
         }
-        if state.transfer.is_some() { return div() }
+        if state.transfer.is_some() || state.clearing { return div() }
         let ready = quality == Quality::Fast || installed;
         let more = state.more.as_ref().is_some_and(|(book, q)| book == hash && *q == quality);
         let button = |label: &'static str, action, cx: &mut Context<Self>| {

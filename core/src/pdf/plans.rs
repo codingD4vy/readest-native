@@ -18,12 +18,18 @@ const VERSION: u32 = 3;
 // A compatible analysis change should never discard readable offline pages.
 fn engine(quality: Quality) -> u32 {
     match quality {
-        Quality::Fast => 3,
-        Quality::HighAccuracy => 11,
+        Quality::Fast => 4,
+        Quality::HighAccuracy => 12,
     }
 }
 static WRITES: Mutex<()> = Mutex::new(());
 static REVISION: AtomicU64 = AtomicU64::new(0);
+// The shelf only needs the first saved page. The progress slider needs every page.
+static SAVES: AtomicU64 = AtomicU64::new(0);
+
+pub fn page_revision() -> u64 {
+    revision().wrapping_add(SAVES.load(Relaxed))
+}
 
 #[derive(Serialize, Deserialize, PartialEq)]
 struct Source {
@@ -71,17 +77,36 @@ pub fn summary(dir: &Path) -> Option<Summary> {
     summary_for(dir, Quality::Fast).or_else(|| summary_for(dir, Quality::HighAccuracy))
 }
 
+fn saved_page(path: &Path, total: usize) -> Option<(usize, bool)> {
+    let original = match path.extension()?.to_str()? {
+        "original" => true,
+        "plan" => false,
+        _ => return None,
+    };
+    let n = path.file_stem()?.to_str()?.parse::<usize>().ok()?;
+    (n < total).then_some((n, original))
+}
+
+/// Read file names only, off the UI thread. A saved original is a finished decision too.
+pub fn prepared(dir: &Path, options: Options, pages: usize) -> Vec<bool> {
+    let folder = folder(dir, options.quality);
+    let mut ready = vec![false; pages];
+    if index(&folder).is_some_and(|i| i.source.options == options && i.source.total == pages)
+        && let Ok(entries) = fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            if let Some((n, _)) = saved_page(&entry.path(), pages) { ready[n] = true; }
+        }
+    }
+    ready
+}
+
 pub fn summary_for(dir: &Path, quality: Quality) -> Option<Summary> {
     let folder = folder(dir, quality);
     let index = index(&folder)?;
     let mut info = Summary { options: index.source.options, total: index.source.total, ..Default::default() };
     for entry in fs::read_dir(folder).ok()?.flatten() {
-        let path = entry.path();
         info.bytes += entry.metadata().map_or(0, |m| m.len());
-        let original = path.extension().is_some_and(|s| s == "original");
-        if (original || path.extension().is_some_and(|s| s == "plan"))
-            && let Some(n) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<usize>().ok())
-            && n < info.total {
+        if let Some((n, original)) = saved_page(&entry.path(), info.total) {
             if index.engine < engine(quality) || index.older.contains(&n) {
                 info.older.insert(n);
             }
@@ -192,6 +217,7 @@ impl Store {
         if current.older.remove(&page) || migrate {
             library::store(&self.folder.join("index.json"), &current).map_err(io::Error::other)?;
         }
+        SAVES.fetch_add(1, Relaxed);
         let flag = self.folder.join("saved");
         if !flag.is_file() {
             fs::File::create(flag)?;
@@ -299,6 +325,9 @@ mod tests {
         assert!(available(&dir));
         let info = summary(&dir).unwrap();
         assert_eq!((info.saved, info.total, info.original), (2, 5, 1));
+        assert_eq!(prepared(&dir, info.options, 5), [false, true, false, false, true]);
+        assert_eq!(prepared(&dir, info.options, 3), [false; 3]);
+        assert_eq!(prepared(&dir, Options { math: reflow::Math::Text, ..info.options }, 5), [false; 5]);
         assert!(info.bytes > 0);
         assert_eq!(open().load::<Vec<u16>>(1).unwrap(), vec![42; 1000]);
         fs::write(store.folder.join("1.plan"), "truncated").unwrap();
@@ -322,7 +351,12 @@ mod tests {
         assert!(available(&dir) && guided.is_current());
         assert!(summary_for(&dir, Quality::Fast).is_none());
         assert_eq!(summary_for(&dir, Quality::HighAccuracy).unwrap().saved, 1);
+        let fast = Store::open(&dir, &file, 5, options).unwrap();
+        fast.save(0, &"both", false).unwrap();
+        fs::write(dir.join("reflow.json"), "options").unwrap();
         clear(&dir).unwrap();
+        assert!(!fast.is_current() && !guided.is_current());
+        assert_eq!(fs::read_to_string(dir.join("reflow.json")).unwrap(), "options");
         assert!(changed.save(1, &"late", false).is_err());
         assert!(!available(&dir) && summary(&dir).is_none());
         assert_eq!(fs::read_to_string(file).unwrap(), "source revised");

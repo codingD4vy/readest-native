@@ -248,7 +248,7 @@ fn plain(text: &str, math: Math) -> bool {
         c.is_ascii_alphanumeric()
             || c.is_whitespace()
             || matches!(c, 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='ɏ' | 'Α'..='ω' | 'Ѐ'..='ӿ')
-            || ".,:;!?()[]’‘“”'\"-‐‑–—…§%&/=\u{ad}".contains(c)
+            || ".,:;!?()[]’‘“”ʼˮ'\"-‐‑–—…§%&/=\u{ad}".contains(c)
             || inline && matches!(c, '*' | '<' | '>')
             || math == Math::Text && ("+−×÷±".contains(c) || ('∀'..='⋿').contains(&c))
             // A single quoted mathematical character in ordinary prose.
@@ -256,6 +256,15 @@ fn plain(text: &str, math: Math) -> bool {
                 && text[i+c.len_utf8()..].starts_with(['’', '”', '»'])
             || raised(c) && (i == 0 || text[..i].ends_with(raised) || marks_after(&text[..i]))
     })
+}
+
+// Single-line logical notation may share a baseline with its sentence.
+// A display or another operator needs the original layout.
+fn quantified_prose(text: &str) -> bool {
+    text.contains(['∀', '∃']) && !text.contains('/')
+        && text.split_whitespace().filter(|w| w.chars().all(char::is_alphabetic)
+            && w.chars().filter(|c| c.is_lowercase()).nth(2).is_some()).nth(2).is_some()
+        && plain(&text.replace(['∀', '∃', '¬'], ""), Math::Original)
 }
 
 // Currency signs and number signs also occur in notation. Accept only
@@ -390,6 +399,7 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
     };
     let layout = text.layout();
     let to = |n: f64| (n * scale).round().max(0.) as usize;
+    let mut quantified = Vec::new();
     let page_lines = layout.lines.iter().map(|l| {
         let edge = (l.frame.x0, l.frame.height());
         let mut prose = Prose {
@@ -458,8 +468,11 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 && l.frame.height() < run.frame.height() * 1.2;
             if let Some((x, at)) = end {
                 let gap = run.frame.x0 - x;
+                // Some symbol fonts advance a full em despite reporting a narrower glyph.
+                let bound = at == start && gap < size * 0.5 && value.ends_with(['∀', '∃'])
+                    && part.starts_with(char::is_alphabetic);
                 if !reference && !star
-                    && (gap > size * 0.14
+                    && (gap > size * 0.14 && !bound
                         || text
                             .content
                             .get(at..run.text.start)
@@ -586,6 +599,13 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 && value.chars().all(|c| c.is_ascii_digit() || ".,:;() –-".contains(c))
                 || value.contains('?') && value.contains('=') && !plain(value, options.math))
             && l.runs.iter().all(|&r| !text.reflow_face(&text.pieces[layout.runs[r].piece]).math);
+        let logical = options.math != Math::Original && role == Role::Body && visible && regular && uniform
+            && prose.lifted.is_empty() && quantified_prose(value)
+            && aligned_faces(l.runs.iter().map(|&i| {
+                let piece = &text.pieces[layout.runs[i].piece];
+                let face = text.reflow_face(piece);
+                (piece.place.as_coeffs()[5], piece.size, face.math || face.script.is_some())
+            }));
         let readable = heading && visible || aside || label || margin || numbered || years || plain(value, options.math)
             || role == Role::Note && citation_tail(value);
         let tail = options.quality == Quality::HighAccuracy && role == Role::Note
@@ -593,6 +613,7 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
             && (readable || !value.contains("://"))
             && (date_tail(value) || !readable && value.contains(['_', '#', '–', '-']))
             && l.runs.iter().all(|&r| !text.reflow_face(&text.pieces[layout.runs[r].piece]).math);
+        let symbols = logical && inline::quantifiers(&mut prose, text, &l.runs, scale, page, &mut quantified).is_some();
         Line {
             role: if tail { Role::NoteTail { readable } }
                 else if locator { Role::Locator }
@@ -602,12 +623,15 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
             x: to(l.frame.x0)..to(right),
             y: to(l.frame.y0)..to(l.frame.y1),
             dots,
-            prose: (!side && regular && (readable || tail || locator)).then_some(prose),
+            prose: (!side && regular && (readable || symbols || tail || locator)).then_some(prose),
         }
     });
-    // A second mark in a band makes it ineligible for text replacement.
-    let mut lines: Vec<_> = page_lines
-        .chain(text.protected.iter().map(|p| {
+    // A symbol already preserved as ink in its paragraph is accounted for.
+    // Every other protected mark still prevents replacing its printed band.
+    let mut lines: Vec<_> = page_lines.collect();
+    lines.extend(text.protected.iter()
+        .filter(|p| !quantified.iter().any(|r| r.contains(**p)))
+        .map(|p| {
             let (x, y) = (to(p.x), to(p.y));
             Line {
                 role: Role::Body,
@@ -616,8 +640,7 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
                 dots: Vec::new(),
                 prose: None,
             }
-        }))
-        .collect();
+        }));
     if options.quality == Quality::HighAccuracy {
         hanging_entries(&mut lines);
         dialogue::mark(&mut lines);
@@ -2896,6 +2919,21 @@ mod tests {
             assert!(!plain("In §1 the area is x².", math));
         }
         assert!(!plain("By §1 we have x ∈ S.", Math::Auto));
+    }
+
+    #[test]
+    fn quoted_prose_and_inline_quantifiers_keep_their_source_characters() {
+        for math in [Math::Auto, Math::Text, Math::Original] {
+            assert!(plain("Itʼs a quotation ending with “hereˮ.", math));
+        }
+        for text in ["This sentence uses ¬∃xP(x) as its example.", "Each sentence uses ∀xQ(x) in the example."] {
+            assert!(quantified_prose(text));
+            assert!(!plain(text, Math::Original));
+        }
+        for text in ["∀xP(x)", "One ∃x", "We can write ∃x(x = 2) here.",
+            "We can write ∀x∈S here.", "This gives ∃xP(x²) immediately."] {
+            assert!(!quantified_prose(text), "{text}");
+        }
     }
 
     #[test]

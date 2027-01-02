@@ -4,7 +4,7 @@ use crate::{
     glass::{Glassy, Kind},
     Readest,
     dialogs::Dialog,
-    motion::{Fade, Roll},
+    motion::{self, Fade, Roll, Spring},
     player::{self as beat, Beat},
     theme::{self, Theme},
     ui::{self, Fades, Raised, Scroll, icon},
@@ -18,7 +18,7 @@ use readest_core::{
     section::Rect,
     speech::{self, Pace, narrated::NARRATOR, player},
 };
-use std::{sync::Arc, time::{Duration, Instant}};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::{Duration, Instant}};
 
 /// How long the card stays once the bars are gone.
 const LINGER: Duration = Duration::from_secs(5);
@@ -30,7 +30,7 @@ const SLOWEST: f32 = 0.5;
 const FASTEST: f32 = 3.;
 
 /// The player's pages.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum View {
     Main,
     Speed,
@@ -41,6 +41,66 @@ pub enum View {
     Roles,
     Role,
     RoleVoice,
+}
+
+impl View {
+    fn depth(self) -> u8 {
+        match self {
+            Self::Main => 0,
+            Self::Speed | Self::Voice | Self::Timer | Self::Chapters => 1,
+            Self::Roles => 2,
+            Self::Role => 3,
+            Self::RoleVoice => 4,
+        }
+    }
+}
+
+/// The enclosing dialog already animates the first page. Only navigation moves its contents.
+struct PlayerPages {
+    view: View,
+    part: Spring,
+    height: Rc<Cell<Option<Spring>>>,
+    frame: Rc<Cell<Bounds<Pixels>>>,
+    /// A departing page can be recalled before its picture has faded away.
+    offsets: HashMap<View, Rc<Cell<Spring>>>,
+}
+
+impl PlayerPages {
+    fn new(view: View, part: f32) -> Self {
+        Self { view, part: Spring::at(part), height: Rc::default(), frame: Rc::default(), offsets: HashMap::from([(view, Rc::new(Cell::new(Spring::at(0.))))]) }
+    }
+
+    fn turn(&mut self, view: View) -> Rc<Cell<Spring>> {
+        if self.view != view {
+            let way = if view.depth() > self.view.depth() { 1. } else { -1. };
+            let old = &self.offsets[&self.view];
+            let mut out = old.get();
+            out.aim(-way, motion::PAGE / 1.5, 1.);
+            old.set(out);
+            let next = self.offsets.entry(view).or_insert_with(|| Rc::new(Cell::new(Spring::at(way))));
+            let mut incoming = next.get();
+            if !incoming.now().2 {
+                incoming = Spring::at(way);
+            }
+            incoming.aim(0., motion::PAGE, 1.);
+            next.set(incoming);
+            self.view = view;
+        }
+        self.offsets[&view].clone()
+    }
+}
+
+fn page_motion(offset: Spring) -> (gpui::Motion, bool) {
+    let (at, _, moving) = offset.now();
+    (gpui::Motion { by: point(px(28. * at), px(0.)), opacity: (1. - at.abs()).max(0.), ..Default::default() }, moving)
+}
+
+/// Fade the text itself at the edge of a translucent sheet. A painted gradient would tint
+/// the glass behind the words. Keep a long sentence legible while it spans the viewport.
+fn transcript_opacity(top: f32, bottom: f32, high: f32) -> f32 {
+    let inside = bottom.min(high - top);
+    let t = (inside / (high * 0.25).max(1.)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 
 /// What is dragged in the player, and how far along it is.
@@ -642,18 +702,79 @@ impl Readest {
             this.close_dialog(window, cx);
             cx.notify();
         }));
-        if self.slim {
-            return self.sheet_dialog(part, t.base100, div().relative().flex_1().min_h_0().flex().flex_col().children(head).child(div().flex_1().min_h_0().px_4().flex().flex_col().child(body)), cx);
+        let body = div().flex_1().min_h_0().px_4().flex().flex_col().child(body);
+        let tall = matches!(view, View::Voice | View::Chapters | View::Roles | View::Role | View::RoleVoice);
+        if motion::redux().is_none() {
+            if self.slim {
+                return self.sheet_dialog(part, t.base100, div().relative().flex_1().min_h_0().flex().flex_col().children(head).child(body), cx);
+            }
+            let player = ui::dialog_box(420., &t).map(|el| if tall { el.h(high) } else { el.max_h(high) })
+                .children(head).child(body).when(view == View::Main, |el| el.child(div().absolute().top_1().right_3().child(close)));
+            return self.placed(part, self.shade(cx), player);
         }
-        self.placed(
-                part,
-                self.shade(cx),
-                ui::dialog_box(420., &t)
-                    .map(|el| if matches!(view, View::Voice | View::Chapters | View::Roles | View::Role | View::RoleVoice) { el.h(high) } else { el.max_h(high) })
-                    .children(head)
-                    .child(div().flex_1().min_h_0().px_4().flex().flex_col().child(body))
-                    .when(view == View::Main, |el| el.child(div().absolute().top_1().right_3().child(close))),
-            )
+
+        let sheet = self.slim || ui::short();
+        let pages = window.use_keyed_state("read aloud pages", cx, |_, _| PlayerPages::new(view, part));
+        let (offset, height, frame, (part, resizing)) = pages.update(cx, |pages, _| {
+            if motion::still() {
+                *pages = PlayerPages::new(view, part);
+            }
+            if sheet {
+                pages.height.set(None);
+            }
+            (pages.turn(view), pages.height.clone(), pages.frame.clone(), pages.part.go(part, motion::PAGE))
+        });
+        if resizing && sheet {
+            window.request_animation_frame();
+        }
+
+        // In a regular window measure the page at its own height, even while the one glass
+        // dialog around it is shrinking or growing. Short windows use their sheet fraction.
+        let current = height.get().map(|spring| px(spring.now().0));
+        let page = div().relative().w_full().min_h_0().flex().flex_col().children(head).child(body)
+            .when(!self.slim && view == View::Main, |el| el.child(div().absolute().top_1().right_3().child(close)))
+            .map(|el| if sheet { el.flex_1() } else if tall { el.h(high) } else { el.max_h(high) })
+            .when(current.is_some(), |el| el.absolute().top_0().left_0());
+        let leaves = offset.clone();
+        let previous = Rc::new(Cell::new(Bounds::default()));
+        let (last, live) = (previous.clone(), frame.clone());
+        let page = ui::aside(page, move |bounds, window, _| {
+            let clip = window.content_mask().bounds;
+            last.set(clip);
+            live.set(clip);
+            if !sheet {
+                let target = f32::from(bounds.size.height);
+                let mut spring = height.get().unwrap_or_else(|| Spring::at(target));
+                let (_, moving) = spring.go(target, motion::PAGE);
+                height.set(Some(spring));
+                if moving {
+                    window.request_animation_frame();
+                }
+            }
+            let (paint, moving) = page_motion(offset.get());
+            if moving {
+                window.request_animation_frame();
+            }
+            paint
+        }).leaves(("read aloud page", view as usize), move || {
+            let (mut paint, moving) = page_motion(leaves.get());
+            if !moving || paint.opacity <= 0. || motion::redux().is_none() || motion::still() {
+                return None;
+            }
+            // GPUI replays the outgoing picture above the rest of the window. Keep its
+            // contents inside the player as it contracts, especially on the Speed page.
+            let (was, now) = (previous.get(), frame.get());
+            if now.size.height < was.size.height {
+                paint.scale = now.size.height / was.size.height;
+                paint.around = was.center();
+                paint.by.y = now.center().y - was.center().y;
+            }
+            Some(paint)
+        });
+        if self.slim {
+            return self.sheet_dialog(part, t.base100, page, cx);
+        }
+        self.placed(part, self.shade(cx), ui::dialog_box(420., &t).max_h(high).when_some(current, |el, high| el.h(high)).child(page))
     }
 
     fn listen_main(&mut self, heard: &Heard, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -670,17 +791,30 @@ impl Readest {
         let (lines, line) = (heard.lines.clone(), heard.line);
         let (rows, looked) = (lines.len(), l.looked_at());
         let told = heard.told.clone();
+        let glass = crate::glass::glass(Kind::Menu, &t).is_some();
         let sheet = gpui::list(l.sheet.clone(), cx.processor(move |this, i: usize, _, cx| {
             if i == 0 || i > rows {
                 return div().h(px(SHEET / 2.)).into_any_element();
             }
             let i = i - 1;
-            div().w_full().child(
+            let row = div().w_full().child(
                 div().w_full().rounded(px(12.)).px(px(56.)).py(px(9.)).text_center().text_size(px(14.)).line_height(px(19.25))
-                    .map(|el| if i == line { el.font_weight(FontWeight::SEMIBOLD).text_color(t.text).when(!t.eink, |el| el.bg(t.base200)) } else { el.text_color(t.faint(if looked == Some(i) { 0.7 } else { 0.4 })) })
+                    .map(|el| if i == line {
+                        el.font_weight(FontWeight::SEMIBOLD).text_color(t.text).when(!t.eink && !glass, |el| el.bg(t.base200))
+                    } else {
+                        el.text_color(t.faint(if looked == Some(i) { 0.7 } else if glass { 0.55 } else { 0.4 }))
+                    })
                     .children(told.get(&i).map(|told| this.tellers(told, i, cx)))
                     .child(ui::said(lines[i].clone())),
-            ).into_any_element()
+            );
+            if !glass {
+                return row.into_any_element();
+            }
+            ui::aside(row, |bounds, window, _| {
+                let clip = window.content_mask().bounds;
+                let opacity = transcript_opacity((bounds.top() - clip.top()).into(), (bounds.bottom() - clip.top()).into(), clip.size.height.into());
+                gpui::Motion { opacity, ..Default::default() }
+            }).into_any_element()
         }));
         let mist = |angle: f32| {
             let clear = t.base100.opacity(0.);
@@ -696,7 +830,7 @@ impl Readest {
             })))
         });
         let sheet = div().relative().w_full().h(px(SHEET)).child(sheet.size_full()).child(ui::scroll_bar("sheet-bar", Scroll::List(l.sheet.clone()), ui::Bar::Unseen))
-            .when(!t.eink, |el| el.child(mist(0.).top_0()).child(mist(180.).bottom_0())).children(from_here);
+            .when(!t.eink && !glass, |el| el.child(mist(0.).top_0()).child(mist(180.).bottom_0())).children(from_here);
 
         let scrubber = self.scrubber(heard, &l.beat, l.held, cx);
 
@@ -865,4 +999,39 @@ pub fn paint_spoken(style: &str, color: gpui::Hsla, opacity: f32, r: Bounds<Pixe
 /// The color it is marked with.
 pub fn color_of(hex: &str) -> gpui::Hsla {
     theme::hsla(theme::read(hex).unwrap_or(0x808080))
+}
+
+#[test]
+fn player_pages_reverse_in_place() {
+    let start = Instant::now();
+    motion::tick(start);
+    let mut pages = PlayerPages::new(View::Main, 0.8);
+    let main = pages.turn(View::Main);
+    assert_eq!(main.get().now(), (0., 0., false));
+    let voice = pages.turn(View::Voice);
+    assert_eq!(voice.get().now().0, 1.);
+    motion::tick(start + Duration::from_millis(32));
+    let (from, speed, _) = main.get().now();
+    assert!(from < 0. && speed < 0.);
+    assert!(voice.get().now().0 > 0.);
+    let back = pages.turn(View::Main);
+    assert!(Rc::ptr_eq(&back, &main));
+    let (at, velocity, moving) = back.get().now();
+    assert!(moving && (at - from).abs() < 1e-5 && (velocity - speed).abs() < 1e-5);
+    assert_eq!(voice.get().to, 1.);
+    for step in 2..=16 {
+        motion::tick(start + Duration::from_millis(32 * step));
+    }
+    assert_eq!(back.get().now(), (0., 0., false));
+    assert_eq!(voice.get().now(), (1., 0., false));
+}
+
+#[test]
+fn transcript_edges_are_symmetric_and_long_lines_stay_visible() {
+    let edge = transcript_opacity(-15., 15., SHEET);
+    assert!(edge > 0. && edge < 1.);
+    assert_eq!(edge, transcript_opacity(SHEET - 15., SHEET + 15., SHEET));
+    assert_eq!(transcript_opacity(-30., 0., SHEET), 0.);
+    assert_eq!(transcript_opacity(92., 132., SHEET), 1.);
+    assert_eq!(transcript_opacity(-40., SHEET + 40., SHEET), 1.);
 }

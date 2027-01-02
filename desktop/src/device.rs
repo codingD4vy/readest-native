@@ -25,11 +25,15 @@ pub struct Around {
 
 impl Around {
     /// Left edge of a title that fits entirely on one side of the camera.
-    pub fn title_left(&self, width: f32, text: f32, height: f32) -> Option<f32> {
+    pub fn title_left(&self, width: f32, text: f32, height: f32, centered: bool) -> Option<f32> {
         let [left, right] = self.camera.map(f32::from);
         let spare = (f32::from(self.cutout.top) - height) / 2.;
         if spare < 2. || left < 0. || right <= left || right > width { return None; }
         let edge = self.clearance(spare).max(12.);
+        if centered {
+            let x = (width - text) / 2.;
+            return (x >= edge && (x + text + 8. <= left || x >= right + 8.)).then_some(x);
+        }
         if edge + text + 8. <= left { Some(edge) }
         else if right + 8. + text <= width - edge { Some(width - edge - text) }
         else { None }
@@ -742,13 +746,16 @@ fn slid(from: f32, far: f32, high: f32) -> f32 {
 fn titles_fit_beside_reported_cutouts_only() {
     let mut a = Around { camera: [px(160.), px(200.)], ..Default::default() };
     a.cutout.top = px(40.);
-    assert_eq!(a.title_left(360., 130., 18.), Some(12.));
-    assert_eq!(a.title_left(360., 160., 18.), None);
-    assert_eq!(a.title_left(360., 100., 40.), None);
+    assert_eq!(a.title_left(360., 130., 18., false), Some(12.));
+    assert_eq!(a.title_left(360., 160., 18., false), None);
+    assert_eq!(a.title_left(360., 100., 40., false), None);
+    assert_eq!(a.title_left(360., 80., 18., true), None);
     a.camera = [px(0.), px(50.)];
-    assert_eq!(a.title_left(360., 175., 18.), Some(173.));
+    assert_eq!(a.title_left(360., 80., 18., true), Some(140.));
+    assert_eq!(a.title_left(360., 250., 18., true), None);
+    assert_eq!(a.title_left(360., 175., 18., false), Some(173.));
     a.camera = [px(0.); 2];
-    assert_eq!(a.title_left(360., 80., 18.), None);
+    assert_eq!(a.title_left(360., 80., 18., false), None);
 }
 
 #[test]

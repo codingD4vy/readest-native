@@ -66,6 +66,7 @@ pub struct Mods {
     /// Two fingers that quickly make a page smaller than 100% bring it back to that.
     pub zoom_back: bool,
     pub pan_text: bool,
+    pub scrub_bookmarks: bool,
     /// Read Aloud leaves out what isn't the text, and which of it.
     pub clean_aloud: bool,
     pub aloud_furniture: bool,
@@ -85,6 +86,8 @@ pub struct Mods {
     pub tap_aloud: bool,
     /// The bar at the bottom of a phone is lower, and of glass or Material no wider than its buttons.
     pub compact_bar: bool,
+    pub center_header: bool,
+    pub header_in_bar: bool,
     pub move_header: bool,
     pub move_footer: bool,
     pub reflow_button: bool,
@@ -230,7 +233,7 @@ mod names {
 #[test]
 fn reflow_shortcut_is_opt_in_even_for_existing_compact_bars() {
     let mut old: Mods = serde_json::from_str(r#"{"compactBar":true,"pageSwipes":true}"#).unwrap();
-    assert!(old.compact_bar && old.page_swipes && !old.reflow_button);
+    assert!(old.compact_bar && old.page_swipes && !old.reflow_button && !old.scrub_bookmarks);
     old.reflow_button = true;
     assert!(serde_json::from_str::<Mods>(&serde_json::to_string(&old).unwrap()).unwrap() == old);
 }
@@ -238,10 +241,10 @@ fn reflow_shortcut_is_opt_in_even_for_existing_compact_bars() {
 #[test]
 fn reading_labels_default_to_fading_and_save_independently() {
     let old: Mods = serde_json::from_str("{}").unwrap();
-    assert!(!old.move_header && !old.move_footer);
-    for move_header in [false, true] {
+    assert!(!old.move_header && !old.move_footer && !old.center_header && !old.header_in_bar);
+    for (move_header, header_in_bar) in [(false, false), (true, false), (false, true)] {
         for move_footer in [false, true] {
-            let saved = Mods { move_header, move_footer, ..old };
+            let saved = Mods { move_header, move_footer, header_in_bar, center_header: !move_footer, ..old };
             assert!(serde_json::from_str::<Mods>(&serde_json::to_string(&saved).unwrap()).unwrap() == saved);
         }
     }
@@ -316,8 +319,8 @@ impl Default for Mods {
         Self { welcomed: false, restore_interrupted_session: true, reflow: Default::default(), interface_size: 1., animations: false, animation_speed: 1., more_animations: !readest_core::phone(), timing_report: false, liquid_glass: false,
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             true_liquid_glass: true,
-            pan_text: false,
-            material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, sleep_fade: false, sleep_bookmarks: false, tap_aloud: false, compact_bar: false, move_header: false, move_footer: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
+            pan_text: false, scrub_bookmarks: false,
+            material: false, material_from: Source::System, material_style: Style::Tonal, material_library: true, look_icons: true, glass_bars: true, glass_menus: true, glass_buttons: true, glass_library: true, glass_tint: 20., glass_blur: 6., hidden: 0, no_empty_sidebar: false, invert_in_menu: false, contents: Contents::Themed, contents_guides: false, contents_borders: false, contents_size: 100., zoom_center: false, zoom_snaps: false, zoom_back: false, clean_aloud: false, aloud_furniture: true, aloud_marks: true, aloud_brackets: true, aloud_notes: true, cover_button: false, cover_place: Place::Corner, cover_ring: true, cover_swipes: true, player_end: false, sleep_fade: false, sleep_bookmarks: false, tap_aloud: false, compact_bar: false, center_header: false, header_in_bar: false, move_header: false, move_footer: false, reflow_button: false, color_swipes: false, page_swipes: false, page_holds: Holds::Five }
     }
 }
 
@@ -474,21 +477,25 @@ impl Readest {
         }
         looks.push(self.leads("Motion", if m.animations { "Redux" } else { "Readest" }, cx, Sub::Motion));
         looks.push(ui::noted("Interface Size", "Book text stays the same", size, t));
+        let header = if m.header_in_bar { "bar" } else if m.move_header { "move" } else { "fade" };
+        let choices = [("fade", "Fade out"), ("move", "Move clear")];
+        let mut headers = crate::settings::options(choices);
+        headers.push(("bar".into(), "Move into toolbar".into()));
         let reads = [
             self.leads("PDF Reflow", format!("{} · Model and saved pages", named(&QUALITY, m.reflow.quality)), cx, Sub::Reflows),
             self.leads("Read Aloud", if m.clean_aloud { "Player and text filtering" } else { "Player and spoken text" }, cx, Sub::Aloud),
             #[cfg(target_os = "android")]
             self.mod_switch("Restore Interrupted Session", "Resume after Android frees memory", m.restore_interrupted_session, cx, |m, on| m.restore_interrupted_session = on),
-        ];
-        let label = |name: &'static str, moves: bool, set: fn(&mut Mods, bool), cx: &mut Context<Self>| {
-            let options = crate::settings::options([("fade", "Fade out"), ("move", "Move clear")]);
-            ui::row(name, self.value(true, name, if moves { "move" } else { "fade" }, options, cx, move |this, value, cx| {
-                this.change_mods(|m| set(m, value == "move"), cx);
-            }))
-        };
-        let labels = [
-            label("Header", m.move_header, |m, v| m.move_header = v, cx),
-            label("Footer", m.move_footer, |m, v| m.move_footer = v, cx),
+            self.mod_switch("Center Header", "Center the chapter title on the page", m.center_header, cx, |m, on| m.center_header = on),
+            ui::noted("Header", "When controls appear", self.value(true, "Header", header, headers, cx, |this, value, cx| {
+                this.change_mods(|m| {
+                    m.header_in_bar = value == "bar";
+                    m.move_header = value == "move";
+                }, cx);
+            }), t),
+            ui::noted("Footer", "When controls appear", self.value(true, "Footer", if m.move_footer { "move" } else { "fade" }, crate::settings::options(choices), cx, |this, value, cx| {
+                this.change_mods(|m| m.move_footer = value == "move", cx);
+            }), t),
         ];
         let navigation = [
             self.leads("Bottom Bar", if m.reflow_button { "PDF Reflow button enabled" } else { "Layout, buttons and swipes" }, cx, Sub::Bar),
@@ -504,7 +511,6 @@ impl Readest {
         ];
         div()
             .child(ui::heading("Reading", t).mt_0()).child(ui::card(reads, t))
-            .child(ui::heading("When Reader Controls Appear", t)).child(ui::card(labels, t))
             .child(ui::heading("Navigation", t)).child(ui::card(navigation, t))
             .child(ui::heading("Appearance", t)).child(ui::card(looks, t))
             .child(ui::heading("Customization", t)).child(ui::card(customize, t))
@@ -592,6 +598,7 @@ impl Readest {
             ], t)),
             Sub::Bar => {
                 let mut pulls = vec![
+                    self.mod_switch("Bookmarks on the Scrubber", "Show markers, snap to nearby bookmarks and preview their text", m.scrub_bookmarks, cx, |m, on| m.scrub_bookmarks = on),
                     self.mod_switch("PDF Reflow", "Tap to switch. Hold for settings.", m.reflow_button, cx, |m, on| m.reflow_button = on),
                     self.mod_switch("Swipe the Sun for Themes", "Theme, and light or dark", m.color_swipes, cx, |m, on| m.color_swipes = on),
                     self.mod_switch("Swipe the Slider for Pages", "By a page, or more if held", m.page_swipes, cx, |m, on| m.page_swipes = on),

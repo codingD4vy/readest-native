@@ -611,7 +611,8 @@ impl Readest {
             "<style>body{{margin:0}} div{{white-space:nowrap}} .l{{position:absolute;display:flex;align-items:center;gap:8px;font:{weight} {size}px/1.5 Inter;color:#{color:06x}}} .z{{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}}</style>",
         );
         if let Some(title) = title {
-            let _ = write!(html, "<div class=l style='top:{}px;height:{}px;left:{}px;right:{}px'><div class=z>{}</div></div>", above.0, above.1, above.2, above.3, text(&title));
+            let align = if crate::mods::mods().center_header { "center" } else { "start" };
+            let _ = write!(html, "<div class=l style='top:{}px;height:{}px;left:{}px;right:{}px;text-align:{align}'><div class=z>{}</div></div>", above.0, above.1, above.2, above.3, text(&title));
         }
         if s.show_footer {
             let _ = write!(html, "<div class=l style='bottom:0;height:{}px;left:{}px;right:{}px'>", below.1, below.2, below.3);

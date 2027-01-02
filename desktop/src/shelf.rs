@@ -1322,7 +1322,7 @@ impl Readest {
             ));
         let (this, picks) = (cx.entity().downgrade(), !on.by_hand);
         ui::presses(SharedString::from(format!("press {name}")), [1., if self.theme.eink { 1. } else { gives }], 200., EASE, el)
-            .after(0.1)
+            .after(0.1).when(!self.theme.eink, |el| el.shelf())
             // So does a pointer, where that isn't how it is carried.
             .when(!readest_core::phone(), |el| el.held(move |_, cx| {
                 let _ = this.update(cx, |this, cx| if picks {
