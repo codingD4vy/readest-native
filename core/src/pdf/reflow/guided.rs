@@ -2,9 +2,112 @@
 use super::{Block, Image, Line, ink};
 use std::ops::Range;
 
+// A detected algorithm relies on indentation. An overbar can be the
+// only painted part of a formula above the line's font box. Keep those
+// lines in print even when the underlying letters look like plain prose.
+pub(super) fn preserve(image: &Image, lines: &mut [Line], rows: &[[f32; 10]]) -> bool {
+    let mut changed = false;
+    for r in rows {
+        let code = r[0] == 1. && r[1] >= 0.8;
+        let caption = r[0] == 7. && r[1] >= 0.8;
+        if !code && !caption && !(r[0] == 15. && r[1] >= 0.6) { continue; }
+        let x = r[2].min(r[8]) as usize..(r[4].max(r[6]) as usize).min(image.width as usize);
+        let y = r[3].min(r[5]) as usize..(r[7].max(r[9]) as usize).min(image.height as usize);
+        if x.is_empty() || y.is_empty() { continue; }
+        for line in lines.iter_mut().filter(|l| l.prose.is_some() && y.contains(&l.y.start.midpoint(l.y.end))) {
+            let em = line.y.len();
+            if caption {
+                // Separate captions on one baseline can become a single
+                // line in the PDF. Never typeset the interleaved sentence.
+                if !rows.iter().any(|s| s[0] == 7. && s[1] >= 0.8
+                    && s[2] as usize > x.end && y.contains(&(s[3].midpoint(s[7]) as usize))
+                    && line.x.start < x.end && line.x.end > s[2] as usize) { continue; }
+            } else if code {
+                if y.len() < 2 * em || !x.contains(&line.x.start.midpoint(line.x.end)) { continue; }
+            } else {
+                if x.start < line.x.start || x.end > line.x.end || y.start >= line.y.start { continue; }
+                let width = image.width as usize;
+                let overbar = (y.start..line.y.start.min(y.end)).any(|j| {
+                    let start = j * width + x.start;
+                    let mut run = 0;
+                    image.pixels[4*start..4*(start+x.len())].chunks_exact(4).any(|p| {
+                        run = if ink(p) { run+1 } else { 0 };
+                        run > em/2
+                    })
+                });
+                if !overbar || !(line.y.start..(line.y.start + em/3).min(y.end)).any(|j| {
+                    (line.x.start..line.x.end.min(width)).all(|i| !super::inline::painted(image, i, j))
+                }) { continue; }
+            }
+            line.prose = None;
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub(super) fn needed(blocks: &[Block], image: &Image) -> bool {
     !matches!(blocks,[Block::Source(x,y)] if x.len()==image.width as usize && y.len()==image.height as usize)
         && blocks.iter().any(|b| matches!(b, Block::Source(..)))
+}
+
+// A proof may mix dense inline notation with centered displays. A
+// display is safe only if one unchanged crop contains all its ink.
+pub(super) fn intact_displays(image: &Image, blocks: &[Block], rows: &[[f32;10]]) -> bool {
+    if rows.iter().any(|r| matches!(r[0] as u32, 3 | 14 | 21) && r[1] >= 0.28)
+        || !rows.iter().any(|r| r[0] == 22. && r[1] >= 0.8)
+        || !rows.iter().any(|r| r[0] == 15. && r[1] >= 0.5)
+        || !rows.iter().any(|r| r[0] == 5. && r[1] >= 0.8) { return false; }
+    rows.iter().filter(|r| r[0] == 5. && r[1] >= 0.28).all(|r| {
+        let x = r[2].min(r[8]) as usize..(r[4].max(r[6]) as usize).min(image.width as usize);
+        let y = r[3].min(r[5]) as usize..(r[7].max(r[9]) as usize).min(image.height as usize);
+        !x.is_empty() && !y.is_empty() && blocks.iter().any(|b| matches!(b, Block::Source(a,d)
+            if a.contains(&x.start.midpoint(x.end)) && d.contains(&y.start.midpoint(y.end))
+            && y.clone().all(|j| x.clone().all(|i| a.contains(&i) && d.contains(&j)
+                || !super::inline::painted(image,i,j)))))
+    })
+}
+
+// A narrow sidebar alongside a single wide text column can overlap
+// several paragraphs. Require separate model regions, a continuous ink-free
+// gutter and full-width blank rows above and below the overlapping material.
+pub(super) fn sidebar(image: &Image, lines: &[Line], rows: &[[f32; 10]]) -> Option<Vec<Block>> {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let text = || rows.iter().filter(|r| matches!(r[0] as u32, 0 | 17 | 22) && r[1] >= 0.8);
+    let mut wide = text().filter(|r| r[6] - r[2] > w as f32 / 2. && r[2] > w as f32 / 5.);
+    let main = wide.clone().map(|r| r[2] as usize).min()?;
+    if wide.nth(2).is_none() || main > w/3 { return None; }
+    let side = || text().filter(|r| (r[6] as usize) < main);
+    if side().nth(3).is_none() { return None; }
+    let edge = side().map(|r| r[6] as usize).max()?;
+    let em = lines.iter().filter(|l| l.x.len() > w/2 && l.prose.is_some()).map(|l| l.y.len()).min()?.clamp(4,128);
+    let gap = (em/5).max(1);
+    let clear = |j: usize, a: Range<usize>| image.pixels[4*(j*w+a.start)..4*(j*w+a.end)]
+        .chunks_exact(4).all(|p| !ink(p));
+    let start = side().map(|r| r[3] as usize).min()?.min(h);
+    let end = side().map(|r| r[7] as usize).max()?;
+    if end > h || start >= end { return None; }
+    // A rule inside the sidebar may extend past all of its labels.
+    let mid = (edge+gap..=main).rev().find(|&m| (start..end).all(|j| clear(j, m-gap..m+gap)))?;
+    let top = (0..start).rev().take_while(|&j| clear(j, mid-gap..mid+gap))
+        .filter(|&j| clear(j, 0..w)).last()?;
+    let bottom = (end..h).take_while(|&j| clear(j, mid-gap..mid+gap))
+        .filter(|&j| clear(j, 0..w)).last()?;
+    if bottom-top < h/2 { return None; }
+    let bands = |a, b| super::bands(image, lines, a, b, em);
+    // Keep title and byline before the metadata, and do not interrupt
+    // the body when the last sentence carries over to the next page.
+    let heading = text().filter(|r| r[0] == 17. && r[2] >= main as f32 && r[3] as usize >= start)
+        .map(|r| r[3] as usize).min().unwrap_or(start).min(bottom);
+    let at = (top..heading).rev().find(|&j| clear(j, mid..w))?;
+    let mut body = bands(mid..w, at..bottom);
+    if !body.iter().any(|b| matches!(b, Block::Paragraph(_))) { return None; }
+    let mut out = bands(0..w, 0..top);
+    out.extend(bands(mid..w, top..at));
+    out.extend(bands(0..mid, top..bottom));
+    out.append(&mut body);
+    out.extend(bands(0..w, bottom..h));
+    Some(out)
 }
 
 // File order can interleave short columns above a full-width illustration.
@@ -384,6 +487,72 @@ fn figures(blocks: &mut Vec<Block>, lines: &[Line], regions: &[Region]) {
     }
 }
 
+// Two independently captioned columns can have a shared PDF baseline.
+// Split only a printed caption band, along a verified blank gutter.
+fn separate_captions(image: &Image, blocks: &mut Vec<Block>, regions: &[Region]) {
+    let captions: Vec<_> = regions.iter().filter(|r| r.0 == 7).collect();
+    if captions.len() < 2 { return; }
+    for i in (0..blocks.len()).rev() {
+        let Block::Source(x, y) = &blocks[i] else { continue };
+        let mut inside = captions.iter().filter(|(_, a, b)| x.contains(&a.start.midpoint(a.end))
+            && y.contains(&b.start.midpoint(b.end)) && b.start <= y.start && y.end <= b.end);
+        let (Some(a), Some(b), None) = (inside.next(),inside.next(),inside.next()) else { continue };
+        let (l,r) = if a.1.start < b.1.start { (&a.1,&b.1) } else { (&b.1,&a.1) };
+        if l.end >= r.start { continue; }
+        let split = l.end.midpoint(r.start);
+        if y.clone().any(|j| (split-1..=split+1).any(|k| super::inline::painted(image,k,j))) { continue; }
+        let pair = [Block::Source(x.start..split,y.clone()),Block::Source(split..x.end,y.clone())];
+        blocks.splice(i..=i, pair);
+    }
+}
+
+// A float at the top of the second column belongs beside the body,
+// never between the two halves of the same sentence. Keep its caption
+// and any adjacent notes in their existing order before the paragraph.
+fn join_around_float(blocks: &mut Vec<Block>, lines: &[Line], rows: &[[f32; 10]], width: usize) {
+    let mid = width/2;
+    let right = |r: &&[f32; 10]| r[2] >= mid as f32 && r[1] >= 0.8;
+    let Some(top) = rows.iter().filter(right)
+        .filter(|r| r[0] == 22. && r[6]-r[2] > width as f32/4.)
+        .map(|r| r[3] as usize).min() else { return };
+    let above = |kind| rows.iter().filter(right).any(|r| r[0] == kind && (r[7] as usize) <= top);
+    if !above(7.) || !(above(14.) || above(3.) || above(21.)) { return; }
+    let first = |p: &super::Prose| {
+        let offset = p.runs.first()?[2];
+        lines.iter().find(|l| l.prose.as_ref().and_then(|p| p.runs.first()).is_some_and(|r| r[2] == offset))
+    };
+    let Some(end) = blocks.iter().position(|b| matches!(b, Block::Paragraph(p)
+        if first(p).is_some_and(|l| l.x.start >= mid && l.y.start.abs_diff(top) < l.y.len()/2)))
+        else { return; };
+    let mut float = false;
+    for i in (0..end).rev() {
+        match &blocks[i] {
+            Block::Note(_) => continue,
+            Block::Table(x, y) | Block::Figure(x, y) | Block::Source(x, y) => {
+                if x.start >= mid && y.end <= top { float = true; }
+                else if x.end > mid || y.len() > 4 { return; }
+            }
+            Block::Paragraph(p) => {
+                let Some(l) = first(p) else { return };
+                if l.x.start >= mid && l.y.end <= top { continue; }
+                let Block::Paragraph(q) = &blocks[end] else { return };
+                let year = p.text.ends_with(',') && p.text.rsplit_once('(').is_some_and(|(_, s)| !s.contains(')'))
+                    && q.text.as_bytes().get(..5).is_some_and(|b| b[..4].iter().all(u8::is_ascii_digit) && b[4] == b')');
+                // If the left block continues earlier text, keep that
+                // connection and place the float after the joined paragraph.
+                let move_before = !super::goes_on(&p.text);
+                if !float || l.x.end > mid || !move_before && super::is_cut(&q.text)
+                    || !(super::continues_paragraph(p, q) || year) { return; }
+                let Block::Paragraph(tail) = blocks.remove(end) else { unreachable!() };
+                let Block::Paragraph(head) = &mut blocks[i] else { unreachable!() };
+                head.append(&tail);
+                if move_before { blocks[i..end].rotate_left(1); }
+                return;
+            }
+        }
+    }
+}
+
 pub(super) fn split(
     image: &Image,
     blocks: Vec<Block>,
@@ -471,11 +640,10 @@ pub(super) fn split(
             })
             .collect::<Vec<_>>();
         let mut cuts = vec![y.start, y.end];
-        for (kind, box_x, box_y) in &relevant {
-            // If a display already encloses this crop, snapping its outer
-            // edges inward can separate a large operator from its limits.
-            if *kind == 5 && box_x.start <= x.start && x.end <= box_x.end
-                && box_y.start <= y.start && y.end <= box_y.end
+        for (kind, _, box_y) in &relevant {
+            // A right-aligned equation number can extend past the detector
+            // box. The entire height of the display still belongs together.
+            if *kind == 5 && box_y.start <= y.start && y.end <= box_y.end
             {
                 continue;
             }
@@ -490,7 +658,11 @@ pub(super) fn split(
                             && !ink_at(j - 1, x)
                             && !relevant
                                 .iter()
-                                .any(|(_, _, r)| r.start + radius < j && j + radius < r.end)
+                                .any(|(kind, _, r)| if *kind == 5 {
+                                    r.start < j && j < r.end
+                                } else {
+                                    r.start + radius < j && j + radius < r.end
+                                })
                     })
                     .min_by_key(|j| j.abs_diff(edge))
                 {
@@ -525,7 +697,9 @@ pub(super) fn split(
             }
         }
     }
+    separate_captions(image, &mut result, &regions);
     figures(&mut result, lines, &regions);
+    join_around_float(&mut result, lines, rows, image.width as usize);
     result
 }
 
@@ -552,6 +726,11 @@ mod tests {
         let enclosing = [5., 0.97, 1., 1., 16., 1., 16., 37., 1., 37.];
         for y in 6..10 { image.pixels[(y * 20 + 6) * 4] = 255; }
         assert_eq!(split(&image, vec![block()], &[enclosing], &[]).len(), 1);
+        // An equation tag outside the detected formula cannot detach its limits.
+        let numbered = [5., 0.97, 4., 1., 9., 1., 9., 37., 4., 37.];
+        image.pixels[(21 * 20 + 14) * 4] = 0;
+        assert_eq!(split(&image, vec![block()], &[numbered], &[]).len(), 1);
+        image.pixels[(21 * 20 + 14) * 4] = 255;
         for y in 6..10 { image.pixels[(y * 20 + 6) * 4] = 0; }
         let parts = split(&image, vec![block()], &[row], &[]);
         assert_eq!(parts.len(), 2);

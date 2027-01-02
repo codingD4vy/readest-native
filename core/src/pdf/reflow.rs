@@ -391,7 +391,7 @@ fn lines(text: &Text, scale: f64, page: usize, sheets: &[Sheet], options: Option
         running,
         notes,
         marks,
-    } = furniture::parts(page, sheets);
+    } = furniture::reflow_parts(page, sheets, options.quality == Quality::HighAccuracy);
     let covered = |at: &Range<usize>, ranges: &[Range<usize>]| {
         ranges
             .iter()
@@ -1911,8 +1911,11 @@ impl Cache {
             // A dense proof can have notation on every line, so even a
             // full-page fallback can need inline analysis.
             let proof = full && lines.len() >= 4 && inline::needed(text, options);
+            // A math font is not required for outlines with a text layer.
+            let dense = full && options.math != Math::Original && lines.iter()
+                .filter(|l| l.x.len() > image.width as usize / 2).nth(5).is_some();
             if options.quality == Quality::HighAccuracy
-                && (margin || proof || panel.is_some() || frames.is_some() || guided::needed(&blocks, &image)
+                && (margin || proof || dense || panel.is_some() || frames.is_some() || guided::needed(&blocks, &image)
                     || blocks.iter().any(|b| matches!(b, Block::Paragraph(_))) && inline::needed(text, options))
             {
                 match self.detector.detect(&image) {
@@ -1920,7 +1923,10 @@ impl Cache {
                         let (w, h) = pdf.size(page);
                         let scale = (2048. / w.max(h)).min(3.);
                         let refined = inline::refine(text, &image, &mut lines, &rows, scale, page, options);
-                        if let Some(updated) = margin_definition(&image, &lines, &rows) {
+                        let refined = guided::preserve(&image, &mut lines, &rows) || refined;
+                        if let Some(updated) = guided::sidebar(&image, &lines, &rows) {
+                            blocks = guided::split(&image, updated, &rows, &lines);
+                        } else if let Some(updated) = margin_definition(&image, &lines, &rows) {
                             blocks = updated;
                         } else if let Some(frames) = frames {
                             let updated = guided::split(&image, frames, &rows, &lines);
@@ -1928,6 +1934,11 @@ impl Cache {
                                 blocks = updated;
                             }
                         } else if let Some(updated) = panel.and_then(|end| guided::above_panel(&image, &lines, &rows, end)) {
+                            blocks = updated;
+                        } else if dense && refined && !proof_layout(&rows)
+                            && let Ok(updated) = plan(&image, &lines)
+                            && guided::intact_displays(&image, &updated, &rows)
+                        {
                             blocks = updated;
                         } else if !full || proof && proof_layout(&rows) {
                             if refined && let Ok(updated) = plan(&image, &lines) {
@@ -2277,7 +2288,13 @@ fn chapter(pdf: &Pdf, page: usize, cache: &mut Cache, options: Options) -> Resul
                         align = "left";
                     }
                     let start = used.len();
-                    let layer = printed::layer(text, page, i, scale, x, y, &mut used, &faces);
+                    let high = options.quality == Quality::HighAccuracy;
+                    let tail = high && matches!(block, Block::Source(..))
+                        && matches!(blocks[..i].last(), Some(Block::Paragraph(p))
+                            if is_cut(&p.text) && p.layout.is_none()
+                            && (p.last.0 * f64::from(scale) - x.start as f64).abs() < p.last.1 * f64::from(scale)
+                            && (y.len() as f64) < 1.4 * p.last.1 * f64::from(scale));
+                    let layer = printed::layer(text, page, i, scale, x, y, &mut used, &faces, high, tail);
                     // A printed region can belong entirely to a note
                     // even when there is no unambiguous popup target.
                     let continuation = matches!(blocks[..i].last(), Some(Block::Note(_)));
@@ -3025,6 +3042,80 @@ mod tests {
             Line { role: Role::Body, x, y: top..top + height, prose: Some(p), dots: vec![] }
         }).collect();
         (page, lines)
+    }
+
+    fn region(kind: f32, x: f32, y: f32, right: f32, bottom: f32) -> [f32; 10] {
+        [kind, 0.98, x, y, right, y, right, bottom, x, bottom]
+    }
+
+    #[test]
+    fn keep_detached_overbars_and_indented_code_in_print() {
+        let (mut page, mut lines) = margin_page(&[
+            (20, 180, 20, 10, "Find the complement of A."),
+            (20, 120, 40, 10, "def function():"),
+            (40, 120, 55, 10, "return result"),
+            (20, 180, 70, 10, "Continue the discussion."),
+        ]);
+        let formula = region(15., 160., 17., 178., 30.);
+        assert!(!guided::preserve(&page, &mut lines, &[formula]));
+        // The bar is above the glyph box. Leave a blank line beneath it.
+        page.pixels[4*(18*320+162)..4*(18*320+171)].fill(0);
+        assert!(!guided::preserve(&page, &mut lines, &[formula]));
+        page.pixels[4*(20*320)..4*(21*320)].fill(255);
+        assert!(guided::preserve(&page, &mut lines, &[formula, region(1., 15., 38., 162., 67.)]));
+        assert!(lines[..3].iter().all(|l| l.prose.is_none()));
+        assert!(lines[3].prose.is_some());
+    }
+
+    #[test]
+    fn a_display_must_retain_every_mark_in_one_crop() {
+        let (mut page, _) = margin_page(&[(60, 90, 40, 10, "Formula")]);
+        let rows = [region(22., 0., 0., 310., 30.), region(15., 84., 4., 120., 10.),
+            region(5., 58., 32., 160., 55.)];
+        let blocks = [Block::Source(60..150, 40..50)];
+        assert!(guided::intact_displays(&page, &blocks, &rows));
+        page.pixels[4*(35*320+78)] = 0;
+        assert!(!guided::intact_displays(&page, &blocks, &rows));
+        assert!(!guided::intact_displays(&page, &blocks, &rows[..2]));
+    }
+
+    #[test]
+    fn captions_cannot_interrupt_a_word_across_columns() {
+        let (page, lines) = margin_page(&[
+            (20, 120, 100, 8, "The simula-"),
+            (175, 120, 48, 8, "Figure 1. A model."),
+            (175, 120, 65, 8, "tor is ready."),
+        ]);
+        let p = |i: usize| Block::Paragraph(lines[i].prose.clone().unwrap());
+        let blocks = || vec![p(0), Block::Figure(175..290, 4..44), p(1), p(2)];
+        let rows = [region(22., 172., 64., 298., 92.), region(14., 175., 4., 290., 44.),
+            region(7., 172., 46., 300., 57.)];
+        assert_eq!(guided::split(&page, blocks(), &rows[..2], &lines).len(), 4);
+        let joined = guided::split(&page, blocks(), &rows, &lines);
+        assert!(matches!(&joined[..], [Block::Figure(..), Block::Paragraph(c), Block::Paragraph(p)]
+            if c.text == "Figure 1. A model." && p.text == "The simulator is ready."));
+        let mut continuing = blocks();
+        if let Block::Paragraph(p) = &mut continuing[0] { p.text = "the simula-".into(); }
+        let joined = guided::split(&page, continuing, &rows, &lines);
+        assert!(matches!(&joined[..], [Block::Paragraph(p), Block::Figure(..), Block::Paragraph(_)]
+            if p.text == "the simulator is ready."));
+    }
+
+    #[test]
+    fn sidebar_requires_an_uninterrupted_gutter() {
+        let mut rows = vec![];
+        let mut boxes = vec![];
+        for i in 0..4 {
+            let y = 12 + 15*i;
+            rows.push((10, 52, y, 8, "Side text"));
+            rows.push((85, 210, y, 8, "Main paragraph"));
+            boxes.push(region(22., 9., y as f32, 64., (y+9) as f32));
+            boxes.push(region(22., 82., y as f32, 298., (y+9) as f32));
+        }
+        let (mut page, lines) = margin_page(&rows);
+        assert!(guided::sidebar(&page, &lines, &boxes).is_some());
+        page.pixels[4*(41*320+60)..4*(41*320+90)].fill(0);
+        assert!(guided::sidebar(&page, &lines, &boxes).is_none());
     }
 
     #[test]

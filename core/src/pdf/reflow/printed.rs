@@ -124,6 +124,37 @@ fn column_break(mut rows: Vec<(usize, kurbo::Rect)>) -> Option<usize> {
     (a.x1 < b.x0 && a.y0 < b.y1 && b.y0 < a.y1).then_some(right[0].0)
 }
 
+// A single printed row can be split at an inline formula. Trust the
+// original stream only when the row fragments advance across the page
+// and the next baseline is below them. A jump back up suggests columns.
+fn prose_order(rows: &[(usize, f32, f32, f32, f32)]) -> Option<Vec<usize>> {
+    let mut indices: Vec<_> = (0..rows.len()).collect();
+    indices.sort_by_key(|&i| rows[i].0);
+    let mut split = false;
+    for pair in indices.windows(2) {
+        let (_, _, right, y, em) = rows[pair[0]];
+        let (_, left, _, top, size) = rows[pair[1]];
+        if (size-em).abs() > em * 0.2 || top < y - em * 0.3 { return None; }
+        if top < y + em * 0.45 {
+            if left < right - em * 0.2 { return None; }
+            split = true;
+        }
+    }
+    split.then_some(indices)
+}
+
+#[test]
+fn inline_gaps_do_not_create_columns_in_printed_prose() {
+    let mut rows = [(21, 50., 80., 0., 10.), (0, 0., 40., 0., 10.),
+                    (35, 0., 40., 12., 10.), (50, 50., 90., 12., 10.)];
+    assert_eq!(prose_order(&rows), Some(vec![1,0,2,3]));
+    rows[0].0 = 43;
+    assert!(prose_order(&rows).is_none());
+    rows[0].0 = 21;
+    rows[0].1 = 30.;
+    assert!(prose_order(&rows).is_none());
+}
+
 // Derive the selectable layer from native PDF ranges even on a saved page.
 // Group by the PDF's baseline layout before looking at individual words.
 pub(super) fn layer(
@@ -135,12 +166,14 @@ pub(super) fn layer(
     y: &Range<usize>,
     used: &mut Vec<Range<usize>>,
     faces: &std::cell::OnceCell<std::collections::HashSet<u64>>,
+    high: bool,
+    tail: bool,
 ) -> String {
     if text.pieces.len() > 10_000 || text.content.len() > 1 << 20 {
         return String::new();
     }
-    let mut spans = Vec::new();
-    let mut boxes = Vec::new();
+    let mut spans: Vec<super::Span> = Vec::new();
+    let mut boxes: Vec<(usize, usize, [f32; 4])> = Vec::new();
     let mut body = String::new();
     let layout = text.layout();
     // A font must provide several distinct prose words on the page. Single-letter
@@ -271,9 +304,14 @@ pub(super) fn layer(
             c.3 &= c.6 >= 0.84 * unit && (c.4 >= 4 || Some(c.5) == main);
         }
         // Avoid reading diagrams and equations as lists of labels.
-        if !candidates.iter().any(|c| c.3 && c.4 >= 4)
+        // A short continuation can end in a printed expression. Retain
+        // the leading prose word without making the formula speakable.
+        let continuation = tail && candidates.first().is_some_and(|c| c.3 && c.4 >= 5
+            && c.2.starts_with(char::is_lowercase) && c.0[0] < 0.1)
+            && candidates.iter().any(|c| !c.3);
+        if !continuation && (!candidates.iter().any(|c| c.3 && c.4 >= 4)
             || candidates.iter().filter(|c| c.3 && c.4 >= 3).count() < 2
-            || candidates.iter().filter(|c| c.3).count() < 3
+            || candidates.iter().filter(|c| c.3).count() < 3)
         {
             continue;
         }
@@ -316,11 +354,25 @@ pub(super) fn layer(
             columns.push((left, top, em, vec![i]));
         }
     }
+    if high && projected.len() > 1 {
+        let positions = projected.iter().map(|(_, _, em, words)| {
+            // Subscripts and operators can extend above or below the baseline.
+            let mut prose = words.iter().filter(|w| w.3);
+            let first = prose.next().unwrap();
+            let last = prose.next_back().unwrap_or(first);
+            (first.1.start, first.0[0] * x.len() as f32, last.0[2] * x.len() as f32,
+                first.0[1] * y.len() as f32, *em)
+        }).collect::<Vec<_>>();
+        if let Some(order) = prose_order(&positions) {
+            columns.clear();
+            columns.push((0., 0., 0., order));
+        }
+    }
     for (_, _, _, items) in columns {
         for i in items {
             let candidates = std::mem::take(&mut projected[i].3);
 
-            for (rect, range, piece, reliable, _, _, _) in candidates {
+            for (j, (rect, range, piece, reliable, _, _, _)) in candidates.into_iter().enumerate() {
                 if !reliable {
                     // Copy and Read Aloud share this string. Mark a skipped run
                     // explicitly without inventing a transcription of the formula.
@@ -333,7 +385,14 @@ pub(super) fn layer(
                     continue;
                 }
 
-                if !body.is_empty() {
+                if high && j == 0 && super::super::continues_word(&body, piece)
+                    && let (Some(span), Some((_, len, prev))) = (spans.last_mut(), boxes.last_mut())
+                    && rect[0] < prev[0] && rect[1] > prev[1] && span[2] < range.start
+                {
+                    let bytes = body.pop().unwrap().len_utf8();
+                    span[3] -= bytes;
+                    *len -= bytes;
+                } else if !body.is_empty() {
                     body.push(' ');
                 }
                 spans.push([body.len(), page, range.start, range.len()]);

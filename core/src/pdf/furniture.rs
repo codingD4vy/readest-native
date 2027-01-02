@@ -182,7 +182,7 @@ impl<'a> Sheet<'a> {
         let counts = |o: &&&Sheet| {
             let by = self.page as i64 - o.page as i64;
             [false, true].into_iter().flat_map(|low| o.edge(low)).any(|k| {
-                numbers(&o.bands[k].words).0.iter().any(|n| mine.iter().any(|m| m.1 == n.1 && (m.0 - n.0 == by || m.0 - n.0 == 2 * by)))
+                numbered_peer(&mine, &o.bands[k].words, by)
             })
         };
         if !mine.is_empty() && others.iter().filter(counts).count() >= if alone { 1 } else { 2.min(others.len()) } && (alone || band.em < 1.2 * usual.em) && !others.is_empty() {
@@ -310,10 +310,45 @@ pub(super) fn repeated_side(page: usize, range: &Range<usize>, sheets: &[Sheet])
     })).nth(1).is_some()
 }
 
+fn numbered_peer(found: &[(i64, bool)], other: &str, by: i64) -> bool {
+    numbers(other).0.iter().any(|n| found.iter()
+        .any(|m| m.1 == n.1 && (m.0 - n.0 == by || m.0 - n.0 == 2 * by)))
+}
+
+#[test]
+fn a_repeated_value_in_prose_is_not_a_progressing_folio() {
+    let marks = numbers("At this step reduce modulo 4.").0;
+    assert!(!numbered_peer(&marks, "A different formula modulo 4.", 2));
+    assert!(numbered_peer(&marks, "A running title 2", 2));
+    assert!(numbered_peer(&marks, "Another title 6", -1));
+}
+
 /// Reflow needs to keep the notes and their markers distinct from page furniture.
 pub(super) fn parts(page: usize, sheets: &[Sheet]) -> Parts {
+    reflow_parts(page, sheets, false)
+}
+
+pub(super) fn reflow_parts(page: usize, sheets: &[Sheet], strict: bool) -> Parts {
     let Some(here) = sheets.iter().find(|s| s.page == page) else { return Parts::default() };
-    let (furniture, notes) = margins(here, sheets, true);
+    let (mut furniture, notes) = margins(here, sheets, true);
+    if strict && !furniture.is_empty() {
+        // A sentence ending in a number can match the sequence of folios
+        // on the opposite edge. Require a peer at the same height before
+        // discarding numbered prose attached to the body.
+        let usual = usual(sheets.iter());
+        furniture.retain(|&i| {
+            let band = &here.bands[i];
+            let (found, alone) = numbers(&band.words);
+            let low = band.base > here.high / 2.;
+            alone || found.is_empty() || here.apart(i, low, &usual)
+                || sheets.iter().any(|s| s.page != page && s.edge(low).any(|j| {
+                    let other = &s.bands[j];
+                    (other.base - band.base).abs() < band.em
+                        && (letters(&other.words) == letters(&band.words)
+                            || numbered_peer(&found, &other.words, page as i64 - s.page as i64))
+                }))
+        });
+    }
     let mut marks = Vec::new();
     here.marks(Skips { marks: true, ..Default::default() }, &mut marks);
     Parts {

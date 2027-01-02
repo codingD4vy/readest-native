@@ -1186,6 +1186,47 @@ pub(super) fn refine(
         l.prose = Some(prose);
         changed = true;
     }
+    // Wide justification can put each word on its own PDF line.
+    // Only combine a whole row of plain text inside one detected paragraph.
+    for i in 0..n.saturating_sub(1) {
+        let a = &lines[i];
+        let h = a.y.len();
+        if remove[i] || h < 5 || a.role != Role::Body || a.prose.is_none() { continue; }
+        let mut end = i + 1;
+        while end < n && !remove[end] && lines[end].role == Role::Body
+            && lines[end].prose.is_some() && lines[end].y.start.abs_diff(a.y.start) <= h/6
+            && lines[end].y.len().abs_diff(h) <= h/6
+            && (h/2..=2*h).contains(&lines[end].x.start.saturating_sub(lines[end-1].x.end))
+        { end += 1; }
+        if end == i+1 || !safe(i..end) { continue; }
+        let last = &lines[end-1];
+        let r = layout.lines[i].frame.union(layout.lines[end-1].frame);
+        if !paragraphs.iter().any(|p| p.contains(r.center()) && p.height() >= 2.*r.height()
+            && r.x0 >= p.x0 - r.height()/3. && r.x1 <= p.x1 + r.height()/3.
+            && r.width() >= 0.8*p.width()) { continue; }
+        if lines[i..end].iter().any(|l| {
+            let p = l.prose.as_ref().unwrap();
+            p.layout.is_some() || !p.lifted.is_empty() || p.parts.iter().any(Part::is_ink)
+                || operator(&p.text) || !p.text.contains(char::is_alphabetic)
+        }) { continue; }
+        let y = a.y.start..a.y.end;
+        if last.x.end > image.width as usize || y.end > image.height as usize
+            || lines[i..end].windows(2).any(|pair| {
+                let x = pair[0].x.end+h/8..pair[1].x.start-h/8;
+                y.clone().any(|j| x.clone().any(|k| painted(image,k,j)))
+            }) { continue; }
+        let mut joined = a.prose.clone().unwrap();
+        for b in &lines[i+1..end] { joined.append(b.prose.as_ref().unwrap()); }
+        if !plain(&joined.text, Math::Original) || joined.text.split_whitespace().count() < 4 { continue; }
+        lines[i].x.end = last.x.end;
+        lines[i].prose = Some(joined);
+        for j in i+1..end {
+            let dots = std::mem::take(&mut lines[j].dots);
+            lines[i].dots.extend(dots);
+            remove[j] = true;
+        }
+        changed = true;
+    }
     // Keep the layout indices intact until formula analysis is finished.
     for i in 0..n.saturating_sub(1) {
         if remove[i] || remove[i + 1] {
