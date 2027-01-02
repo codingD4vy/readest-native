@@ -2,6 +2,7 @@ name: Verify candidate Android APK
 on:
   push:
     branches: [astra/android-qa-031-38ce6f1]
+    paths: ['mobile/try.sh', '.github/workflows/android-check.yml']
 permissions:
   actions: read
   contents: read
